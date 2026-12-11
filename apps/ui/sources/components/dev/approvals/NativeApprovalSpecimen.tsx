@@ -9,6 +9,9 @@ import type {
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { createReadOnlySessionTranscriptSource } from '@/components/sessions/transcript/source/readOnlySessionTranscriptSource';
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
+import { AgentInput } from '@/components/sessions/agentInput/AgentInput';
+import { PermissionComposerPlacementContext, type MountedPermissionComposer } from '@/components/sessions/composer/sessionPermissionComposer';
+import { t } from '@/text';
 import { PermissionAnswerOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -23,7 +26,11 @@ export type NativeApprovalSpecimenState =
   | 'long'
   | 'shared'
   | 'child'
+  | 'push'
   | 'answered';
+
+/** `card`: the card alone, as the Inbox and transcript draw it. `composer`: the real composer with the request in its tray. */
+export type NativeApprovalSpecimenSurface = 'card' | 'composer';
 
 const SESSION_ID = 'dev-native-approvals';
 const once = (id: string, label: string) => ({
@@ -146,6 +153,21 @@ const OFFERS: Readonly<
       { choiceId: 'always', allowed: false, reason: 'owner_required' },
     ],
   },
+  // A force push with the provider's three lasting grants, a refusal that takes feedback and Stop (the composer lab's request).
+  push: {
+    request: {
+      tool: 'Bash',
+      arguments: { command: 'git push --force-with-lease origin feat/composer-drafts' },
+    } as unknown as typeof EDIT,
+    choices: [
+      once('once', 'Yes'),
+      always('tool', "Don't ask again for this tool", 'Every Bash call in this Session'),
+      always('subcommand', "Don't ask again for this subcommand", 'git push with any arguments'),
+      session('matching', 'Allow any matching command this session', 'Any git command until the Session ends'),
+      { ...reject('reject', 'No, and provide feedback'), allowsFeedback: true },
+      { ...reject('stop', 'Stop'), decision: 'abort' as const },
+    ],
+  },
   child: {
     request: EDIT,
     origin: { sessionId: 'dev-child-session', subagentId: 'schema-reviewer' },
@@ -202,7 +224,7 @@ const ANSWERED = [
  * The asking Session, client-local and removed on unmount, so the real card names who asks and where
  * ("Codex · nl2") exactly as it does in a live Session. It never becomes a server Session.
  */
-function useSeededAskingSession(serverId: string): boolean {
+function useSeededAskingSession(serverId: string, claude: boolean): boolean {
   const [seeded, setSeeded] = React.useState(false);
   React.useEffect(() => {
     const session = createSessionFixture({
@@ -211,10 +233,10 @@ function useSeededAskingSession(serverId: string): boolean {
       active: true,
       metadata: {
         path: '/Users/dev/harbor-ledger',
-        host: 'nl2',
+        host: claude ? 'dev-box-2' : 'nl2',
         homeDir: '/Users/dev',
         machineId: 'dev-native-approvals',
-        flavor: 'codex',
+        flavor: claude ? 'claude' : 'codex',
       } as Session['metadata'],
     });
     const state = storage.getState();
@@ -230,21 +252,22 @@ function useSeededAskingSession(serverId: string): boolean {
         return { sessions };
       });
     };
-  }, [serverId]);
+  }, [claude, serverId]);
   return seeded;
 }
 
 /** Dev-only: the native-choice approval card and its answered line, credential-free for side-by-side lab QA. */
 export function NativeApprovalSpecimen(
-  props: Readonly<{ state: NativeApprovalSpecimenState }>,
+  props: Readonly<{ state: NativeApprovalSpecimenState; surface?: NativeApprovalSpecimenSurface }>,
 ) {
   const accountScope = useActiveServerAccountScope();
   const serverId = accountScope?.serverId ?? getActiveServerSnapshot().serverId;
-  useSeededAskingSession(serverId);
+  useSeededAskingSession(serverId, props.state === 'push');
   const source = React.useMemo(
     () =>
       createReadOnlySessionTranscriptSource({
         sessionId: SESSION_ID,
+        serverId,
         messages: [],
         agentState: null,
         metadata: null,
@@ -258,8 +281,10 @@ export function NativeApprovalSpecimen(
           submitMessage: async () => {},
         },
       }),
-    [],
+    [serverId],
   );
+  // In the composer the tray reads as a Session's own (the answers still go nowhere).
+  const composerSource = React.useMemo(() => ({ ...source, kind: 'app' as const }), [source]);
   if (props.state === 'answered') {
     return (
       <View style={styles.answered}>
@@ -282,6 +307,13 @@ export function NativeApprovalSpecimen(
       </View>
     );
   }
+  if (props.surface === 'composer') {
+    return (
+      <SessionTranscriptSourceProvider source={composerSource}>
+        <SpecimenComposer request={buildRequest(props.state)} />
+      </SessionTranscriptSourceProvider>
+    );
+  }
   return (
     <SessionTranscriptSourceProvider source={source}>
       <PermissionPromptCard
@@ -294,6 +326,49 @@ export function NativeApprovalSpecimen(
         canApprovePermissions
       />
     </SessionTranscriptSourceProvider>
+  );
+}
+
+const noSuggestions = async () => [];
+const noop = () => {};
+
+// The composer's placement as a Session provides it (an empty draft): feedback is written in the composer.
+const MOUNTED_COMPOSER: MountedPermissionComposer = {
+  kind: 'mounted',
+  sessionId: SESSION_ID,
+  targets: [],
+  textSource: { getHasText: () => false, subscribe: () => () => {} },
+  hasNonTextDraft: false,
+  attachmentState: 'ready',
+  uploadingAttachmentCount: 0,
+  recoveringDelivery: false,
+  redirect: noop,
+};
+
+/** The real composer with the request waiting in its attention tray, as a Session shows it. */
+function SpecimenComposer(props: Readonly<{ request: PendingPermissionRequest }>) {
+  const [value, setValue] = React.useState('');
+  const requests = React.useMemo(() => [props.request], [props.request]);
+  return (
+    <PermissionComposerPlacementContext.Provider value={MOUNTED_COMPOSER}>
+    <AgentInput
+      value={value}
+      onChangeText={setValue}
+      placeholder={t('session.inputPlaceholder')}
+      autocompleteKinds={[]}
+      autocompleteSuggestions={noSuggestions}
+      agentType="claude"
+      onAgentClick={noop}
+      permissionMode="default"
+      onPermissionModeChange={noop}
+      machineName="dev-box-2"
+      messageHistory="none"
+      sessionId={SESSION_ID}
+      permissionRequests={requests}
+      canApprovePermissions
+      onSend={noop}
+    />
+    </PermissionComposerPlacementContext.Provider>
   );
 }
 
