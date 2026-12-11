@@ -53,6 +53,27 @@ describe('MCP server sign-in runtime', () => {
             .resolves.toMatchObject({ status: 'connected', scopes: ['read', 'existing', 'write'] });
     });
 
+    it('retains preferred scopes for reconnect and lets a resource challenge decide the current request', async () => {
+        const preferred = ['tools:read'];
+        const initial = await begin({ challenge: 'Bearer' }, { requestedScopes: preferred });
+        if (initial.result.status !== 'awaitingOAuthRedirect' || !initial.staged.content) throw new Error('Authorization unavailable');
+        expect(new URL(initial.result.authorizationUrl).searchParams.get('scope')).toBe('tools:read');
+        expect(initial.staged.content.values.requestedScopes).toEqual(preferred);
+
+        const reconnect = await begin({}, initial.staged.content.values, new AbortController(),
+            initial.staged.content.secretValues, initial.fixture);
+        if (reconnect.result.status !== 'awaitingOAuthRedirect') throw new Error('Reconnect unavailable');
+        expect(new URL(reconnect.result.authorizationUrl).searchParams.get('scope')).toBe('tools:read');
+
+        const challenged = await begin({}, { requestedScopes: preferred });
+        if (challenged.result.status !== 'awaitingOAuthRedirect') throw new Error('Authorization unavailable');
+        expect(new URL(challenged.result.authorizationUrl).searchParams.get('scope')).toBe('read');
+
+        const reset = await begin({ challenge: 'Bearer' }, { requestedScopes: [] });
+        if (reset.result.status !== 'awaitingOAuthRedirect') throw new Error('Authorization unavailable');
+        expect(new URL(reset.result.authorizationUrl).searchParams.get('scope')).toBe('ignored');
+    });
+
     it.each(['none', 'client_secret_basic', 'client_secret_post'] as const)('accepts a supplied app without CIMD or DCR using %s', async method => {
         const confidential = method !== 'none';
         const clientSecret = confidential ? randomBytes(24).toString('base64url') : undefined;

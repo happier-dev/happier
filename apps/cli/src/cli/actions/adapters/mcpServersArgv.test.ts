@@ -330,6 +330,7 @@ describe('MCP compiled CLI sign-in journey', () => {
     { name: 'sign-out on an explicitly selected Machine with stale presence', argv: ['mcp', 'servers', 'sign-out', 'linear', '--machine-id', 'selected-machine'], switched: false },
     { name: 'an exact id cannot be shadowed by another display name', argv: ['mcp', 'servers', 'sign-in', 'server-id', '--no-open'], switched: false },
     { name: 'a supplied app through the compiled Action', argv: ['mcp', 'servers', 'sign-in', 'linear', '--client-id', 'person-app', '--client-secret', suppliedSecret, '--no-open'], switched: false },
+    { name: 'scopes without a supplied app', argv: ['mcp', 'servers', 'sign-in', 'linear', '--scopes', 'tools:read', '--no-open'], switched: false },
     { name: 'canonical JSON app replacement with terminal continuation', argv: ['mcp', 'servers', 'sign-in', '--input-json', JSON.stringify({ serverId: 'server-id', client: { clientId: 'person-app', clientSecret: suppliedSecret } }), '--no-open'], switched: false },
     { name: 'canonical JSON app removal', argv: ['mcp', 'servers', 'sign-in', '--input-json={"serverId":"server-id","client":null}', '--no-open'], switched: false },
     { name: 'canonical JSON app removal with JSON output', argv: ['mcp', 'servers', 'sign-in', '--input-json={"serverId":"server-id","client":null}', '--json'], switched: false },
@@ -433,6 +434,10 @@ describe('MCP compiled CLI sign-in journey', () => {
     expect(commands).toContainEqual({ command: { operation: 'completeOAuth', attemptId: 'attempt',
       completion: { code: 'returned-code', state: 'attempt.nonce', callbackUrl: mode.callbackUrl, iss: 'https://issuer.example.test' } } });
     expect(configurationValues).toMatchObject({ serverId: 'server-id', resource: 'https://resource.example.test/mcp', stepUp: argv.includes('--step-up') });
+    if (argv.includes('--scopes')) {
+      expect(configurationValues.requestedScopes).toEqual(['tools:read']);
+      expect(suppliedAppAdmitted).toBe(false);
+    }
     if (argv.includes('--client-id') || argv.some(value => value.includes('person-app'))) {
       expect(suppliedAppAdmitted).toBe(true);
       expect(JSON.stringify(configurationValues).includes(suppliedSecret)).toBe(false);

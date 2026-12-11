@@ -40,6 +40,7 @@ export const MCP_SIGN_IN_CONNECTED_ACCOUNT_DESCRIPTOR = PluginConnectedAccountDe
             { id: 'stepUp', title: 'Grant more access', default: false, schema: { type: 'boolean' } },
             { id: 'grantedScopes', title: 'Granted scopes', default: [], schema: scopesSchema },
             { id: 'stepUpScopes', title: 'Requested scopes', default: [], schema: scopesSchema },
+            { id: 'requestedScopes', title: 'Preferred OAuth scopes', schema: scopesSchema },
             { id: 'issuer', title: 'Authorization server', schema: { type: 'string', minLength: 1 } },
             { id: 'registrations', title: 'Client registrations', default: {}, schema: {
                 type: 'object', additionalProperties: { type: 'object', additionalProperties: false,
@@ -63,6 +64,7 @@ type Registration = z.infer<typeof RegistrationSchema>;
 const ConfigurationSchema = z.object({
     serverId: z.string().check(z.minLength(1)), resource: z.string().check(z.url()), stepUp: z._default(z.boolean(), false),
     grantedScopes: z._default(z.array(z.string()), []), stepUpScopes: z._default(z.array(z.string()), []),
+    requestedScopes: z.optional(z.array(z.string())),
     issuer: z.optional(z.string()), registrations: z._default(z.record(z.string(), RegistrationSchema), {}),
 });
 const CompletionSchema = z.object({
@@ -237,8 +239,12 @@ export function createMcpSignInRuntime(): HostConnectedAccountRuntime {
                         ...(clientAuthMethod ? { clientAuthMethod } : {}),
                         ...(flags.revocationAuthMethods ? { revocationAuthMethods: flags.revocationAuthMethods } : {}),
                         tokenEndpointAuthMethods: discovered.token_endpoint_auth_methods_supported ?? ['client_secret_basic'] });
+                    const challengedScopes = challenge.scope?.split(/\s+/).filter(Boolean);
+                    const preferredScopes = configuration.requestedScopes;
+                    const initialScopes = challengedScopes?.length ? challengedScopes
+                        : preferredScopes?.length ? preferredScopes : challengedScopes ?? prm.scopes_supported ?? [];
                     const scopes = [...new Set([
-                        ...(challenge.scope !== undefined ? challenge.scope.split(/\s+/).filter(Boolean) : prm.scopes_supported ?? []),
+                        ...initialScopes,
                         ...(configuration.stepUp ? [...configuration.grantedScopes, ...configuration.stepUpScopes] : []),
                     ])];
                     const values: Record<string, JsonValue> = { ...configuration, resource: resource.href, issuer, stepUp: false, stepUpScopes: [],

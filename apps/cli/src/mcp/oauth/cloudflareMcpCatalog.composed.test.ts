@@ -24,12 +24,16 @@ import { authorizationServer, registeredRegistry, registerMcpOAuthFixtureCleanup
 
 describe('Cloudflare MCP catalog composition', () => {
     it.each([
-        { suggestionId: 'cloudflare-api', resource: 'https://mcp.cloudflare.com/mcp', oauth: true, challenge: false },
-        { suggestionId: 'cloudflare-docs', resource: 'https://docs.mcp.cloudflare.com/mcp', oauth: false, challenge: false },
-        { suggestionId: 'cloudflare-docs', resource: 'https://docs.mcp.cloudflare.com/mcp', oauth: false, challenge: true },
-    ])('composes discovery, selected create, exported import and saved-row use for $suggestionId', async ({ suggestionId, resource, oauth, challenge }) => {
+        { suggestionId: 'cloudflare-api', resource: 'https://mcp.cloudflare.com/mcp', oauth: true, challenge: false, scopes: undefined },
+        { suggestionId: 'cloudflare-docs', resource: 'https://docs.mcp.cloudflare.com/mcp', oauth: false, challenge: false, scopes: undefined },
+        { suggestionId: 'cloudflare-docs', resource: 'https://docs.mcp.cloudflare.com/mcp', oauth: false, challenge: true, scopes: undefined },
+        { suggestionId: 'cloudflare-api', resource: 'https://mcp.cloudflare.com/mcp', oauth: true, challenge: false, scopes: ['tools:read'] },
+    ])('composes discovery, selected create, exported import and saved-row use for $suggestionId with requested scopes $scopes', async ({ suggestionId, resource, oauth, challenge, scopes }) => {
         const resourceUri = oauth ? resource + '/status' : undefined;
-        const fixture = await authorizationServer({ resource, resourceUri, tool: oauth || challenge ? 'oauth' : 'public' });
+        const fixture = await authorizationServer({
+            resource, resourceUri, tool: oauth || challenge ? 'oauth' : 'public',
+            ...(scopes ? { challenge: 'Bearer', tokenOverrides: { scope: undefined } } : {}),
+        });
         const registry = await registeredRegistry();
         const service = HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1;
         const serverFeatures = { status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
@@ -142,7 +146,8 @@ describe('Cloudflare MCP catalog composition', () => {
         expect(fixture.requests).toEqual([]);
         expect(persisted).toEqual([]);
         expect(authenticationRequests).toBe(0);
-        const signIn = () => execute({ actionId: 'mcp.servers.signIn.start', input: { serverId: saved.id }, context });
+        const signIn = () => execute({ actionId: 'mcp.servers.signIn.start',
+            input: { serverId: saved.id, ...(scopes ? { scopes } : {}) }, context });
         let headers: Record<string, string> = {};
         if (oauth || challenge) {
             {
@@ -159,6 +164,7 @@ describe('Cloudflare MCP catalog composition', () => {
             const authorization = new URL(waiting.authorizationUrl);
             expect(authorization.searchParams.get('resource')).toBe(resource);
             expect(authorization.searchParams.get('code_challenge_method')).toBe('S256');
+            expect(authorization.searchParams.get('scope')).toBe(scopes?.join(' ') ?? 'read');
             const completed = await daemon.execute({ operation: 'completeOAuth', attemptId: waiting.attemptId,
                 completion: { callbackUrl: 'https://cloud.happier.dev/oauth/mcp/callback',
                     state: authorization.searchParams.get('state')!, code: 'fixture-code', iss: `${fixture.base}/issuer` } });
@@ -168,6 +174,10 @@ describe('Cloudflare MCP catalog composition', () => {
             const credential = QualifiedConnectedAccountCredentialPayloadV1Schema.parse(openQualifiedConnectedAccountContentEnvelope({
                 kind: 'credential', accountMode: 'plain', envelope: mutation.content,
             }));
+            if (scopes) {
+                expect(authorization.searchParams.get('client_id')).toBe('fixture-client');
+                expect(JSON.parse(credential.values.scopes!)).toEqual(scopes);
+            }
             if (!('initialConfiguration' in mutation) || !mutation.initialConfiguration) throw new Error('Missing settled configuration');
             const configuration = openQualifiedConnectedAccountContentEnvelope({ kind: 'configuration', accountMode: 'plain',
                 envelope: mutation.initialConfiguration.replacementContentEnvelope });

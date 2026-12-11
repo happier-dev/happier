@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { ConnectedAccountPublicOAuthScopesV1Schema } from '../../features/payload/capabilities/connectedServicesCapabilities.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
@@ -39,6 +40,7 @@ const mcpReviewInput = lazyZodSchema(() => (z.strictObject({
   loading: McpServerToolSettingsPatchV1Schema.shape.loading,
   removeBindings: z.optional(z.boolean()), stepUp: z.optional(z.boolean()), dryRun: z.optional(z.boolean()),
   oauthApp: z.optional(z.enum(['set', 'remove'])), clientId: z.optional(z.string().check(z.minLength(1))),
+  scopes: z.optional(z.nullable(ConnectedAccountPublicOAuthScopesV1Schema)),
   configOverrides: z.optional(z.array(reviewedOverride)),
 })));
 
@@ -89,7 +91,7 @@ function projectMcpApprovalInput(id: McpServerActionIdV1, raw: unknown) {
   }
   if (id === 'mcp.servers.signIn.start') {
     const value = inputs[id].parse(input);
-    return mcpReviewSchema(id).parse({ serverId: value.serverId, stepUp: value.stepUp,
+    return mcpReviewSchema(id).parse({ serverId: value.serverId, stepUp: value.stepUp, scopes: value.scopes,
       ...(value.client === null ? { oauthApp: 'remove' }
         : value.client ? { oauthApp: 'set', clientId: value.client.clientId } : {}) });
   }
@@ -128,6 +130,7 @@ const mcpReviewFields: NonNullable<PreNormalizedActionSpec['inputHints']>['field
     { value: 'remove', label: 'Remove OAuth app', labelKey: 'capabilities.mcpSignIn.reviewRemoveApp' },
   ] },
   { path: 'clientId', title: 'Client ID', widget: 'text' },
+  { path: 'scopes', title: 'OAuth scopes', widget: 'json' },
   { path: 'name', title: 'Server name', widget: 'text' }, { path: 'title', title: 'Server title', widget: 'text' },
   { path: 'servers', title: 'Server configuration', widget: 'json' },
   { path: 'from', title: 'Registry item', widget: 'json' },
@@ -232,18 +235,21 @@ function createMcpServerActionSpecsV1() {
     approvalInputCustody: 'live_only' as const,
     inputHints: { fields: [{ path: 'serverId', title: 'MCP server', widget: 'text' as const },
       { path: 'client.clientId', title: 'Client ID', widget: 'text' as const },
-      { path: 'client.clientSecret', title: 'Client secret', widget: 'secret' as const }] },
+      { path: 'client.clientSecret', title: 'Client secret', widget: 'secret' as const },
+      { path: 'scopes', title: 'OAuth scopes', widget: 'json' as const }] },
     cli: { acceptsServerId: true, inputSchema: z.strictObject({ itemId: z.string().check(z.minLength(1)), stepUp: z.optional(z.boolean()),
       clientId: z.optional(z.string().check(z.trim(), z.minLength(1))), clientSecret: z.optional(z.string().check(z.minLength(1))),
-      removeClient: z.optional(z.boolean()) }).check(z.superRefine((value, context) => {
+      removeClient: z.optional(z.boolean()), scopes: z.optional(ConnectedAccountPublicOAuthScopesV1Schema) }).check(z.superRefine((value, context) => {
         if (value.clientSecret !== undefined && value.clientId === undefined || value.removeClient && (value.clientId !== undefined || value.clientSecret !== undefined)) {
           context.addIssue({ code: 'custom', message: 'Supply a Client ID with an optional secret, or remove the saved app.' });
         }
       })),
       inputHints: { fields: [{ path: 'clientId', title: 'Client ID', widget: 'text' as const },
-        { path: 'clientSecret', title: 'Client secret', widget: 'secret' as const }] },
+        { path: 'clientSecret', title: 'Client secret', widget: 'secret' as const },
+        { path: 'scopes', title: 'OAuth scopes', widget: 'text_list' as const }] },
       bindInput: (value: unknown) => { const input = readRecord(value); return { serverId: input.itemId,
         ...(input.stepUp === undefined ? {} : { stepUp: input.stepUp }),
+        ...(input.scopes === undefined ? {} : { scopes: input.scopes }),
         ...(input.removeClient ? { client: null } : input.clientId !== undefined ? { client: { clientId: input.clientId,
           ...(input.clientSecret === undefined ? {} : { clientSecret: input.clientSecret }) } } : {}) }; },
       commands: [{ path: ['mcp', 'servers', 'sign-in'], positionals: ['itemId'], visibility: 'canonical' as const }] } },

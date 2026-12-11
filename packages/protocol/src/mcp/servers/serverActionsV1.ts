@@ -509,12 +509,14 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
         break;
       }
       case 'mcp.servers.signIn.start': {
-        const { serverId, stepUp, client } = MCP_SERVER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+        const { serverId, stepUp, client, scopes } = MCP_SERVER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
         // Only the existing secret configuration channel carries this one-shot
         // input. Discovery binds it to the actual issuer and stages registrations.
         const secretValues = client === undefined ? {} : { clientRegistration: JSON.stringify(client),
           ...(client === null ? { clientSecrets: '{}' } : {}) };
         const registrationValues = client === null ? { registrations: {} } : {};
+        const signInValues = { ...registrationValues, serverId, stepUp: stepUp === true,
+          ...(scopes === undefined ? {} : { requestedScopes: scopes ?? [] }) };
         let stage: McpSignInFailureStageV1 = 'catalog_read';
         try {
           const isPlugin = isMcpPluginItemIdV1(serverId);
@@ -576,8 +578,8 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
             const previous = await connected('connectedServices.configuration.get', { machineId, target });
             stage = 'configuration_replace';
             const replacement = await connected('connectedServices.configuration.replace', { machineId, target,
-              expectedRevision: previous.configuration.revision, values: { ...previous.configuration.values, ...registrationValues,
-                serverId, resource, stepUp: stepUp === true, grantedScopes: account.scopes }, secretValues });
+              expectedRevision: previous.configuration.revision, values: { ...previous.configuration.values, ...signInValues,
+                resource, grantedScopes: account.scopes }, secretValues });
             stage = 'begin_reconnect';
             attempt = await connected('connectedServices.authentication.beginReconnect', { machineId, account: account.ref,
               expectedConfigurationRevision: replacement.revision });
@@ -590,8 +592,8 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
               const previous = await connected('connectedServices.configuration.get', { target });
               stage = 'configuration_replace';
               const replacement = await connected('connectedServices.configuration.replace', { target,
-                expectedRevision: previous.configuration.revision, values: { ...previous.configuration.values, ...registrationValues,
-                  serverId, resource, stepUp: stepUp === true }, secretValues });
+                expectedRevision: previous.configuration.revision, values: { ...previous.configuration.values, ...signInValues,
+                  resource }, secretValues });
               stage = 'continue_connect';
               attempt = await connected('connectedServices.authentication.continueConnect', { attemptId: attempt.attemptId,
                 expectedConfigurationRevision: replacement.revision });

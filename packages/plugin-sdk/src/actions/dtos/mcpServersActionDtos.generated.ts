@@ -97,6 +97,7 @@ export type McpServersActionInputById = {
             clientId: string;
             clientSecret?: string | undefined;
         };
+        scopes?: null | string[] | undefined;
     };
     readonly "mcp.servers.tools.list": {
         serverId: string;

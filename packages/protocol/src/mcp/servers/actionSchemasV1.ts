@@ -1,5 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { ConnectedAccountPublicOAuthScopesV1Schema } from '../../features/payload/capabilities/connectedServicesCapabilities.js';
 import { McpOAuthClientRegistrationV1Schema } from '../oauth/mcpOAuthClientIdentityV1.js';
 import { McpServerRuleV1Schema, McpServerCatalogEntryV1Schema, McpServerConfigOverrideV1Schema, McpServerToolPolicyV1Schema, McpServerToolSettingsPatchV1Schema, McpServerToolsSnapshotV1Schema, McpToolSettingV1Schema, McpToolSettingsV1Schema, McpPluginItemMetadataV1Schema } from './settingsV1.js';
 import { McpServerPluginSettingsV1Schema } from './settingsV1.js';
@@ -104,7 +105,8 @@ export const MCP_SERVER_ACTION_INPUT_SCHEMAS_V1 = {
     items: z.array(DetectedMcpServerV1Schema), where: z.optional(ReachRulesChangeV1Schema),
     values: z.optional(z.union([McpImportValuesV1Schema, z.record(z.string(), z.record(z.string(), McpImportValueChoiceV1Schema))])) })),
   'mcp.servers.signIn.start': lazyZodSchema(() => z.strictObject({ serverId: identity, stepUp: z.optional(z.boolean()),
-    client: z.optional(McpOAuthClientRegistrationV1Schema) })),
+    client: z.optional(McpOAuthClientRegistrationV1Schema),
+    scopes: z.optional(z.nullable(ConnectedAccountPublicOAuthScopesV1Schema)) })),
 } as const;
 export const MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 = {
   'mcp.servers.list': listSnapshot,

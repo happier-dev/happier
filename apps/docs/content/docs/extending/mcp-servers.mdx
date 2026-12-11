@@ -137,6 +137,10 @@ The app registration stays with this server's Account-held sign-in configuration
 
 Agents use the same `mcp.servers.signIn.start` Action with `client: { clientId, clientSecret? }`; `client: null` removes the saved registrations for that server. The CLI accepts `--client-id` and optional `--client-secret` on `happier mcp servers sign-in <name>`, or `--remove-client` to retry automatic sign-in. Keep client secrets out of shared command output and shell history.
 
+### Choose OAuth scopes
+
+If the service asks you to request specific scopes, use `happier mcp servers sign-in <name> --scopes tools:read` or pass a `scopes` list to the `mcp.servers.signIn.start` Action. Happier saves your scope preference for this server and reuses the existing OAuth app registration. Scopes specified in the server's authorization challenge take priority. Set `scopes` to `null` in the Action to return to automatic scope discovery.
+
 ### API keys and other values
 
 Use a **Saved Secret** for a reusable API key or token. Remote headers can use a template such as `Bearer {api_key}` bound to that secret. A machine environment reference reads the value on the target machine. Prefer literals for nonsensitive values.
