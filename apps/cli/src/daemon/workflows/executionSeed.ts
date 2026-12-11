@@ -52,7 +52,9 @@ function selectedWorkflowRole(params: Readonly<{
   let roleId: string | undefined;
   if ('roleId' in choice) {
     roleId = choice.roleId;
-  } else if (choice.kind === 'input' && params.inputs) {
+  } else if (choice.kind === 'input') {
+    // Unknown frame inputs cannot prove the input-selected Role is unchanged.
+    if (!params.inputs) throw new WorkflowExecutionSeedError('workflow_seed_cut_invalid');
     const resolved = resolveWorkflowEngineSelectionV1({
       defaults: params.definition.defaults,
       step: params.block.execution,
@@ -181,6 +183,23 @@ export function prepareWorkflowExecutionSeed(params: Readonly<{
       ancestor = parent;
     }
     if (!sameAuthoredValue(ancestor.progress.invocationPath, rootPath)) return invalidCut();
+    // An inline child binds its inputs once at admission and persists them on
+    // its container. A seeded Run never rebinds them: a `before` child is not
+    // re-entered and an enclosing child reads this container through
+    // `readEnclosing`, so these are the child's inputs on both sides.
+    const frameInputsOf = (fact: SeedFact, occurrence: NonNullable<ReturnType<typeof sourceOccurrences>>): Inputs | undefined => {
+      if (occurrence.definition === source.definition) return source.inputs;
+      for (let current = fact, at = occurrence; ;) {
+        const parent = current.index.parentRecordId === null ? undefined : sourceFacts.get(current.index.parentRecordId);
+        const parentOccurrence = sourceOccurrences(at.parent);
+        if (!parent || !parentOccurrence || !sameAuthoredValue(parent.progress.invocationPath, at.parent)) return undefined;
+        if (parentOccurrence.block.kind === 'workflow') {
+          return parent.progress.container?.kind === 'body' ? parent.progress.container.frameInputs : undefined;
+        }
+        current = parent;
+        at = parentOccurrence;
+      }
+    };
 
     for (const fact of source.facts) {
       const { index, progress } = fact;
@@ -196,19 +215,20 @@ export function prepareWorkflowExecutionSeed(params: Readonly<{
         || !sameAuthoredValue(position === 'enclosing' ? enclosingSpec(old.block) : old.block,
           position === 'enclosing' ? enclosingSpec(next.block) : next.block))) return invalidCut();
       if (!overridden && position === 'before') {
+        const frameInputs = frameInputsOf(fact, old);
         let oldRole: ReturnType<typeof selectedWorkflowRole>;
         let nextRole: ReturnType<typeof selectedWorkflowRole>;
         try {
           oldRole = selectedWorkflowRole({
             definition: old.definition,
             block: old.block,
-            inputs: old.definition === source.definition ? source.inputs : undefined,
+            inputs: frameInputs,
             itemValue: progress.frame?.item?.value,
           });
           nextRole = selectedWorkflowRole({
             definition: next.definition,
             block: next.block,
-            inputs: next.definition === params.definition ? params.inputs : undefined,
+            inputs: next.definition === params.definition ? params.inputs : frameInputs,
             itemValue: progress.frame?.item?.value,
           });
         } catch {

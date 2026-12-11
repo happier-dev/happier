@@ -26,22 +26,28 @@ const previous = { kind: 'result', producer: { blockId: 'first', scope: { kind: 
 
 function coordinator(store = createInMemoryWorkflowCoordinatorStore(), executeStep: WorkflowStepExecutor) {
   const owner = createTestWorkflowCoordinator({ store, executeStep, resolveWorkspace: async () => ({ ok: true, workspace }) });
-  return { store, run: (input: Pick<Parameters<typeof owner.run>[0], 'runId' | 'definition' | 'inputs'> & { executionSeed?: WorkflowRunExecutionSeedV1 }) => owner.run({
-    ...input, executionTarget: { kind: 'session' }, authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
-    materializedLeaves: walkWorkflowBlocks(input.definition.blocks).flatMap(block => block.kind === 'step' ? [{
-      sourceKey: '$root', blockId: block.id, kind: 'step', selection: { agentTarget, conversation: { kind: 'fresh' } },
-      authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'session' },
-    }] : []),
+  return { store, run: (input: Pick<Parameters<typeof owner.run>[0], 'runId' | 'definition' | 'inputs'> & {
+    executionSeed?: WorkflowRunExecutionSeedV1; frozenChildren?: Record<string, WorkflowDefinitionV1>;
+  }) => owner.run({
+    ...input, frozenChildren: input.frozenChildren ?? {}, executionTarget: { kind: 'session' },
+    authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    materializedLeaves: [['$root', input.definition] as const, ...Object.entries(input.frozenChildren ?? {})].flatMap(([sourceKey, workflow]) =>
+      walkWorkflowBlocks(workflow.blocks).flatMap(block => block.kind === 'step' || block.kind === 'workflow' ? [{
+        sourceKey, blockId: block.id, kind: block.kind, selection: { agentTarget, conversation: { kind: 'fresh' } },
+        authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'session' },
+        ...(block.kind === 'workflow' ? { childRef: block.workflowRef } : {}),
+      }] : [])),
   }) };
 }
 
-async function sourceFacts(workflow: WorkflowDefinitionV1, inputs: Parameters<ReturnType<typeof coordinator>['run']>[0]['inputs']) {
+async function sourceFacts(workflow: WorkflowDefinitionV1, inputs: Parameters<ReturnType<typeof coordinator>['run']>[0]['inputs'],
+  frozenChildren: Record<string, WorkflowDefinitionV1> = {}) {
   const source = coordinator(undefined, async ({ step, invocation, beforeInputAdmission }) => {
     await beforeInputAdmission();
     const iteration = invocation.invocationPath.scope.find(part => part.kind === 'iteration');
     return { kind: 'completed', result: iteration ? `${step.id}:${iteration.index}` : step.id };
   });
-  await expect(source.run({ runId: sourceRunId, definition: workflow, inputs })).resolves.toMatchObject({ state: 'succeeded' });
+  await expect(source.run({ runId: sourceRunId, definition: workflow, inputs, frozenChildren })).resolves.toMatchObject({ state: 'succeeded' });
   const ids = source.store.list().map(row => row.recordId);
   const rootId = workflowInvocationKey({ runId: sourceRunId, blockId: '$root', scope: [], attempt: 0 });
   const facts = await Promise.all([...new Set([rootId, ...ids])].map(async id => {
@@ -49,7 +55,7 @@ async function sourceFacts(workflow: WorkflowDefinitionV1, inputs: Parameters<Re
     const { attempt, blockKind, invocationPath, frame, container, result } = progress;
     return { index, progress: { attempt, blockKind, invocationPath, frame, container, result } };
   }));
-  return { seededFromRunId: sourceRunId, definition: workflow, frozenChildren: {}, inputs, facts };
+  return { seededFromRunId: sourceRunId, definition: workflow, frozenChildren, inputs, facts };
 }
 
 describe('occurrence-seeded workflow execution', () => {
@@ -254,5 +260,46 @@ describe('occurrence-seeded workflow execution', () => {
       executionSeed: { kind: 'replay', fromOccurrencePath: secondPath, source: { ...source, sourceAttemptId } },
     })).resolves.toEqual({ state: 'failed', reason: 'workflow_seed_cut_invalid' });
     expect(refusedTarget.store.list()).toEqual([]);
+  });
+
+  it('compares the Role a child Workflow input selects for a reused child step', async () => {
+    const childRef = 'builtin:seed-role-child';
+    const reviewer = { roleId: 'local-reviewer', name: 'Local Reviewer', instructions: 'Check unit tests carefully.',
+      runsAs: { kind: 'session' as const } };
+    const child: WorkflowDefinitionV1 = {
+      ...definition([
+        { ...step('first'), execution: { conversation: { kind: 'fresh' }, engine: { kind: 'input', name: 'choice' } } },
+        step('second', [{ ...previous }]),
+      ]),
+      inputs: [{ name: 'choice', valueType: 'json', required: true }],
+      roles: [reviewer],
+    };
+    const workflow: WorkflowDefinitionV1 = {
+      ...definition([{ kind: 'workflow', id: 'call', workflowRef: childRef, input: { choice: { kind: 'input', name: 'pick' } } }]),
+      inputs: [{ name: 'pick', valueType: 'json', required: true }],
+    };
+    const inputs = { pick: { role: 'local-reviewer' } };
+    const source = await sourceFacts(workflow, inputs, { [childRef]: child });
+    const scope = [{ kind: 'workflow', blockId: 'call' }] satisfies WorkflowInvocationPathV1['scope'];
+    const fromOccurrencePath = { ...secondPath, scope };
+    const sourceAttemptId = source.facts.find(row => row.progress.invocationPath.blockId === 'second')!.index.id;
+    const executionSeed = { kind: 'replay', fromOccurrencePath, source: { ...source, sourceAttemptId } } satisfies WorkflowRunExecutionSeedV1;
+
+    const calls: unknown[] = [];
+    const reused = coordinator(undefined, async ({ step, input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push([step.id, input.values]);
+      return { kind: 'completed', result: 'new' };
+    });
+    await expect(reused.run({ runId: targetRunId, definition: workflow, inputs, frozenChildren: { [childRef]: child }, executionSeed }))
+      .resolves.toMatchObject({ state: 'succeeded' });
+    expect(calls).toEqual([['second', ['first']]]);
+
+    // The child input still selects the same Role id, but that Role now runs differently.
+    const editedChild = { ...child, roles: [{ ...reviewer, instructions: 'Check security boundaries instead.' }] };
+    const refused = coordinator(undefined, async () => ({ kind: 'completed', result: 'should not execute' }));
+    await expect(refused.run({ runId: targetRunId, definition: workflow, inputs, frozenChildren: { [childRef]: editedChild },
+      executionSeed })).resolves.toEqual({ state: 'failed', reason: 'workflow_seed_cut_invalid' });
+    expect(refused.store.list()).toEqual([]);
   });
 });
