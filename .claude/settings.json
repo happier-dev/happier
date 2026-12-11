@@ -57,11 +57,11 @@
       {
         "hooks": [
           {
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/prevent-destructive-git.sh",
+            "command": "\"$CLAUDE_PROJECT_DIR/.claude/hooks/prevent-destructive-git.sh\"",
             "type": "command"
           }
         ],
-        "matcher": "*"
+        "matcher": "Bash|Write|Edit|MultiEdit|apply_patch"
       }
     ],
     "SessionEnd": [
@@ -123,11 +123,6 @@
     "deny": [
       "Read(/**/.env*)",
       "Edit(/**/.env*)",
-      "Bash(git reset *)",
-      "Bash(git restore *)",
-      "Bash(git clean *)",
-      "Bash(git checkout *)",
-      "Bash(git switch *)",
       "Bash(sudo:*)",
       "Bash(rm -rf /:*)",
       "Bash(mkfs:*)",
