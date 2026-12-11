@@ -35,7 +35,7 @@ import {
     readClaudePendingLocalId,
 } from '../../providerOperations.js';
 import { raceWithTimeout } from '@happier-dev/plugin-sdk/async';
-import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
+import { projectProviderSessionFailureCause, projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 
@@ -438,11 +438,19 @@ function readProviderFailureEvidence(message: SDKMessage): ClaudeProviderFailure
     if (!shouldSurfaceClaudeAgentSdkRuntimeFailure(message)) return null;
     const preview = sanitizeProviderErrorPreview(readAssistantText(message));
     const code = normalizeProviderErrorCode(providerErrorCode ?? 'provider_error');
+    const status = record.api_error_status ?? record.apiErrorStatus;
+    const failureCause = code === 'claude_authentication_failed'
+        ? projectProviderSessionFailureCause(undefined, 'turn', {
+            code: providerErrorCode,
+            ...(status === 401 || status === 403 ? { httpStatus: status } : {}),
+        })
+        : undefined;
     return {
         code,
         occurredAtMs: readClaudeJsonlRowTimestampMs(record) ?? Date.now(),
         source: classifyFailureSource({ code, preview }),
         preview,
+        ...(failureCause ? { failureCause } : {}),
         usageLimit: mapClaudeProviderFailureToUsageDetails(message),
     };
 }
@@ -2210,7 +2218,8 @@ export function createClaudeAgentSdkTurnOperations(
                         taskNotificationProjector,
                     })
                     : null;
-                if ((params.publishTranscriptMessages === true || params.publishSdkMessages === true)
+                if (nextProviderFailure?.failureCause?.phase !== 'authentication'
+                    && (params.publishTranscriptMessages === true || params.publishSdkMessages === true)
                     && toolRuntimeEvents?.projectedTaskResult !== true) {
                     const transcriptEvent = mapSdkTranscriptEvent({
                         message,

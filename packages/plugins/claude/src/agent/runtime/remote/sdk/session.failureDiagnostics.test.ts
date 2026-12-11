@@ -13,7 +13,21 @@ import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { PluginProtocolClientHandle } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 
 describe('Claude SDK turn failure diagnostics', () => {
-    it('settles a bound Provider turn on Claude Code 2.1.336’s first structured HTTP 401 retry event', async () => {
+    it.each([
+        {
+            label: 'a structured HTTP 401 retry',
+            message: { type: 'system', subtype: 'api_retry', error: 'authentication_failed',
+                error_status: 401, attempt: 1, max_retries: 10, retry_delay_ms: 526 },
+            cause: { httpStatus: 401, providerErrorCode: 'authentication_failed' },
+        },
+        {
+            label: 'the SDK assistant error for a bodiless 403',
+            message: { type: 'assistant', error: 'authentication_failed', api_error_status: 403,
+                message: { role: 'assistant', content: [{ type: 'text',
+                    text: 'Failed to authenticate. API Error: 403 status code (no body)' }] } },
+            cause: { httpStatus: 403, providerErrorCode: 'authentication_failed' },
+        },
+    ])('settles a bound Provider turn with a typed diagnostic on $label', async ({ message, cause }) => {
         const exec = createSdkExecFixture();
         const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
         const sessionId = 'flash-auth-session';
@@ -21,23 +35,25 @@ describe('Claude SDK turn failure diagnostics', () => {
         const native = createClaudeNativeSessionRuntimeFromOperations(createClaudeAgentSdkTurnOperations({
             ctx, directory: '/tmp/claude-diagnostics', launchEnv: {}, happierSessionId: sessionId, permissionMode: 'default',
             initialModelId: 'deepseek-v4-flash', providerModel: { id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash' },
+            publishTranscriptMessages: true,
         }), { kind: 'create', sessionId, cwd: '/tmp/claude-diagnostics' }, {
             services: { exec: exec.service }, session: { services: {
                 activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
             } },
         } as unknown as AgentSessionRuntimeContext);
         const terminal: AgentSessionRuntimeEvent[] = [];
+        const transcript: AgentSessionRuntimeEvent[] = [];
         native.watch(event => {
             if (event.kind === 'turn-failed' || event.kind === 'turn-complete') terminal.push(event);
+            if (event.kind === 'transcript-message-committed') transcript.push(event);
         });
         try {
             await expect(native.send({ inputIds: ['flash-input'], input: { text: 'prompt' },
                 delivery: { kind: 'newTurn', turnId } })).resolves.toEqual({ status: 'admitted' });
 
-            await exec.emit({ type: 'system', subtype: 'api_retry', error: 'authentication_failed',
-                error_status: 401, attempt: 1, max_retries: 10, retry_delay_ms: 526 });
+            await exec.emit(message);
 
-            // The process remains open and emits no result. Only the structured 401 can settle this turn.
+            // The process remains open and emits no result.
             await vi.waitFor(() => expect(terminal).toEqual([
                 expect.objectContaining({ kind: 'turn-failed', turnId, diagnostic: expect.objectContaining({
                     code: 'claude_authentication_failed',
@@ -45,11 +61,12 @@ describe('Claude SDK turn failure diagnostics', () => {
                         source: 'auth_error',
                         failureCause: expect.objectContaining({
                             phase: 'authentication', failureReason: 'authentication_required',
-                            httpStatus: 401, providerErrorCode: 'authentication_failed',
+                            ...cause,
                         }),
                     }),
                 }) }),
             ]));
+            expect(transcript).toEqual([]);
         } finally { await native.dispose(); }
     });
 
