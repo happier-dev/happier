@@ -121,6 +121,7 @@ import type {
   HostSessionRuntimeSessionSwapStrategy,
 } from '@/agent/runtime/session/loop/runHostSessionRuntime';
 import type {
+  RuntimeTurnCancelReason,
   RuntimeTurnDisposeReason,
   RuntimeTurnOperations,
 } from '@/agent/runtime/turns/runtimeTurnOperations';
@@ -696,7 +697,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     },
     onTurnAdmissionRejected: ({ turnId, error }) => {
       if (sessionTurnLifecycle.hasActiveTurn(turnId)) {
-        void cancelCurrentTurn('session').completed.catch(() => {
+        void cancelCurrentTurn('session', 'runtimeRecovery').completed.catch(() => {
           logger.infoFile('[session-turn] Native turn cancellation failed after admission refusal');
         });
       }
@@ -1109,7 +1110,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     await params.startupCoordinator.start();
   };
 
-  const cancelCurrentTurn = (permissionScope: 'foreground' | 'session') => {
+  const cancelCurrentTurn = (permissionScope: 'foreground' | 'session', reason: RuntimeTurnCancelReason) => {
     logger.debug(`${params.config.uiLogPrefix} Abort requested`);
     resetAssistantTextSnapshotTurnScope(params.session, 'abort');
     abortController.abort();
@@ -1144,7 +1145,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       permissions,
       (async () => {
         try {
-          await runtimeForPromptLoop.cancelTurn();
+          await runtimeForPromptLoop.cancelTurn(reason);
         } catch (error) {
           let errorCode = 'runtime_cancel_failed';
           try {
@@ -1159,7 +1160,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     ]).then(() => undefined);
     return { permissions, completed, isExplicitStop: () => explicitStop };
   };
-  const handleAbort = () => cancelCurrentTurn('foreground').completed;
+  const handleAbort = () => cancelCurrentTurn('foreground', 'user').completed;
   const settleExplicitlyStoppedTurn = async (): Promise<void> => {
     if (!sessionTurnLifecycle.hasActiveTurn() || !activeRuntimeTranscriptTurnId) return;
     // Successful disposal after an admitted person Stop establishes host
@@ -1357,7 +1358,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             // Physical retirement keeps durable questions for the replacement
             // runner. Only explicit Stop withdraws them at the foreground owner.
             abortActiveTurn: () => {
-              const cancellation = cancelCurrentTurn(event.kind === 'killSession' ? 'foreground' : 'session');
+              const cancellation = event.kind === 'killSession'
+                ? cancelCurrentTurn('foreground', 'sessionDispose')
+                : cancelCurrentTurn('session', 'hostShutdown');
               permissionRetirement = cancellation.permissions;
               isExplicitStop = cancellation.isExplicitStop;
               return cancellation.completed;
@@ -1417,7 +1420,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     logger.debug(`${params.config.uiLogPrefix} Kill session requested`);
     await requestExplicitRunnerStop({
       retireUndispatchedInput: () => params.session.retireUndispatchedProviderInput(),
-      abortActiveTurn: handleAbort,
+      abortActiveTurn: () => cancelCurrentTurn('foreground', 'sessionDispose').completed,
       disposeRuntime: disposeRuntimeOnce,
       requestTermination: terminationHandlers.requestTermination,
       whenTerminated: terminationHandlers.whenTerminated,

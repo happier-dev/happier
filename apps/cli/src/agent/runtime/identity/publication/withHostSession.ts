@@ -117,8 +117,8 @@ function wrapRuntimeTurnOperationsWithPublication(params: Readonly<{
         ? async (requestId: string, approved: boolean) => await respondToPermission(requestId, approved)
         : undefined;
     },
-    async cancelTurn() {
-      await params.runtime.cancelTurn();
+    async cancelTurn(reason) {
+      await params.runtime.cancelTurn(reason);
     },
     ...(typeof params.runtime.readActiveTurnInputId === 'function'
       ? {

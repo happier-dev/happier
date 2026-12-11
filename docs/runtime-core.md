@@ -1038,7 +1038,10 @@ the same typed refusal for observation-only Cloud Sessions. The browser resolves
 an unopened Session through its scoped Home read before writing a hold or sending
 Stop. Reviewed Delete selects the observer cleanup intent for Cloud placement
 and preserves the explicit Stop hold for local Sessions when deletion remains
-incomplete. Processes, widgets, Guard, Storage holder cleanup and
+incomplete. Runner retirement passes a host shutdown or Session disposal reason
+through the SDK so an observation-only Cloud runtime can close its local stream.
+The explicit Abort path sends user cancellation to the admitted turn.
+Processes, widgets, Guard, Storage holder cleanup and
 Machine Runs Stop release the runner without creating or clearing a hold, so the
 next ordinary message remains eligible for automatic wake under the existing
 resume policy. A pre-existing hold still applies. Both Account writers use the

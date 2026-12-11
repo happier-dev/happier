@@ -162,6 +162,7 @@ export type RuntimePermissionCapability = 'responds' | 'inline' | 'static';
 export type RuntimeTurnDisposeReason = NonNullable<
   Parameters<AgentSessionRuntime['dispose']>[0]
 >;
+export type RuntimeTurnCancelReason = Parameters<NonNullable<AgentSessionRuntime['cancel']>>[0]['reason'];
 
 export type RuntimeRollbackBoundaryObservation = Readonly<{
   event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-rollback-boundary' }>;
@@ -205,7 +206,7 @@ export type RuntimeTurnOperations = Readonly<{
   respondToPermission?: (requestId: string, approved: boolean) => Promise<RuntimePermissionResponseOutcome>;
   /** The opened runtime can withdraw explicit cancellation while still supporting local disposal. */
   explicitTurnCancellationSupported?: boolean;
-  cancelTurn: () => Promise<void>;
+  cancelTurn: (reason?: RuntimeTurnCancelReason) => Promise<void>;
   /**
    * Read-only projection of the canonical active-turn admission witness for
    * host-internal consumers such as the per-Session MCP bridge. `null` means

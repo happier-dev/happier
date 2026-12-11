@@ -2723,7 +2723,9 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     { acknowledgement: 'lost', errorCode: 'cursor_cloud_cancel_unconfirmed' },
     { acknowledgement: 'refused', errorCode: 'provider_endpoint_auth_required' },
     { acknowledgement: 'accepted', errorCode: null },
-  ] as const)('reports a $acknowledgement Cursor Cloud abort and waits for SSE to settle the turn', async ({ acknowledgement, errorCode }) => {
+    { acknowledgement: 'observerRetirement', errorCode: null },
+    { acknowledgement: 'observerStop', errorCode: null },
+  ] as const)('keeps Cursor Cloud Abort and observer retirement distinct ($acknowledgement)', async ({ acknowledgement, errorCode }) => {
     const plugin = await createPluginTestkit({ manifest: CURSOR_PLUGIN.manifest, module: { activate: CURSOR_PLUGIN.activate } });
     onTestFinished(() => plugin.dispose());
     const factory = plugin.registration('agents', 'cursor')?.factory;
@@ -2734,6 +2736,8 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     const streamStarted = createDeferred();
     const terminalFrame = createDeferred();
     const base = createLifecycleParams({ policyAgentId: agent.id, runPermissionModePromptLoopFn: () => promptLoop.promise });
+    let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
+    let stop: (() => Promise<void>) | undefined;
     const { session } = base;
     const rpc = new RpcHandlerManager({ scopePrefix: session.sessionId, encryptionMode: 'plain' });
     Object.assign(session, { rpcHandlerManager: rpc });
@@ -2798,13 +2802,35 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       cancellation: { declared: true, cancel: provider.cancel.bind(provider) },
       configuration: { declared: false }, compaction: { capability: null },
     }, undefined, [], undefined, undefined, async () => ({ status: 'admitted' }));
-    const running = runSessionLoopLifecycle({ ...base, runtime, hookRuntime: runtime });
+    const running = runSessionLoopLifecycle({ ...base, runtime, hookRuntime: runtime,
+      config: { ...base.config, onRuntimeStopReady: value => { stop = value; } },
+      deps: {
+        ...base.deps,
+        registerRunnerTerminationHandlersFn(input) {
+          termination = registerRunnerTerminationHandlers({
+            ...input, processLifecycleOwnership: 'caller', sessionExitReport: null, exit: () => undefined,
+          });
+          return termination;
+        },
+      },
+    });
     let delivery: Promise<void> | undefined;
     try {
       await vi.waitFor(() => expect(rpc.hasHandler('abort')).toBe(true));
       const turnId = 'cursor-cloud-abort-turn';
       delivery = runtime.sendTurnPrompt('Start the Cursor Cloud turn', { localId: 'cursor-cloud-abort-input', turnId });
       await Promise.race([streamStarted.promise, delivery.then(() => { throw new Error('Cursor Cloud ended before opening SSE'); })]);
+      if (acknowledgement === 'observerRetirement') {
+        termination!.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
+        await termination!.whenTerminated;
+        expect(cancelRequests).toEqual([]);
+        return;
+      }
+      if (acknowledgement === 'observerStop') {
+        await stop!();
+        expect(cancelRequests).toEqual([]);
+        return;
+      }
       const abort = rpc.invokeLocal('abort', {});
       if (errorCode) await expect(abort).rejects.toMatchObject({ rpcErrorCode: errorCode });
       else await expect(abort).resolves.toBeUndefined();

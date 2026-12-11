@@ -4372,7 +4372,7 @@ export function createNativeAgentSessionOperations(
         },
         ...(directFacets.cancellation.declared === false && directFacets.cancellation.explicitCancellationUnsupported
             ? { explicitTurnCancellationSupported: false } : {}),
-        async cancelTurn() {
+        async cancelTurn(reason = 'user') {
             if (disposeStarted || invariant.read().runtimeEnded) return;
             ensureSubscription();
             const turnId = invariant.read().activeTurnId ?? readPendingNewTurnId();
@@ -4396,9 +4396,10 @@ export function createNativeAgentSessionOperations(
             if (directFacets.cancellation.declared === false) return;
             const result = await directFacets.cancellation.cancel({
                 turnId,
-                reason: 'user',
+                reason,
             });
             if (result.status === 'requested' || result.status === 'notRunning') return;
+            if (result.status === 'unsupported' && reason !== 'user') return;
             if (result.diagnostic) {
                 throw new PluginError({
                     code: result.diagnostic.code,
