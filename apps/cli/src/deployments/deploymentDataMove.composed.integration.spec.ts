@@ -229,12 +229,13 @@ describe('Data Move through the existing Workflow and Action owners', () => {
 
     it('holds a refused copy seal before any writer is stopped, with nothing to resume', async () => {
         const f = fixture({ failAt: 'copyRestoreSeal' });
-        // A refused seal interrupts the Run with its typed failure, having stopped nothing.
-        expect(await f.run(), f.diagnostics()).toMatchObject({ state: 'interrupted', reason: 'native_failed' });
+        // The current Move asks for a decision while retaining the seal refusal on its child.
+        expect(await f.run(), f.diagnostics()).toMatchObject({ state: 'waiting_for_review' });
         expect(f.calls.map(call => call.phase)).toEqual(['copyRestoreSeal']);
         expect([...f.serving]).toEqual(reviewed.writers.map(writer => writer.serviceId));
         expect(f.store.list().find(row => row.blockId === 'copyRestoreSeal')).toMatchObject({ lifecycle: 'failed', reason: 'native_failed' });
-        await f.run();
+        expect(f.store.list().find(row => row.lifecycle === 'waiting_for_review')?.blockId).toBe('operationRecovery');
+        expect(await f.run(), f.diagnostics()).toMatchObject({ state: 'waiting_for_review' });
         expect(f.calls.map(call => call.phase)).toEqual(['copyRestoreSeal']);
     });
 
@@ -320,22 +321,25 @@ describe('Data Move through the existing Workflow and Action owners', () => {
         'retains source and the failed child without replay after a %s transport failure', async phase => {
             const f = fixture({ failAt: phase, teardown: phase === 'teardown' });
             const result = await f.run();
-            // A definitive failed Action leaf interrupts the Run with that leaf's typed failure (Workflow Run contract);
-            // a failed deploy leaves its effect unknown, so the Run is outcome-uncertain.
-            const settled = phase === 'deploy' ? { state: 'outcome_uncertain' } : { state: 'interrupted', reason: 'native_failed' };
+            // Known failures enter the Move's decision wait. A deploy with an unknown effect remains outcome-uncertain.
+            const settled = phase === 'deploy' ? { state: 'outcome_uncertain' } : { state: 'waiting_for_review' };
             expect(result, f.diagnostics()).toMatchObject(settled);
             expect(f.calls.at(-1)?.phase).toBe(phase);
             const effects = [...f.calls];
             expect(await f.run(), f.diagnostics()).toMatchObject(settled);
             expect(f.calls).toEqual(effects);
             expect(f.calls.some(call => call.input.operation === 'start')).toBe(false);
-            expect(f.store.list().some(row => row.lifecycle === 'failed' || row.lifecycle === 'needs_attention'
-                || row.lifecycle === 'outcome_uncertain')).toBe(true);
+            if (phase === 'deploy') {
+                expect(f.store.list().some(row => row.lifecycle === 'outcome_uncertain')).toBe(true);
+            } else {
+                expect(f.store.list().find(row => row.lifecycle === 'waiting_for_review')?.blockId).toBe('operationRecovery');
+                expect(f.store.list().some(row => row.lifecycle === 'failed' && row.reason === 'native_failed')).toBe(true);
+            }
             if (!['cutover', 'deploy', 'appServices', 'appHealth', 'teardown'].includes(phase)) {
                 await f.resumeSourceThroughActions();
                 expect(f.serving).toEqual(new Set(reviewed.writers.map(writer => writer.serviceId)));
                 const recoveredEffects = [...f.calls];
-                expect(await f.run(), f.diagnostics()).toMatchObject({ state: 'interrupted', reason: 'native_failed' });
+                expect(await f.run(), f.diagnostics()).toMatchObject(settled);
                 expect(f.calls).toEqual(recoveredEffects);
             }
         });
