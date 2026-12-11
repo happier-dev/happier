@@ -213,3 +213,34 @@ it('sets the KPI numerals by width and keeps the tiles on the card inset', async
     host.remove();
   }
 });
+
+// QA-8: at 390 px the Before and After window labels ran into each other under the comparison chart.
+it('keeps each deploy comparison window label inside its own window on a 390 px phone', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const id = 'project-deployments.telemetry.product.trend';
+  try {
+    await act(async () =>
+      root.render(<AppPresentationPlatformProvider><ModalProvider><ProductAnalyticsSpecimen state="deploy" phone /></ModalProvider></AppPresentationPlatformProvider>),
+    );
+    const measure = () => measureWebLayout(host, {
+      viewport: { width: 390, height: 3000 },
+      settle: (replay) => act(replay),
+      ...shot('deploy-compare-phone'),
+    });
+    await measure();
+    const tag = host.querySelector<HTMLElement>(`[data-testid="${id}.tag.v1.4.2"]`)!;
+    await act(async () => tag.click());
+    const layout = await measure();
+    const before = layout.rect(`${id}.impact.window.before`);
+    const after = layout.rect(`${id}.impact.window.after`);
+    const chart = layout.rect(`${id}.chart`);
+    expect(before.right).toBeLessThanOrEqual(after.left);
+    expect(before.left).toBeGreaterThanOrEqual(chart.left);
+    expect(after.right).toBeLessThanOrEqual(chart.right);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

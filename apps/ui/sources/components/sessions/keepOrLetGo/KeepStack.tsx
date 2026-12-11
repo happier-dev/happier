@@ -47,7 +47,7 @@ export type KeepStackItem = Readonly<{
     title: string;
     subtitle?: string | null;
     meta?: string | null;
-    /** The list row's one-line date ("Leaves 9 Dec"); rows fall back to `meta`. */
+    /** The list row's date line ("Leaves 9 Dec"), wrapping when it says more; rows fall back to `meta`. */
     rowMeta?: string | null;
     /** This item's own Keep words (a source whose items keep for different lengths). */
     keepLabel?: string;
@@ -216,10 +216,14 @@ const stylesheet = StyleSheet.create((theme) => ({
         backgroundColor: theme.colors.surface.base,
         overflow: 'hidden',
     },
+    // Text and actions share a line while the text keeps a readable column; narrower (a phone sheet),
+    // the actions move beneath the text instead of squeezing it.
     row: {
         flexDirection: 'row',
+        flexWrap: 'wrap',
         alignItems: 'center',
-        gap: 12,
+        columnGap: 12,
+        rowGap: 10,
         paddingHorizontal: 16,
         paddingVertical: 12,
     },
@@ -228,7 +232,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderTopColor: theme.colors.border.default,
     },
     rowText: {
-        flex: 1,
+        flexGrow: 1,
+        flexShrink: 1,
+        flexBasis: 200,
         gap: 2,
     },
     rowActions: {
@@ -374,7 +380,7 @@ const KeepStackRow = React.memo(function KeepStackRow(props: KeepStackRowProps) 
             <View style={styles.rowText}>
                 <Text style={styles.title} numberOfLines={1}>{item.title}</Text>
                 {item.subtitle ? <Text style={styles.subtitle} numberOfLines={1}>{item.subtitle}</Text> : null}
-                {meta ? <Text style={styles.meta} numberOfLines={1}>{meta}</Text> : null}
+                {meta ? <Text style={styles.meta}>{meta}</Text> : null}
                 {props.note ? <OpenNote itemId={item.id} text={props.note} /> : null}
                 {props.refusal ? (
                     <View style={styles.refusal} testID="keep-stack-refusal">

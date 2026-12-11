@@ -757,17 +757,20 @@ function ImpactOverlay(
           </Text>
         </>
       ) : null}
+      {/* Each label stays inside its own window; a narrow window (a phone) wraps it rather than run into the other. */}
       <Text
         variant="micro"
-        style={[styles.windowLabel, { left: 8 }]}
-        numberOfLines={1}
+        style={[styles.windowLabel, { left: 8, maxWidth: Math.max(0, boundaryX - 16) }]}
+        numberOfLines={2}
+        testID={`${props.testID}.window.before`}
       >
         {`${t('deploymentTelemetry.product.impact.before')} · ${impact.before.version} · ${clock(start)}–${clock(impact.after.at)}`}
       </Text>
       <Text
         variant="micro"
-        style={[styles.windowLabel, { right: 8, textAlign: 'right' }]}
-        numberOfLines={1}
+        style={[styles.windowLabel, { right: 8, maxWidth: Math.max(0, plot.width - boundaryX - 16), textAlign: 'right' }]}
+        numberOfLines={2}
+        testID={`${props.testID}.window.after`}
       >
         {`${t('deploymentTelemetry.product.impact.after')} · ${impact.after.version} · ${clock(impact.after.at)}–${clock(end)}`}
       </Text>
