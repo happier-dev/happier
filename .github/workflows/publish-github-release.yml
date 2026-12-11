@@ -84,10 +84,10 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/main") ;;
             *) echo "Untrusted workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
-    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+    if: ${{ !(github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
 
   release_actor_guard:
-    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+    if: ${{ !(github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
@@ -110,7 +110,7 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   publish:
-    if: ${{ !cancelled() && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    if: ${{ !cancelled() && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
     needs:
       - trusted_ref_guard
       - release_actor_guard

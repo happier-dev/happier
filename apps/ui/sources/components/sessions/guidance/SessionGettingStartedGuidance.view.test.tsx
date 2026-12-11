@@ -209,6 +209,42 @@ describe('SessionGettingStartedGuidanceView', () => {
     }
   });
 
+  it('gives a Windows browser the PowerShell installer instead of a bash command', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    });
+    try {
+      const { SessionGettingStartedGuidanceView } = await import('./SessionGettingStartedGuidance');
+      const screen = await renderScreen(
+        <SessionGettingStartedGuidanceView
+          variant="phone"
+          model={{
+            kind: 'connect_machine',
+            targetLabel: 'Company',
+            serverUrl: 'https://api.company.example',
+            serverName: 'company',
+            showServerSetup: true,
+            onConnectTerminal: vi.fn(),
+            onEnterUrlManually: vi.fn(),
+          }}
+        />,
+      );
+
+      act(() => {
+        vi.runOnlyPendingTimers();
+      });
+
+      const content = screen.getTextContent();
+      expect(content).toContain('https://happier.dev/install.ps1');
+      expect(content).not.toContain('| bash');
+      expect(content).toContain('setup --relay "https://api.company.example"');
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it('defers new-session blocking CLI follow-up while keeping the blocking header visible', async () => {
     vi.useFakeTimers();
     try {

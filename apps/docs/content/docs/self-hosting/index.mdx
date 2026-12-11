@@ -24,6 +24,30 @@ If you are unsure: **Docker** if you already run a supervisor, the
 **self-host runtime** if you want a managed service on a plain host, and
 **repo-local** if you are changing the server itself.
 
+## Connect your devices
+
+Once the relay is running, every phone, browser and computer must use **the
+same relay URL** and **the same account**. A computer approved from a phone
+signed in to another relay or another account will not appear where you are
+looking.
+
+1. Pick a URL every device can reach — not `localhost`, unless everything runs
+   on that one computer.
+2. In the app or the web UI, add that relay in **Relay settings** and create
+   your account there. On each further phone or browser, sign in to that same
+   account with [device linking](/accounts/device-linking-and-restore) instead
+   of creating a new one.
+3. On each computer that should run sessions, either:
+   - install the [desktop app](/getting-started/get-the-apps), select your
+     relay, sign in, then use **Set up this computer** — no terminal needed; or
+   - install the CLI and run `happier setup --relay https://your-relay.example`.
+     Run `setup` rather than `happier auth login` on its own: `auth login`
+     uses Happier Cloud unless a relay is already selected, and it does not
+     install the background service.
+
+[Onboarding → Self-host Relay only](/getting-started/onboarding#option-b--self-host-relay-only-background-service-on-your-laptop)
+walks through the same steps in more detail.
+
 ## Configure it
 
 - [Environment variables](/self-hosting/env) — the complete server runtime surface. The canonical template is `apps/server/.env.example`.

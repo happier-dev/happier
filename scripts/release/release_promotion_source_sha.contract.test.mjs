@@ -9,6 +9,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createReleaseCliDryRunEnv, RELEASE_CLI_DRY_RUN_TIMEOUT_MS } from './releaseCliDryRunTestkit.mjs';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
@@ -282,15 +283,14 @@ test('new production release plans stay at an explicitly selected candidate afte
   assert.equal(plan(['--source-sha', candidate]).authorizedPromotionSourceSha, candidate);
 });
 
-test('both release snapshot paths bind issue eligibility to the cumulative candidate before promotion', async () => {
+test('active channel snapshot binds issue eligibility to the cumulative candidate before promotion', async () => {
   const single = parse(await readFile(resolve(repoRoot, '.github/workflows/release-channel.yml'), 'utf8'));
-  const combined = parse(await readFile(resolve(repoRoot, '.github/workflows/release.yml'), 'utf8'));
   const snapshot = single.jobs.snapshot_release_issues;
   assert.ok(snapshot.needs.includes('plan'));
   const step = snapshot.steps.find((item) => item.id === 'snapshot');
   assert.equal(step.env.CANDIDATE_SHA, "${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}");
   assert.equal(step.env.BASE_SHA, undefined);
-  for (const job of [snapshot, combined.jobs.snapshot_release_issues]) {
+  for (const job of [snapshot]) {
     const run = job.steps.find((item) => item.id === 'snapshot').run;
     for (const line of run.split('\n').filter((item) => item.includes('reconcile-issue-stage.mjs snapshot'))) {
       assert.doesNotMatch(line, /--base-sha/);
@@ -303,7 +303,7 @@ test('only development synchronization may retain a target already containing th
   const release = parse(await readFile(resolve(repoRoot, '.github/workflows/release-channel.yml'), 'utf8'));
   const promote = parse(await readFile(resolve(repoRoot, '.github/workflows/promote-branch.yml'), 'utf8'));
   assert.equal(release.jobs.sync_dev.with.preserve_target_descendant, true);
-  for (const job of [release.jobs.promote_main, release.jobs.promote_preview]) {
+  for (const job of [release.jobs.promote_main]) {
     assert.notEqual(job.with.preserve_target_descendant, true);
   }
   assert.equal(promote.on.workflow_call.inputs.preserve_target_descendant.default, false);
@@ -322,11 +322,13 @@ test('release workflow admits one authorized promotion-source SHA and passes it 
   assert.match(raw, /HMAINT_OPERATION_ID:\s*\$\{\{ inputs\.hmaint_operation_id \}\}/);
   assert.match(raw, /RELEASE_NOTES_ID:\s*\$\{\{ inputs\.release_notes_id \}\}/);
   assert.match(raw, /scripts\/pipeline\/release\/validate-release-dispatch\.mjs/);
-  assert.match(raw, /run-name:\s*\$\{\{ inputs\.hmaint_operation_id != '' && format\('RELEASE — Publish \(\{0\}, \{1\}\)', inputs\.hmaint_operation_id, inputs\.hmaint_attempt_id\) \|\| 'RELEASE — Publish \(manual\)' \}\}/);
+  const runName = parse(raw)['run-name'];
+  assert.equal(evaluate(runName, { hmaint_operation_id: 'rel_release01', hmaint_attempt_id: 'attempt_2' }, {}, { event_name: 'workflow_dispatch' }), 'RELEASE — Publish (rel_release01, attempt_2)');
+  assert.equal(evaluate(runName, { hmaint_operation_id: '' }, {}, { event_name: 'workflow_dispatch' }), 'RELEASE — Publish (manual)');
+  assert.equal(evaluate(runName, { hmaint_operation_id: '' }, {}, { event_name: 'schedule' }), 'RELEASE — Publish (dev)');
   const channelRaw = await readFile(resolve(repoRoot, '.github/workflows/release-channel.yml'), 'utf8');
   const plannerRaw = await readFile(resolve(repoRoot, '.github/workflows/release-channel-plan.yml'), 'utf8');
   assert.match(plannerRaw, /Checkout authorized release planning source[\s\S]*?ref: \$\{\{ fromJSON\(steps\.request\.outputs\.request_json\)\.authorized_promotion_source_sha \}\}/);
   assert.match(channelRaw, /promote_main:[\s\S]*?source_sha: \$\{\{[^\n]+\}\}/);
-  assert.match(channelRaw, /promote_preview:[\s\S]*?source_sha: \$\{\{[^\n]+\}\}/);
   assert.match(channelRaw, /sync_dev:[\s\S]*?source_sha: \$\{\{ fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha \}\}/);
 });

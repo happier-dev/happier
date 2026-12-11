@@ -276,7 +276,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         left: 3,
         top: '28%',
         bottom: '28%',
-        width: 3,
+        // The border is inside the box, so the width adds both edges to keep the colour fill at its full 3px.
+        width: 3 + 2 * StyleSheet.hairlineWidth,
         borderRadius: 2,
         // Same hairline the colour swatches use, so pale custom colours stay visible on the row.
         borderWidth: StyleSheet.hairlineWidth,
@@ -285,7 +286,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     // Minimal rows pad only 8px; hug the row edge and thin the pill so the avatar keeps its breathing room.
     appearanceStripeMinimal: {
         left: 0,
-        width: 2,
+        width: 2 + 2 * StyleSheet.hairlineWidth,
     },
     sessionTitleSelected: {
         color: theme.colors.text.primary,

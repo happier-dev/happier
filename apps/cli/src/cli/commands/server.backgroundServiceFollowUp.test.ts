@@ -835,6 +835,26 @@ describe('happier server background service follow-up', () => {
         expect(promptQuestions).toEqual([]);
     });
 
+    it('names the background-service step after a standalone sign-in on a computer without one', async () => {
+        const { reconcileDefaultFollowingBackgroundServicesAfterAuthentication } =
+            await import('./backgroundServiceFollowUp');
+        const standaloneOutput: string[] = [];
+        const setupManagedOutput: string[] = [];
+
+        await reconcileDefaultFollowingBackgroundServicesAfterAuthentication({
+            services: [],
+            suggestServiceInstallWhenMissing: true,
+            log: (line) => standaloneOutput.push(line),
+        });
+        await reconcileDefaultFollowingBackgroundServicesAfterAuthentication({
+            services: [],
+            log: (line) => setupManagedOutput.push(line),
+        });
+
+        expect(standaloneOutput.join('\n')).toContain('happier service install');
+        expect(setupManagedOutput).toEqual([]);
+    });
+
     it('treats transient account-profile probe failures as unknown instead of forcing re-auth', async () => {
         const { runDefaultFollowingBackgroundServiceServerChangeFollowUp } =
             await import('./backgroundServiceFollowUp');

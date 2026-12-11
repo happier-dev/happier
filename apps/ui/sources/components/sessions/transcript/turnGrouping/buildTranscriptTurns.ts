@@ -1,4 +1,4 @@
-import type { Message, ToolCallMessage, UserTextMessage } from '@/sync/domains/messages/messageTypes';
+import { isThinkingTranscriptMessage, type Message, type ToolCallMessage, type UserTextMessage } from '@/sync/domains/messages/messageTypes';
 import type { DiscardedPendingMessage, PendingMessage } from '@/sync/domains/state/storageTypes';
 import { isToolCallMessageGroupableInTranscript } from '@/components/sessions/transcript/toolCalls/isToolCallMessageGroupableInTranscript';
 import { filterVisibleContextCompactionLifecycleMessageIds } from '@/components/sessions/transcript/events/contextCompactionLifecycleProjection';
@@ -63,7 +63,7 @@ function getMessageGroupingKey(message: Message | undefined): string {
     if (isToolMessage(message)) {
         return isToolCallMessageGroupableInTranscript(message) ? 'tool:groupable' : 'tool:standalone';
     }
-    return `message:${message.kind}`;
+    return `message:${message.kind}${isThinkingTranscriptMessage(message) ? ':thinking' : ''}`;
 }
 
 function createEmptyLastTurnState(opts: Readonly<{
@@ -165,7 +165,12 @@ function appendNonUserToTurn(params: Readonly<{
     }
 
     content.push({ kind: 'message', messageId: params.messageId });
-    return { turn: { ...turn, content }, lastTurnState: { kind: 'consecutive_tools', openActivityIndex: null } };
+    return {
+        turn: { ...turn, content },
+        lastTurnState: isThinkingTranscriptMessage(params.message)
+            ? state
+            : { kind: 'consecutive_tools', openActivityIndex: null },
+    };
 }
 
 function isPrefix(params: Readonly<{ prefix: readonly string[]; full: readonly string[] }>): boolean {

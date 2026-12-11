@@ -1,5 +1,8 @@
 // @ts-check
-import { resolveMobileReleaseMetadata } from './mobile-release-environments.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { resolveEasBuildProfileEnv } from './resolve-eas-build-profile-env.mjs';
+import { normalizeMobileReleaseEnvironment, resolveMobileReleaseMetadata } from './mobile-release-environments.mjs';
 
 /** @param {{ platform: string; profile: string }} input */
 export function nativeFingerprintAssetName({ platform, profile }) {
@@ -20,6 +23,10 @@ export function createNativeFingerprintMetadata({ platform, profile, fingerprint
  * @param {{ environment: import('./mobile-release-environments.mjs').MobileReleaseEnvironment; platform: string; profile: string; capture: (command: string, args: string[]) => string }} input
  */
 export function readReleasedNativeFingerprint({ environment, platform, profile, capture }) {
+  // Upload success does not prove Apple processed an installable build. The
+  // reconciliation request currently carries no fingerprint metadata, so local
+  // iOS builds must ignore baselines until trusted reconciliation can publish one.
+  if (platform === 'ios') return null;
   const release = resolveMobileReleaseMetadata({ environment, appVersion: '' });
   if (!release.publish || !release.rollingTag) return null;
   let response;
@@ -40,4 +47,20 @@ export function readReleasedNativeFingerprint({ environment, platform, profile, 
     throw new Error('Published native fingerprint metadata does not match the requested platform/profile');
   }
   return createNativeFingerprintMetadata(metadata);
+}
+
+/**
+ * @param {{ environment: import('./mobile-release-environments.mjs').MobileReleaseEnvironment; platform: string; buildJson: string; repoRoot: string }} input
+ */
+export function readCompletedNativeFingerprint({ environment, platform, buildJson, repoRoot }) {
+  const build = JSON.parse(fs.readFileSync(path.resolve(repoRoot, buildJson), 'utf8'));
+  if (build.mode !== 'local' || build.skipped === true || build.platform !== platform) {
+    throw new Error(`Native fingerprint metadata requires a completed local ${platform} build.`);
+  }
+  const metadata = createNativeFingerprintMetadata(build);
+  const profileEnv = resolveEasBuildProfileEnv({ easJsonPath: path.join(repoRoot, 'apps/ui/eas.json'), profileId: metadata.profile });
+  if (normalizeMobileReleaseEnvironment(profileEnv.APP_ENV) !== environment) {
+    throw new Error('Native fingerprint build profile does not match the release environment.');
+  }
+  return metadata;
 }

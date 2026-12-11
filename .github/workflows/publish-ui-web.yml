@@ -135,10 +135,10 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/publish-ui-web.yml@refs/heads/main") ;;
             *) echo "Untrusted UI-web publisher control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
-    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+    if: ${{ !(github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
 
   prepare:
-    if: ${{ !cancelled() && true && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    if: ${{ !cancelled() && true && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
     needs:
       - trusted_ref_guard
     runs-on: ubuntu-24.04
@@ -184,7 +184,7 @@ jobs:
           RESUME_VERSION: ${{ inputs.resume_version }}
         run: node scripts/pipeline/release/lib/release-arguments.mjs
       - name: Authorize release actor
-        if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+        if: ${{ !(github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
         uses: ./.github/actions/release-actor-guard
         with:
           team_slug: release-admins
@@ -242,7 +242,7 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ inputs.authorized_sha != '' && inputs.authorized_sha || steps.channel_meta.outputs.source_ref }}
           path: .candidate-source
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
         if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Freeze source SHA
@@ -275,6 +275,8 @@ jobs:
       - name: Allocate exact UI-web version
         id: version
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           PREPARED_VERSION: ${{ inputs.prepared_version }}
           CHANNEL: ${{ inputs.channel }}
           ALLOW_STABLE: ${{ inputs.allow_stable }}
@@ -549,13 +551,8 @@ jobs:
           node-version-file: .node-version
       - name: Enable trusted control Yarn
         uses: ./.github/actions/enable-corepack-yarn
-      - name: Install artifact verifier dependencies
-        uses: ./.github/actions/install-yarn-dependencies
-        env:
-          YARN_PRODUCTION: "false"
-          npm_config_production: "false"
-          HAPPIER_INSTALL_SCOPE: protocol,agents,release-runtime,cli-common
-          HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
+      - name: Install isolated signing dependencies
+        uses: ./.github/actions/install-signing-dependencies
       - name: Create narrowly scoped publish token
         id: app_token
         uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547

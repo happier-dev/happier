@@ -155,7 +155,8 @@ for (const nativeBuildMode of ['local', 'cloud']) {
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000,
     });
     assert.match(out, /scripts\/pipeline\/expo\/native-build\.mjs/);
-    assert.ok(out.includes(path.join(candidateRoot, 'scripts/pipeline/expo/native-build.mjs')));
+    assert.ok(out.includes(path.join(repoRoot, 'scripts/pipeline/expo/native-build.mjs')));
+    assert.ok(!out.includes(path.join(candidateRoot, 'scripts/pipeline/expo/native-build.mjs')));
     if (nativeBuildMode === 'local') assert.match(out, /scripts\/pipeline\/expo\/submit\.mjs/);
     assert.match(out, /TestFlight external distribution deferred/i);
     assert.doesNotMatch(out, /scripts\/pipeline\/expo\/testflight-distribute\.mjs/);

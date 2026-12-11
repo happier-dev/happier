@@ -21,7 +21,6 @@ function prerequisites(jobs, name, seen = new Set()) {
 
 test('native preparation overlaps immutable component verification while credential-bearing consumers retain admission', () => {
   for (const [name, preparationJobs, publicationJobs, gate, sourceGate] of [
-    ['nightly-dev', ['prepare_ui_mobile', 'prepare_ui_desktop'], ['ui_mobile', 'ui_desktop'], 'release_verify', 'verify_source_ci'],
     ['release-channel', ['prepare_ui'], ['deploy_ui'], 'verify_release_candidates', 'plan'],
   ]) {
     const { jobs } = workflow(name);
@@ -39,7 +38,7 @@ test('native preparation overlaps immutable component verification while credent
       assert.ok(dependencies.has(publicationGate), `${name}/${job} must retain publication admission`);
       if (name === 'release-channel') {
         assert.ok(!dependencies.has(gate), `${name}/${job} must not wait for unrelated components`);
-        for (const promotion of ['promote_preview', 'promote_main']) {
+        for (const promotion of ['promote_main']) {
           assert.ok(!dependencies.has(promotion), `${name}/${job} publishes before channel promotion`);
           assert.ok(prerequisites(jobs, promotion).has(job), `${name}/${promotion} waits for ${job}`);
         }
@@ -49,6 +48,27 @@ test('native preparation overlaps immutable component verification while credent
       assert.equal(jobs[job].with.use_prepared, name === 'release-channel' ? "${{ needs.prepare_ui.result == 'success' }}" : true);
       if (name === 'release-channel') assert.match(jobs[job].if, /needs.prepare_ui.result == 'success'/);
     }
+  }
+});
+
+test('scheduled dev native preparation and publication consume the same certified source', () => {
+  const entry = workflow('release').jobs;
+  const channel = workflow('release-channel').jobs;
+  for (const [prepare, publish, flag] of [
+    ['prepare_ui_mobile', 'publish_ui_mobile', 'shared_dev_mobile_prepared'],
+    ['prepare_desktop_production', 'publish_ui_desktop', 'shared_desktop_prepared'],
+  ]) {
+    assert.equal(entry[prepare].with.preparation_only, true);
+    assert.match(entry[prepare].with.source_ref, /prepare_release_candidate.outputs.source_sha/);
+    assert.ok(!prerequisites(entry, prepare).has('source_validation'), 'unsigned preparation overlaps source proof');
+    assert.ok(prerequisites(entry, 'release_channels').has(prepare));
+    assert.match(entry.release_channels.with[flag], new RegExp(`needs\\.${prepare}\\.result == 'success'`));
+    assert.match(channel[publish].if, new RegExp(`inputs\\.${flag}`));
+    assert.ok(prerequisites(entry, 'release_channels').has('source_validation'));
+    if (publish === 'publish_ui_desktop') assert.ok(prerequisites(channel, publish).has('verify_candidates'));
+    else assert.ok(prerequisites(channel, publish).has('verify_release_candidates'), 'dev mobile publishes only after every selected candidate is verified; its build still overlaps verification');
+    const prepared = channel[publish].with.use_prepared;
+    assert.equal(typeof prepared === 'boolean' ? prepared : evaluate(prepared, { environment: 'dev' }, {}), true);
   }
 });
 
@@ -128,4 +148,18 @@ test('native builds start after candidate validation while publication retains a
   assert.ok(desktop.jobs.publish_stable_release.needs.includes('desktop_setup'));
   assert.ok(desktop.jobs.promote_stable_feed.needs.includes('publish_stable_release'));
   assert.ok(desktop.jobs.publish_stable_release.needs.includes('prepare_assets'));
+});
+
+test('dev component preparation overlaps source proof while each signing consumer retains its own candidate', () => {
+  const entry = workflow('release').jobs;
+  const channel = workflow('release-channel').jobs;
+  for (const [product, publish] of [['cli', 'publish_cli_binaries'], ['stack', 'publish_hstack_binaries'], ['server', 'publish_server_runtime'], ['ui_web', 'publish_ui_web']]) {
+    const id = `prepare_${product}_production`;
+    assert.equal(entry[id]?.with.preparation_only, true, `${id} must be unsigned`);
+    assert.ok(!prerequisites(entry, id).has('source_validation'));
+    assert.ok(prerequisites(entry, 'release_channels').has('source_validation'), 'failed proof cannot reach signing');
+    assert.ok(prerequisites(entry, 'release_channels').has(id));
+    assert.equal(evaluate(entry.release_channels.with[`shared_prepared_${product}_version`], {}, { [id]: { outputs: { version: '0.2.0-dev.42' } } }, {}, {}, {}, { channel: 'dev' }), '0.2.0-dev.42');
+    assert.match(channel[publish].if, new RegExp(`inputs\\.shared_prepared_${product}_version != ''`), 'failed unsigned preparation blocks its own signing');
+  }
 });

@@ -1,3 +1,4 @@
+import { evaluate } from './releaseConditionsTestkit.mjs';
 import { readFileSync as readChannelPlanFile } from 'node:fs';
 import { parse as parseChannelPlan } from 'yaml';
 const channelPlan = parseChannelPlan(readChannelPlanFile(new URL('../../.github/workflows/release-channel-plan.yml', import.meta.url), 'utf8')).jobs.plan;
@@ -149,15 +150,18 @@ test('hosted promotions publish before deploy-ref promotion and deploy the publi
   assert.match(manualImages.env.DOKPLOY_UI_APPLICATION_ID, /inputs\.component == 'ui'/);
 });
 
-test('nightly dev docker waits for the release artifacts it consumes', async () => {
-  const nightly = await loadWorkflow('nightly-dev.yml');
-  assert.match(
-    nightly,
-    /docker:[\s\S]*?needs:\s*\[prepare_release_candidate, cli, server_runtime, release_verify\][\s\S]*?uses:\s+\.\/\.github\/workflows\/publish-docker\.yml/,
-  );
-  assert.match(nightly, /authorized_sha:\s*\${{\s*needs\.prepare_release_candidate\.outputs\.source_sha\s*}}/);
-  assert.match(nightly, /server_version:\s*\${{\s*needs\.server_runtime\.outputs\.version\s*}}/);
-  assert.match(nightly, /cli_version:\s*\${{\s*needs\.cli\.outputs\.version\s*}}/);
+test('shared dev Docker waits for verified artifacts and never moves latest', async () => {
+  const release = YAML.parse(await loadWorkflow('release-channel.yml'));
+  const docker = release.jobs.publish_docker;
+  assert.equal(docker.uses, './.github/workflows/publish-docker.yml');
+  for (const dependency of ['plan', 'publish_cli_binaries', 'publish_server_runtime', 'verify_candidates']) assert.ok(docker.needs.includes(dependency));
+  assert.match(docker.if, /cli_verified == 'true'/);
+  assert.match(docker.if, /server_verified == 'true'/);
+  assert.match(docker.with.authorized_sha, /source_sha/);
+  assert.equal(docker.with.server_version, '${{ needs.publish_server_runtime.outputs.version }}');
+  assert.equal(docker.with.cli_version, '${{ needs.publish_cli_binaries.outputs.version }}');
+  assert.equal(evaluate(docker.with.channel, { environment: 'dev' }, {}), 'dev');
+  assert.equal(evaluate(docker.with.push_latest, { environment: 'dev' }, {}), false);
 });
 
 test('production UI deployment never falls back to the preview server URL', async () => {

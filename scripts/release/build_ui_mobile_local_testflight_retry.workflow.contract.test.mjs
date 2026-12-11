@@ -27,9 +27,6 @@ test('build-ui-mobile-local can resume TestFlight distribution without rebuildin
   assert.match(retryJob, /--app-version "\$RETRY_TESTFLIGHT_APP_VERSION"/);
   assert.doesNotMatch(retryJob, /Install dependencies|native-build\.mjs|ui-mobile-release/);
 
-  const appleGuard = src.slice(src.indexOf('  validate_apple_api_private_key:'), src.indexOf('  build_android:'));
-  assert.match(appleGuard, /inputs\.action == 'retry_testflight_distribution'/);
-
   const androidJob = src.slice(src.indexOf('  build_android:'), src.indexOf('  publish_android_apk:'));
   const iosJob = src.slice(src.indexOf('  build_ios:'), src.indexOf('  retry_testflight_distribution:'));
   assert.match(androidJob, /inputs\.action != 'retry_testflight_distribution'/);

@@ -61,7 +61,7 @@ provider-owned picker or static mode catalog.
 
 ACP model selection has one resolver in
 `apps/cli/src/agent/acp/configOptionChoiceNormalization.ts`, shared by runtime
-metadata publication and preflight probing. It prefers the catalog's exact
+metadata publication, preflight probing and model application. It prefers the catalog's exact
 `acpModelConfigOptionId`, then an unambiguous Model id/name, then a single
 selector with category `model`. Several model-category fields are not a model
 catalog: agents may use that category for provider or fast controls too. Other
@@ -69,9 +69,15 @@ configuration fields remain available through generic configuration controls;
 observed model-scoped choices apply to the observed model. An agent that reports
 model-scoped choices only for its selected model declares
 `acpModelScopedOptionsDiscovery: 'select_each_model'` (agy); the preflight probe
-(`probeModelsFromAcpBackend`) then selects each listed model through the catalog's
-`acpModelSetMethod` (`agent/acp/applyAcpModelSelection.ts`, shared with execution-run
-model application), records that model's choices and restores the original
+(`probeModelsFromAcpBackend`) then selects each listed model through the
+`agent/acp/applyAcpModelSelection.ts` owner, shared with primary sessions and
+execution runs. In development source, this owner prefers the advertised model
+config selector, including for Custom ACP backends without a built-in catalog
+entry; sessions without one retain their catalog-declared `acpModelSetMethod`
+and legacy model method. An advertised selector's rejection is propagated,
+never retried through the legacy method. Startup model failures stop admission;
+definitively rejected live overrides use the existing session notice channel
+and clear the failed override. The probe records that model's choices and restores the original
 selection, all within the probe's existing deadline and without a model turn. Full successful
 `set_config_option` response snapshots refresh dependent choices even without
 notifications; rejected setters preserve the previous observed state.

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { parse } from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const workflow = async (name) => parse(await readFile(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8'));
 
@@ -21,10 +22,13 @@ test('native store and APK publication start from their own candidate while web 
   const {jobs} = await workflow('release.yml');
   assert.ok(jobs.release_preflight.outputs.deploy_targets);
   assert.ok(jobs.release_preflight.outputs.publish_ui_web);
-  for (const job of Object.values(jobs).filter((job) => job.uses === './.github/workflows/release-channel.yml')) {
-    assert.match(job.with.deploy_targets, /needs.release_preflight.outputs.deploy_targets/);
-    assert.match(job.with.ui_expo_action, /needs.release_preflight.outputs.ui_expo_action/);
-    assert.match(job.with.publish_ui_web, /needs.release_preflight.outputs.publish_ui_web/);
+  const release = jobs.release_channels;
+  assert.equal(release.uses, './.github/workflows/release-channel.yml');
+  const admitted = { deploy_targets: 'ui,server', ui_expo_action: 'native_submit', publish_ui_web: 'false' };
+  for (const channel of ['preview', 'production']) {
+    for (const key of ['deploy_targets', 'ui_expo_action', 'publish_ui_web']) {
+      assert.equal(evaluate(release.with[key], { environment: channel }, { release_preflight: { outputs: admitted } }, {}, {}, {}, { channel }), key === 'publish_ui_web' ? false : admitted[key], `${channel}:${key}`);
+    }
   }
   const channel = await workflow('release-channel.yml');
   for (const job of Object.values(channel.jobs)) {

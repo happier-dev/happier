@@ -18,6 +18,74 @@ const REPOSITORY = 'happier-dev/happier';
 const RUN_ID = 31495263783;
 const STANDARD_OPTIONAL_SURFACE_IDS = ['deploy_ui', 'deploy_server', 'deploy_website', 'deploy_docs', 'docker', 'npm'];
 
+test('shared scheduled dev recovery binds scoped status and exact candidate SHA while preserving successful siblings', () => {
+  const controlSha = 'c'.repeat(40);
+  const projected = projectReleaseStatus('standard', {
+    RELEASE_RUN: String(RUN_ID), RELEASE_RUN_URL: originRun().html_url,
+    RELEASE_RUN_NAME: 'RELEASE', RELEASE_CHANNEL: 'dev', SOURCE_SHA,
+    CANDIDATE_RESULT: 'success', IMMUTABLE_VERIFICATION_RESULT: 'failure',
+    REQUEST_CLI: 'true', CLI_CANDIDATE_RESULT: 'success', CLI_VERSION: '0.2.10-dev.73', CLI_RESUME_VERIFIED: 'true',
+    CLI_ROLLING_RESUME_COMPLETE: 'true',
+    REQUEST_SERVER: 'true', SERVER_CANDIDATE_RESULT: 'failure',
+    REQUEST_UI_MOBILE: 'true', MOBILE_RESULT: 'success',
+    REQUEST_UI_DESKTOP: 'true', DESKTOP_RESULT: 'failure', DESKTOP_ORIGIN_RUN_ID: String(RUN_ID),
+  });
+  const input = {
+    originRun: originRun({ path: '.github/workflows/release.yml', event: 'schedule', head_sha: controlSha }),
+    artifacts: [statusArtifact({ name: 'happier-release-status-dev', workflow_run: { id: RUN_ID, head_sha: controlSha } }),
+      statusArtifact({ id: 5678, name: 'tauri-candidate-dev-linux-x86_64', workflow_run: { id: RUN_ID, head_sha: controlSha } })],
+    downloadedDigest: DIGEST, status: projected,
+    expected: { repository: REPOSITORY, workflowPath: '.github/workflows/release.yml', channel: 'dev', sourceSha: SOURCE_SHA },
+  };
+  const resolved = resolveReleaseResume(input);
+  assert.equal(resolved.versions.cli, '0.2.10-dev.73');
+  assert.equal(resolved.versions.server, '');
+  assert.equal(resolved.completed.cliRolling, true);
+  assert.equal(resolved.completed.uiMobile, true);
+  assert.equal(resolved.completed.uiDesktop, false);
+  assert.equal(resolved.requested.uiDesktop, true);
+  assert.equal(resolved.desktop.artifacts['linux-x86_64'].id, 5678);
+  assert.equal(resolved.desktopOriginRunId, RUN_ID);
+  assert.throws(() => resolveReleaseResume({ ...input, expected: { ...input.expected, sourceSha: controlSha } }), /source SHA/);
+  assert.throws(() => resolveReleaseResume({ ...input, expected: { ...input.expected, channel: 'production' } }), /channel|schedule/);
+  assert.throws(() => resolveReleaseResume({ ...input, artifacts: [statusArtifact({ workflow_run: { id: RUN_ID, head_sha: controlSha } })] }), /status/);
+  assert.equal(resolveReleaseResume({ ...input, originRun: { ...input.originRun, event: 'workflow_dispatch' } }).sourceSha, SOURCE_SHA);
+  assert.throws(() => resolveReleaseResume({ ...input, originRun: { ...input.originRun, path: '.github/workflows/arbitrary.yml' } }), /workflow/);
+  assert.throws(() => resolveReleaseResume({ ...input, artifacts: [input.artifacts[0], { ...input.artifacts[1], name: 'tauri-candidate-linux-x86_64' }] }), /channel-scoped/);
+  const completedDesktop = structuredClone(projected);
+  Object.assign(completedDesktop.surfaces.find(surface => surface.id === 'ui_desktop'), {
+    state: 'published', result: 'accepted', identity: { sourceSha: SOURCE_SHA, verified: false, candidateOriginRunId: RUN_ID - 1 },
+  });
+  const completed = resolveReleaseResume({ ...input, status: completedDesktop });
+  assert.equal(completed.completed.uiDesktop, true, 'an accepted sibling survives another partial resume without reopening its old candidate origin');
+  assert.equal(completed.desktop, undefined);
+  assert.equal(completed.desktopOriginRunId, RUN_ID - 1, 'completion retains the actual candidate origin rather than the intervening status run');
+});
+
+test('canonical dev recovery translates actual historical nightly status and unscoped desktop artifacts only at the resolver', () => {
+  const projected = projectReleaseStatus('nightly', {
+    RELEASE_RUN: String(RUN_ID), RELEASE_RUN_URL: originRun().html_url,
+    RELEASE_RUN_NAME: 'NIGHTLY', SOURCE_SHA,
+    CANDIDATE_RESULT: 'success', IMMUTABLE_VERIFICATION_RESULT: 'failure',
+    CLI_CANDIDATE_RESULT: 'success', CLI_CANDIDATE_VERSION: '0.2.10-dev.73', CLI_RESUME_VERIFIED: 'true',
+    MOBILE_RESULT: 'success', DESKTOP_RESULT: 'failure', NPM_RESULT: 'success',
+  });
+  const input = {
+    originRun: originRun({ event: 'schedule' }),
+    artifacts: [statusArtifact(), statusArtifact({ id: 5678, name: 'tauri-candidate-linux-x86_64' })],
+    downloadedDigest: DIGEST, status: projected,
+    expected: { repository: REPOSITORY, workflowPath: '.github/workflows/release.yml', channel: 'dev', sourceSha: SOURCE_SHA },
+  };
+  const resolved = resolveReleaseResume(input);
+  assert.equal(resolved.versions.cli, '0.2.10-dev.73');
+  assert.equal(resolved.completed.uiMobile, true);
+  assert.equal(resolved.completed.npm, true);
+  assert.equal(resolved.desktop.artifacts['linux-x86_64'].id, 5678);
+  assert.deepEqual(resolved.resumeInputs.npm, { publishCli: true, publishStack: false, publishServer: false });
+  assert.throws(() => resolveReleaseResume({ ...input, expected: { ...input.expected, channel: 'production' } }), /workflow|channel/);
+  assert.throws(() => resolveReleaseResume({ ...input, status: { ...projected, sourceSha: 'd'.repeat(40) } }), /source SHA/);
+});
+
 function originRun(overrides = {}) {
   return {
     id: RUN_ID,
@@ -366,6 +434,8 @@ test('resume resolution reuses only successful verified immutable candidates', (
       deployWebsite: false,
       docker: false,
       npm: false,
+      uiMobile: false,
+      uiDesktop: false,
     },
     completed: {
       cliRolling: false,
@@ -378,6 +448,8 @@ test('resume resolution reuses only successful verified immutable candidates', (
       stackRolling: false,
       npm: false,
       uiWebRolling: false,
+      uiMobile: false,
+      uiDesktop: false,
     },
   });
 });
@@ -400,7 +472,7 @@ test('nightly desktop resume admits exact unsigned artifacts independently of mi
       .map((platform, index) => [platform, { id: index + 101, digest: DIGEST }])),
   });
   const desktopStatus = (candidateOriginRunId) => status({ surfaces: [...status().surfaces,
-    { id: 'ui_desktop', state: 'failed', result: 'failed', identity: { sourceSha: SOURCE_SHA, verified: false, candidateOriginRunId } }] });
+    { id: 'ui_desktop', requested: true, state: 'failed', result: 'failed', identity: { sourceSha: SOURCE_SHA, verified: false, candidateOriginRunId } }] });
   assert.deepEqual(resolveReleaseResume({ ...input, status: desktopStatus(RUN_ID) }).desktop, resolveReleaseResume(input).desktop);
   assert.throws(() => resolveReleaseResume({ ...input, status: desktopStatus(RUN_ID - 1) }), new RegExp(`original desktop candidate run ${RUN_ID - 1}`));
   assert.throws(() => resolveReleaseResume({ ...input, status: desktopStatus('337\\nother=true') }), /origin run ID/);

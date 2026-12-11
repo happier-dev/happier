@@ -463,6 +463,8 @@ export async function reconcileDefaultFollowingBackgroundServicesAfterAuthentica
         services?: readonly DaemonServiceListEntry[];
         runCliAction?: (args: string[]) => Promise<void>;
         log?: (message: string) => void;
+        /** Standalone `auth login`: setup owns the service itself, so only this caller needs the hint. */
+        suggestServiceInstallWhenMissing?: boolean;
     }> = {},
 ): Promise<boolean> {
     const log = params.log ?? console.log;
@@ -472,6 +474,11 @@ export async function reconcileDefaultFollowingBackgroundServicesAfterAuthentica
     );
     const modes = resolveInstalledDefaultFollowingDaemonServiceModes(services);
     if (modes.length === 0) {
+        if (params.suggestServiceInstallWhenMissing === true) {
+            log('');
+            log('Next: keep this computer reachable from your phone and browser, now and after a restart:');
+            log('  happier service install');
+        }
         return true;
     }
 

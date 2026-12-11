@@ -37,6 +37,10 @@ on:
         default: ""
         type: string
   workflow_call:
+    outputs:
+      android_apk_published:
+        description: "true only when this run published a new rolling APK; an unchanged native fingerprint ships OTA only"
+        value: ${{ jobs.android_local.outputs.android_apk_published }}
     inputs:
       preparation_only:
         description: "Prepare same-run OTA artifacts without native build or publication"
@@ -86,6 +90,7 @@ env:
 
 jobs:
   trusted_ref_guard:
+    if: ${{ !(github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
     name: Trusted workflow ref guard
     permissions:
       contents: read
@@ -109,6 +114,7 @@ jobs:
           esac
 
   release_actor_guard:
+    if: ${{ !cancelled() && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
@@ -123,6 +129,7 @@ jobs:
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
       - name: Authorize release actor
+        if: ${{ !(github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
         uses: ./.github/actions/release-actor-guard
         with:
           team_slug: release-admins
@@ -145,7 +152,7 @@ jobs:
   prepare_ota:
     name: Prepare exact dev OTA bytes without credentials
     needs: [release_actor_guard]
-    if: ${{ inputs.publish_ota && !inputs.use_prepared }}
+    if: ${{ !cancelled() && needs.release_actor_guard.result == 'success' && (inputs.publish_ota && !inputs.use_prepared) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -269,7 +276,7 @@ jobs:
             --message "$RELEASE_MESSAGE" --eas-cli-version "$EAS_CLI_VERSION"
 
   publish:
-    if: ${{ !inputs.preparation_only && inputs.eas_builder == 'eas_cloud' }}
+    if: ${{ !cancelled() && needs.release_actor_guard.result == 'success' && (!inputs.preparation_only && inputs.eas_builder == 'eas_cloud') }}
     needs: [release_actor_guard]
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -383,7 +390,7 @@ jobs:
   ios_cloud:
     name: iOS TestFlight submit (dev lane) (cloud, best-effort)
     needs: [release_actor_guard]
-    if: inputs.submit_ios_testflight && inputs.eas_builder == 'eas_cloud'
+    if: ${{ !cancelled() && needs.release_actor_guard.result == 'success' && (inputs.submit_ios_testflight && inputs.eas_builder == 'eas_cloud') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
@@ -498,7 +505,7 @@ jobs:
   android_local:
     name: Android APK (shared host build)
     needs: [release_actor_guard]
-    if: ${{ !inputs.preparation_only && inputs.publish_android_apk && inputs.eas_builder == 'eas_local' }}
+    if: ${{ !cancelled() && needs.release_actor_guard.result == 'success' && (!inputs.preparation_only && inputs.publish_android_apk && inputs.eas_builder == 'eas_local') }}
     permissions:
       actions: write
       contents: write
@@ -517,7 +524,7 @@ jobs:
   ios_local:
     name: iOS TestFlight submit (shared host build, best-effort)
     needs: [release_actor_guard]
-    if: ${{ !inputs.preparation_only && inputs.submit_ios_testflight && inputs.eas_builder == 'eas_local' }}
+    if: ${{ !cancelled() && needs.release_actor_guard.result == 'success' && (!inputs.preparation_only && inputs.submit_ios_testflight && inputs.eas_builder == 'eas_local') }}
     permissions:
       actions: write
       contents: write

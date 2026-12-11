@@ -77,10 +77,10 @@ export function deriveSessionListAttentionState(input: Readonly<{
     });
     if (input.sessionState === 'action_required') return 'action_required';
     if (input.sessionState === 'permission_required') return 'permission_required';
+    if (sessionAttention === 'failed') return 'failed';
     if ((input.pendingBlockedCount ?? 0) > 0) return 'action_required';
     // Legacy list/session internals call active turn work "thinking"; row presentation maps this to product "working".
     if (sessionAttention === 'running') return 'thinking';
-    if (sessionAttention === 'failed') return 'failed';
     const unseenCompletion = hasUnseenSessionTurnCompletion(input);
     const backgroundAttention = resolveSessionListBackgroundWorkAttention({
         backgroundActive: input.sessionState === 'background_active',

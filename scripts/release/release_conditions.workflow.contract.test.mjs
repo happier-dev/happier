@@ -6,7 +6,7 @@ import { parse } from 'yaml';
 const workflow = parse(readFileSync(new URL('../../.github/workflows/release-channel.yml', import.meta.url), 'utf8'));
 const ci = parse(readFileSync(new URL('../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
 
-import { evaluate } from './releaseConditionsTestkit.mjs';
+import { evaluate, createAdmittedDevPlan } from './releaseConditionsTestkit.mjs';
 
 function context({ waive_ci = false, resume = false, dry_run = false } = {}) {
   const needs = Object.fromEntries(Object.keys(workflow.jobs).map(id => [id, { result: 'success', outputs: {} }]));
@@ -34,8 +34,17 @@ test('admission reaches its CI decision owner and requested publishers run for f
     const admitted = evaluate(admission.if ?? '${{ true }}', inputs, needs);
     if (!dry_run) assert.equal(admitted, true, `admission must reach admit-release.mjs: ${scenario}`);
     needs.plan.result = admitted || dry_run ? 'success' : 'failure';
-    for (const [id, job] of publishers) assert.equal(evaluate(job.if, inputs, needs), !dry_run, `${id}: ${scenario}`);
+    for (const [id, job] of publishers) assert.equal(evaluate(job.if, inputs, needs), !['publish_ui_mobile', 'publish_ui_desktop'].includes(id) && !dry_run, `${id}: ${scenario}`);
   }
+});
+
+test('dev publication consumes prepared products while store, APK and Homebrew paths remain excluded', () => {
+  const { inputs, needs } = context();
+  needs.plan.outputs.value = JSON.stringify(createAdmittedDevPlan());
+  Object.assign(inputs, { environment: 'dev', shared_dev_mobile_prepared: true, shared_desktop_prepared: true, shared_prepared_cli_version: '0.2.0-dev.1', shared_prepared_stack_version: '0.2.0-dev.1', shared_prepared_server_version: '0.2.0-dev.1', shared_prepared_ui_web_version: '0.2.0-dev.1' });
+  for (const [id, job] of Object.entries(workflow.jobs).filter(([id]) => id.startsWith('publish_'))) assert.equal(Boolean(evaluate(job.if, inputs, needs)), !['publish_ui_native', 'publish_ui_apk', 'publish_homebrew_tap'].includes(id), id);
+  for (const [product, publisher] of [['cli', 'publish_cli_binaries'], ['stack', 'publish_hstack_binaries'], ['server', 'publish_server_runtime'], ['ui_web', 'publish_ui_web']]) assert.equal(Boolean(evaluate(workflow.jobs[publisher].if, { ...inputs, [`shared_prepared_${product}_version`]: '' }, needs)), false, `${publisher} requires its unsigned candidate`);
+  assert.equal(Boolean(evaluate(workflow.jobs.publish_ui_mobile.if, { ...inputs, shared_dev_mobile_prepared: false }, needs)), false);
 });
 
 test('admission owns failed or skipped CI results instead of its job condition re-deciding them', () => {

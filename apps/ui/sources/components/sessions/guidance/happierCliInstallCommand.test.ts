@@ -27,6 +27,17 @@ describe('buildHappierCliInstallCommand', () => {
             .toBe('curl -fsSL https://happier.dev/install | bash -s -- --channel preview --yes');
     });
 
+    it('uses the PowerShell installer with the same channel and setup choices for Windows', () => {
+        expect(buildHappierCliInstallCommand({ appVariant: 'production', shell: 'powershell' }))
+            .toBe('irm https://happier.dev/install.ps1 | iex');
+        expect(buildHappierCliInstallCommand({ appVariant: 'production', shell: 'powershell', suppressAutomaticSetup: true }))
+            .toBe('& ([scriptblock]::Create((irm https://happier.dev/install.ps1))) -Yes');
+        expect(buildHappierCliInstallCommand({ appVariant: 'preview', shell: 'powershell', suppressAutomaticSetup: true }))
+            .toBe('& ([scriptblock]::Create((irm https://happier.dev/install.ps1))) -Channel preview -Yes');
+        expect(buildHappierCliInstallCommand({ appVariant: 'preview', shell: 'powershell', channelOverride: 'dev' }))
+            .toBe('& ([scriptblock]::Create((irm https://happier.dev/install.ps1))) -Channel dev');
+    });
+
     it('maps preview-like overrides to the preview installer channel', () => {
         const appVariant: AppVariant = 'production';
         expect(buildHappierCliInstallCommand({ appVariant, distTagOverride: 'next' })).toBe('curl -fsSL https://happier.dev/install | bash -s -- --channel preview');

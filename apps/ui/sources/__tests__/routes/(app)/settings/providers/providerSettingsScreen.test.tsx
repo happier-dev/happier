@@ -8,7 +8,10 @@ import type { ProviderSettingsPlugin } from '@/agents/providers/shared/providerS
 import { createPassThroughModule } from '@/dev/testkit/mocks/components';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { createReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
-import { createStorageModuleMock, createStoreHooksModuleMock } from '@/dev/testkit/mocks/storage';
+
+import { createReactiveStorageStoreMock, createStorageModuleMock, createStoreHooksModuleMock } from '@/dev/testkit/mocks/storage';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { createTextModuleMock } from '@/dev/testkit/mocks/text';
 import { createUnistylesMock } from '@/dev/testkit/mocks/unistyles';
 import { createExpoVectorIconsMock } from '@/dev/testkit/mocks/icons';
@@ -117,6 +120,20 @@ let machineListStatusByServerIdState = {
     server1: { status: 'ready' },
     server2: { status: 'ready' },
 };
+const sessionStore = createReactiveStorageStoreMock({ isDataReady: true });
+
+function backendSession(machineId: string, updatedAt: number) {
+    return createSessionFixture({
+        id: `session-${machineId}`,
+        updatedAt,
+        metadata: { machineId, path: `/Users/${machineId}/p`, host: machineId, homeDir: `/Users/${machineId}` },
+    });
+}
+
+function sessionRows(...sessions: ReturnType<typeof backendSession>[]) {
+    return Object.fromEntries(sessions.map(session => [session.id, buildSessionListRenderableFromSession(session)]));
+}
+
 let activeServerSnapshot: ActiveServerSnapshot = {
     serverId: 'server1',
     serverUrl: 'http://localhost:3000',
@@ -211,6 +228,8 @@ installSessionSettingsEntryModuleMocks({
                     return undefined;
                 },
                 useMachine: () => null,
+                storage: sessionStore,
+                useSessionsReady: () => sessionStore(state => state.isDataReady),
             },
         }),
     storeHooksModule: (importOriginal) =>
@@ -566,6 +585,7 @@ describe('ProviderSettingsScreen', () => {
         settingsState.contextSelectionsV1 = undefined;
         settingsState.opencodeServerBaseUrl = '';
         settingsState.opencodeServerBaseUrlByServerIdV1 = {};
+        sessionStore.setState({ isDataReady: true, sessions: {}, sessionListRenderables: {}, machines: {} });
         machinesState = [
             { id: 'm1', metadata: { displayName: 'Machine One', host: 'm1', homeDir: '/Users/m1' } },
             { id: 'm2', metadata: { displayName: 'Machine Two', host: 'm2', homeDir: '/Users/m2' } },
@@ -662,6 +682,113 @@ describe('ProviderSettingsScreen', () => {
         expect(contextBar.props.mode).toBe('machine_only');
         expect(contextBar.props.machine.selectedId).toBe('m1');
         expect(contextBar.props.machine.items.map((item: any) => item.id)).toEqual(['m1', 'm2']);
+    });
+
+    it('uses the newest cached session on the active server when all its machines are offline', async () => {
+        sessionStore.setState({ isDataReady: false });
+        const older = backendSession('m1', 10);
+        sessionStore.setState({
+            sessions: { [older.id]: older },
+            sessionListRenderables: sessionRows(older, backendSession('m2', 30), backendSession('m3', 50)),
+        });
+
+        const screen = await renderProviderSettingsScreen();
+        expect(screen.findByType('ContextBar' as any).props.machine.selectedId).toBe('m2');
+        expect(settingsState.contextSelectionsV1).toBeUndefined();
+    });
+
+    it('uses the first eligible machine when history is late and saves it only if selected', async () => {
+        sessionStore.setState({ isDataReady: false });
+        const availableMachines = machinesState;
+        machinesState = [];
+        const screen = await renderProviderSettingsScreen();
+        expect(screen.findByType('ContextBar' as any).props.machine.selectedId).toBeNull();
+
+        await act(async () => {
+            machinesState = availableMachines;
+            activeServerSnapshot = { ...activeServerSnapshot, generation: 2 };
+            activeServerSubscriber?.(activeServerSnapshot);
+        });
+
+        expect(screen.findByType('ContextBar' as any).props.machine.selectedId).toBe('m1');
+        expect(settingsState.contextSelectionsV1).toBeUndefined();
+
+        await act(async () => {
+            sessionStore.setState({ sessionListRenderables: sessionRows(backendSession('m2', 30)) });
+        });
+
+        expect(screen.findByType('ContextBar' as any).props.machine.selectedId).toBe('m1');
+        expect(settingsState.contextSelectionsV1).toBeUndefined();
+
+        await act(async () => screen.findByType('ContextBar' as any).props.machine.onSelect('m1'));
+
+        expect(settingsState.contextSelectionsV1?.selectionsByKey['providerSettings.codex']?.machineId).toBe('m1');
+    });
+
+    it('honors a saved machine when it becomes available again', async () => {
+        settingsState.contextSelectionsV1 = {
+            v: 1,
+            selectionsByKey: { 'providerSettings.codex': { machineId: 'm2', workspacePath: '' } },
+        };
+        const availableMachines = machinesState;
+        machinesState = machinesState.filter(machine => machine.id !== 'm2');
+        const screen = await renderProviderSettingsScreen();
+        expect(screen.findByType('ContextBar' as any).props.machine.selectedId).toBe('m1');
+
+        await act(async () => {
+            machinesState = availableMachines;
+            activeServerSnapshot = { ...activeServerSnapshot, generation: 2 };
+            activeServerSubscriber?.(activeServerSnapshot);
+        });
+
+        expect(screen.findByType('ContextBar' as any).props.machine.selectedId).toBe('m2');
+    });
+
+    it('prefers an online machine when the machine of the newest session is offline', async () => {
+        machinesState = machinesState.map(machine => ({ ...machine, active: machine.id === 'm2' }));
+        const newest = backendSession('m1', 50);
+        sessionStore.setState({
+            sessions: { [newest.id]: newest },
+            sessionListRenderables: sessionRows(backendSession('m2', 30), newest),
+        });
+
+        const screen = await renderProviderSettingsScreen();
+        expect(screen.findByType('ContextBar' as any).props.machine.selectedId).toBe('m2');
+    });
+
+    it('keeps a previously chosen offline machine when another machine has recent activity', async () => {
+        machinesState = machinesState.map(machine => ({ ...machine, active: machine.id === 'm2' }));
+        settingsState.contextSelectionsV1 = {
+            v: 1,
+            selectionsByKey: { 'providerSettings.codex': { machineId: 'm1', workspacePath: '' } },
+        };
+        sessionStore.setState({ sessionListRenderables: sessionRows(backendSession('m2', 30)) });
+
+        const screen = await renderProviderSettingsScreen();
+        expect(screen.findByType('ContextBar' as any).props.machine.selectedId).toBe('m1');
+    });
+
+    it('keeps the active sign-in on its machine when session recency changes', async () => {
+        tauriDesktopState.value = false;
+        const initial = backendSession('m1', 10);
+        sessionStore.setState({ sessions: { [initial.id]: initial }, sessionListRenderables: sessionRows(initial) });
+        const screen = await renderProviderSettingsScreen();
+        await screen.pressByTestIdAsync('settings-provider-auth-device-code');
+
+        expect(screen.findByType('AppPaneScopeHost' as any).props.bottomPane?.props.machineId).toBe('m1');
+
+        const newer = backendSession('m2', 30);
+        await act(async () => {
+            sessionStore.setState({
+                sessions: { [initial.id]: initial, [newer.id]: newer },
+                sessionListRenderables: sessionRows(initial, newer),
+            });
+            machinesState = [...machinesState];
+            activeServerSnapshot = { ...activeServerSnapshot, generation: 2 };
+            activeServerSubscriber?.(activeServerSnapshot);
+        });
+
+        expect(screen.findByType('AppPaneScopeHost' as any).props.bottomPane?.props.machineId).toBe('m1');
     });
 
     it('falls back to active server machines when the server-scoped machine cache is not populated yet', async () => {

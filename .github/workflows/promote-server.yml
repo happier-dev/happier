@@ -263,6 +263,7 @@ jobs:
       candidate_sha: ${{ steps.select.outputs.candidate_sha }}
     steps:
       - name: Checkout trusted bump policy
+        if: inputs.bump != 'none'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ${{ job.workflow_repository }}
@@ -270,13 +271,15 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Capture trusted server bump helper
+        if: inputs.bump != 'none'
         run: cp scripts/pipeline/github/prepare-server-release-bump.mjs "$RUNNER_TEMP/prepare-server-release-bump.mjs"
       - name: Checkout exact pre-bump source
+        if: inputs.bump != 'none'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ needs.resolve_source.outputs.candidate_sha }}
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
       - name: Create bump GitHub App token
         if: inputs.bump != 'none'
@@ -338,7 +341,7 @@ jobs:
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ needs.resolve_source.outputs.candidate_sha }}
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
       - name: Apply trusted bump transform locally
         if: inputs.bump != 'none'
@@ -389,7 +392,7 @@ jobs:
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ needs.resolve_source.outputs.source_ref }}
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
       - name: Bind independently verified final source
         id: bind

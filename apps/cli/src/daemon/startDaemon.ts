@@ -21,7 +21,7 @@ import {
 import { ApiClient, isMachineContentPublicKeyMismatchError } from '@/api/api';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
-import { reconcileRecoveredSessionMachineControl } from './sessions/reconcileRecoveredSessionMachineControl';
+import { createRecoveredSessionMachineControlReconciler } from './sessions/reconcileRecoveredSessionMachineControl';
 import { isRpcMethodNotAvailableError } from '@happier-dev/protocol/rpcErrors';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
@@ -2687,48 +2687,17 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             });
           }
         }
-        const pendingSessionMachineAccessBindingIds = new Set(startupReattachResult.recoveredLiveSessionIds ?? []);
-        let sessionMachineAccessBindingReconcileInFlight: Promise<void> | null = null;
-        const reconcileSessionMachineAccessBindings = async (): Promise<void> => {
-          if (!apiMachineForSessions || pendingSessionMachineAccessBindingIds.size === 0) return;
-          if (sessionMachineAccessBindingReconcileInFlight) {
-            await sessionMachineAccessBindingReconcileInFlight;
-            if (!apiMachineForSessions || pendingSessionMachineAccessBindingIds.size === 0) return;
-          }
-
-          sessionMachineAccessBindingReconcileInFlight = (async () => {
-            const liveSessionsById = new Map<string, TrackedSession>();
-            for (const tracked of getCurrentChildren()) {
-              const sessionId = tracked.happySessionId?.trim();
-              if (sessionId) liveSessionsById.set(sessionId, tracked);
-            }
-            for (const sessionId of pendingSessionMachineAccessBindingIds) {
-              const tracked = liveSessionsById.get(sessionId);
-              if (!tracked) {
-                pendingSessionMachineAccessBindingIds.delete(sessionId);
-                continue;
-              }
-              try {
-                await reconcileRecoveredSessionMachineControl({
-                  credentials,
-                  sessionId,
-                  machineId,
-                  runnerPid: tracked.sessionRunnerPid ?? tracked.pid,
-                });
-                pendingSessionMachineAccessBindingIds.delete(sessionId);
-              } catch (error) {
-                logger.warn('[DAEMON RUN] Failed to reconcile recovered session machine control; will retry on reconnect', {
-                  sessionId,
-                  machineId,
-                  error: serializeAxiosErrorForLog(error),
-                });
-              }
-            }
-          })().finally(() => {
-            sessionMachineAccessBindingReconcileInFlight = null;
-          });
-          await sessionMachineAccessBindingReconcileInFlight;
-        };
+        const sessionMachineControlRecovery = createRecoveredSessionMachineControlReconciler({
+          credentials, machineId,
+          recoveredSessionIds: startupReattachResult.recoveredLiveSessionIds ?? [],
+          getLiveSessions: () => getCurrentChildren(),
+          isMachineReady: () => Boolean(apiMachineForSessions),
+          onError: (error, sessionId) => {
+            logger.warn('[DAEMON RUN] Failed to reconcile recovered session machine control; will retry on reconnect', {
+              sessionId, machineId, error: serializeAxiosErrorForLog(error),
+            });
+          },
+        });
         const orphanedDeadDaemonSessions = [...startupReattachResult.orphanedDeadDaemonSessions];
         const disconnectedTerminalHostCandidates = [...(startupReattachResult.disconnectedTerminalHostCandidates ?? [])];
         const unresolvedTerminalHostSessionIds = new Set(startupReattachResult.unresolvedTerminalHostSessionIds ?? []);
@@ -3303,8 +3272,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     trackedSessions: Array.from(pidToTrackedSession.values()),
                     credentials,
                   });
-                  pendingSessionMachineAccessBindingIds.add(normalizedExistingSessionId);
-                  await reconcileSessionMachineAccessBindings();
+                  await sessionMachineControlRecovery.reconcileSession(normalizedExistingSessionId);
                   // Best-effort: wake the live runner's pending queue so a queued message is
                   // delivered promptly on resume. The RESULT is intentionally advisory only.
                   //
@@ -8739,7 +8707,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 }, keptDueAtMs);
             apiMachine = connectedApiMachine;
             apiMachineForSessions = connectedApiMachine;
-            await reconcileSessionMachineAccessBindings();
+            // The existing onConnect recovery runs after the machine socket and heartbeat start.
 
             // Set RPC handlers
             if (diagnosticSubsystemGates.disableAutomationWorker) {
@@ -9160,7 +9128,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 onConnect: async () => {
                   if (shutdownInitiated) return;
 
-                  await reconcileSessionMachineAccessBindings();
+                  await sessionMachineControlRecovery.reconcilePending();
 
                   await recoverPendingSessionActivations({
                     token: credentials.token,

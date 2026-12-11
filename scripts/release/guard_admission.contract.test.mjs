@@ -1,3 +1,4 @@
+import { evaluate } from './releaseConditionsTestkit.mjs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { everyTruthyPathRequires, inheritedCallerAdmission } from './guardAdmissionTestkit.mjs';
@@ -31,26 +32,30 @@ function admitted(file, id, seen = new Set(), inheritedContext = true) {
   }
   return dependencies.some(dependency => admitted(file, dependency, seen, inheritedContext));
 }
-test('nightly root admits its actor before reusable release work', () => {
-  assert.equal(admitted('nightly-dev.yml', 'resolve_resume', new Set(), false), true);
-  const steps = workflows['nightly-dev.yml'].jobs.resolve_resume.steps;
-  const control = steps.find(step => step.name === 'Reject cross-repository or untrusted nightly control');
+test('scheduled release root admits trusted dev control and its actor before reusable work', () => {
+  assert.equal(admitted('release.yml', 'schedule_admission', new Set(), false), true);
+  const steps = workflows['release.yml'].jobs.schedule_admission.steps;
+  const control = steps.find(step => step.env?.WORKFLOW_REF === '${{ job.workflow_ref }}' && step.run);
   const actor = steps.find(step => step.uses === './.github/actions/release-actor-guard');
+  assert.ok(control);
   assert.ok(steps.indexOf(control) < steps.indexOf(actor));
   assert.equal(actor.if, undefined);
   for (const [repository, ref, expected] of [
     ['happier-dev/happier', 'refs/heads/dev', 0],
-    ['happier-dev/happier', 'refs/heads/preview', 0],
-    ['happier-dev/happier', 'refs/heads/main', 0],
+    ['happier-dev/happier', 'refs/heads/preview', 1],
+    ['happier-dev/happier', 'refs/heads/main', 1],
     ['other/repo', 'refs/heads/dev', 1],
     ['happier-dev/happier', 'refs/heads/untrusted', 1],
   ]) {
     const result = spawnSync('bash', ['-c', control.run], { env: {
       ...process.env, CALLER_REPOSITORY: repository, WORKFLOW_REPOSITORY: 'happier-dev/happier',
-      WORKFLOW_REF: `happier-dev/happier/.github/workflows/nightly-dev.yml@${ref}`,
+      EVENT_NAME: 'schedule', ACTOR: 'release-bot', TRIGGERING_ACTOR: 'release-bot',
+      WORKFLOW_REF: `happier-dev/happier/.github/workflows/release.yml@${ref}`,
     } });
-    assert.equal(result.status, expected, `${repository}@${ref}`);
+    assert.equal(result.status, expected, `${repository}@${ref}: ${result.stderr}`);
   }
+  assert.equal(admitted('release.yml', 'plan_dev', new Set(), false), true);
+  assert.equal(admitted('release.yml', 'release_channels', new Set(), false), true);
 });
 
 test('channel execution consumes root release actor admission', () => {
@@ -144,6 +149,7 @@ if (!process.env.GUARD_ADMISSION_MUTATION) test('OS-temp control passes and remo
     const spec = resolve(scratch, 'scripts/release/guard_admission.contract.test.mjs');
     cpSync(fileURLToPath(import.meta.url), spec);
     cpSync(resolve(root, 'scripts/release/guardAdmissionTestkit.mjs'), resolve(scratch, 'scripts/release/guardAdmissionTestkit.mjs'));
+    cpSync(resolve(root, 'scripts/release/releaseConditionsTestkit.mjs'), resolve(scratch, 'scripts/release/releaseConditionsTestkit.mjs'));
     const childEnv = { ...process.env, GUARD_ADMISSION_MUTATION: '1' };
     delete childEnv.NODE_TEST_CONTEXT;
     const run = () => spawnSync(process.execPath, ['--test', spec], {
@@ -198,5 +204,29 @@ test('every additional caller identity requires successful admission on every pa
       assert.ok(entryCalls.length, `${caller} must reach ${file}`);
       for (const [id] of entryCalls) assert.equal(admitted(caller, id, new Set(), false), true, `${caller}/${id} before ${file}`);
     }
+  }
+});
+
+
+test('scheduled dev inherits release admission only from canonical root control and the original actor', () => {
+  const trusted = { repository: 'happier-dev/happier', event_name: 'schedule', ref: 'refs/heads/dev', actor: 'maintainer', triggering_actor: 'maintainer', workflow_ref: 'happier-dev/happier/.github/workflows/release.yml@refs/heads/dev' };
+  for (const file of ['publish-cli-binaries.yml', 'publish-hstack-binaries.yml', 'publish-server-runtime.yml', 'publish-ui-web.yml', 'build-tauri.yml', 'build-ui-mobile-local.yml', 'release-npm.yml', 'publish-docker.yml', 'publish-github-release.yml', 'tests.yml', 'publish-ui-mobile-dev.yml']) {
+    const guard = workflows[file].jobs.release_actor_guard;
+    const actor = guard?.steps.find(step => step.uses === './.github/actions/release-actor-guard');
+    const refusal = actor?.if || guard?.if;
+    // Candidate publishers authorize in prepare rather than a separate actor job.
+    const candidateActor = workflows[file].jobs.prepare?.steps.find(step => step.uses === './.github/actions/release-actor-guard');
+    const condition = candidateActor?.if || refusal;
+    assert.ok(condition, `${file} has an inherited admission decision`);
+    const inputs = { run_providers: true, select_jobs_explicitly: true };
+    assert.equal(evaluate(condition, inputs, {}, trusted), false, `${file} consumes admitted schedule`);
+    for (const override of [{ repository: 'fork/happier' }, { event_name: 'push' }, { triggering_actor: 'other' }, { ref: 'refs/heads/main' }, { workflow_ref: 'happier-dev/happier/.github/workflows/nightly-dev.yml@refs/heads/dev' }]) {
+      assert.equal(evaluate(condition, inputs, {}, { ...trusted, ...override }), true, `${file} preserves admission for ${JSON.stringify(override)}`);
+    }
+  }
+  for (const file of ['promote-branch.yml', 'promote-ui.yml', 'promote-server.yml', 'promote-docs.yml', 'promote-website.yml']) {
+    const guard = workflows[file].jobs.release_actor_guard;
+    const actor = guard.steps.find(step => step.uses === './.github/actions/release-actor-guard');
+    assert.equal(evaluate(actor.if || guard.if, {}, {}, trusted), true, `${file} receives no scheduled standard authority`);
   }
 });

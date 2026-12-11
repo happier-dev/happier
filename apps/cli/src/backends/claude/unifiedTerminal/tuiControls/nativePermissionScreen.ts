@@ -18,6 +18,8 @@ function lastLineIndex(lines: readonly string[], pattern: RegExp): number {
 }
 
 const PLAN_QUESTION = 'Claude has written up a plan and is ready to execute. Would you like to proceed?';
+// Claude Code 2.1.339 can put cancellation last. Pane width and focus can hide either hint.
+const TOOL_PERMISSION_FOOTER = /^\s*(?:Esc to cancel(?: · Tab to amend)?(?: · ctrl\+x r to report unwanted prompt)?|(?:Tab to amend · )?(?:ctrl\+x r to report unwanted prompt · )?Esc to cancel)\s*$/u;
 const READ_OUTSIDE_CHOICES = [
     'Yes, and keep allowing any reads outside the working directories',
     'No, and block reads outside the working directories from now on',
@@ -71,7 +73,7 @@ export function parseClaudeNativePermissionScreen(text: string): ClaudeNativePer
             feedback: { optionIndex: options.length - 1, placeholder, text: feedbackText },
         };
     }
-    const footer = lastLineIndex(lines, /^\s*Esc to cancel(?: · Tab to amend)?(?: · ctrl\+x r to report unwanted prompt)?\s*$/u);
+    const footer = lastLineIndex(lines, TOOL_PERMISSION_FOOTER);
     if (footer < 0 || lines.slice(footer + 1).some((line) => line.trim())) return null;
     const question = lastLineIndex(lines.slice(0, footer), /^\s*(?:Do you want to .+|Allow .+)\?\s*$/u);
     if (question < 0) return null;

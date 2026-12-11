@@ -8,7 +8,7 @@ const base = {
   validatedSourceSha: 'a'.repeat(40),
   ciGateResult: 'success',
   checksProfile: 'fast',
-  environment: 'preview',
+  environment: 'dev',
   publishServerRuntimeNeeded: true,
   publishCliBinariesNeeded: true,
   publishStack: false,
@@ -17,7 +17,17 @@ const base = {
   gates: { mysql: 'skipped', platform: 'skipped', trustRoots: 'skipped' },
 };
 
-test('admits a preview when no heavy risk gate applies', () => {
+test('refuses a release environment outside dev, alpha and production', () => {
+  for (const environment of ['preview', 'staging', '']) {
+    assert.throws(() => admitRelease({ ...base, environment }), /release environment/i);
+  }
+  for (const environment of ['dev', 'alpha']) {
+    assert.deepEqual(admitRelease({ ...base, environment }), { admitted: true });
+  }
+  assert.deepEqual(admitRelease({ ...base, environment: 'production', checksProfile: 'full' }), { admitted: true });
+});
+
+test('admits a dev release when no heavy risk gate applies', () => {
   assert.deepEqual(admitRelease(base), { admitted: true });
 });
 
@@ -75,7 +85,7 @@ test('channel admission refuses missing planned source even when source CI is wa
     VALIDATED_SOURCE_SHA: base.validatedSourceSha,
     CI_GATE_RESULT: 'success',
     CHECKS_PROFILE: 'fast',
-    DEPLOY_ENVIRONMENT: 'preview',
+    DEPLOY_ENVIRONMENT: 'dev',
   };
   assert.deepEqual(admitReleaseFromEnvironment(env), { admitted: true });
   for (const missingSource of [undefined, '']) {

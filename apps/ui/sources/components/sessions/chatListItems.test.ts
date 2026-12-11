@@ -486,9 +486,91 @@ describe('buildChatListItems', () => {
         expect(pendingQueue?.kind).toBe('pending-queue');
         expect(pendingQueue?.kind === 'pending-queue' && pendingQueue.pendingMessages.map((p) => p.localId)).toEqual([null, '']);
     });
+
+    it('groups tool calls across intervening thinking rows but not assistant text', () => {
+        const messages: Message[] = [
+            buildToolCallMessage({ id: 'tool-1', localId: null, createdAt: 1 }),
+            { kind: 'agent-text', id: 'thinking-1', localId: null, createdAt: 2, text: 'thinking', isThinking: true },
+            buildToolCallMessage({ id: 'tool-2', localId: null, createdAt: 3 }),
+            { kind: 'agent-text', id: 'assistant-1', localId: null, createdAt: 4, text: 'visible reply', isThinking: false },
+            buildToolCallMessage({ id: 'tool-3', localId: null, createdAt: 5 }),
+        ];
+        const messagesById = Object.fromEntries(messages.map((m) => [m.id, m]));
+
+        const items = buildChatListItems({
+            messageIdsOldestFirst: messages.map((m) => m.id),
+            messagesById,
+            pendingMessages: [],
+            groupConsecutiveToolCalls: true,
+        });
+
+        expect(items.map((item) => item.kind)).toEqual(['tool-calls-group', 'message', 'message', 'tool-calls-group']);
+        expect(items[0]?.kind === 'tool-calls-group' && items[0].toolMessageIds).toEqual(['tool-1', 'tool-2']);
+        expect(items[1]?.kind === 'message' && items[1].messageId).toBe('thinking-1');
+        expect(items[2]?.kind === 'message' && items[2].messageId).toBe('assistant-1');
+        expect(items[3]?.kind === 'tool-calls-group' && items[3].toolMessageIds).toEqual(['tool-3']);
+    });
 });
 
 describe('buildChatListItemsCached', () => {
+    it('ends a cached tool group when a Thinking row starts a fork', () => {
+        const messages: Message[] = [
+            buildToolCallMessage({ id: 'parent-tool', localId: null, createdAt: 1 }),
+            { kind: 'agent-text', id: 'thinking', localId: null, createdAt: 2, text: 'thinking', isThinking: true },
+            buildToolCallMessage({ id: 'child-tool', localId: null, createdAt: 3 }),
+        ];
+        const opts = {
+            messagesById: Object.fromEntries(messages.map((message) => [message.id, message])),
+            pendingMessages: [],
+            groupConsecutiveToolCalls: true,
+            forkBoundaryBeforeMessageIds: new Set(['thinking']),
+            forkBoundarySignature: 'thinking',
+        };
+        const before = buildChatListItemsCached({ ...opts, cache: null, messageIdsOldestFirst: ['parent-tool'] });
+        const after = buildChatListItemsCached({
+            ...opts, cache: before.cache, messageIdsOldestFirst: ['parent-tool', 'thinking', 'child-tool'],
+        });
+        const cold = buildChatListItemsCached({
+            ...opts, cache: null, messageIdsOldestFirst: ['parent-tool', 'thinking', 'child-tool'],
+        });
+
+        expect(after.items.map((item) => item.kind === 'tool-calls-group' ? item.toolMessageIds : item.id))
+            .toEqual([['parent-tool'], 'msg:thinking', ['child-tool']]);
+        expect(after.items).toEqual(cold.items);
+    });
+
+    it('reuses cached rows on text deltas and regroups when Thinking becomes an assistant reply', () => {
+        const thinking = { kind: 'agent-text', id: 'thinking', localId: null, createdAt: 3, text: 'thinking', isThinking: true } as const;
+        const messages: Message[] = [
+            { kind: 'user-text', id: 'prompt', localId: null, createdAt: 1, text: 'prompt' },
+            buildToolCallMessage({ id: 'first', localId: null, createdAt: 2 }),
+            thinking,
+            buildToolCallMessage({ id: 'second', localId: null, createdAt: 4 }),
+        ];
+        const opts = { pendingMessages: [], groupConsecutiveToolCalls: true };
+        const ids = messages.map((message) => message.id);
+        const messagesById = Object.fromEntries(messages.map((message) => [message.id, message]));
+        const prefix = buildChatListItemsCached({ ...opts, messagesById, messageIdsOldestFirst: ids.slice(0, 3), cache: null });
+        const appended = buildChatListItemsCached({ ...opts, messagesById, messageIdsOldestFirst: ids, cache: prefix.cache });
+        const cold = buildChatListItems({ ...opts, messagesById, messageIdsOldestFirst: ids });
+        expect(appended.items).toEqual(cold);
+        expect(appended.items[0]).toBe(prefix.items[0]);
+        expect(appended.items[2]).toBe(prefix.items[2]);
+        expect(appended.items[1]).toMatchObject({ kind: 'tool-calls-group', toolMessageIds: ['first', 'second'] });
+
+        const streamed = buildChatListItemsCached({
+            ...opts, messageIdsOldestFirst: ids, cache: appended.cache,
+            messagesById: { ...messagesById, thinking: { ...thinking, text: 'more thinking' } },
+        });
+        expect(streamed.items).toBe(appended.items);
+        const changed = buildChatListItemsCached({
+            ...opts, messageIdsOldestFirst: ids, cache: streamed.cache,
+            messagesById: { ...messagesById, thinking: { ...thinking, isThinking: false } },
+        });
+        expect(changed.items.filter((item) => item.kind === 'tool-calls-group').map((item) => item.toolMessageIds))
+            .toEqual([['first'], ['second']]);
+    });
+
     it('starts a new tool-call group before a fork boundary message', () => {
         const messages: Message[] = [
             buildToolCallMessage({ id: 'parent-tool', localId: null, createdAt: 1 }),
@@ -546,6 +628,33 @@ describe('buildChatListItemsCached', () => {
             originSessionId: 'parent',
             isReadOnlyContext: true,
         });
+    });
+
+    it('appends a later tool call to an existing group across an intervening thinking row', () => {
+        const messages: Message[] = [
+            buildToolCallMessage({ id: 'tool-1', localId: null, createdAt: 1 }),
+            { kind: 'agent-text', id: 'thinking-1', localId: null, createdAt: 2, text: 'thinking', isThinking: true },
+            buildToolCallMessage({ id: 'tool-2', localId: null, createdAt: 3 }),
+        ];
+        const messagesById = Object.fromEntries(messages.map((m) => [m.id, m]));
+
+        const before = buildChatListItemsCached({
+            cache: null,
+            messageIdsOldestFirst: ['tool-1', 'thinking-1'],
+            messagesById,
+            pendingMessages: [],
+            groupConsecutiveToolCalls: true,
+        });
+        const after = buildChatListItemsCached({
+            cache: before.cache,
+            messageIdsOldestFirst: ['tool-1', 'thinking-1', 'tool-2'],
+            messagesById,
+            pendingMessages: [],
+            groupConsecutiveToolCalls: true,
+        });
+
+        expect(after.items.map((item) => item.kind)).toEqual(['tool-calls-group', 'message']);
+        expect(after.items[0]?.kind === 'tool-calls-group' && after.items[0].toolMessageIds).toEqual(['tool-1', 'tool-2']);
     });
 
     it('starts a new appended tool-call group before a fork boundary message', () => {
