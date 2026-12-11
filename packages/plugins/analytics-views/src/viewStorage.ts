@@ -18,6 +18,7 @@ import {
 } from './viewArtifact.js';
 import {
     ANALYTICS_VIEW_HOSTED_REQUIRES_VERIFIED_REVISION_V1,
+    type AnalyticsViewHostedConsentResultV1Schema,
     isDatabaseQueryAnalyticsViewV1,
     type AnalyticsViewDefinitionInputV1, type AnalyticsViewHostedConsentInputV1, type AnalyticsViewHostedTrustRefusalV1,
     type AnalyticsViewUpdateInputV1, type AnalyticsViewUpdateResultV1,
@@ -144,6 +145,8 @@ export async function consentToHostedAnalyticsView(
         ...(brokerPublication && publication.source.kind === 'database_query' ? { brokerSource: publication.source } : {}) };
 }
 
+type HostedDatabaseQuerySource = NonNullable<ProtocolSchemaOutput<typeof AnalyticsViewHostedConsentResultV1Schema>['brokerSource']>;
+
 async function readHostedDatabaseQuerySource(
     context: ViewStorageContext,
     savedQuery: SavedDatabaseQueryRefV1,
@@ -181,8 +184,10 @@ async function readHostedDatabaseQuerySource(
     const connection = referencedConnection as ProtocolSchemaOutput<typeof DatabaseConnectionSavedSecretReadResultV1Schema>;
     const { engine } = connection;
     if (engine !== 'postgresql' && engine !== 'mysql') throw new PluginError({ code: 'data_view_invalid_request' });
-    const executable = { kind: 'database_query' as const, savedQuery, contentDigest: definition.contentDigest,
-        engine, definition: { statement, connectionRef, parameters: definition.parameters, ...(series ? { series } : {}) } };
+    const executable: Omit<HostedDatabaseQuerySource, 'credentialResourceId' | 'credentialRevision'> = {
+        kind: 'database_query', savedQuery, contentDigest: definition.contentDigest,
+        engine, definition: { statement, connectionRef, parameters: definition.parameters, ...(series ? { series } : {}) },
+    };
     if (brokerCredential) return { ...executable, credentialResourceId: brokerCredential.resourceId, credentialRevision: brokerCredential.revision };
 
     const { secretId, sharedSecretRef } = connection;
