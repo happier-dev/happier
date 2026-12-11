@@ -3,12 +3,11 @@
   "intent": "Open the GitHub PR while capture waits on the enrolled project's preview row. Bind that PR's preview name and displayed head. Join the verified webhook, deployment admission, full receipt SHA, and preview HTTP response on this PR and exact head.",
   "prepare": [
     { "op": "open", "path": "/deployments/REPLACE_WITH_PROJECT_ID?serverId=REPLACE_WITH_HOME_ID&happier_hmr=0" },
-    { "op": "browser", "args": ["wait", "[data-testid=\"project-deployments.rail.row.REPLACE_WITH_TEMPLATE_ENVIRONMENT_ID\"]"] }
+    { "op": "browser", "args": ["wait", "[data-testid=\"project-deployments.project.environments.row.REPLACE_WITH_TEMPLATE_ENVIRONMENT_ID\"]"] }
   ],
   "steps": [
-    { "op": "browser", "args": ["wait", "[data-testid=\"project-deployments.rail.previews\"]"] },
-    { "op": "browser", "args": ["wait", "--fn", "Array.from(document.querySelectorAll('[data-testid^=\"project-deployments.rail.row.\"]')).some(row => row.textContent.includes('REPLACE_WITH_PREVIEW_NAME'))"] },
-    { "op": "browser", "args": ["eval", "Array.from(document.querySelectorAll('[data-testid^=\"project-deployments.rail.row.\"]')).find(row => row.textContent.includes('REPLACE_WITH_PREVIEW_NAME')).click()"] },
+    { "op": "browser", "args": ["wait", "--fn", "Array.from(document.querySelectorAll('[data-testid^=\"project-deployments.project.previewRows.row.\"]')).some(row => row.textContent.includes('REPLACE_WITH_PREVIEW_NAME'))"] },
+    { "op": "browser", "args": ["eval", "Array.from(document.querySelectorAll('[data-testid^=\"project-deployments.project.previewRows.row.\"]')).find(row => row.textContent.includes('REPLACE_WITH_PREVIEW_NAME')).click()"] },
     { "op": "browser", "args": ["wait", "--fn", "document.querySelector('[data-testid=\"project-deployments.environment.serving.cells.version\"]')?.textContent.split(/[^a-zA-Z0-9_]+/).includes('REPLACE_WITH_DISPLAYED_HEAD') === true"] }
   ]
 }
