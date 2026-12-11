@@ -122,15 +122,20 @@ const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMe
 const { WorkflowEditorBody } = await import('../screens/WorkflowEditorBody');
 const { WorkflowCompanionNavigation } = await import('../navigation/WorkflowNavigationViews');
 const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
-const { default: WorkflowRouteEntry } = await import('@/app/(app)/workflows/[id]/index');
-const { default: WorkflowsIndexRouteEntry } = await import('@/app/(app)/workflows/index');
+const workflowRouteModule = await import('@/app/(app)/workflows/[id]/index');
+const workflowsIndexRouteModule = await import('@/app/(app)/workflows/index');
+const { default: WorkflowRouteEntry } = workflowRouteModule;
+const { default: WorkflowsIndexRouteEntry } = workflowsIndexRouteModule;
 const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
 const { WorkspaceShell } = await import('@/components/appShell/workspace/WorkspaceShell');
+const { setAdmittedWorkspaceEntryHref } = await import('@/components/appShell/workspace/workspaceBrowserHistory');
+const { workspaceLayoutScopeKey } = await import('@/components/appShell/workspace/workspacePersistence');
 const { registerWorkspaceRouteContext } = await import('@/components/appShell/workspace/workspaceRouteContext');
 const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
 const { HorizontalSafeAreaProvider } = await import('@/components/navigation/safeArea/HorizontalSafeArea');
 const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
 const { storage } = await import('@/sync/domains/state/storage');
+const { workspaceLayoutsState } = await import('@/sync/domains/state/filePaneUiState');
 const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { t } = await import('@/text');
 const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
@@ -152,6 +157,9 @@ beforeEach(async () => {
     dictationFeatures = undefined;
     accountSettingsFixture = settingsParse({ experiments: true, featureToggles: { workflows: true, automations: true } });
     route.pathname = '/workflows'; route.params = {};
+    // Each case starts with a new visit. The previous case's admitted child
+    // otherwise treats this parent URL as an Expo mirror of that editor.
+    setAdmittedWorkspaceEntryHref(null);
     window.history.replaceState(null, '', route.pathname);
     await homes.reset();
     resetSessionDraftRepositoryForTests();
@@ -236,8 +244,8 @@ beforeEach(async () => {
     workspace = undefined;
     // Expo's module-loader boundary resolves the actual production route modules.
     registerWorkspaceRouteContext(Object.assign((key: string) => {
-        if (key === './(app)/workflows/index.tsx') return import('@/app/(app)/workflows/index');
-        if (key === './(app)/workflows/[id]/index.tsx') return import('@/app/(app)/workflows/[id]/index');
+        if (key === './(app)/workflows/index.tsx') return workflowsIndexRouteModule;
+        if (key === './(app)/workflows/[id]/index.tsx') return workflowRouteModule;
         throw new Error(`Unexpected Workspace module: ${key}`);
     }, { keys: () => ['./(app)/workflows/index.tsx', './(app)/workflows/[id]/index.tsx'] }));
 });
@@ -245,6 +253,7 @@ afterEach(async () => {
     standardCleanup();
     for (const release of releases.splice(0)) release();
     restoreActionLoader?.(); restoreActionLoader = undefined;
+    if (connection) workspaceLayoutsState.remove(workspaceLayoutScopeKey({ serverId: connection.serverId, accountId: 'account-a', windowId: 'main' }));
     await connection?.dispose(); connection = undefined;
     resetServerFeaturesClientForTests();
     vi.restoreAllMocks();
@@ -274,9 +283,12 @@ function App(props: Readonly<{ hosted: boolean; editor: boolean }>) {
     </InjectedAuthProvider>;
 }
 
-function connectAgentToApp() {
-    const socket = sockets.slice().reverse().find(candidate => candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0);
-    if (!socket) throw new Error('Expected the actual Account reverse receiver');
+async function connectAgentToApp() {
+    const socket = await vi.waitFor(() => {
+        const receiver = sockets.slice().reverse().find(candidate => candidate.connected && candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0);
+        if (!receiver) throw new Error('Expected the actual Account reverse receiver');
+        return receiver;
+    });
     const registered = new Set<string>();
     const emit = vi.spyOn(socket, 'emit').mockImplementation((event, ...args) => {
         const payload: unknown = args[0];
@@ -322,7 +334,7 @@ it('lets an Agent add the selected live Machine event to the workflow draft and 
         metadata: { ...createMachineFixture().metadata!, displayName: 'QA worktree Machine' },
         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
     await publishMachineInventoryForTest(scope, [machine]);
-    const agent = connectAgentToApp();
+    const agent = await connectAgentToApp();
     const screen = await renderScreen(<App hosted={false} editor />);
     await vi.waitFor(() => expect(screen.findAllByType(WorkflowCompanionNavigation)).toHaveLength(1));
     await act(async () => screen.findByType(WorkflowCompanionNavigation).props.onSelect('events'));
@@ -402,7 +414,7 @@ it.each([
         accountSettingsFixture = settingsParse({ ...accountSettingsFixture,
             featureToggles: { ...accountSettingsFixture.featureToggles, voice: true } });
     }
-    const agent = connectAgentToApp();
+    const agent = await connectAgentToApp();
     const screen = await renderScreen(<App hosted={hosted} editor={false} />, { createNodeMock: element => {
         // Native refs/geometry are supplied by the OS; all focus and edit owners remain real.
         if (element.type === 'TextInput' || element.type === 'HappierComposerInput'
@@ -430,8 +442,11 @@ it.each([
         await vi.waitFor(() => expect(screen.findHostByTestId('workflows-home:agent')).not.toBeNull());
         await screen.pressByTestIdAsync('workflows-home:agent');
     } else {
-        const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'workflows-column:add:menu');
-        if (!menu) throw new Error('Expected Create menu');
+        const menu = await vi.waitFor(() => {
+            const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'workflows-column:add:menu');
+            if (!menu) throw new Error('Expected Create menu');
+            return menu;
+        });
         await act(async () => menu.props.onSelect('agent'));
     }
     await vi.waitFor(() => expect(screen.findHostByTestId('side-chat-new')).not.toBeNull());
@@ -466,7 +481,10 @@ it.each([
     // Focus the actual editable step prompt, preserving its mounted editor address.
     const step = body.props.draftStore.get().blocks.find((block: { kind: string }) => block.kind === 'step');
     if (!step) throw new Error('Expected the real editor initial step');
-    await act(async () => body.props.onSelectBlock(step.id));
+    await act(async () => {
+        body.props.onChangeView('steps');
+        body.props.onSelectBlock(step.id);
+    });
     const promptId = `workflow-editor-step-${step.id}-prompt`;
     const summaryId = promptId.replace(/-prompt$/, '-summary-prompt');
     if (screen.findHostByTestId(summaryId)) await screen.pressByTestIdAsync(summaryId);
