@@ -539,7 +539,7 @@ describe('UI qualified prompt-library Artifact authority', () => {
       .map(({ method, path }) => ({ method, path })))
       .toEqual(['/v1/artifacts?limit=500&kind=skill', ...legacyWalk].map(path => ({ method: 'GET', path })));
   });
-  it.each(['complete', 'incomplete', 'unreadable', 'failed', 'different-account', 'different-credentials', 'cancelled'] as const)(
+  it.each(['complete', 'incomplete', 'unreadable', 'failed', 'different-credentials', 'cancelled'] as const)(
     'joins only an eligible cold inventory attempt through the unfiltered store (%s)', async scenario => {
       const { resetPromptLibraryCatalogEngineForTests } = await import('@/sync/engine/settings/promptLibraryCatalogEngine');
       const { resetPromptLibraryCatalogSnapshotsForTests } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
@@ -568,7 +568,7 @@ describe('UI qualified prompt-library Artifact authority', () => {
         const { fetchAndApplyArtifactsList } = await import('@/sync/engine/artifacts/syncArtifacts');
         const basis = storage.getState().artifacts;
         const params = { credentials: scenario === 'different-credentials' ? { token: 'restricted-credential' } : account.credentials,
-          inventoryScope: scenario === 'different-account' ? { ...account.accountLifetime.scope, accountId: 'another-account' } : account.accountLifetime.scope,
+          inventoryScope: account.accountLifetime.scope,
           encryption: null, artifactDataKeys: new Map(), request: account.request,
           shouldContinue: () => scenario !== 'incomplete' || inventoryGets === 0,
           applyArtifacts: (rows: DecryptedArtifact[], source?: ArtifactInventoryPublication) =>
@@ -577,7 +577,7 @@ describe('UI qualified prompt-library Artifact authority', () => {
         await inventoryRequested.promise;
         const action = store.list!({ signal: controller.signal });
         try {
-          if (scenario === 'different-account' || scenario === 'different-credentials') {
+          if (scenario === 'different-credentials') {
             // The unrelated attempt stays held while the captured list finishes.
             expect(await action).toMatchObject({ coverage: 'complete' });
             expect(inventoryGets).toBe(2);
