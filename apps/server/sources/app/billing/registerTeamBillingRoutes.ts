@@ -230,7 +230,6 @@ export function registerTeamBillingRoutes(
                 active: billing.active,
                 cancellationPending,
                 hadPaidSeats: qualified.team.paidSeats > 0,
-                cancellationScheduled: qualified.team.planCancellationScheduled === true,
                 seats: {
                     freeSeats: billing.freeSeats,
                     paidSeats: billing.paidSeats,
@@ -249,8 +248,8 @@ export function registerTeamBillingRoutes(
             throw error;
         });
         const hasObligation = subscriptions === null ? result.active : subscriptions.length > 0;
-        const scheduled = subscriptions === null ? result.active && result.cancellationScheduled
-            : hasObligation && subscriptions.every(subscription => subscription.cancel_at_period_end === true);
+        const scheduled = subscriptions !== null && hasObligation
+            && subscriptions.every(subscription => subscription.cancel_at_period_end === true);
         return reply.send({
             ...result.seats,
             checkoutAvailable: subscriptions !== null && result.seats.checkoutAvailable && !hasObligation && !result.cancellationPending,

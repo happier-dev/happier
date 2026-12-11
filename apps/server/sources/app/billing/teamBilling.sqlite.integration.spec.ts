@@ -677,6 +677,16 @@ describe("Team seats and checkout (SQLite integration)", () => {
                 paidSeats: 1, checkoutAvailable: false,
                 billingActions: { portalAvailable: true, cancellationAvailable: true, cancellationScheduled: false },
             });
+
+            providerAvailable = false;
+            const mixedDuringOutage = await seats();
+            expect(mixedDuringOutage.statusCode).toBe(200);
+            expect(mixedDuringOutage.json()).toMatchObject({
+                paidSeats: 1, checkoutAvailable: false,
+                billingActions: { portalAvailable: true, cancellationAvailable: true, cancellationScheduled: false },
+            });
+            expect((await post("/v1/teams/billing/cancel", { v: 1, teamId: team.id })).json()).toEqual({ status: "pending" });
+            await expect(db.teamBillingCancellation.count({ where: { teamId: team.id, completedAt: null } })).resolves.toBe(1);
         } finally {
             await app.close();
         }
