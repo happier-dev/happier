@@ -30,7 +30,7 @@ vi.mock('react-native', async () => {
     return createReactNativeWebMock();
 });
 
-it('offers exact-Machine Team accounts while preserving personal inheritance and controlled echoes', async () => {
+it('offers Home-scoped Team accounts while preserving personal inheritance and controlled echoes', async () => {
     const bridge = await loadSyncSingletonForTests();
     const previous = storage.getState();
     const accountId = 'authoring-purpose';
@@ -57,6 +57,7 @@ it('offers exact-Machine Team accounts while preserving personal inheritance and
     const value = { v: 1 as const, bindings: [{ purpose: { consumer, purpose: 'primary' },
         target: { kind: 'account' as const, account: { service, accountId: 'work' } } }] };
     let denied = false;
+    const discoverBodies: { executionMachineId?: string }[] = [];
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://authoring-purpose.test', accountId,
         request: (input, init) => {
             const pathname = new URL(String(input)).pathname;
@@ -65,9 +66,8 @@ it('offers exact-Machine Team accounts while preserving personal inheritance and
                 items: [teamSummaryFixture({ id: 'engineering' })], nextCursor: null,
             }));
             if (pathname === '/v1/teams/credential-resources/entitled/discover') {
-                const request = JSON.parse(String(init?.body)) as { executionMachineId?: string };
-                return Promise.resolve(Response.json({ resources: request.executionMachineId === 'review-machine' ? [resource] : [],
-                    nextCursor: null, failures: [] }));
+                discoverBodies.push(JSON.parse(String(init?.body)) as { executionMachineId?: string });
+                return Promise.resolve(Response.json({ resources: [resource], nextCursor: null, failures: [] }));
             }
             if (pathname === '/v1/account/entity-rows/connected-accounts/purposes') return Promise.resolve(denied
                 ? new Response(null, { status: 403 })
@@ -150,12 +150,13 @@ it('offers exact-Machine Team accounts while preserving personal inheritance and
         expect(await chosenRows('Mixed')).toEqual([]);
         expect(screen.getTextContent()).toContain('Mixed');
 
-        // Generic defaults without an execution Machine keep the personal account choices.
+        // Generic discovery is Home-scoped: the Machine neither adds nor removes Team accounts.
         await picker.unmount();
         await screen.update(renderField(authored, undefined, null));
         const genericContent = screen.findByType(AgentInputContentPopover).props.content;
         picker = await renderScreen(genericContent({ maxHeight: 420, requestClose() {} }), { wrapper });
-        expect(picker.getTextContent()).not.toContain('Team Codex');
+        expect(picker.getTextContent()).toContain('Team Codex');
+        expect(discoverBodies.every(body => body.executionMachineId === undefined)).toBe(true);
         const genericOptions = picker.findByType(SelectionList).props.rootStep.sections
             .flatMap((section: { options: readonly { id: string }[] }) => section.options);
         expect(genericOptions.some((option: { id: string }) => option.id.endsWith(':profile:work'))).toBe(true);
