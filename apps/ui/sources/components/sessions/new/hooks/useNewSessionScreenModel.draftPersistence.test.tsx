@@ -210,6 +210,7 @@ function daemonAgentProjection(input: Readonly<{
     identity?: Readonly<{ pluginId: string; localId: string }>;
     catalogAgentId?: string;
     cloudSession?: true;
+    cloudModels?: true;
 }>) {
     const identity = input.identity ?? { pluginId: 'happier.agent.codex', localId: 'codex' };
     const id = identity.pluginId === `happier.agent.${identity.localId}`
@@ -222,7 +223,10 @@ function daemonAgentProjection(input: Readonly<{
                 id, identity, title: input.title, channel: input.identity ? 'plugin' : 'stable',
                 catalogAgentId: input.catalogAgentId ?? (input.identity ? undefined : 'codex'),
                 ...(input.cloudSession ? { cloudSession: input.cloudSession } : {}),
-                capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+                capabilities: {
+                    surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true },
+                    ...(input.cloudModels ? { cloudModels: input.cloudModels } : {}),
+                },
             },
         },
         familiesById: {},
@@ -698,8 +702,9 @@ vi.mock('@/scm/scmRepositoryService', () => ({
     },
 }));
 
+const enabledAgentIdsState = vi.hoisted(() => ({ value: ['codex', 'claude'] }));
 vi.mock('@/agents/hooks/useEnabledAgentIds', () => ({
-    useEnabledAgentIds: () => ['codex', 'claude'],
+    useEnabledAgentIds: () => enabledAgentIdsState.value,
 }));
 
 vi.mock('@/agents/catalog/catalog', async (importOriginal) => {
@@ -895,6 +900,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
     });
 
     beforeEach(async () => {
+        enabledAgentIdsState.value = ['codex', 'claude'];
         useRealDraftRepository.value = false;
         resetAcpCatalogEngineForTests();
         resetAcpCatalogSnapshotsForTests();
@@ -1608,6 +1614,48 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             expect(model?.simpleProps?.agentType).toBe('acme.review/review');
             expect(model?.simpleProps?.agentLabel).toBe('Acme Review Agent');
         });
+    });
+
+    it.each([
+        { agentId: 'codex', offersModels: false },
+        { agentId: 'cursor', offersModels: true },
+        { agentId: 'devin', offersModels: false },
+        { agentId: 'droid', offersModels: false },
+        { agentId: 'kilo', offersModels: false },
+    ])('offers the hosted catalog only when the selected Cloud Agent $agentId contributes it', async ({ agentId, offersModels }) => {
+        enabledAgentIdsState.value = [agentId, 'claude'];
+        settingsState.useEnhancedSessionWizard = true;
+        const identity = { pluginId: `happier.agent.${agentId}`, localId: agentId };
+        const backendTarget = { kind: 'agent' as const, identity };
+        const backendTargetKey = `agent:${identity.pluginId}/${identity.localId}`;
+        searchParamsState.value = { dataId: 'cloud-catalog', backendTargetKey, backendTarget: JSON.stringify(backendTarget) };
+        tempSessionDataState.value = {
+            machineId: 'machine-2', agentTarget: backendTarget,
+            backendNewSessionOptionStateByTargetKey: { [backendTargetKey]: { cloudSelected: true } },
+        };
+        const cloudProjection = daemonAgentProjection({
+            title: agentId, identity, catalogAgentId: agentId, cloudSession: true,
+            ...(offersModels ? { cloudModels: true } : {}),
+        });
+        const localProjection = daemonAgentProjection({
+            title: 'Claude', identity: agentTarget('claude').identity, catalogAgentId: 'claude',
+        });
+        machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
+            supported: true,
+            projection: { ...cloudProjection, agentsById: { ...cloudProjection.agentsById, ...localProjection.agentsById } },
+        });
+
+        const hook = await renderNewSessionScreenModel(() => {});
+        await settleNewSessionScreenModel();
+        const model = hook.getCurrent();
+        if (model.variant !== 'wizard') throw new Error('Expected the new-session wizard');
+        expect(model.sessionIsolation?.agentEnvironment, `Cloud placement for ${agentId}`).toBeDefined();
+        const option = model.wizardProps.agent.agentPickerOptions?.find(entry => entry.id === backendTargetKey);
+        expect(option, `Cloud picker row for ${agentId}`).toBeDefined();
+        const detail = option?.renderDetailContent?.();
+        const hasHostedDetail = React.isValidElement<{ runtimeDescriptorV1?: { agent: { source: string } } }>(detail)
+            && detail.props.runtimeDescriptorV1?.agent.source === 'cloud';
+        expect(hasHostedDetail, `Hosted catalog detail for ${agentId}`).toBe(offersModels);
     });
 
     it('allows retained Cloud continuation for a projected Agent without fresh authoring metadata', async () => {

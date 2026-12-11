@@ -12281,6 +12281,15 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the SDK derives the optional `capabilities.cloudModels`
+flag from an Agent's `preflightSessionControls.cloudModels` reader. The
+new-session picker offers the hosted catalog only when the Agent catalog
+advertises that flag. Its absence keeps the Agent's existing model controls.
+Deploy the declaration publisher, daemon catalog and strict UI readers
+together. Session metadata and credential bindings keep their shapes.
+The 0.2 checkout at `3ade0ac6866` has no plugin Agent declaration or
+bundled Cursor manifest on this path.
+
 In unreleased 0.3, a hosted Data View interval resume can send
 `intervalStartsAt` on its schedule mutation. Home seeds the existing schedule
 cursor with that instant, matching the private broker's signed interval

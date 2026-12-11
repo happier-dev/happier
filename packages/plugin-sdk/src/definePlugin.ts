@@ -1467,13 +1467,18 @@ function projectActionContracts(
 function projectAgent(localId: string, definition: PluginAgentDefinition) {
     const sharing = definition.connectedAccountLaunch?.stateSharingDescriptor;
     const continuity = definition.connectedAccountLaunch?.switchContinuity;
-    const { connectedToNativeSwitchUnsupported: _authoredUnsupported, ...capabilities } = definition.declaration.capabilities;
+    const {
+        connectedToNativeSwitchUnsupported: _authoredUnsupported,
+        cloudModels: _authoredCloudModels,
+        ...capabilities
+    } = definition.declaration.capabilities;
     return Object.freeze({ ...definition.declaration, id: localId,
         ...(definition.accountSettings ? { accountSettings: {
             settingLocalIds: [...definition.accountSettings.settingLocalIds],
         } } : {}),
         capabilities: {
             ...capabilities,
+            ...(definition.preflightSessionControls?.cloudModels ? { cloudModels: true as const } : {}),
             // Publish a definite refusal only. Service-specific sharing and
             // restart viability remain decisions of the executable switch owner.
             ...(continuity && !continuity.supportedTransitions?.includes('connected_to_native')

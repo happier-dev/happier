@@ -396,6 +396,8 @@ const PluginAgentCommonCapabilitiesV2Shape = {
   providerStateSharing: z.optional(PluginAgentProviderStateSharingCapabilityV2Schema),
   /** An existing connected Session cannot switch to native sign-in with continuity. */
   connectedToNativeSwitchUnsupported: z.optional(z.literal(true)),
+  /** The Agent contributes a hosted model reader for its Cloud Sessions. */
+  cloudModels: z.optional(z.literal(true)),
 };
 const PluginAgentCapabilitiesV2Shape = {
   ...PluginAgentCommonCapabilitiesV2Shape,
@@ -569,6 +571,7 @@ const PluginAgentExternalSessionsAuxiliaryV2Schema = lazyZodSchema(() => z.stric
     surfaces: PluginAgentCapabilitySurfacesV2Schema.check(z.refine((values) => values.includes('externalSessions'), 'An auxiliary-only Agent must declare the externalSessions surface.')),
     providerStateSharing: z.optional(PluginAgentProviderStateSharingCapabilityV2Schema),
     connectedToNativeSwitchUnsupported: z.optional(z.literal(true)),
+    cloudModels: z.optional(z.literal(true)),
   }),
 }));
 

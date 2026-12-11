@@ -2623,6 +2623,37 @@ describe('definePlugin', () => {
         });
     });
 
+    it('publishes Cloud model support for the Agent that contributes the reader', () => {
+        const pluginId = 'example.cloud-catalog';
+        const cloudAgent = {
+            declaration: {
+                title: 'Cloud Agent',
+                runtime: { kind: 'custom', cloud: true },
+                primary: 'sessions',
+                capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+            },
+            factory: () => ({ sessions: { open: vi.fn() } }),
+            sessionRunnerFactory: { module: './runtime.js', export: 'createRuntime', runtimeApiVersion: 1 },
+        } satisfies PluginAgentDefinition;
+        const plugin = definePlugin({
+            id: pluginId,
+            version: '0.1.0',
+            agents: {
+                supported: {
+                    ...cloudAgent,
+                    preflightSessionControls: { cloudModels: {
+                        purpose: { consumer: { pluginId, localId: 'supported' }, purpose: 'cloud-session' },
+                        async read() { return [{ id: 'vendor-model', name: 'Vendor model' }]; },
+                    } },
+                },
+                unsupported: cloudAgent,
+            },
+        });
+        const agents = PluginManifestV2Schema.parse(plugin.manifest).contributes.agents ?? [];
+        expect(agents.find(agent => agent.id === 'supported')?.capabilities).toHaveProperty('cloudModels', true);
+        expect(agents.find(agent => agent.id === 'unsupported')?.capabilities).not.toHaveProperty('cloudModels');
+    });
+
     it('routes every authored Agent registration capability through definePlugin', async () => {
         const completeFactory: AgentRuntimeFactory = () => Object.freeze({
             sessions: Object.freeze({ open: vi.fn() }),

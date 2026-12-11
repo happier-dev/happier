@@ -1665,9 +1665,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         : undefined, [hydratedTempAuthoringDraft?.providerEnvironment, hydratedTempAuthoringDraft?.providerSessionResume, hydratedTempBackendTarget, selectedBackendTargetKey]);
     const cloudSelected = Boolean(cloudOffered && (agentOptionState?.cloudSelected === true
         || (agentOptionState?.cloudSelected === undefined && hydratedCloudSelection !== undefined)));
-    const cloudModelDescriptor = React.useMemo(() => cloudSelected && cloudUi?.readiness.kind === 'credential' && canonicalAgentTarget
+    const cloudModelsOffered = selectedBackendEntry?.agentCatalogEntry.capabilities?.cloudModels === true;
+    const cloudModelDescriptor = React.useMemo(() => cloudSelected && cloudModelsOffered && canonicalAgentTarget
         ? { v: 1 as const, agentId: buildQualifiedPluginContributionKey(canonicalAgentTarget.identity), agent: { source: 'cloud' as const } }
-        : null, [canonicalAgentTarget, cloudSelected, cloudUi?.readiness.kind]);
+        : null, [canonicalAgentTarget, cloudSelected, cloudModelsOffered]);
     const automationAvailability = resolveAutomationAuthoringAvailability({
         automationsEnabled: automationsSupport?.enabled === true,
         cloudSelected,
