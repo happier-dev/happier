@@ -461,8 +461,8 @@ export type WidgetsActionResultById = {
     readonly "widgets.definition.list": {
         definitions: {
             name: string;
-            inputs: ActionDtoShape_5a251c755f4ccfaa;
             inputSchema: PluginJsonSchemaV2;
+            inputs: ActionDtoShape_5a251c755f4ccfaa;
             sizeDeclaration: ActionDtoShape_48daa8eb28f950d8;
             artifactId: string;
             bodyKind: 'builtin' | 'declarative' | 'html' | 'installed';

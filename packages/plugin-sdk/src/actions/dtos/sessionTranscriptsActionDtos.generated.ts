@@ -3,7 +3,7 @@
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_11574700c7eb01af, ActionDtoShape_117d6137ce55c4ec, ActionDtoShape_12bbfd990caac010, ActionDtoShape_1eb71fe3d50135eb, ActionDtoShape_2671802692acc1d9, ActionDtoShape_2dbbfa3a951f5668, ActionDtoShape_2fe6006562f0c18f, ActionDtoShape_3325621bb5e693ff, ActionDtoShape_3e00d61ead5141ee, ActionDtoShape_442ce1a90e0f3366, ActionDtoShape_679bc43f11196ece, ActionDtoShape_731723e8c29b7659, ActionDtoShape_7d917989e67547d1, ActionDtoShape_8ff43e0e44977d01, ActionDtoShape_996c332fe59c29ef, ActionDtoShape_9a9481e9a359afbe, ActionDtoShape_9bd52cb8774da89a, ActionDtoShape_a72513205e583987, ActionDtoShape_c13f2f18eafce19a, ActionDtoShape_cbfa97b8aa3d1361, ActionDtoShape_d5d266c67da90abe, ActionDtoShape_da872101393cd06a, ActionDtoShape_e9e9c992468c1793, ActionDtoShape_f31e35ff8b396997, ActionDtoShape_f34f01cf94ab096f } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_11574700c7eb01af, ActionDtoShape_117d6137ce55c4ec, ActionDtoShape_12bbfd990caac010, ActionDtoShape_1eb71fe3d50135eb, ActionDtoShape_2671802692acc1d9, ActionDtoShape_2dbbfa3a951f5668, ActionDtoShape_2fe6006562f0c18f, ActionDtoShape_3325621bb5e693ff, ActionDtoShape_3e00d61ead5141ee, ActionDtoShape_442ce1a90e0f3366, ActionDtoShape_679bc43f11196ece, ActionDtoShape_731723e8c29b7659, ActionDtoShape_784a68d908c8cae7, ActionDtoShape_7d917989e67547d1, ActionDtoShape_8ff43e0e44977d01, ActionDtoShape_9a9481e9a359afbe, ActionDtoShape_9bd52cb8774da89a, ActionDtoShape_a72513205e583987, ActionDtoShape_c13f2f18eafce19a, ActionDtoShape_cbfa97b8aa3d1361, ActionDtoShape_d5d266c67da90abe, ActionDtoShape_da872101393cd06a, ActionDtoShape_e9e9c992468c1793, ActionDtoShape_f31e35ff8b396997, ActionDtoShape_f34f01cf94ab096f } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type SessionTranscriptsActionInputById = {
@@ -102,7 +102,7 @@ export type SessionTranscriptsActionResultById = {
         reply: {
             v: 1;
             status: 'available';
-            progress: ActionDtoShape_996c332fe59c29ef;
+            progress: ActionDtoShape_784a68d908c8cae7;
             recipient?: ActionDtoShape_731723e8c29b7659;
             returnRecipient?: ActionDtoShape_731723e8c29b7659;
             sidechainId?: string | undefined;

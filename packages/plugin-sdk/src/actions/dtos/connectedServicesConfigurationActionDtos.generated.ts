@@ -151,8 +151,8 @@ export type ConnectedServicesConfigurationActionInputById = {
     readonly "connectedServices.accounts.revoke": {
         account: ActionDtoShape_8d1c121da3206070;
         cleanupGroupReferences: boolean;
-        expectedCredentialRevision?: string | undefined;
         managedResourceDispositions?: ActionDtoShape_8765905189ca6840;
+        expectedCredentialRevision?: string | undefined;
         emergencyRevoke?: boolean | undefined;
         remoteOnlyForErasure?: boolean | undefined;
         machineId?: string | undefined;
