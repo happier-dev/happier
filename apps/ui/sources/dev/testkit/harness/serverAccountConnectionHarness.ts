@@ -184,15 +184,17 @@ async function createSocketIoClientModuleBoundary(
         if (socketBoundary.factory) return socketBoundary.factory(...args);
         const socket = actual.io(...args);
         if (!isInstalled()) return socket;
-        if (typeof args[0] === 'string') socketBoundary.initialScopes.set(socket, args[0]);
+        // The SDK dials the endpoint root with a trailing slash; fixtures see the Home as configured.
+        const homeUrl = typeof args[0] === 'string' ? args[0].replace(/\/+$/, '') : args[0];
+        if (typeof homeUrl === 'string') socketBoundary.initialScopes.set(socket, homeUrl);
         if (socketBoundary.realOrigins.size > 0 && typeof args[0] === 'string'
             && socketBoundary.realOrigins.has(new URL(args[0]).origin)) return socket;
         // Capture the physical transport principal before a fixture configures
         // SDK methods. A later Home must never become this socket's authority.
         const auth = socket.auth;
         const token: unknown = typeof auth === 'object' && auth !== null ? auth.token : undefined;
-        const responderKey = typeof args[0] === 'string' && typeof token === 'string'
-            ? socketResponderKey(args[0], token) : null;
+        const responderKey = typeof homeUrl === 'string' && typeof token === 'string'
+            ? socketResponderKey(homeUrl, token) : null;
         let responder = responderKey ? socketBoundary.responders.get(responderKey) : undefined;
         // These replacements belong to this cold external transport for its
         // entire lifetime, including teardown after a test restores its spies.
@@ -208,7 +210,7 @@ async function createSocketIoClientModuleBoundary(
             for (const listener of socket.listeners('disconnect')) listener('io client disconnect');
             return socket;
         });
-        (responder?.configure ?? socketBoundary.configure)?.(socket, args[0]);
+        (responder?.configure ?? socketBoundary.configure)?.(socket, typeof homeUrl === 'string' ? homeUrl : undefined);
         if (responderKey && responder) {
             let respond = socket.emitWithAck;
             const emitWithAck: typeof socket.emitWithAck = async (...emission) => {
@@ -217,7 +219,7 @@ async function createSocketIoClientModuleBoundary(
                 if (current !== responder) {
                     // The actual RPC pool may retain an idle socket across
                     // fixture replacement for this SAME endpoint/principal.
-                    current.configure(socket, args[0]);
+                    current.configure(socket, typeof homeUrl === 'string' ? homeUrl : undefined);
                     respond = socket.emitWithAck;
                     socket.emitWithAck = emitWithAck;
                     responder = current;
