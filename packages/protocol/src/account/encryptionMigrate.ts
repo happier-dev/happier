@@ -399,6 +399,7 @@ export type AccountEncryptionMigrateWorkflowRunDirective = z.infer<typeof Accoun
 const AutomationRunMigrationItemSchema = lazyZodSchema(() => z.strictObject({
     runId: z.string().check(z.minLength(1), z.maxLength(256)),
     expectedRunRevision: NonNegativeSafeIntegerSchema,
+    triggerDefinitionEnvelope: z.optional(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.triggerDefinitionEnvelope),
     triggerEvidenceEnvelope:
       z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.triggerEvidenceEnvelope),
     occurrenceEvidenceEqualityTag:
@@ -1304,6 +1305,7 @@ const AccountEncryptionMigrateAutomationDefinitionContentSchema = lazyZodSchema(
   }));
 
 const AccountEncryptionMigrateAutomationRunSourceContentSchema = lazyZodSchema(() => z.strictObject({
+    triggerDefinitionEnvelope: z.optional(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.triggerDefinitionEnvelope),
     triggerEvidenceEnvelope:
       z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.triggerEvidenceEnvelope),
     occurrenceEvidenceEqualityTag:
@@ -1325,6 +1327,7 @@ const AccountEncryptionMigrateAutomationRunSourceContentSchema = lazyZodSchema((
   }));
 
 const AccountEncryptionMigrateAutomationRunTargetContentSchema = lazyZodSchema(() => z.strictObject({
+    triggerDefinitionEnvelope: z.optional(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.triggerDefinitionEnvelope),
     triggerEvidenceEnvelope:
       z.nullable(ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATION_CONTENT_FIELDS.triggerEvidenceEnvelope),
     occurrenceEvidenceEqualityTag:

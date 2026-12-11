@@ -30,12 +30,17 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { admitAutomationRunTx } from './automationRunAdmissionService';
+import { deleteAutomationTrigger } from './automationCrudService';
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { projectNativeJsonValueForTransport } from "@happier-dev/protocol/json/strictJsonValue";
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { admitWorkflowRun, transitionWorkflowRun } from '@/app/workflows/workflowRunService';
 import { sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationSourceSelectorIdV1Schema, buildAutomationPluginEventOccurrenceEvidenceV1,
+    deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 
 import {
     claimAutomationRun,
@@ -698,6 +703,65 @@ describe("automationClaimService (integration)", () => {
             leaseDurationMs: 30_000,
             recipeFeaturePolicy: { workflowsEnabled: false },
         })).resolves.toEqual({ run: null, accountCurrentness: null });
+    });
+
+    it("uses the queued Workflow trigger definition after an edit and on receipt replay after retirement", async () => {
+        const machineId = randomUUID();
+        const { accountId } = await createAccountWithMachine(machineId, 'plain');
+        await publishInstalledTestMachine(machineId);
+        const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: machineId }, select: { installationId: true } });
+        if (!installationId) throw new Error('Expected installed Machine');
+        const automation = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: 'Frozen trigger' });
+        await db.automation.update({ where: { id: automation.id }, data: {
+            targetType: null, workflowDefinitionId: 'builtin:keep-going',
+            templateCiphertext: JSON.stringify(createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/repo', prompt: 'Work' })),
+        } });
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const eventRef = { pluginId: 'happier.scm.github', localId: 'repository-pushed' };
+        const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
+        const definition = (revision: number, profileId: string) => JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, automationId: automation.id, triggerId, triggerRevision: revision,
+                triggerKind: 'pluginEvent', eventRef, sourceSelectorId },
+            definition: { v: 1, sourceInstanceId: 'repo-one', sourceConfig: {}, displayLabel: 'Repo one', filter: null,
+                maximumObservationAgeMs: null, defaultApprovalProfileId: profileId },
+        }));
+        const original = definition(0, 'original-approval-profile');
+        await db.automationTrigger.create({ data: {
+            id: triggerId, automationId: automation.id, kind: 'pluginEvent', enabled: true,
+            eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId, sourceSelectorId,
+            sourceContractVersion: 1, observationTransport: 'checkpointedPull', watcherMachineId: machineId,
+            watcherMachineInstallationId: installationId, watcherPluginId: eventRef.pluginId,
+            watcherMaterializationId: 'fixture-watcher', definitionEnvelope: original,
+        } });
+        const now = new Date();
+        const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
+            eventRef, sourceSelectorId, occurrenceId: randomUUID(), occurredAt: now.getTime(), payload: {},
+        });
+        const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: automation.id, now,
+            recipeFeaturePolicy: { workflowsEnabled: true }, triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
+            cause: AutomationRunCauseSchema.parse({
+                kind: 'trigger', triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
+                occurredAt: now.getTime(), occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+                evidence: { eventRef, sourceSelectorId },
+            }) }));
+        if (admitted.kind !== 'admitted') throw new Error(`Fixture admission returned ${admitted.kind}`);
+        await db.automationTrigger.update({ where: { id: triggerId }, data: {
+            revision: 1, definitionEnvelope: definition(1, 'replacement-approval-profile'),
+        } });
+        const request = {
+            accountId, machineId, leaseDurationMs: 30_000, scope: 'workflow' as const,
+            recipeFeaturePolicy: { workflowsEnabled: true },
+            claimRequest: { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 300_000) },
+        };
+        expect.soft(toAutomationV3WorkerClaimResponse(await claimAutomationRun(request))).toMatchObject({ run: {
+            id: admitted.run.id, triggerDefinitionEnvelope: original,
+        } });
+        await expect(deleteAutomationTrigger({ accountId, automationId: automation.id, triggerId, expectedRevision: 1 }))
+            .resolves.not.toBeNull();
+        expect(toAutomationV3WorkerClaimResponse(await claimAutomationRun(request))).toMatchObject({ run: {
+            id: admitted.run.id, attempt: 1, triggerDefinitionEnvelope: original,
+        } });
+        expect((await readSignedClaimReceiptRow({ accountId, machineId })).claimResultJson).not.toContain('original-approval-profile');
     });
 
     it("rejoins an admitted Automation snapshot without copying private bytes into the claim receipt", async () => {

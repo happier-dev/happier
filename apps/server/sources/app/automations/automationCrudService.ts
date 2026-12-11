@@ -153,6 +153,7 @@ import {
     validateAutomationTriggerDefinitionEnvelopeOuterForMode,
     validateAutomationRunFailureDetailEnvelopeOuterForMode,
 } from "./automationStoredContentRead";
+import { readAdmittedTriggerDefinition, updateAdmittedTriggerDefinition } from './automationRunPresetPlacement';
 import {
     decodeAutomationRunCause,
     encodeAutomationRunCause,
@@ -1547,6 +1548,7 @@ export type AutomationAccountEncryptionTransitionDefinitionContent = Readonly<{
 }>;
 
 export type AutomationAccountEncryptionTransitionRunSourceContent = Readonly<{
+    triggerDefinitionEnvelope?: string;
     triggerEvidenceEnvelope: string | null;
     occurrenceEvidenceEqualityTag: string | null;
     executionInputEnvelope: string | null;
@@ -1676,6 +1678,7 @@ const automationRunMigrationParticipantSelect = {
     originSessionId: true,
     automationId: true,
     occurrenceEvidenceEqualityTag: true,
+    admittedPresetPlacement: true,
     triggerEvidenceEnvelope: true,
     executionInputEnvelope: true,
     workflowAcceptedSnapshotEnvelope: true,
@@ -1752,6 +1755,7 @@ function transitionInventoryRun(
     row: AutomationAccountEncryptionMigrationRunRow,
 ): Extract<AutomationAccountEncryptionTransitionInventoryItem, { kind: "run" }> {
     const source = {
+        ...projectRunTriggerDefinitionForMigration(row),
         triggerEvidenceEnvelope: row.triggerEvidenceEnvelope,
         occurrenceEvidenceEqualityTag: row.occurrenceEvidenceEqualityTag === null
             ? null
@@ -2197,6 +2201,7 @@ function stageRunSourceMatches(
         && row.occurrenceEvidenceEqualityTag
             === item.source.occurrenceEvidenceEqualityTag
         && row.executionInputEnvelope === item.source.executionInputEnvelope
+        && readAdmittedTriggerDefinition(row.admittedPresetPlacement) === item.source.triggerDefinitionEnvelope
         && row.workflowAcceptedSnapshotEnvelope
             === item.source.workflowAcceptedSnapshotEnvelope
         && row.workflowCheckpointEnvelope === item.source.workflowCheckpointEnvelope
@@ -2642,6 +2647,9 @@ export async function applyAutomationAccountEncryptionTransitionStageInTx(
                 occurrenceEvidenceEqualityTag:
                     candidate.item.target.occurrenceEvidenceEqualityTag,
                 executionInputEnvelope: candidate.item.target.executionInputEnvelope,
+                admittedPresetPlacement: updateAdmittedTriggerDefinition(
+                    candidate.row.admittedPresetPlacement, candidate.item.target.triggerDefinitionEnvelope,
+                ),
                 workflowAcceptedSnapshotEnvelope:
                     candidate.item.target.workflowAcceptedSnapshotEnvelope,
                 workflowCheckpointEnvelope: storedCheckpoint.value,
@@ -2790,6 +2798,7 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
             }
             return {
             runId: row.id, expectedRunRevision: row.revision,
+            ...projectRunTriggerDefinitionForMigration(row),
             triggerEvidenceEnvelope: row.triggerEvidenceEnvelope,
             occurrenceEvidenceEqualityTag: row.occurrenceEvidenceEqualityTag,
             executionInputEnvelope: row.executionInputEnvelope,
@@ -2976,6 +2985,7 @@ function automationMigrationRunItemsMatchInventory(
             params.compareTargetContent
             && (
                 item.triggerEvidenceEnvelope !== row.triggerEvidenceEnvelope
+                || item.triggerDefinitionEnvelope !== readAdmittedTriggerDefinition(row.admittedPresetPlacement)
                 || item.occurrenceEvidenceEqualityTag
                     !== row.occurrenceEvidenceEqualityTag
                 || item.executionInputEnvelope !== row.executionInputEnvelope
@@ -3000,12 +3010,18 @@ type AutomationAccountEncryptionMigrationRunStoredContent = Pick<
     | "workflowCheckpointEnvelope"
     | "resultEnvelope"
     | "replyContextEnvelope"
-> & Readonly<{ failureDetailEnvelope: string | null }>;
+> & Readonly<{ failureDetailEnvelope: string | null; triggerDefinitionEnvelope?: string }>;
+
+function projectRunTriggerDefinitionForMigration(row: AutomationAccountEncryptionMigrationRunRow) {
+    const triggerDefinitionEnvelope = readAdmittedTriggerDefinition(row.admittedPresetPlacement);
+    return triggerDefinitionEnvelope === undefined ? {} : { triggerDefinitionEnvelope };
+}
 
 function automationRunMigrationStoredContent(
     row: AutomationAccountEncryptionMigrationRunRow,
 ): AutomationAccountEncryptionMigrationRunStoredContent {
     return {
+        ...projectRunTriggerDefinitionForMigration(row),
         triggerEvidenceEnvelope: row.triggerEvidenceEnvelope,
         occurrenceEvidenceEqualityTag: row.occurrenceEvidenceEqualityTag,
         executionInputEnvelope: row.executionInputEnvelope,
@@ -3025,6 +3041,7 @@ function automationRunMigrationDirectiveTargetContent(
     >["runs"]>[number],
 ): AutomationAccountEncryptionMigrationRunStoredContent {
     return {
+        triggerDefinitionEnvelope: item.triggerDefinitionEnvelope,
         triggerEvidenceEnvelope: item.triggerEvidenceEnvelope,
         occurrenceEvidenceEqualityTag: item.occurrenceEvidenceEqualityTag,
         executionInputEnvelope: item.executionInputEnvelope,
@@ -3044,6 +3061,9 @@ function assertAutomationRunOptionalContentNullnessPreserved(params: Readonly<{
     source: AutomationAccountEncryptionMigrationRunStoredContent;
     target: AutomationAccountEncryptionMigrationRunStoredContent;
 }>): void {
+    if ((params.source.triggerDefinitionEnvelope === undefined) !== (params.target.triggerDefinitionEnvelope === undefined)) {
+        throw new AutomationValidationError("Account migration must preserve the admitted Run trigger definition");
+    }
     for (const field of [
         "executionInputEnvelope",
         "workflowAcceptedSnapshotEnvelope",
@@ -3166,6 +3186,27 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
         );
     }
     const cause = decodeAutomationRunCause(params.row);
+    if (params.content.triggerDefinitionEnvelope !== undefined) {
+        const automationId = params.row.automationId;
+        if (!isWorkflowRun || automationId === null || cause?.kind !== "trigger" || cause.triggerKind !== "pluginEvent") {
+            throw new AutomationValidationError("Run trigger definition requires a Workflow Event occurrence");
+        }
+        const definition = validateAutomationTriggerDefinitionEnvelopeOuterForMode({
+            raw: params.content.triggerDefinitionEnvelope,
+            mode: params.mode,
+            binding: {
+                v: 1, automationId, triggerId: cause.triggerId, triggerKind: cause.triggerKind,
+                triggerRevision: cause.triggerRevision, eventRef: cause.evidence.eventRef,
+                sourceSelectorId: cause.evidence.sourceSelectorId,
+            },
+        });
+        if (definition.kind !== "available") {
+            throw new AutomationValidationError("Run trigger definition does not match the Account mode or occurrence binding");
+        }
+        if (definition.envelope.t === "encrypted") {
+            params.writes?.push({ kind: "automation_trigger_definition", ciphertext: definition.envelope.c });
+        }
+    }
     if (cause === null) {
         if (
             !isWorkflowRun
@@ -4084,6 +4125,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                 occurrenceEvidenceEqualityTag:
                     item.occurrenceEvidenceEqualityTag,
                 executionInputEnvelope: item.executionInputEnvelope,
+                admittedPresetPlacement: updateAdmittedTriggerDefinition(row.admittedPresetPlacement, item.triggerDefinitionEnvelope),
                 ...(item.workflow ? {
                     workflowAcceptedSnapshotEnvelope: item.workflow.acceptedSnapshotEnvelope,
                     workflowCheckpointEnvelope: storedCheckpoint!.value,
@@ -4329,6 +4371,7 @@ export async function matchAutomationAccountEncryptionMigrationPostStateInTx(
             }
             if (
                 item.triggerEvidenceEnvelope !== row.triggerEvidenceEnvelope
+                || item.triggerDefinitionEnvelope !== readAdmittedTriggerDefinition(row.admittedPresetPlacement)
                 || item.occurrenceEvidenceEqualityTag
                     !== row.occurrenceEvidenceEqualityTag
                 || item.executionInputEnvelope !== row.executionInputEnvelope

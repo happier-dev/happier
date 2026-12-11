@@ -388,6 +388,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                     revision: item.trigger.revision,
                     kind: "schedule",
                     scheduleKind: item.trigger.scheduleKind,
+                    definitionEnvelope: null,
                     scopeSessionId: item.trigger.automation.scopeSessionId,
                 }] as const),
             );

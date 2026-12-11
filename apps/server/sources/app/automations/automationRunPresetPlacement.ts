@@ -1,5 +1,6 @@
 import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { z } from 'zod';
+import type { Prisma } from '@prisma/client';
 import type { AdmittedManagedPresetTarget } from '@/app/machines/managed/managedWake';
 
 const presetPlacement = z.object({
@@ -14,6 +15,31 @@ type PresetPlacement = z.infer<typeof presetPlacement> & {
     controllerMachineId?: string;
     controllerInstallationId?: string;
 };
+
+// The Run's existing admission document can carry the trigger definition admitted
+// alongside the frozen recipe. Placement readers still consume only their arm.
+export function withAdmittedTriggerDefinition(
+    document: Prisma.JsonObject | Prisma.InputJsonObject,
+    triggerDefinitionEnvelope: string | null | undefined,
+): Prisma.InputJsonObject {
+    const { triggerDefinitionEnvelope: _previous, ...placement } = document;
+    return triggerDefinitionEnvelope === null || triggerDefinitionEnvelope === undefined
+        ? placement : { ...placement, triggerDefinitionEnvelope };
+}
+
+export function readAdmittedTriggerDefinition(document: unknown): string | undefined {
+    if (typeof document !== 'object' || document === null || !('triggerDefinitionEnvelope' in document)) return undefined;
+    return typeof document.triggerDefinitionEnvelope === 'string' ? document.triggerDefinitionEnvelope : undefined;
+}
+
+export function updateAdmittedTriggerDefinition(
+    document: Prisma.JsonValue,
+    triggerDefinitionEnvelope: string | undefined,
+): Prisma.InputJsonObject | undefined {
+    if (triggerDefinitionEnvelope === undefined || document === null
+        || typeof document !== 'object' || Array.isArray(document)) return undefined;
+    return withAdmittedTriggerDefinition(document, triggerDefinitionEnvelope);
+}
 
 export function projectAdmittedAutomationPresetPlacement(target: AdmittedManagedPresetTarget, templateVersion: number) {
     const placement = { homeId: target.homeId, presetId: target.presetId, templateVersion };

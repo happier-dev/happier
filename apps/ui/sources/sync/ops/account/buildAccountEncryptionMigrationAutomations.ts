@@ -46,6 +46,12 @@ export function isAccountEncryptionMigrationAutomationContentPlain(
     if (!triggersPlain) return false;
     return inventory.runs.every(run => {
         if (run.summaryCiphertext !== null) return false;
+        if (run.triggerDefinitionEnvelope !== undefined) {
+            try {
+                const definition = AutomationStoredContentEnvelopeV1ReadSchema.parse(JSON.parse(run.triggerDefinitionEnvelope));
+                if (definition.t !== 'plain') return false;
+            } catch { return false; }
+        }
         const result = parseAutomationRunResultStoredEnvelopeV1(run.resultEnvelope);
         return result?.t !== 'legacySummaryCiphertext' && result?.t !== 'encrypted';
     });
@@ -283,6 +289,8 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
             }
         }
         runs.push({ runId: row.runId, expectedRunRevision: row.expectedRunRevision,
+            ...(row.triggerDefinitionEnvelope === undefined ? {}
+                : { triggerDefinitionEnvelope: convert(row.triggerDefinitionEnvelope, 'automation_trigger_definition')! }),
             triggerEvidenceEnvelope: convert(row.triggerEvidenceEnvelope, 'automation_trigger_evidence'), occurrenceEvidenceEqualityTag,
             executionInputEnvelope: convert(row.executionInputEnvelope, 'automation_template_payload'),
             resultEnvelope: workflowTarget ? workflowTarget.resultEnvelope : convert(row.resultEnvelope, 'automation_run_result'),

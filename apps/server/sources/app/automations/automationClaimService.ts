@@ -40,6 +40,7 @@ import {
     projectAutomationAccountCurrentnessWitnessFromFence,
 } from "./automationAccountCurrentness";
 import { freezeAutomationRunInput } from "./automationRunAdmissionService";
+import { readAdmittedTriggerDefinition } from './automationRunPresetPlacement';
 import {
     automationRunCauseSelect,
     automationRunWithAutomationSelect,
@@ -478,6 +479,7 @@ function hasExactDerivedAssignmentIndex(
  */
 const automationClaimCandidateSelect = {
     ...automationRunWithAutomationSelect,
+    admittedPresetPlacement: true,
     managedCreationId: true,
     sourceArtifactId: true,
     visibleTeamId: true,
@@ -618,7 +620,7 @@ async function prepareUnstartedPredecessorInputTx(tx: Tx, params: Readonly<{
 
 async function projectClaimedRunWithTriggerCurrentness(
     tx: Tx,
-    run: AutomationClaimRun,
+    run: AutomationClaimRun & Pick<Prisma.AutomationRunGetPayload<{ select: typeof automationClaimCandidateSelect }>, 'admittedPresetPlacement'>,
     accountCurrentness?: AutomationAccountCurrentnessWitnessV1 | null,
 ): Promise<AutomationClaimRun> {
     if (run.originKind === "direct") return { ...run, triggerRetired: false };
@@ -632,14 +634,14 @@ async function projectClaimedRunWithTriggerCurrentness(
                     automationId: run.automationId,
                     deletedAt: null,
                 },
-                select: { id: true, definitionEnvelope: true },
+                select: { id: true },
             }),
         readLastSucceededTriggerRunTx(tx, run, accountCurrentness),
     ]);
     return {
         ...run,
         triggerRetired: run.triggerId !== null && currentTrigger === null,
-        ...(currentTrigger ? { triggerDefinitionEnvelope: currentTrigger.definitionEnvelope } : {}),
+        triggerDefinitionEnvelope: readAdmittedTriggerDefinition(run.admittedPresetPlacement),
         ...lastSucceeded,
     };
 }
@@ -818,6 +820,7 @@ async function resolveClaimReceiptTx(params: Readonly<{
         select: {
             attempt: true,
             executionInputEnvelope: true,
+            admittedPresetPlacement: true,
             triggerEvidenceEnvelope: true,
             workflowCustodyState: true,
             originKind: true,
@@ -855,16 +858,6 @@ async function resolveClaimReceiptTx(params: Readonly<{
             triggerId: run.triggerId,
             accountCurrentness: replayWitness,
         }) : undefined;
-    const replayTrigger = run.automationId !== null && run.triggerId !== null
-        ? await params.tx.automationTrigger.findFirst({
-            where: {
-                id: run.triggerId,
-                automationId: run.automationId,
-                deletedAt: null,
-            },
-            select: { definitionEnvelope: true },
-        })
-        : null;
     return {
         run: null,
         accountCurrentness: replayWitness,
@@ -884,7 +877,7 @@ async function resolveClaimReceiptTx(params: Readonly<{
                     ...(currentAttempt.workflowCustodyState !== null
                         ? { automationEvidenceEnvelope: currentAttempt.triggerEvidenceEnvelope }
                         : {}),
-                    ...(replayTrigger ? { triggerDefinitionEnvelope: replayTrigger.definitionEnvelope } : {}),
+                    triggerDefinitionEnvelope: readAdmittedTriggerDefinition(currentAttempt.admittedPresetPlacement),
                 }),
             automation,
         },
@@ -1474,7 +1467,7 @@ export async function claimAutomationRun(params: {
             }
 
             const nextState = candidateState === "pause_requested" ? "pause_requested" : "claimed";
-            const run: AutomationClaimRun = {
+            const run = {
                 ...candidate,
                 state: nextState,
                 workflowResumeRequestedRevision: null,
@@ -1486,7 +1479,7 @@ export async function claimAutomationRun(params: {
                 updatedAt: now,
                 resultEnvelope: decodeStoredText(candidate.resultEnvelope, candidate.resultEnvelopeBytes),
                 resultEnvelopeBytes: null,
-            };
+            } satisfies AutomationClaimRun;
             const projectedRun = await projectClaimedRunWithTriggerCurrentness(tx, run, preclaimCurrentness);
 
             let cursor: AccountChangePublication;

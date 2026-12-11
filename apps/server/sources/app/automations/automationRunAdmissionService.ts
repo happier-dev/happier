@@ -20,7 +20,7 @@ import { getDbProviderFromEnv } from "@/storage/prisma";
 import { publishManagedPresetAcquisitionWakeInTx, publishManagedRunWakeInTx, type AdmittedManagedPresetTarget } from '@/app/machines/managed/managedWake';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import type { AutomationPresetPoolSelection } from './automationPresetPoolSelection';
-import { projectAdmittedAutomationPresetPlacement } from './automationRunPresetPlacement';
+import { projectAdmittedAutomationPresetPlacement, withAdmittedTriggerDefinition } from './automationRunPresetPlacement';
 import { getSessionReviewProjectionIdForRun, invalidateSessionReviewProjectionForRunInTx } from './sessionReviewProjectionInvalidation';
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { classifyMachinePresenceAtInstant } from "@/app/presence/machinePresenceAtInstant";
@@ -319,6 +319,7 @@ const automationAdmissionTriggerSelect = {
     revision: true,
     kind: true,
     scheduleKind: true,
+    definitionEnvelope: true,
 } satisfies Prisma.AutomationTriggerSelect;
 
 type AutomationAdmissionTrigger = Prisma.AutomationTriggerGetPayload<{
@@ -347,6 +348,7 @@ type PreparedAutomationRunAdmission = Readonly<{
     request: AutomationRunAdmissionRequest;
     cause: AutomationRunCause;
     executionInputEnvelope: string | null;
+    triggerDefinitionEnvelope: string | null;
     workflowDefinitionEnvelope: string | null;
     frozenTemplateCiphertext: string | null;
     automation: Omit<AutomationAdmissionDefinition, 'assignments'> & Readonly<{
@@ -665,6 +667,10 @@ function prepareAutomationRunAdmission(params: Readonly<{
             // The queued row must already carry its frozen bytes; the Workflow
             // attachment below changes custody under the same transaction.
             executionInputEnvelope: frozen.executionInputEnvelope,
+            triggerDefinitionEnvelope: frozen.workflowDefinitionEnvelope !== null
+                && cause.kind === "trigger" && cause.triggerKind === "pluginEvent"
+                ? params.triggersById.get(cause.triggerId)?.definitionEnvelope ?? null
+                : null,
             workflowDefinitionEnvelope: frozen.workflowDefinitionEnvelope,
             frozenTemplateCiphertext: frozen.frozenTemplateCiphertext,
             automation: admissionAutomation,
@@ -795,9 +801,9 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             occurrenceEvidenceEqualityTag: request.occurrenceEvidenceEqualityTag ?? null,
             triggerEvidenceEnvelope: request.triggerEvidenceEnvelope ?? null,
             executionInputEnvelope,
-            admittedPresetPlacement: presetTarget
+            admittedPresetPlacement: withAdmittedTriggerDefinition(presetTarget
                 ? projectAdmittedAutomationPresetPlacement(presetTarget, automation.templateVersion)
-                : { kind: 'none' },
+                : { kind: 'none' }, params.admission.triggerDefinitionEnvelope),
             executionDispatchState: null,
             assignments: {
                 // Frozen assignment index also serves retained predecessor
