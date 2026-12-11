@@ -11,6 +11,22 @@ function input(): ConnectedMetadataLoadInputV1 {
 }
 
 describe('connected metadata catalog destination authority', () => {
+    it('opens the presentation-only catalog without reading acknowledgements', async () => {
+        let acknowledgementReads = 0;
+        const catalog = await loadConnectedMetadataCatalogV1({ ...input(),
+            presentationOnly: true,
+            readAcknowledgementsRow: async () => {
+                acknowledgementReads++;
+                return { status: 'absent' };
+            },
+        });
+        expect(catalog).toMatchObject({
+            presentation: { status: 'ready', revision: 4, entries: [{ subject, label: 'Newer' }] },
+            acknowledgements: { status: 'loading' },
+        });
+        expect(acknowledgementReads).toBe(0);
+    });
+
     it('keeps retained labels readable while deferring destination activation', async () => {
         let activate!: () => void;
         const usable = new Promise<void>(resolve => { activate = resolve; });

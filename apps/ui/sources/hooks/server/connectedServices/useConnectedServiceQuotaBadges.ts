@@ -2,8 +2,9 @@ import * as React from 'react';
 
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { computeConnectedServiceQuotaSummaryBadges } from '@/sync/domains/connectedServices/connectedServiceQuotaBadges';
-import type {
-  ConnectedServiceQuotaProfileRefInput,
+import {
+  resolveConnectedServiceQuotaProfilePreference,
+  type ConnectedServiceQuotaProfileRefInput,
 } from '@/sync/domains/connectedServices/connectedServiceQuotaProfileRefs';
 import { useSettingsValues } from '@/sync/store/settingsReadHooks';
 
@@ -52,13 +53,13 @@ export function useConnectedServiceQuotaBadgeState(
 
     for (const profile of normalizedProfiles) {
       const key = profile.key;
-      const pinnedMeterIds = pinnedByKey[key] ?? [];
       const snapshot = snapshotsByKey[key] ?? null;
       if (fetchPolicy === 'cache_only' && !snapshot) {
         badgesByKey[key] = [];
         continue;
       }
 
+      const pinnedMeterIds = resolveConnectedServiceQuotaProfilePreference(profile, pinnedByKey) ?? [];
       const effectiveMeterIds = pinnedMeterIds.length > 0
         ? pinnedMeterIds
         : (snapshot?.meters ?? []).map((meter) => meter.meterId);
@@ -67,8 +68,7 @@ export function useConnectedServiceQuotaBadgeState(
         continue;
       }
 
-      const rawStrategy = strategyByKey[key];
-      const strategy = rawStrategy === 'min_remaining' ? 'min_remaining' : 'primary';
+      const strategy = resolveConnectedServiceQuotaProfilePreference(profile, strategyByKey) ?? 'primary';
       const badges = computeConnectedServiceQuotaSummaryBadges({
         snapshot,
         pinnedMeterIds: effectiveMeterIds,

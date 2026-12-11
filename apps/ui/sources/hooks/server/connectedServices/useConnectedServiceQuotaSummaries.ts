@@ -27,7 +27,6 @@ import {
     buildSummaryMeters,
     readConnectedServiceQuotaExhaustion,
     type ConnectedServiceQuotaSummaryMeter,
-    type ConnectedServiceQuotaSummaryStrategy,
 } from '@/sync/domains/connectedServices/connectedServiceQuotaBadges';
 import { shouldHideQuotaForCredentialStatus } from '@/sync/domains/connectedServices/shouldHideQuotaForCredentialStatus';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -41,10 +40,11 @@ import {
     useConnectedServiceQuotaSnapshots,
     type ConnectedServiceQuotaSnapshotsFetchPolicy,
 } from './useConnectedServiceQuotaSnapshots';
-import type {
-    ConnectedServiceQuotaProfileRefInput,
+import {
+    normalizeConnectedServiceQuotaProfileRefs,
+    resolveConnectedServiceQuotaProfilePreference,
+    type ConnectedServiceQuotaProfileRefInput,
 } from '@/sync/domains/connectedServices/connectedServiceQuotaProfileRefs';
-import { normalizeConnectedServiceQuotaProfileRefs } from '@/sync/domains/connectedServices/connectedServiceQuotaProfileRefs';
 import {
     resolveConnectedServiceRegistryEntryDisplayName,
     resolveQualifiedConnectedServiceRegistryDisplayName,
@@ -190,11 +190,6 @@ function resolveAccountIdentity(input: Readonly<{
         accountEmail: input.email?.trim() || null,
         accountId: input.accountId,
     };
-}
-
-/** The account's chosen summary strategy; anything unrecognised reads as the primary meter. */
-export function resolveQuotaSummaryStrategy(raw: unknown): ConnectedServiceQuotaSummaryStrategy {
-    return raw === 'min_remaining' ? 'min_remaining' : 'primary';
 }
 
 function useConnectedServiceQuotaAccountModel() {
@@ -409,8 +404,12 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
                 continue;
             }
 
-            const pinnedMeterIds = quotaSettings.connectedServicesQuotaPinnedMeterIdsByKey[entry.key] ?? [];
-            const strategy = resolveQuotaSummaryStrategy(quotaSettings.connectedServicesQuotaSummaryStrategyByKey[entry.key]);
+            const pinnedMeterIds = resolveConnectedServiceQuotaProfilePreference(
+                entry, quotaSettings.connectedServicesQuotaPinnedMeterIdsByKey,
+            ) ?? [];
+            const strategy = resolveConnectedServiceQuotaProfilePreference(
+                entry, quotaSettings.connectedServicesQuotaSummaryStrategyByKey,
+            ) ?? 'primary';
             const meters = buildSummaryMeters(snapshot.meters, pinnedMeterIds, strategy);
             if (meters.length === 0) {
                 withoutUsage.push({

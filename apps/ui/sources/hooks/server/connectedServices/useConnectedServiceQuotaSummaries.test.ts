@@ -95,7 +95,6 @@ describe('useConnectedServiceQuotaSummaries', () => {
 
         expect(hook.getCurrent().accountIdentities).toHaveLength(1);
         expect(metadataReads()).toEqual([
-            '/v1/account/entity-rows/connected-metadata/acknowledgements',
             '/v1/account/entity-rows/connected-metadata/presentation',
         ]);
     });
@@ -444,7 +443,7 @@ describe('useConnectedServiceQuotaSummaries', () => {
         expect(boundary.read).toHaveBeenCalledTimes(1);
     });
 
-    it('preserves pinned meter order for primary summaries', async () => {
+    it('shares qualified pins and strategy between summaries and badges on a legacy quota transport', async () => {
         setProfile({
             connectedAccountsV4: [],
             connectedServicesV2: [
@@ -466,9 +465,10 @@ describe('useConnectedServiceQuotaSummaries', () => {
                 },
             ],
         });
+        const qualifiedKey = 'happier.agent.claude%2Fanthropic/work';
         setQuotaSettings({
-            connectedServicesQuotaPinnedMeterIdsByKey: { 'anthropic/work': ['monthly', 'weekly'] },
-            connectedServicesQuotaSummaryStrategyByKey: { 'anthropic/work': 'primary' },
+            connectedServicesQuotaPinnedMeterIdsByKey: { [qualifiedKey]: ['monthly', 'weekly'] },
+            connectedServicesQuotaSummaryStrategyByKey: { [qualifiedKey]: 'primary' },
         });
         setPlainSnapshot(ConnectedServiceQuotaSnapshotV1Schema.parse({
             v: 1,
@@ -505,11 +505,24 @@ describe('useConnectedServiceQuotaSummaries', () => {
         }));
 
         const { useConnectedServiceQuotaSummaries } = await import('./useConnectedServiceQuotaSummaries');
-        const seen = await renderHookAndCollectValues(() => useConnectedServiceQuotaSummaries(), { wrapper: Wrapper });
+        const { useConnectedServiceQuotaBadges } = await import('./useConnectedServiceQuotaBadges');
+        const profiles = [{ serviceId: 'anthropic', profileId: 'work' }];
+        const view = await renderHook(() => ({
+            summaries: useConnectedServiceQuotaSummaries().summaries,
+            badges: useConnectedServiceQuotaBadges(profiles, { fetchPolicy: 'cache_only' }),
+        }), { wrapper: Wrapper, flushOptions: { cycles: 30 } });
+        const read = () => ({
+            primary: view.getCurrent().summaries[0]?.primaryMeter?.meterId,
+            badges: view.getCurrent().badges['anthropic/work']?.map(meter => meter.meterId),
+        });
+        expect(read()).toEqual({ primary: 'monthly', badges: ['monthly', 'weekly'] });
 
-        const last = seen.at(-1);
-        expect(last?.summaries[0]?.primaryMeter?.meterId).toBe('monthly');
-        expect(last?.summaries[0]?.meters.map((meter) => meter.meterId)).toEqual(['monthly', 'weekly']);
+        const reads = boundary.plainRead.mock.calls.length;
+        await act(async () => storage.getState().applySettingsLocal({
+            connectedServicesQuotaSummaryStrategyByKey: { [qualifiedKey]: 'min_remaining' },
+        }));
+        expect(read()).toEqual({ primary: 'weekly', badges: ['weekly', 'monthly'] });
+        expect(boundary.plainRead).toHaveBeenCalledTimes(reads);
     });
 
     it('projects the provider-reported remaining percentage, not one derived from utilization', async () => {

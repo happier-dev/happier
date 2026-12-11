@@ -116,7 +116,7 @@ async function readConnectedMetadataCatalog(input: ConnectedMetadataLoadInputV1,
         // A missing destination may still require the admitted Settings transfer.
         // Without maintenance, the presentation status suffices even for absence.
         if (presentation.status !== 'absent' || !input.transfer) {
-            return { presentation: presentationSnapshot(input, presentation), acknowledgements: { status: 'loading' } };
+            return { presentation: await presentationSnapshot(input, history, presentation), acknowledgements: { status: 'loading' } };
         }
         rows = await readRows(input, { presentation });
     } else {

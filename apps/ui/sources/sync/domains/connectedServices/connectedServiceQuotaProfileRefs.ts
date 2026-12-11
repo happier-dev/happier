@@ -1,8 +1,9 @@
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { ConnectedServiceIdSchema, type ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { ConnectedServiceIdSchema, readBuiltInLegacyConnectedServiceIdForQualifiedService, type ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
 import { QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 
-import { connectedServiceProfileKey } from './connectedServiceProfilePreferences';
+import { connectedServiceProfileKey, resolveQualifiedConnectedAccountProfilePreference } from './connectedServiceProfilePreferences';
 
 /** A caller-supplied profile reference, before validation. */
 export type LegacyConnectedServiceQuotaProfileRefInput = Readonly<{
@@ -36,6 +37,24 @@ export type NormalizedQualifiedConnectedServiceQuotaProfileRef = Readonly<{
 export type NormalizedConnectedServiceQuotaProfileRef =
     | NormalizedLegacyConnectedServiceQuotaProfileRef
     | NormalizedQualifiedConnectedServiceQuotaProfileRef;
+
+export function resolveConnectedServiceQuotaProfilePreference<T>(
+    profile: NormalizedConnectedServiceQuotaProfileRef,
+    valuesByKey: Readonly<Record<string, T | undefined>>,
+): T | undefined {
+    if (profile.kind === 'qualified') {
+        return resolveQualifiedConnectedAccountProfilePreference({
+            valuesByKey,
+            service: profile.ref.service,
+            accountId: profile.ref.accountId,
+            legacyServiceId: readBuiltInLegacyConnectedServiceIdForQualifiedService(profile.ref.service),
+        });
+    }
+    const service = BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID[profile.serviceId]?.service;
+    return service ? resolveQualifiedConnectedAccountProfilePreference({
+        valuesByKey, service, accountId: profile.profileId, legacyServiceId: profile.serviceId,
+    }) : valuesByKey[profile.key];
+}
 
 function normalizeConnectedServiceQuotaProfileRef(
     profile: ConnectedServiceQuotaProfileRefInput,

@@ -3,7 +3,8 @@ import * as React from 'react';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readBuiltInLegacyConnectedServiceIdForQualifiedService } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { useSetting } from '@/sync/domains/state/storage';
-import { connectedServiceProfileKey, resolveQualifiedConnectedAccountProfilePreference } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
+import { resolveQualifiedConnectedAccountProfilePreference } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
+import { resolveConnectedServiceQuotaProfilePreference } from '@/sync/domains/connectedServices/connectedServiceQuotaProfileRefs';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type {
@@ -436,9 +437,10 @@ function useLegacyFacts(serviceId: ConnectedServiceId, profileId: string, billed
     // when the account actually reports a usable reset.
     const profiles = React.useMemo(() => [{ serviceId, profileId }], [serviceId, profileId]);
     const quota = useConnectedServiceQuotaSnapshots(profiles, { fetchPolicy: 'cache_only' });
-    const key = quota.profiles[0]?.key;
+    const profile = quota.profiles[0];
+    const key = profile?.key;
     const pinnedByKey = useSetting('connectedServicesQuotaPinnedMeterIdsByKey');
-    const pinnedMeterIds = pinnedByKey[connectedServiceProfileKey({ serviceId, profileId })] ?? [];
+    const pinnedMeterIds = (profile && resolveConnectedServiceQuotaProfilePreference(profile, pinnedByKey)) ?? [];
     const snapshot = key ? quota.snapshotsByKey[key] ?? null : null;
     const error = key ? quota.errorsByKey[key] ?? null : null;
     const refresh = quota.refresh;
