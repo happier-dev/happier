@@ -29,7 +29,7 @@ import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/clie
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { type AdmittedRequesterSessionBootstrap } from "./requesterSessionCredentials";
-import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
+import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { createAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
@@ -776,7 +776,9 @@ export async function admitRequesterAccountActionContext(input: RequesterAccount
 async function admitRequesterAccountActionContextForAccount(
   input: RequesterAccountActionAdmissionInput,
   resolveAuthenticatedAccountId?: (signal?: AbortSignal) => Promise<string | null | undefined>,
+  ownCustody?: Pick<PrepareRequesterAccountActionContextInput, 'ownCredentials' | 'resolveAuthenticatedOwnAccountId'>,
 ): Promise<RequesterAccountActionContext | null> {
+  let credentials = input.credentials;
   const parsed = ExternalActionExecutionAuthorizationV1Schema.safeParse(input.authorization);
   const refuseAdmission = (phase: string, refusalBranch: string, error?: unknown, observedAccountEncryptionMode?: 'plain' | 'e2ee') => {
     refuseExternalActionPhase(phase, parsed.success ? parsed.data.binding.machineId : 'unavailable', error, parsed.success ? {
@@ -816,25 +818,43 @@ async function admitRequesterAccountActionContextForAccount(
     const authenticatedAccountId = await resolveAuthenticatedAccountId?.(input.signal);
     const accountId = authenticatedAccountId === undefined
       ? (await trace('requester.profile', () => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () =>
-        fetchAccountProfile({ token: input.credentials.token, projection: 'self', ...(input.signal ? { signal: input.signal } : {}) })))).id
+        fetchAccountProfile({ token: credentials.token, projection: 'self', ...(input.signal ? { signal: input.signal } : {}) })))).id
       : authenticatedAccountId;
     if (accountId !== parsed.data.binding.accountId) return refused('profile_identity');
+    const ownCredentials = ownCustody?.ownCredentials;
+    const ownEncryption = ownCredentials?.encryption;
+    if (ownCredentials && ownEncryption?.type === 'dataKey' && ownEncryption.contentRoot
+      && readAccountE2eeCustody(ownCredentials) === 'active'
+      && credentials.encryption?.type === 'dataKey' && !credentials.encryption.contentRoot
+      && tweetnacl.verify(credentials.encryption.machineKey, ownEncryption.machineKey)) {
+      // The requester box leaves the predecessor Account's local root off the wire.
+      // Installed custody can supply it only to the same authenticated Account.
+      const authenticatedOwnAccountId = credentials.token === ownCredentials.token ? accountId
+        : await ownCustody?.resolveAuthenticatedOwnAccountId?.(input.signal);
+      const ownAccountId = authenticatedOwnAccountId === undefined
+        ? (await trace('requester.own_profile', () => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () =>
+          fetchAccountProfile({ token: ownCredentials.token, projection: 'self', ...(input.signal ? { signal: input.signal } : {}) })))).id
+        : authenticatedOwnAccountId;
+      if (ownAccountId === accountId) {
+        credentials = { ...credentials, encryption: { ...credentials.encryption, contentRoot: ownEncryption.contentRoot } };
+      }
+    }
     if (input.signal?.aborted) return refused('cancelled');
     phase = 'requester_encryption_currentness';
-    bindRequesterSessionCredentialScope(input.credentials, { serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl });
+    bindRequesterSessionCredentialScope(credentials, { serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl });
     observation = acquireRequesterAccountEncryptionCurrentness({ accountId: parsed.data.binding.accountId,
-      token: input.credentials.token, serverBaseUrl: input.serverHttpBaseUrl });
-    const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(input.credentials);
+      token: credentials.token, serverBaseUrl: input.serverHttpBaseUrl });
+    const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(credentials);
     const settingsScopeKey = runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => createAccountSettingsScopeKey({
-      cachePath: resolveAccountSettingsCachePath(input.credentials),
-      token: input.credentials.token,
+      cachePath: resolveAccountSettingsCachePath(credentials),
+      token: credentials.token,
     }));
     const expectedMode = parsed.data.binding.accountEncryptionMode;
     const expectedSettingsBaseKey = expectedMode !== undefined
       ? buildVerifiedRequesterAccountSettingsBaseKey({
         scopeKey: settingsScopeKey,
         serverHttpBaseUrl: input.serverHttpBaseUrl,
-        token: input.credentials.token,
+        token: credentials.token,
         mode: expectedMode,
         settingsSecretsReadKeys,
       })
@@ -843,7 +863,7 @@ async function admitRequesterAccountActionContextForAccount(
       && hasWarmVerifiedRequesterAccountSettings(expectedSettingsBaseKey);
     const canPrefetchSettingsInParallel = !hasWarmSettingsCandidate
       && expectedMode !== undefined
-      && (expectedMode === 'plain' ? input.credentials.encryption === null : input.credentials.encryption !== null);
+      && (expectedMode === 'plain' ? credentials.encryption === null : credentials.encryption !== null);
     // The guest's Machine RPC can come online ahead of its Account observation.
     // Keep an admitted enrollment child attached to its own cancellation lifetime.
     const waitForReconnect = input.signal && input.purpose?.kind === 'external_action'
@@ -854,7 +874,7 @@ async function admitRequesterAccountActionContextForAccount(
     }));
     const readAccountSettings = (mode: 'plain' | 'e2ee', minSettingsVersion?: number | null, signal = input.signal) =>
       trace('requester.settings', () => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => bootstrapAccountSettingsContext({
-        credentials: input.credentials, mode: 'blocking', refresh: 'force', publication: 'invocation',
+        credentials, mode: 'blocking', refresh: 'force', publication: 'invocation',
         caller: 'requester_action_admission',
         allowCacheFallback: false,
         ...(signal ? { signal } : {}),
@@ -889,15 +909,15 @@ async function admitRequesterAccountActionContextForAccount(
     const currentness = currentnessOutcome.value;
     phase = 'requester_account_mode';
     if (parsed.data.binding.accountEncryptionMode !== currentness.mode) return refused('mode', currentness.mode);
-    if (currentness.mode === 'plain' ? input.credentials.encryption !== null : input.credentials.encryption === null) return refused('mode_material', currentness.mode);
+    if (currentness.mode === 'plain' ? credentials.encryption !== null : credentials.encryption === null) return refused('mode_material', currentness.mode);
     if (!await isCurrent()) return refused('custody', currentness.mode);
     phase = 'requester_content_key';
-    if (currentness.mode === 'e2ee' && currentness.rotatedContentKeyFingerprint && input.credentials.encryption) {
+    if (currentness.mode === 'e2ee' && currentness.rotatedContentKeyFingerprint && credentials.encryption) {
       // The Home keeps the stable predecessor fingerprint after rotation; a daemon
       // paired since then proves custody with the current root alone.
-      if (!await admitRotatedAccountContent(currentness, input.credentials, 'exclude', input.signal)) return refused();
-    } else if (currentness.mode === 'e2ee' && currentness.contentKeyFingerprint && input.credentials.encryption) {
-      const material = resolveCliAccountScopedPredecessorMaterial(input.credentials);
+      if (!await admitRotatedAccountContent(currentness, credentials, 'exclude', input.signal)) return refused();
+    } else if (currentness.mode === 'e2ee' && currentness.contentKeyFingerprint && credentials.encryption) {
+      const material = resolveCliAccountScopedPredecessorMaterial(credentials);
       if (!material) return refused();
       const key = resolveAccountContentSecretKey(material);
       if (computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(key).publicKey) !== currentness.contentKeyFingerprint) return refused();
@@ -907,7 +927,7 @@ async function admitRequesterAccountActionContextForAccount(
     const verifiedSettingsBaseKey = buildVerifiedRequesterAccountSettingsBaseKey({
       scopeKey: settingsScopeKey,
       serverHttpBaseUrl: input.serverHttpBaseUrl,
-      token: input.credentials.token,
+      token: credentials.token,
       mode: currentness.mode,
       settingsSecretsReadKeys,
     });
@@ -958,7 +978,7 @@ async function admitRequesterAccountActionContextForAccount(
     const authorization = await trace('requester.account_projection', () => projectAdmittedAccountCustody({ authorization: wire,
       ...(input.invocation ? { invocation: input.invocation } : {}),
       serverIdentityId: input.serverIdentityId, bootstrap: {
-      credentials: input.credentials, serverHttpBaseUrl: input.serverHttpBaseUrl, isCurrent: isProjectionCurrent,
+      credentials, serverHttpBaseUrl: input.serverHttpBaseUrl, isCurrent: isProjectionCurrent,
       attribution: { serverId: input.serverId, accountId, machineId: wire.binding.machineId,
         installationId: wire.binding.installationId },
     }, ...(input.signal ? { signal: input.signal } : {}) }, () => live, sourcePreparation ? isCurrent : undefined, currentness));
@@ -969,7 +989,7 @@ async function admitRequesterAccountActionContextForAccount(
     if (sourcePreparation && !await authorization.requesterAccountProjection!.isCurrent()) return refused('currentness');
     phase = 'requester_saved_secret_context';
     const binding = parsed.data.binding;
-    const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials: input.credentials,
+    const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials,
       // The Home-signed Machine grant; native-source acquisition owns its Manage rule.
       machineAdmission: { actorAccountId: binding.accountId, custodianAccountId: binding.custodianAccountId,
         role: binding.admittedMachineRole },
@@ -978,7 +998,7 @@ async function admitRequesterAccountActionContextForAccount(
       captureLaunchCatalogRead: observation.captureLaunchCatalogRead });
     savedSecrets = savedSecretOperationContext;
     settingsPublication = createRequesterAccountSettingsPublication({ observation, currentness, operationContext: savedSecretOperationContext });
-    const context = createAdmittedRequesterAccountActionContext({ input, authorization, currentness,
+    const context = createAdmittedRequesterAccountActionContext({ input: { ...input, credentials }, authorization, currentness,
       accountSettingsContext, savedSecretOperationContext, settingsPublication, observation,
       onRetire: async () => { live = false;
         try { settingsPublication?.dispose(); await savedSecrets?.isCurrent(); await observation?.dispose(); }
@@ -1293,10 +1313,12 @@ async function prepareRequesterAccountActionContextWithCustody(
     const resolveAuthenticatedAccountId = !hasBox && sessionCustody
       ? async () => sessionCustody.attribution.accountId
       : credentials.token === input.ownCredentials?.token ? input.resolveAuthenticatedOwnAccountId : undefined;
+    const ownCustody = hasBox && root.data.binding.accountId === readRequesterAccountContextTargetOwnerAccountIdV1(root.data, input.purpose)
+      ? input : undefined;
     const admitted = await admitRequesterAccountActionContextForAccount({ ...input, credentials,
       ...(deploymentChild ? { deploymentChild } : {}),
       ...(custody ? { onRetire: () => custody.release() } : {}),
-      ...(encoded?.invocation ? { invocation: encoded.invocation } : {}) }, resolveAuthenticatedAccountId);
+      ...(encoded?.invocation ? { invocation: encoded.invocation } : {}) }, resolveAuthenticatedAccountId, ownCustody);
     if (!admitted) return refused('requester_account_admission');
     custodyTransferred = true;
     let phase = 'requester_http_projection';

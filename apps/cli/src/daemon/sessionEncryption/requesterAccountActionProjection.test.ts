@@ -1876,6 +1876,58 @@ describe('admitted requester Action projection', () => {
     } finally { release(); await admitted.dispose(); }
   });
 
+  it('opens current boxed requester Settings only with independently authenticated same-Account custody', async () => {
+    const seed = new Uint8Array(32).fill(91);
+    const machineKey = deriveAccountMachineKeyFromRecoverySecret(seed);
+    const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const contentRoot = new Uint8Array(32).fill(92);
+    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(93));
+    const purpose = { kind: 'external_action' as const };
+    const encryptedSettings = sealAccountScopedBlobCiphertext({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), kind: 'account_settings',
+      material: { type: 'contentRoot', contentRoot }, payload: { workDepthLimit: 3 }, randomBytes: nacl.randomBytes,
+    });
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
+      if (url.endsWith('/v2/account/settings')) return { status: 200,
+        data: { content: { t: 'encrypted', c: encryptedSettings }, version: 1 } };
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+        mode: 'e2ee', version: 1, settingsVersion: 1, accountScopedWriteV2At: 1, updatedAt: 1,
+        signingKeyFingerprint: 'bob-signing', contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey),
+      } };
+      throw new Error(`Unexpected requester read ${url}`);
+    });
+    vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
+    const encryption = { type: 'dataKey' as const, machineKey, publicKey };
+    const prepare = (custodianAccountId: string, authenticatedOwnAccountId: string) => {
+      const signedRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'boxed-account-root', binding: {
+        accountId: 'bob', custodianAccountId, authentication: { kind: 'account', tokenEpoch: 1 },
+        accountEncryptionMode: 'e2ee', serverIdentityId: 'stable-home', machineId: 'machine', installationId: 'installation',
+        actionId: 'projects.context.update', requestId: 'request', requestEnvelopeDigest: 'a'.repeat(43),
+        target: { kind: 'machine', machineId: 'machine' },
+      } });
+      const sealed = sealExternalActionRequesterAccountContextV1({ authorization: signedRoot, purpose,
+        credentials: encodeRequesterCredentials({ token: 'requester-bob', encryption }),
+        installationPublicKey: installation.publicKey, randomBytes: nacl.randomBytes });
+      return requesterAccountOwner.prepareRequesterAccountActionContext({
+        authorization: sealed, purpose, machineId: 'machine', installationId: 'installation',
+        installationPrivateKey: installation.secretKey, serverId: 'home-profile', serverIdentityId: 'stable-home',
+        serverHttpBaseUrl: 'https://requester-home.test', isCurrent: async () => true,
+        ownCredentials: { token: 'installed-terminal', encryption: { ...encryption, contentRoot } },
+        resolveAuthenticatedOwnAccountId: async () => authenticatedOwnAccountId,
+        createExecutor: () => ({ execute: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }) }),
+      });
+    };
+    expect(await prepare('bob', 'alice')).toBeNull();
+    expect(await prepare('alice', 'bob')).toBeNull();
+    const prepared = await prepare('bob', 'bob');
+    try {
+      const admitted = requesterAccountOwner.readRequesterAccountActionContext(prepared?.authorization);
+      expect(admitted?.credentials.token).toBe('requester-bob');
+      expect(admitted?.accountSettingsContext.settings.workDepthLimit).toBe(3);
+    } finally { await prepared?.dispose(); }
+  });
+
   it.each(['plain', 'e2ee'] as const)('scopes borrowed own-Account credentials without retiring installed custody (%s)', async mode => {
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'own-account-root', binding: {
       accountId: 'bob', custodianAccountId: 'bob', authentication: { kind: 'account', tokenEpoch: 1 },
