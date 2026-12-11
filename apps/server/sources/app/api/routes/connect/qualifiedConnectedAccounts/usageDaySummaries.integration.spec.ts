@@ -14,7 +14,7 @@ import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { createProviderAccountUsageHistoryRetentionRule } from '@/app/retention/rules/providerAccountUsageHistoryRetentionRule';
 import { runRetentionSweep } from '@/app/retention/runtime/runRetentionSweep';
-import { buildProviderAccountUsagePageProjectionV1, PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
+import { buildProviderAccountUsagePageProjectionV1, PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING, StoredProviderAccountUsagePageProjectionV1Schema } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
 import { sealProviderAccountUsagePageProjectionV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjectionCrypto';
 import { createProviderAccountUsageRecord } from '../providerAccountUsage/recordStorage';
 import { readExpiredProviderAccountUsageSummaryDays, readProviderAccountUsageDaySummaries } from '../providerAccountUsage/daySummaryStorage';
@@ -586,7 +586,8 @@ describe('qualified usage day summaries', () => {
             const parent = await db.providerAccountUsageRecord.findUniqueOrThrow({ where: { accountId_recordId: { accountId: account.id, recordId: snapshot.recordId } } });
             const metadata = parent.metadata && typeof parent.metadata === 'object' && !Array.isArray(parent.metadata) ? parent.metadata : {};
             await db.providerAccountUsageRecord.update({ where: { accountId_recordId: { accountId: account.id, recordId: snapshot.recordId } },
-                data: { metadata: { ...metadata, materialFingerprint: 'preserved-sibling' } } });
+                data: { metadata: { ...metadata, materialFingerprint: 'preserved-sibling',
+                    pageProjection: StoredProviderAccountUsagePageProjectionV1Schema.parse(parent.pageProjection) } } });
             // A separate, unsummarized day is deliberately retained.
             await db.providerAccountUsageHistory.create({ data: { accountId: account.id, recordId: snapshot.recordId,
                 observedAt: new Date(dayStartAtMs - 1000), payload: detail[0]!.payload } });
@@ -619,6 +620,7 @@ describe('qualified usage day summaries', () => {
             const after = await db.providerAccountUsageRecord.findUniqueOrThrow({ where: { accountId_recordId: { accountId: account.id, recordId: snapshot.recordId } } });
             expect(after.metadata).toMatchObject({ materialFingerprint: 'preserved-sibling' });
             expect(after.metadata).not.toHaveProperty('pageProjection');
+            expect(after.pageProjection).toBeNull();
             expect((await sweep(rule)).deleted).toBe(1);
             expect((await app.inject({ method: 'GET', url: url(), headers })).json().summaries[0].payload)
                 .toEqual({ ...refreshed, coverage: { observationCount: 0, frontier: null } });

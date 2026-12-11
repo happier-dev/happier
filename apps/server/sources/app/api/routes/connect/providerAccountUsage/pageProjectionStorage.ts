@@ -1,11 +1,10 @@
 import type { TransactionClient } from '@/storage/prisma';
 import type { ProviderAccountUsagePageProjectionDemandV1Schema, ProviderAccountUsagePageProjectionWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
 import type { z } from 'zod/mini';
-import type { Prisma } from '@prisma/client';
-import { StoredProviderAccountUsagePageProjectionV1Schema, ProviderAccountUsagePageProjectionMetadataV1Schema,
+import { type StoredProviderAccountUsagePageProjectionV1Schema,
     type ProviderAccountUsagePageProjectionCoverageV1Schema, type ProviderAccountUsagePageProjectionPrefixReadV1Schema } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
 import { ProviderAccountUsagePayloadInvariantError } from './types';
-import { readProviderAccountUsageRecordWithCurrentGuard, updateProviderAccountUsageRecordMetadataIfCurrent } from './recordStorage';
+import { readProviderAccountUsageRecordWithCurrentGuard, parseStoredProviderAccountUsagePageProjection, publishProviderAccountUsagePageProjectionIfCurrent, type CapturedProviderAccountUsageRecord } from './recordStorage';
 import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { log } from '@/utils/logging/log';
 import { readProviderAccountUsageHistoryCoverage, sameProviderAccountUsageHistoryCoverage as sameCoverage } from './historyCoverage';
@@ -18,7 +17,7 @@ export async function readProviderAccountUsagePageProjection(
     params: Readonly<{ accountId: string; recordId: string; projection?: z.infer<typeof ProviderAccountUsagePageProjectionDemandV1Schema>;
         heldProjection?: z.infer<typeof ProviderAccountUsagePageProjectionCoverageV1Schema> }>,
     storage: ProjectionStorage,
-    admittedRecord?: Readonly<{ metadata?: unknown }>,
+    admitted?: Readonly<{ projection?: StoredProjection }>,
 ): Promise<{ projection: StoredProjection | null; complete: boolean; prefix?: z.infer<typeof ProviderAccountUsagePageProjectionPrefixReadV1Schema> }> {
     const missing = (reason: 'absent' | 'range' | 'prefix') => {
         // The HTTP null is deliberately unchanged. Record only the admission
@@ -27,15 +26,9 @@ export async function readProviderAccountUsagePageProjection(
             recordId: params.recordId, range: params.projection?.range, reason });
         return { projection: null, complete: false };
     };
-    const row = admittedRecord ?? await storage.providerAccountUsageRecord.findUnique({
-        where: { accountId_recordId: { accountId: params.accountId, recordId: params.recordId } }, select: { metadata: true },
-    });
-    const metadata = row?.metadata;
-    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata) || !('pageProjection' in metadata) || !metadata.pageProjection) return missing('absent');
-    const parsed = ProviderAccountUsagePageProjectionMetadataV1Schema.safeParse(metadata.pageProjection);
-    if (!parsed.success || !parsed.data) throw new ProviderAccountUsagePayloadInvariantError('Invalid B page projection');
-    if (parsed.data.recordId !== params.recordId) throw new ProviderAccountUsagePayloadInvariantError('Invalid B page projection');
-    const projection = parsed.data;
+    const projection = admitted ? admitted.projection : await readStoredPageProjection(params, storage);
+    if (!projection) return missing('absent');
+    if (projection.recordId !== params.recordId) throw new ProviderAccountUsagePayloadInvariantError('Invalid B page projection');
     // A document read validates its own stored range. A demand read additionally
     // checks coverage for the caller's range; both use this same prefix owner.
     const demand = params.projection ?? projection.demand;
@@ -74,6 +67,13 @@ export async function readProviderAccountUsagePageProjection(
     return { projection, complete, ...(prefix ? { prefix } : {}) };
 }
 
+async function readStoredPageProjection(params: Readonly<{ accountId: string; recordId: string }>, storage: ProjectionStorage) {
+    const row = await storage.providerAccountUsageRecord.findUnique({
+        where: { accountId_recordId: { accountId: params.accountId, recordId: params.recordId } }, select: { metadata: true, pageProjection: true },
+    });
+    return row ? parseStoredProviderAccountUsagePageProjection(row) : undefined;
+}
+
 async function hasAcceptedPrefix(params: Readonly<{ accountId: string; recordId: string }>,
     value: Pick<ProjectionWrite, 'demand' | 'frontier' | 'observationCount'>, storage: ProjectionStorage) {
     const coverage = await readProviderAccountUsageHistoryCoverage({ ...params,
@@ -85,33 +85,38 @@ async function hasAcceptedPrefix(params: Readonly<{ accountId: string; recordId:
 export async function writeProviderAccountUsagePageProjection(
     params: Readonly<{ accountId: string; value: ProjectionWrite }>,
     storage: ProjectionStorage,
+    admitted?: CapturedProviderAccountUsageRecord,
 ): Promise<StoredProjection | null> {
     const { value } = params;
     // Capture the parent before its history. Any later accepted observation or
     // metadata writer changes this same full-content guard before we publish.
-    const captured = await readProviderAccountUsageRecordWithCurrentGuard({ accountId: params.accountId, recordId: value.recordId }, storage);
+    const captured = admitted ?? await readProviderAccountUsageRecordWithCurrentGuard({ accountId: params.accountId, recordId: value.recordId }, storage);
     if (!captured) return null;
     const coverage = await readProviderAccountUsageHistoryCoverage({ accountId: params.accountId,
         recordId: value.recordId, range: value.demand.range }, storage);
     if (!sameCoverage(value, coverage)) return null;
-    const metadata = captured.rawMetadata && typeof captured.rawMetadata === 'object' && !Array.isArray(captured.rawMetadata) ? captured.rawMetadata : {};
-    const retained = 'pageProjection' in metadata ? StoredProviderAccountUsagePageProjectionV1Schema.safeParse(metadata.pageProjection) : null;
-    if (retained?.success && retained.data.encoding === value.encoding && retained.data.content.t === value.content.t
-        && (retained.data.content.t === 'plain' || isAccountScopedBlobCiphertextForKind({
-            kind: 'provider_account_usage_page_projection', ciphertext: retained.data.content.c }))) {
+    const publish = async (value: StoredProjection) => {
+        const updated = await publishProviderAccountUsagePageProjectionIfCurrent({ accountId: params.accountId, recordId: value.recordId, value }, captured, storage);
+        return updated ? value : null;
+    };
+    const reuse = (retained: StoredProjection) => captured.hasLegacyPageProjection ? publish(retained) : retained;
+    const retained = captured.record.metadata?.pageProjection;
+    if (retained && retained.encoding === value.encoding && retained.content.t === value.content.t
+        && (retained.content.t === 'plain' || isAccountScopedBlobCiphertextForKind({
+            kind: 'provider_account_usage_page_projection', ciphertext: retained.content.c }))) {
+        if (retained.recordId !== value.recordId) throw new ProviderAccountUsagePayloadInvariantError('Invalid B page projection');
         // Accepted history determines the document. Ciphertext changes when
         // another client seals the same facts; it is not a material revision.
-        if (retained.data.recordId === value.recordId
-            && retained.data.demand.range.startAtMs === value.demand.range.startAtMs
-            && retained.data.demand.range.endAtMs === value.demand.range.endAtMs
-            && sameCoverage(retained.data, coverage)) return retained.data;
-        const existing = await readProviderAccountUsagePageProjection({ accountId: params.accountId,
-            recordId: value.recordId, projection: value.demand }, storage, { metadata: captured.rawMetadata });
-        if (existing.complete && existing.projection) return existing.projection;
+        const publishedRange = retained.demand.range;
+        const requestedRange = value.demand.range;
+        if (publishedRange.startAtMs === requestedRange.startAtMs && publishedRange.endAtMs <= requestedRange.endAtMs) {
+            if (sameCoverage(retained, coverage) && (publishedRange.endAtMs === requestedRange.endAtMs
+                || !retained.frontier || retained.frontier.observedAtMs < publishedRange.endAtMs)) return reuse(retained);
+        } else {
+            const existing = await readProviderAccountUsagePageProjection({ accountId: params.accountId,
+                recordId: value.recordId, projection: value.demand }, storage, { projection: retained });
+            if (existing.complete && existing.projection) return reuse(existing.projection);
+        }
     }
-    const updated = await updateProviderAccountUsageRecordMetadataIfCurrent({
-        accountId: params.accountId, recordId: value.recordId,
-        metadata: { ...metadata, pageProjection: value } as Prisma.InputJsonValue,
-    }, captured.guard, storage);
-    return updated ? value : null;
+    return publish(value);
 }

@@ -2,11 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { db, getDbProviderFromEnv, initDbPostgres, initDbMysql } from '@/storage/db';
-import { createUsageSnapshot } from '../providerAccountUsageTestkit';
-import { PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
+import { createProviderAccountUsageRecordKey, createUsageSnapshot } from '../providerAccountUsageTestkit';
+import { buildProviderAccountUsagePageProjectionV1, PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
+import { sealProviderAccountUsagePageProjectionV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjectionCrypto';
 import { BuiltInLegacyConnectedServiceCompatibilityError } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { readProviderAccountUsageRecord, readProviderAccountUsageRecordWithCurrentGuard, upsertProviderAccountUsageRecord } from './recordStorage';
 import { ProviderAccountUsagePayloadInvariantError } from './types';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
+import { writeProviderAccountUsageRecordWithPolicy } from './routeWritePolicy';
 
 const provider = getDbProviderFromEnv(process.env, 'postgres');
 
@@ -81,5 +84,42 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('provider usage
             await db.providerAccountUsageRecord.update({ where: { accountId_recordId: key }, data: invalidField });
             await expect(readProviderAccountUsageRecord(key)).rejects.toBeInstanceOf(errorType);
         }
+    });
+
+    it('updates quota metadata while leaving retained projection bytes inside storage', async () => {
+        if (!accountId) throw new Error('Disposable Account was not initialized');
+        const first = createUsageSnapshot({ fetchedAt: Date.now() - 3_000, planLabel: 'retained page-only material',
+            recordKey: createProviderAccountUsageRecordKey({ accountSubjectId: 'projection-write-contract' }) });
+        const next = { ...first, planLabel: 'new quota material', fetchedAtMs: first.fetchedAtMs + 1_000, observedAtMs: first.observedAtMs + 1_000 };
+        const key = { accountId, recordId: first.recordId };
+        const write = (snapshot: typeof first) => writeProviderAccountUsageRecordWithPolicy({
+            ...key, recordKey: first.recordKey, payloadMode: 'plain_json_v1', status: 'ok',
+            snapshot, fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs, materialFingerprint: snapshot.planLabel ?? undefined,
+        });
+        await expect(write(first)).resolves.toBe('written');
+        const history = await db.providerAccountUsageHistory.findFirstOrThrow({ where: key });
+        const frontier = { id: history.id, observedAtMs: history.observedAt.getTime() };
+        const range = { startAtMs: first.fetchedAtMs, endAtMs: first.fetchedAtMs + 2_000 };
+        const pageProjection = { recordId: first.recordId, encoding: PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING,
+            demand: { range, resolution: 'accepted_observations' as const }, frontier, observationCount: 1,
+            content: sealProviderAccountUsagePageProjectionV1({ accountMode: 'plain', projection: buildProviderAccountUsagePageProjectionV1({
+                recordId: first.recordId, range, history: { entries: [{ ...frontier, snapshot: first }], nextCursor: null },
+            }) }) };
+        await db.providerAccountUsageRecord.update({ where: { accountId_recordId: key }, data: { metadata: { pageProjection } } });
+        let transfers = 0;
+        const observe = (value: unknown) => {
+            const json = JSON.stringify(value, (_key, leaf) => typeof leaf === 'bigint' ? Number(leaf) : leaf);
+            if (json?.includes('pageProjection') && json.includes('observationCount')) transfers++;
+        };
+        const stop = observePrismaRequests(db, { before: ({ args }) => observe(args), after: (_request, rows) => observe(rows) });
+        try { await expect(write(next)).resolves.toBe('written'); }
+        finally { stop(); }
+        expect(transfers).toBe(0);
+        const retained = await db.providerAccountUsageRecord.findUniqueOrThrow({ where: { accountId_recordId: key } });
+        expect(retained.pageProjection).toEqual(pageProjection);
+        expect(retained.metadata).toEqual(expect.objectContaining({ materialFingerprint: next.planLabel }));
+        expect(retained.metadata).not.toHaveProperty('pageProjection');
+        expect(retained.snapshot).toMatchObject({ planLabel: next.planLabel });
+        expect(await db.providerAccountUsageHistory.count({ where: { ...key, observedAt: history.observedAt } })).toBe(1);
     });
 });

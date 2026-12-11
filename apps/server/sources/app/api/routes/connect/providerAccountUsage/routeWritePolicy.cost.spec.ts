@@ -35,16 +35,14 @@ function databaseBoundary(meterCount: number, projectionEntryCount = 0) {
     const operations: string[] = [];
     let mode = 'plain';
     const stored = { accountId: 'owner', recordId: snapshot.recordId, recordKeyJson: snapshot.recordKey,
-        payloadMode: 'plain_json_v1', status: 'ok', snapshot,
-        sealedPayload: null, fetchedAt: new Date(snapshot.fetchedAtMs),
-        staleAfterMs: snapshot.staleAfterMs, refreshRequestedAt: null, metadata: { materialFingerprint: 'fixture', daySummaryPendingDays: [], ...(projection ? { pageProjection: projection } : {}) },
-        history: [{ id: 'retained' }] };
+        payloadMode: 'plain_json_v1', status: 'ok', snapshot: JSON.stringify(snapshot),
+        sealedPayload: null, fetchedAt: snapshot.fetchedAtMs,
+        staleAfterMs: snapshot.staleAfterMs, refreshRequestedAt: null,
+        metadata: JSON.stringify({ materialFingerprint: 'fixture', daySummaryPendingDays: [] }),
+        pageProjection: null, hasLegacyPageProjection: 0 };
     const retained: unknown[] = [];
-    const parentUpdate = vi.fn(async () => { operations.push('record.update'); return { id: 'record' }; });
-    const updateMany = vi.fn(async (_args: { data: { metadata?: unknown } }) => {
-        operations.push('record.update');
-        return { count: 1 };
-    });
+    const parentWrites: Array<{ sql: string; args: unknown }> = [];
+    let projectionTransferred = false;
     const insertHistory = vi.fn(async (args: { data: unknown }) => {
         operations.push('history.insert'); retained.push(args.data); return { id: 'history' };
     });
@@ -54,18 +52,32 @@ function databaseBoundary(meterCount: number, projectionEntryCount = 0) {
         $queryRaw: vi.fn(async (query: unknown) => {
             const sql = query && typeof query === 'object' && 'sql' in query ? String(query.sql) : '';
             if (sql.includes('AS "pendingDays"')) { operations.push('pending.read'); return [{ pendingDays: [] }]; }
+            if (sql.includes('FROM "ProviderAccountUsageRecord"')) {
+                const selectsProjection = sql.includes('"pageProjection" AS "pageProjection"')
+                    || sql.includes('CAST("pageProjection" AS TEXT)');
+                projectionTransferred ||= selectsProjection && projection !== undefined;
+                return [{ ...stored, pageProjection: selectsProjection ? JSON.stringify(projection) : null }];
+            }
             return [{ statement_timeout: '0' }];
         }),
         $executeRaw: vi.fn(async (query: unknown) => {
             const sql = query && typeof query === 'object' && 'sql' in query ? String(query.sql) : '';
-            operations.push(sql.includes('ProviderAccountUsageDaySummary') ? 'summary.invalidate' : 'pending.update'); return 1;
+            if (sql.startsWith('UPDATE "ProviderAccountUsageRecord"') && !sql.includes("'{daySummaryPendingDays}'")) {
+                operations.push('record.update');
+                parentWrites.push({ sql, args: query });
+            } else {
+                operations.push(sql.includes('ProviderAccountUsageDaySummary') ? 'summary.invalidate' : 'pending.update');
+            }
+            return 1;
         }),
         $executeRawUnsafe: vi.fn(async () => 1),
-        $queryRawUnsafe: vi.fn(async (sql: string) => {
+        $queryRawUnsafe: vi.fn(async (sql: string, ...args: unknown[]) => {
             if (sql.includes('FOR KEY SHARE')) operations.push('admission');
             else if (sql.includes('FOR NO KEY UPDATE')) operations.push('publication.lock');
             else if (sql.includes('INSERT INTO "AccountChange"')) {
-                operations.push('publication.write'); return [{ cursor: 1 }];
+                operations.push('publication.write');
+                const requests: Array<{ accountId: string; entityId: string; hint: unknown }> = JSON.parse(String(args[0]));
+                return requests.map((request, index) => ({ ...request, cursor: index + 1 }));
             } else throw new Error('Unexpected database statement');
             return [{ id: 'owner' }];
         }),
@@ -77,7 +89,6 @@ function databaseBoundary(meterCount: number, projectionEntryCount = 0) {
             operations.push('publication.read');
             return [];
         }) },
-        providerAccountUsageRecord: { findUnique: vi.fn(async () => stored), updateMany, update: parentUpdate },
         providerAccountUsageHistory: { findFirst: vi.fn(async () => null), create: insertHistory },
     };
     database.transaction.mockImplementation(async (callback: (client: TransactionClient) => Promise<unknown>) =>
@@ -89,7 +100,8 @@ function databaseBoundary(meterCount: number, projectionEntryCount = 0) {
         snapshot: { ...snapshot, fetchedAtMs: snapshot.fetchedAtMs + (kind === 'noop' ? 0 : 1000),
             observedAtMs: snapshot.observedAtMs + (kind === 'noop' ? 0 : 1000),
             ...(kind === 'material' ? { planLabel: 'changed plan' } : {}) } });
-    return { operations, retained, write, parentUpdate, updateMany, insertHistory,
+    return { operations, retained, write, parentWrites, insertHistory,
+        get projectionTransferred() { return projectionTransferred; },
         changeMode: () => { mode = 'e2ee'; }, tx };
 }
 
@@ -108,7 +120,7 @@ describe('provider usage write cost and Account admission', () => {
         expect(boundary.retained[0]).toMatchObject({ accountId: 'owner', payload: { snapshot: { planLabel: 'changed plan' } } });
         expect(boundary.operations.indexOf('admission')).toBeLessThan(boundary.operations.indexOf('mode.read'));
         const terminal = boundary.operations.slice(boundary.operations.indexOf('publication.lock'));
-        expect(terminal).toEqual(['publication.lock', 'publication.read', 'publication.write', 'publication.write']);
+        expect(terminal).toEqual(['publication.lock', 'publication.read', 'publication.write']);
         expect(database.transaction.mock.lastCall?.[1]).toMatchObject({ isolationLevel: 'ReadCommitted' });
     });
 
@@ -127,9 +139,10 @@ describe('provider usage write cost and Account admission', () => {
         const boundary = databaseBoundary(8, 8_000);
         await expect(boundary.write('freshness')).resolves.toBe('written');
         expect(boundary.retained).toHaveLength(1);
-        const metadataBytesByUpdate = boundary.updateMany.mock.calls.map(([{ data }]) =>
-            data.metadata === undefined ? 0 : Buffer.byteLength(JSON.stringify(data.metadata)));
-        expect(metadataBytesByUpdate).toEqual([0]);
+        expect(boundary.projectionTransferred).toBe(false);
+        expect(boundary.parentWrites).toHaveLength(1);
+        expect(boundary.parentWrites[0]!.sql).not.toContain('"pageProjection" =');
+        expect(JSON.stringify(boundary.parentWrites[0]!.args)).not.toContain('observationCount');
     });
 
     it('refuses old-mode content after Account admission without writing a record, history or publication', async () => {
@@ -139,8 +152,7 @@ describe('provider usage write cost and Account admission', () => {
         });
         await expect(boundary.write()).rejects.toBeInstanceOf(ProviderAccountUsagePayloadInvariantError);
         expect(boundary.operations).toEqual(['admission', 'mode.read']);
-        expect(boundary.updateMany).not.toHaveBeenCalled();
-        expect(boundary.parentUpdate).not.toHaveBeenCalled();
+        expect(boundary.parentWrites).toEqual([]);
         expect(boundary.insertHistory).not.toHaveBeenCalled();
     });
 });

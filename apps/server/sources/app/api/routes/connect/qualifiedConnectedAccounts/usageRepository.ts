@@ -25,6 +25,8 @@ import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { prismaRuntime } from "@/storage/prisma";
 import {
     buildProviderAccountUsageRecordRawSelectColumns,
+    captureRawProviderAccountUsageRecordRow,
+    type CapturedProviderAccountUsageRecord,
     deleteProviderAccountUsageRecord,
     deleteProviderAccountUsageRecordsForAccount,
     parseRawProviderAccountUsageRecordRow,
@@ -1382,10 +1384,9 @@ export async function readQualifiedProviderAccountUsageHistory(params: Readonly<
         if (admitted.status !== 'resolved') return admitted;
         if ('projection' in params) {
             try {
-                const metadata = admitted.record.metadata;
-                const stored = metadata?.pageProjection;
+                const stored = admitted.record.metadata?.pageProjection;
                 if (stored && !projectionMatchesMode(stored, admitted.record)) return { status: 'storage_mode_mismatch' as const };
-                return { status: 'resolved' as const, ...await readProviderAccountUsagePageProjection(params, tx, { metadata }) };
+                return { status: 'resolved' as const, ...await readProviderAccountUsagePageProjection(params, tx, { projection: stored }) };
             }
             catch (error) {
                 if (error instanceof ProviderAccountUsagePayloadInvariantError) return { status: 'storage_mode_mismatch' as const };
@@ -1511,7 +1512,7 @@ async function readAdmittedProviderAccountUsageBatchQueryInTx(
             projection = { status: 'storage_mode_mismatch' as const };
         } else projection = { status: 'resolved' as const,
             ...await readProviderAccountUsagePageProjection({ accountId, recordId, projection: query.projection }, tx,
-                { metadata: current.record.metadata }) };
+                { projection: current.record.metadata?.pageProjection }) };
     } catch (error) {
         if (!(error instanceof ProviderAccountUsagePayloadInvariantError)) throw error;
         projection = { status: 'storage_mode_mismatch' as const };
@@ -1542,13 +1543,12 @@ export async function writeQualifiedProviderAccountUsagePageProjection(params: R
         await acquireAccountChangePublicationLocksInTx(tx, [params.accountId], { intent: 'content' });
         const write: AccountScopedWrite | undefined = params.content.t === "encrypted"
             ? { kind: "provider_account_usage_page_projection", ciphertext: params.content.c } : undefined;
-        const admitted = await admitQualifiedProviderAccountUsageRecordInTx(tx, params, { write });
+        const admitted = await admitQualifiedProviderAccountUsageRecordInTx(tx, params, { includePageProjection: true, captureCurrentGuard: true, write });
         if (admitted.status !== 'resolved') return admitted.status;
         if (!projectionMatchesMode(params, admitted.record)) return 'storage_mode_mismatch' as const;
         const { accountId, ...value } = params;
-        // Writes merge the raw persisted metadata, including unknown retained
-        // fields that the admitted read projection intentionally drops.
-        const projection = await writeProviderAccountUsagePageProjection({ accountId, value }, tx);
+        if (!admitted.capturedRecord) throw new ProviderAccountUsagePayloadInvariantError('Missing admitted usage record guard');
+        const projection = await writeProviderAccountUsagePageProjection({ accountId, value }, tx, admitted.capturedRecord);
         if (!projection) return 'projection_conflict' as const;
         // A no-op can retain another writer's ciphertext. Acknowledge the
         // actual stored representation returned by the same admitted write,
@@ -2101,6 +2101,7 @@ type QualifiedProviderAccountUsageAdmission =
         status: "resolved";
         record: StoredProviderAccountUsageRecord;
         sources: QualifiedConnectedServiceUsageSourceV4[];
+        capturedRecord?: CapturedProviderAccountUsageRecord;
     }>
     | Readonly<{ status: "not_found" }>
     | Readonly<{ status: "storage_mode_mismatch" }>;
@@ -2109,7 +2110,7 @@ type QualifiedProviderAccountUsageAdmission =
 async function admitQualifiedProviderAccountUsageRecordInTx(
     tx: QualifiedUsageStorage,
     params: Readonly<{ accountId: string; recordId: string; source?: QualifiedConnectedServiceUsageSourceV4 }>,
-    options?: Readonly<{ includePageProjection?: boolean; requireRevisionedCredentials?: boolean; write?: AccountScopedWrite }>,
+    options?: Readonly<{ includePageProjection?: boolean; requireRevisionedCredentials?: boolean; captureCurrentGuard?: boolean; write?: AccountScopedWrite }>,
 ): Promise<QualifiedProviderAccountUsageAdmission> {
     const rows = await readQualifiedProviderAccountUsageAdmissionRowsInTx(tx, params,
         { includePageProjection: options?.includePageProjection ?? false, addressedSource: params.source !== undefined, checkWritePolicy: options?.write !== undefined });
@@ -2241,7 +2242,7 @@ function admitQualifiedProviderAccountUsageRows(
         source?: QualifiedConnectedServiceUsageSourceV4;
         readAccountAdmission?: typeof readQualifiedUsageAccountAdmission;
     }>,
-    options?: Readonly<{ requireRevisionedCredentials?: boolean }>,
+    options?: Readonly<{ requireRevisionedCredentials?: boolean; captureCurrentGuard?: boolean }>,
 ): QualifiedProviderAccountUsageAdmission {
     // 1. Account mode first, as the encryption-mode authority.
     const first = rows[0];
@@ -2273,7 +2274,7 @@ function admitQualifiedProviderAccountUsageRows(
     ) {
         return { status: "not_found" };
     }
-    const record = parseRawProviderAccountUsageRecordRow({
+    const rawRecord = {
         accountId: first.rec_accountId,
         recordId: first.rec_recordId,
         recordKeyJson: first.rec_recordKeyJson,
@@ -2285,7 +2286,10 @@ function admitQualifiedProviderAccountUsageRows(
         staleAfterMs: first.rec_staleAfterMs,
         refreshRequestedAt: first.rec_refreshRequestedAt,
         metadata: first.rec_metadata,
-    });
+        pageProjection: first.rec_pageProjection,
+    };
+    const capturedRecord = options?.captureCurrentGuard ? captureRawProviderAccountUsageRecordRow(rawRecord) : undefined;
+    const record = capturedRecord?.record ?? parseRawProviderAccountUsageRecordRow(rawRecord);
     const expectedPayloadMode =
         currentness.currentness.encryptionMode === "plain"
             ? "plain_json_v1"
@@ -2308,7 +2312,8 @@ function admitQualifiedProviderAccountUsageRows(
             }
         }
     }
-    return { status: "resolved", record, sources: admittedSources.map(entry => entry.source) };
+    return { status: "resolved", record, sources: admittedSources.map(entry => entry.source),
+        ...(capturedRecord ? { capturedRecord } : {}) };
 }
 
 function readRawQualifiedUsageSourceRow(row: RawAdmittedUsageRow) {

@@ -292,12 +292,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
                 })) } };
             const put = () => app.inject({ method: "PUT", url: `${route}/history`, headers, payload: projection });
             if (kind === "observation") expect((await put()).statusCode).toBe(200);
-            const returned: object[] = [];
+            const returned: unknown[] = [];
             const snapshot = createUsageSnapshot({ fetchedAt: payload.fetchedAt + 1000, recordKey: payload.recordKey,
                 planLabel: "changed observation" });
             const response = await observeTransactions(tx => {
                 // Observe the real PostgreSQL response, not a mocked repository.
-                // Returning metadata transfers the whole packed body while the
+                // Returning the projection transfers the whole packed body while the
                 // transaction still owns its usage/publication row locks.
                 const update = tx.providerAccountUsageRecord.update.bind(tx.providerAccountUsageRecord);
                 tx.providerAccountUsageRecord.update = (async (args: Parameters<typeof update>[0]) => {
@@ -313,15 +313,22 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
                     returned.push(result);
                     return result;
                 }) as unknown as typeof tx.providerAccountUsageRecord.updateMany;
+                const execute = tx.$executeRaw.bind(tx);
+                tx.$executeRaw = (async (...args: Parameters<Tx['$executeRaw']>) => {
+                    const count = await execute(...args);
+                    if ('sql' in args[0] && args[0].sql.startsWith('UPDATE "ProviderAccountUsageRecord"')) returned.push(count);
+                    return count;
+                }) as Tx['$executeRaw'];
             }, () => kind === "projection" ? put() : app.inject({ method: "POST", url: route, headers,
                 payload: { ...payload, snapshot, fetchedAt: snapshot.fetchedAtMs } }));
             expect(response.statusCode, response.body).toBe(200);
             expect(returned.length).toBeGreaterThan(0);
-            expect(returned.some(row => "metadata" in row), "Ignored write results must not transfer the packed history body").toBe(false);
+            expect(returned.some(row => row !== null && typeof row === 'object' && "pageProjection" in row),
+                "Ignored write results must not transfer the packed history body").toBe(false);
             const stored = await db.providerAccountUsageRecord.findUniqueOrThrow({
                 where: { accountId_recordId: { accountId: account.id, recordId: payload.recordId } },
             });
-            expect(stored.metadata).toMatchObject({ pageProjection: projection });
+            expect(stored.pageProjection).toEqual(projection);
             const accepted = await readProviderAccountUsageHistory({ accountId: account.id, recordId: payload.recordId,
                 history: { range, pageSize: 100 } });
             expect(accepted.entries.map(entry => entry.record.snapshot?.planLabel))
@@ -366,7 +373,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
                 }) as unknown as typeof tx.providerAccountUsageRecord.update;
                 const updateMany = tx.providerAccountUsageRecord.updateMany.bind(tx.providerAccountUsageRecord);
                 tx.providerAccountUsageRecord.updateMany = (async (args: Parameters<typeof updateMany>[0]) => {
-                    if (args?.data.metadata) await compete();
+                    if (args?.data.pageProjection) await compete();
                     return await updateMany(args);
                 }) as unknown as typeof tx.providerAccountUsageRecord.updateMany;
             }, () => app.inject({ method: "PUT", url: `${route}/history`, headers,
@@ -374,9 +381,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
             const stored = await db.providerAccountUsageRecord.findUniqueOrThrow({
                 where: { accountId_recordId: { accountId: account.id, recordId: payload.recordId } },
             });
-            expect(stored.metadata).toMatchObject(kind === "wider_projection"
-                ? { pageProjection: { demand: { range: { endAtMs: range.endAtMs } } } }
-                : { materialFingerprint: "concurrent-observation" });
+            if (kind === "wider_projection") {
+                expect(stored.pageProjection).toMatchObject({ demand: { range: { endAtMs: range.endAtMs } } });
+            } else {
+                expect(stored.metadata).toMatchObject({ materialFingerprint: "concurrent-observation" });
+            }
             expect(response.statusCode, response.body).toBe(409);
             expect(response.json()).toEqual({ error: "provider_account_usage_projection_conflict" });
         });

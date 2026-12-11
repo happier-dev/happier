@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Prisma } from "@prisma/client";
+import type { z } from "zod/mini";
 
 import { db } from "@/storage/db";
 import { getDbProviderFromEnv, prismaRuntime, type TransactionClient } from "@/storage/prisma";
@@ -7,6 +8,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { ProviderAccountUsageRecordKeyV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { parseBuiltInLegacyProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { SealedProviderAccountUsageSnapshotV1Schema, type SealedProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/accountUsage';
+import { ProviderAccountUsagePageProjectionMetadataV1Schema, type StoredProviderAccountUsagePageProjectionV1Schema } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
 import { serializeProviderAccountUsageHistoryMaterialV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { PROVIDER_ACCOUNT_USAGE_DAY_MS } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { hasConnectedServiceQuotaObservationTime } from '@happier-dev/protocol/connect/quotaObservationTime';
@@ -194,24 +196,40 @@ async function retainParsedProviderAccountUsageHistory(
 /** Remove retained exact-observation cache bytes when their source detail is compacted. */
 export async function clearProviderAccountUsagePageProjection(params: Readonly<{ accountId: string; recordId: string }>,
     client: Pick<TransactionClient, '$executeRaw'>): Promise<void> {
-    const provider = getDbProviderFromEnv(process.env, 'postgres');
     const metadata = name('metadata');
-    const updated = provider === 'sqlite' ? prismaRuntime.sql`json_remove(${metadata}, '$.pageProjection')`
-        : provider === 'mysql' ? prismaRuntime.sql`JSON_REMOVE(${metadata}, '$.pageProjection')`
-        : prismaRuntime.sql`${metadata} - 'pageProjection'`;
-    await client.$executeRaw(prismaRuntime.sql`UPDATE ${name('ProviderAccountUsageRecord')} SET ${metadata} = ${updated}
-        WHERE ${name('accountId')} = ${params.accountId} AND ${name('recordId')} = ${params.recordId} AND ${metadata} IS NOT NULL`);
+    const projection = name('pageProjection');
+    await client.$executeRaw(prismaRuntime.sql`UPDATE ${name('ProviderAccountUsageRecord')}
+        SET ${projection} = NULL, ${metadata} = ${withoutPageProjectionSql(metadata)}
+        WHERE ${name('accountId')} = ${params.accountId} AND ${name('recordId')} = ${params.recordId}
+            AND (${projection} IS NOT NULL OR ${legacyPageProjectionSql(metadata)} IS NOT NULL)`);
 }
 
 export type ProviderAccountUsageRecordCurrentGuard = Readonly<{
     fetchedAt: number | null;
     refreshRequestedAt?: number;
     content?: Pick<Prisma.ProviderAccountUsageRecordWhereInput,
-        "payloadMode" | "status" | "staleAfterMs" | "snapshot" | "sealedPayload" | "metadata">;
+        "payloadMode" | "status" | "staleAfterMs" | "snapshot" | "sealedPayload" | "metadata" | "pageProjection">;
 }>;
 
 function normalizeQuotaScopeIdKey(quotaScopeId: string | undefined): string {
     return quotaScopeId ?? "";
+}
+
+function metadataObject(value: unknown): Record<string, unknown> | undefined {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+    return value as Record<string, unknown>;
+}
+
+function rawStoredPageProjection(row: Readonly<{ metadata: unknown; pageProjection?: unknown }>) {
+    return row.pageProjection ?? metadataObject(row.metadata)?.pageProjection;
+}
+
+export function parseStoredProviderAccountUsagePageProjection(row: Readonly<{ metadata: unknown; pageProjection?: unknown }>) {
+    const projection = rawStoredPageProjection(row);
+    if (projection == null) return undefined;
+    const parsed = ProviderAccountUsagePageProjectionMetadataV1Schema.safeParse(projection);
+    if (!parsed.success) throw new ProviderAccountUsagePayloadInvariantError('Invalid B page projection');
+    return parsed.data;
 }
 
 function isJsonFieldAbsent(value: unknown): boolean {
@@ -307,6 +325,7 @@ function parseStoredProviderAccountUsageRecord(row: Readonly<{
     staleAfterMs: number | null;
     refreshRequestedAt: Date | null;
     metadata: unknown;
+    pageProjection?: unknown;
 }>): StoredProviderAccountUsageRecord {
     const recordKey = createStoredReadSchema(ProviderAccountUsageRecordKeyV1Schema).parse(row.recordKeyJson);
     const payloadMode =
@@ -327,9 +346,10 @@ function parseStoredProviderAccountUsageRecord(row: Readonly<{
     if (!status) {
         throw new ProviderAccountUsagePayloadInvariantError(`Unsupported provider account usage status: ${row.status}`);
     }
-    const metadata = row.metadata === null || row.metadata === undefined
-        ? undefined
-        : zodProviderAccountUsageMetadata(row.metadata);
+    const object = metadataObject(row.metadata);
+    const rawMetadata = row.pageProjection != null && (row.metadata == null || object)
+        ? { ...object, pageProjection: rawStoredPageProjection(row) } : row.metadata;
+    const metadata = rawMetadata == null ? undefined : zodProviderAccountUsageMetadata(rawMetadata);
     const storedSnapshot = isJsonFieldAbsent(row.snapshot)
         ? undefined
         : parseBuiltInLegacyProviderAccountUsageSnapshotV1(row.snapshot);
@@ -426,44 +446,90 @@ async function createParsedProviderAccountUsageRecordIfAbsent(
 
 async function updateParsedProviderAccountUsageRecordIfCurrent(
     parsed: ParsedProviderAccountUsageRecordWrite,
-    guard: ProviderAccountUsageRecordCurrentGuard,
-    client: ProviderAccountUsageRecordClient,
+    guard: ProviderAccountUsageObservationGuard,
+    client: Pick<TransactionClient, '$executeRaw'>,
+    previous?: StoredProviderAccountUsageRecord,
 ): Promise<boolean> {
     const { metadata, ...data } = buildProviderAccountUsageRecordUpdateData(parsed);
-    // Keep the captured metadata in the CAS, while letting storage reuse its
-    // current value when the observation only changes other columns.
-    const metadataUnchanged = isDeepStrictEqual(guard.content?.metadata, { equals: metadata });
-    const updated = await client.providerAccountUsageRecord.updateMany({
-        where: buildProviderAccountUsageRecordCurrentWhere(parsed, guard),
-        data: metadataUnchanged ? data : { ...data, metadata },
+    const provider = getDbProviderFromEnv(process.env, 'postgres');
+    const equals = (column: Prisma.Sql, value: Prisma.Sql) => provider === 'mysql'
+        ? prismaRuntime.sql`${column} <=> ${value}`
+        : prismaRuntime.sql`${column} IS NOT DISTINCT FROM ${value}`;
+    const equalsCapturedJson = (column: Prisma.Sql, value: unknown) => provider === 'mysql'
+        ? equals(column, prismaRuntime.sql`CAST(${value} AS JSON)`)
+        : equals(usageJsonTextSql(column), prismaRuntime.sql`${value}`);
+    const jsonValue = (value: unknown) => {
+        if (value === prismaRuntime.DbNull) return prismaRuntime.sql`NULL`;
+        const json = JSON.stringify(value);
+        return provider === 'postgres' ? prismaRuntime.sql`${json}::jsonb`
+            : provider === 'mysql' ? prismaRuntime.sql`CAST(${json} AS JSON)` : prismaRuntime.sql`json(${json})`;
+    };
+    const prior = guard.row;
+    const conditions = [
+        equals(name('fetchedAt'), guard.fetchedAt === null ? prismaRuntime.sql`NULL` : usageSqlTimestamp(guard.fetchedAt)),
+        equals(name('refreshRequestedAt'), guard.refreshRequestedAt === undefined
+            ? prismaRuntime.sql`NULL` : usageSqlTimestamp(guard.refreshRequestedAt)),
+    ];
+    if (prior) conditions.push(
+        equals(name('payloadMode'), prismaRuntime.sql`${prior.payloadMode}`),
+        equals(name('status'), prismaRuntime.sql`${prior.status}`),
+        equals(name('staleAfterMs'), prismaRuntime.sql`${prior.staleAfterMs}`),
+        equalsCapturedJson(name('snapshot'), prior.snapshot),
+        equalsCapturedJson(name('sealedPayload'), prior.sealedPayload),
+        equalsCapturedJson(withoutPageProjectionSql(name('metadata')), prior.metadata),
+    );
+    const assignments = Object.entries(data).flatMap(([column, value]) => {
+        if (value === undefined) return [];
+        const expression = column === 'recordKeyJson' || column === 'snapshot' || column === 'sealedPayload'
+            ? jsonValue(value) : value instanceof Date ? usageSqlTimestamp(value.getTime()) : prismaRuntime.sql`${value}`;
+        return [prismaRuntime.sql`${name(column)} = ${expression}`];
     });
-    return updated.count > 0;
+    const metadataColumn = name('metadata');
+    const legacy = Boolean(prior?.hasLegacyPageProjection);
+    if (legacy) {
+        const projectionColumn = name('pageProjection');
+        // The dedicated value wins if a publisher moved the projection after
+        // capture. MySQL evaluates SET left-to-right, so move before removal.
+        assignments.push(prismaRuntime.sql`${projectionColumn} = COALESCE(${projectionColumn}, ${legacyPageProjectionSql(metadataColumn)})`);
+    }
+    if (!previous || !isDeepStrictEqual(previous.metadata ?? null, parsed.metadata ?? null)) {
+        assignments.push(prismaRuntime.sql`${metadataColumn} = ${jsonValue(metadata)}`);
+    } else if (legacy) {
+        assignments.push(prismaRuntime.sql`${metadataColumn} = ${withoutPageProjectionSql(metadataColumn)}`);
+    }
+    assignments.push(prismaRuntime.sql`${name('updatedAt')} = ${usageSqlTimestamp(Date.now())}`);
+    return await client.$executeRaw(prismaRuntime.sql`UPDATE ${name('ProviderAccountUsageRecord')}
+        SET ${prismaRuntime.join(assignments)}
+        WHERE ${name('accountId')} = ${parsed.accountId} AND ${name('recordId')} = ${parsed.recordId}
+        AND ${prismaRuntime.join(conditions, ' AND ')}`) === 1;
 }
 
 /** One validated observation drives both the current-record CAS and retained history. */
 export async function persistProviderAccountUsageObservation(
     raw: UpsertProviderAccountUsageRecordParams,
-    guard: ProviderAccountUsageRecordCurrentGuard | null,
+    guard: ProviderAccountUsageObservationGuard | null,
     client: ProviderAccountUsageRecordClient & Pick<TransactionClient, "providerAccountUsageHistory" | '$executeRaw'>,
     previous?: StoredProviderAccountUsageRecord,
 ): Promise<{ historyChanged: boolean } | null> {
     const parsed = parseProviderAccountUsageRecordWrite(raw);
     const written = guard
-        ? await updateParsedProviderAccountUsageRecordIfCurrent(parsed, guard, client)
+        ? await updateParsedProviderAccountUsageRecordIfCurrent(parsed, guard, client, previous)
         : await createParsedProviderAccountUsageRecordIfAbsent(parsed, client);
     if (!written) return null;
     return { historyChanged: await retainParsedProviderAccountUsageHistory(parsed, client, previous) };
 }
 
-/** Derived metadata shares the observation owner's complete persisted-parent CAS. */
-export async function updateProviderAccountUsageRecordMetadataIfCurrent(
-    params: Readonly<{ accountId: string; recordId: string; metadata: Prisma.InputJsonValue }>,
-    guard: ProviderAccountUsageRecordCurrentGuard,
+/** Publish against both the observed parent and the captured projection. */
+export async function publishProviderAccountUsagePageProjectionIfCurrent(
+    params: Readonly<{ accountId: string; recordId: string; value: z.infer<typeof StoredProviderAccountUsagePageProjectionV1Schema> }>,
+    captured: CapturedProviderAccountUsageRecord,
     client: ProviderAccountUsageRecordClient,
 ): Promise<boolean> {
+    const { pageProjection: legacy, ...metadata } = metadataObject(captured.rawMetadata) ?? {};
     const updated = await client.providerAccountUsageRecord.updateMany({
-        where: buildProviderAccountUsageRecordCurrentWhere(params, guard),
-        data: { metadata: params.metadata },
+        where: buildProviderAccountUsageRecordCurrentWhere(params, captured.guard),
+        data: { pageProjection: params.value as Prisma.InputJsonValue,
+            ...(legacy === undefined ? {} : { metadata: metadata as Prisma.InputJsonValue }) },
     });
     return updated.count === 1;
 }
@@ -487,7 +553,12 @@ export type RawProviderAccountUsageRecordRow = Readonly<{
     staleAfterMs: number | bigint | null;
     refreshRequestedAt: number | bigint | null;
     metadata: unknown;
+    pageProjection?: unknown;
+    hasLegacyPageProjection?: number | bigint;
 }>;
+
+type ProviderAccountUsageObservationGuard = Pick<ProviderAccountUsageRecordCurrentGuard, 'fetchedAt' | 'refreshRequestedAt'>
+    & Readonly<{ row?: RawProviderAccountUsageRecordRow }>;
 
 export function usageJsonTextSql(value: Prisma.Sql): Prisma.Sql {
     const provider = getDbProviderFromEnv(process.env, 'postgres');
@@ -496,12 +567,25 @@ export function usageJsonTextSql(value: Prisma.Sql): Prisma.Sql {
         : prismaRuntime.sql`CAST(${value} AS TEXT)`;
 }
 
+function legacyPageProjectionSql(metadata: Prisma.Sql): Prisma.Sql {
+    const provider = getDbProviderFromEnv(process.env, 'postgres');
+    if (provider === 'mysql') return prismaRuntime.sql`NULLIF(JSON_EXTRACT(${metadata}, '$.pageProjection'), CAST('null' AS JSON))`;
+    if (provider === 'sqlite') return prismaRuntime.sql`NULLIF(${metadata} -> '$.pageProjection', 'null')`;
+    return prismaRuntime.sql`NULLIF(${metadata} -> 'pageProjection', 'null'::jsonb)`;
+}
+
+function withoutPageProjectionSql(metadata: Prisma.Sql): Prisma.Sql {
+    const provider = getDbProviderFromEnv(process.env, 'postgres');
+    return provider === 'sqlite' ? prismaRuntime.sql`json_remove(${metadata}, '$.pageProjection')`
+        : provider === 'mysql' ? prismaRuntime.sql`JSON_REMOVE(${metadata}, '$.pageProjection')`
+            : prismaRuntime.sql`CASE WHEN jsonb_typeof(${metadata}) = 'object' THEN ${metadata} - 'pageProjection' ELSE ${metadata} END`;
+}
+
 export function buildProviderAccountUsageRecordRawSelectColumns(
     tableAlias: string | null,
     options: Readonly<{ includePageProjection: boolean }> = { includePageProjection: false },
     aliasPrefix = '',
 ): Prisma.Sql {
-    const provider = getDbProviderFromEnv(process.env, 'postgres');
     const col = (column: string): Prisma.Sql => tableAlias
         ? prismaRuntime.sql`${prismaRuntime.raw(tableAlias)}.${name(column)}`
         : name(column);
@@ -509,10 +593,8 @@ export function buildProviderAccountUsageRecordRawSelectColumns(
     const metadata = col('metadata');
     // Only history projection readers need the retained document. Strip it
     // before transfer for every other reader.
-    const selectedMetadata = options.includePageProjection ? metadata
-        : provider === 'sqlite' ? prismaRuntime.sql`json_remove(${metadata}, '$.pageProjection')`
-            : provider === 'mysql' ? prismaRuntime.sql`JSON_REMOVE(${metadata}, '$.pageProjection')`
-                : prismaRuntime.sql`CASE WHEN jsonb_typeof(${metadata}) = 'object' THEN ${metadata} - 'pageProjection' ELSE ${metadata} END`;
+    const selectedMetadata = options.includePageProjection ? metadata : withoutPageProjectionSql(metadata);
+    const projection = options.includePageProjection ? usageJsonTextSql(col('pageProjection')) : prismaRuntime.sql`NULL`;
     return prismaRuntime.sql`
         ${col('accountId')} AS ${out('accountId')},
         ${col('recordId')} AS ${out('recordId')},
@@ -524,23 +606,33 @@ export function buildProviderAccountUsageRecordRawSelectColumns(
         ${usageJsonTextSql(col('sealedPayload'))} AS ${out('sealedPayload')},
         ${usageObservedAtMs(col('fetchedAt'))} AS ${out('fetchedAt')},
         ${usageObservedAtMs(col('refreshRequestedAt'))} AS ${out('refreshRequestedAt')},
-        ${usageJsonTextSql(selectedMetadata)} AS ${out('metadata')}`;
+        ${usageJsonTextSql(selectedMetadata)} AS ${out('metadata')},
+        ${projection} AS ${out('pageProjection')}`;
 }
 
-export function parseRawProviderAccountUsageRecordRow(
+function decodeRawProviderAccountUsageRecordRow(
     row: RawProviderAccountUsageRecordRow,
-): StoredProviderAccountUsageRecord {
+): Parameters<typeof parseStoredProviderAccountUsageRecord>[0] {
     const json = (value: unknown): unknown => typeof value === 'string' ? JSON.parse(value) : value;
-    return parseStoredProviderAccountUsageRecord({
+    return {
         ...row,
         recordKeyJson: json(row.recordKeyJson),
         snapshot: json(row.snapshot),
         sealedPayload: json(row.sealedPayload),
         metadata: json(row.metadata),
+        pageProjection: json(row.pageProjection),
         fetchedAt: row.fetchedAt === null ? null : new Date(Number(row.fetchedAt)),
         refreshRequestedAt: row.refreshRequestedAt === null ? null : new Date(Number(row.refreshRequestedAt)),
         staleAfterMs: row.staleAfterMs === null ? null : Number(row.staleAfterMs),
-    });
+    };
+}
+
+export function parseRawProviderAccountUsageRecordRow(row: RawProviderAccountUsageRecordRow): StoredProviderAccountUsageRecord {
+    return parseStoredProviderAccountUsageRecord(decodeRawProviderAccountUsageRecordRow(row));
+}
+
+export function captureRawProviderAccountUsageRecordRow(row: RawProviderAccountUsageRecordRow): CapturedProviderAccountUsageRecord {
+    return captureProviderAccountUsageRecord(decodeRawProviderAccountUsageRecordRow(row));
 }
 
 export async function readProviderAccountUsageRecord(params: Readonly<{
@@ -549,24 +641,41 @@ export async function readProviderAccountUsageRecord(params: Readonly<{
 }>, client: Pick<TransactionClient, '$queryRaw'> = db,
 options: Readonly<{ includePageProjection: boolean }> = { includePageProjection: false },
 ): Promise<StoredProviderAccountUsageRecord | null> {
+    const row = await readRawProviderAccountUsageRecord(params, client, options);
+    return row ? parseRawProviderAccountUsageRecordRow(row) : null;
+}
+
+async function readRawProviderAccountUsageRecord(params: Readonly<{ accountId: string; recordId: string }>,
+    client: Pick<TransactionClient, '$queryRaw'>, options: Readonly<{ includePageProjection: boolean; forObservationWrite?: boolean }>) {
+    const legacy = options.forObservationWrite ? prismaRuntime.sql`,
+        CASE WHEN ${legacyPageProjectionSql(name('metadata'))} IS NULL THEN 0 ELSE 1 END AS ${name('hasLegacyPageProjection')}` : prismaRuntime.empty;
     const rows = await client.$queryRaw<RawProviderAccountUsageRecordRow[]>(prismaRuntime.sql`SELECT
-        ${buildProviderAccountUsageRecordRawSelectColumns(null, options)}
+        ${buildProviderAccountUsageRecordRawSelectColumns(null, options)}${legacy}
         FROM ${name('ProviderAccountUsageRecord')}
         WHERE ${name('accountId')} = ${params.accountId} AND ${name('recordId')} = ${params.recordId}`);
-    const row = rows[0];
-    if (!row) return null;
-    return parseRawProviderAccountUsageRecordRow(row);
+    return rows[0];
 }
+
+export async function readProviderAccountUsageObservationBasis(params: Readonly<{ accountId: string; recordId: string }>,
+    client: Pick<TransactionClient, '$queryRaw'>) {
+    const row = await readRawProviderAccountUsageRecord(params, client, { includePageProjection: false, forObservationWrite: true });
+    if (!row) return null;
+    const record = parseRawProviderAccountUsageRecordRow(row);
+    return { record, guard: { row, fetchedAt: record.fetchedAt, refreshRequestedAt: record.refreshRequestedAt } };
+}
+
+export type CapturedProviderAccountUsageRecord = Readonly<{
+    record: StoredProviderAccountUsageRecord;
+    guard: ProviderAccountUsageRecordCurrentGuard;
+    rawMetadata: unknown;
+    hasLegacyPageProjection: boolean;
+}>;
 
 /** Keep raw persisted JSON in the CAS: legacy projections and unknown retained fields need not reserialize identically. */
 export async function readProviderAccountUsageRecordWithCurrentGuard(params: Readonly<{
     accountId: string;
     recordId: string;
-}>, client: ProviderAccountUsageRecordClient): Promise<Readonly<{
-    record: StoredProviderAccountUsageRecord;
-    guard: ProviderAccountUsageRecordCurrentGuard;
-    rawMetadata: Prisma.JsonValue;
-}> | null> {
+}>, client: ProviderAccountUsageRecordClient): Promise<CapturedProviderAccountUsageRecord | null> {
     const row = await client.providerAccountUsageRecord.findUnique({
         where: {
             accountId_recordId: {
@@ -586,13 +695,17 @@ export async function readProviderAccountUsageRecordWithCurrentGuard(params: Rea
             staleAfterMs: true,
             refreshRequestedAt: true,
             metadata: true,
+            pageProjection: true,
         },
     });
-    if (!row) return null;
+    return row ? captureProviderAccountUsageRecord(row) : null;
+}
+
+function captureProviderAccountUsageRecord(row: Parameters<typeof parseStoredProviderAccountUsageRecord>[0]): CapturedProviderAccountUsageRecord {
     return {
         record: parseStoredProviderAccountUsageRecord(row),
-        // The Prisma JSON-types generator types this untagged column `unknown`; the driver only returns parsed JSON.
-        rawMetadata: row.metadata as Prisma.JsonValue,
+        rawMetadata: row.metadata,
+        hasLegacyPageProjection: metadataObject(row.metadata)?.pageProjection !== undefined,
         guard: {
             fetchedAt: row.fetchedAt?.getTime() ?? null,
             ...(row.refreshRequestedAt ? { refreshRequestedAt: row.refreshRequestedAt.getTime() } : {}),
@@ -603,6 +716,7 @@ export async function readProviderAccountUsageRecordWithCurrentGuard(params: Rea
                 snapshot: { equals: row.snapshot ?? prismaRuntime.AnyNull },
                 sealedPayload: { equals: row.sealedPayload ?? prismaRuntime.AnyNull },
                 metadata: { equals: row.metadata ?? prismaRuntime.AnyNull },
+                pageProjection: { equals: row.pageProjection ?? prismaRuntime.AnyNull },
             },
         } satisfies ProviderAccountUsageRecordCurrentGuard,
     };

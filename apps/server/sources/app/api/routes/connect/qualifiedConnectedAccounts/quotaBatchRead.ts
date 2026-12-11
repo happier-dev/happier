@@ -22,6 +22,7 @@ export type RawAdmittedUsageRow = Readonly<{
     rec_fetchedAt: number | bigint | null;
     rec_refreshRequestedAt: number | bigint | null;
     rec_metadata: unknown;
+    rec_pageProjection: unknown;
     rec_providerId: string | null;
     rec_accountSubjectId: string | null;
     rec_subjectKind: string | null;

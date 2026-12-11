@@ -13,7 +13,7 @@ import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/acco
 import { areAccountScopedWritesAllowedForFencedRow, type AccountScopedWrite } from "@/app/encryption/accountScopedWritePolicy";
 import {
     persistProviderAccountUsageObservation,
-    readProviderAccountUsageRecordWithCurrentGuard,
+    readProviderAccountUsageObservationBasis,
 } from "./recordStorage";
 import type {
     LegacyQuotaCompatibilityProjection,
@@ -200,7 +200,7 @@ async function writeProviderAccountUsageRecordWithPolicyInClient(
     // Concurrent material writes retry within the containing transaction's
     // existing deadline; this phase must not fail valid work after five CAS misses.
     for (;;) {
-        const captured = await readProviderAccountUsageRecordWithCurrentGuard({
+        const captured = await readProviderAccountUsageObservationBasis({
             accountId: params.accountId,
             recordId: params.recordId,
         }, params.client);
@@ -338,8 +338,7 @@ async function writeProviderAccountUsageRecordWithPolicyInClient(
         // Equal replays leave metadata untouched and readers can discover legacy days.
         const daySummaryPendingDays = existing.metadata?.daySummaryPendingDays
             ?? await readProviderAccountUsageLegacyPendingDays(params, params.client);
-        nextWrite = { ...nextWrite, metadata: { ...nextWrite.metadata, daySummaryPendingDays,
-            ...(existing.metadata?.pageProjection ? { pageProjection: existing.metadata.pageProjection } : {}) } };
+        nextWrite = { ...nextWrite, metadata: { ...nextWrite.metadata, daySummaryPendingDays } };
         await params.beforeWrite?.();
         const written = await persistProviderAccountUsageObservation(nextWrite, captured.guard, params.client, existing);
         if (written) {
@@ -369,5 +368,5 @@ export async function writeProviderAccountUsageRecordWithPolicy(
     return await inTx(async (tx) => await writeProviderAccountUsageRecordWithPolicyInClient({
         ...params,
         client: tx,
-    }), { /* Account admission and the full-content row CAS protect same-timestamp merges. */ isolationLevel: "ReadCommitted" });
+    }), { /* Account admission and the observation CAS protect same-timestamp merges. */ isolationLevel: "ReadCommitted" });
 }

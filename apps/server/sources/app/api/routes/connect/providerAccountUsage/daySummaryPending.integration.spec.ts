@@ -246,7 +246,14 @@ it('accepted observations own pending days, exact publication clears them and em
             content: sealProviderAccountUsagePageProjectionV1({ accountMode: 'plain', projection }),
         } }, tx)).not.toBeNull();
     });
-    expect(await metadata()).toMatchObject({ daySummaryPendingDays: [dayStartAtMs + 86_400_000], pageProjection: { recordId: snapshot.recordId } });
+    expect(await metadata()).toMatchObject({ daySummaryPendingDays: [dayStartAtMs + 86_400_000] });
+    expect(await pageProjection()).toMatchObject({ recordId: snapshot.recordId });
+    async function pageProjection() {
+        const row = await db.providerAccountUsageRecord.findUniqueOrThrow({ where: {
+            accountId_recordId: { accountId: account.id, recordId: snapshot.recordId },
+        }, select: { pageProjection: true } });
+        return row.pageProjection;
+    }
     const raw = await metadata();
     if (!isRecord(raw)) throw new Error('Expected record metadata');
     const { daySummaryPendingDays: _legacy, ...legacyMetadata } = raw;
@@ -257,10 +264,11 @@ it('accepted observations own pending days, exact publication clears them and em
     expect(isRecord(afterReplay) && 'daySummaryPendingDays' in afterReplay).toBe(false);
     const refreshedTomorrow = { ...tomorrow, fetchedAtMs: tomorrow.fetchedAtMs + 1000, observedAtMs: tomorrow.observedAtMs + 1000 };
     await expect(write(refreshedTomorrow)).resolves.toBe('written');
-    expect(await metadata()).toMatchObject({ daySummaryPendingDays: [dayStartAtMs + 86_400_000], pageProjection: { recordId: snapshot.recordId } });
+    expect(await metadata()).toMatchObject({ daySummaryPendingDays: [dayStartAtMs + 86_400_000] });
+    expect(await pageProjection()).toMatchObject({ recordId: snapshot.recordId });
     const third = { ...tomorrow, fetchedAtMs: tomorrow.fetchedAtMs + 86_400_000,
         observedAtMs: tomorrow.observedAtMs + 86_400_000, planLabel: 'third plan' };
     await write(third);
-    expect(await metadata()).toMatchObject({ daySummaryPendingDays: [dayStartAtMs + 86_400_000, dayStartAtMs + 2 * 86_400_000],
-        pageProjection: { recordId: snapshot.recordId } });
+    expect(await metadata()).toMatchObject({ daySummaryPendingDays: [dayStartAtMs + 86_400_000, dayStartAtMs + 2 * 86_400_000] });
+    expect(await pageProjection()).toMatchObject({ recordId: snapshot.recordId });
 });

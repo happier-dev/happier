@@ -273,9 +273,7 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
                 { accountMode, material, writePolicy: predecessorUsageWritePolicy, request, projectionDocuments: documents, nowMs: now, includePendingWork: false });
             const coverage = async () => {
                 const row = await db.providerAccountUsageRecord.findUniqueOrThrow({ where: { accountId_recordId: { accountId: account.id, recordId: base.recordId } } });
-                const metadata = row.metadata;
-                if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata) || !('pageProjection' in metadata)) throw new Error('Missing projection');
-                return StoredProviderAccountUsagePageProjectionV1Schema.parse(metadata.pageProjection);
+                return StoredProviderAccountUsagePageProjectionV1Schema.parse(row.pageProjection);
             };
             await append(); await read();
             const bytesAfterOwnPut = documentBytes;
@@ -524,9 +522,8 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
             expect({ exactGets, puts }).toEqual({ exactGets: 1, puts: 1 });
             const where = { accountId_recordId: { accountId: account.id, recordId: snapshot.recordId } };
             const row = await db.providerAccountUsageRecord.findUniqueOrThrow({ where });
-            const metadata = JSON.parse(JSON.stringify(row.metadata));
-            delete metadata.pageProjection.encoding;
-            await db.providerAccountUsageRecord.update({ where, data: { metadata } });
+            const { encoding: _hint, ...pageProjection } = StoredProviderAccountUsagePageProjectionV1Schema.parse(row.pageProjection);
+            await db.providerAccountUsageRecord.update({ where, data: { pageProjection } });
             exactGets = 0; puts = 0;
             for (let index = 0; index < 5; index++) {
                 const repeated = await getProviderAccountUsageQuota({ token: 'test' }, input, options);
@@ -538,14 +535,15 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
             const accepted = await db.providerAccountUsageHistory.findFirstOrThrow({ where: { accountId: account.id, recordId: snapshot.recordId } });
             const obsolete = buildProviderAccountUsagePageProjectionV1({ recordId: snapshot.recordId, range: input.projection.range,
                 history: { entries: [{ id: accepted.id, observedAtMs: accepted.observedAt.getTime(), snapshot }], nextCursor: null } });
-            metadata.pageProjection.content = accountMode === 'plain' ? { t: 'plain', v: obsolete }
+            const content = accountMode === 'plain' ? { t: 'plain', v: obsolete }
                 : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'provider_account_usage_page_projection', material,
                     payload: obsolete, randomBytes: length => new Uint8Array(length).fill(3) }) };
-            await db.providerAccountUsageRecord.update({ where, data: { metadata } });
+            const unsupported = { ...pageProjection, content };
+            await db.providerAccountUsageRecord.update({ where, data: { pageProjection: unsupported } });
             const retainedRetryOptions = { ...options, projectionDocuments: new Map() };
             await expect(getProviderAccountUsageQuota({ token: 'test' }, input, retainedRetryOptions)).rejects.toThrow();
             expect({ exactGets, puts }).toEqual({ exactGets: 0, puts: 0 });
-            expect((await db.providerAccountUsageRecord.findUniqueOrThrow({ where })).metadata).toEqual(metadata);
+            expect((await db.providerAccountUsageRecord.findUniqueOrThrow({ where })).pageProjection).toEqual(unsupported);
         });
     });
 
@@ -719,13 +717,12 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
                 expect(facts(projected).past.cycles[0]?.value.status).toBe('available');
                 expect(facts(projected).account.prices.list?.amount).toBe(20);
                 expect(facts(projected).insights.accounts[0]?.pricePerReset[0]).toMatchObject({ status: 'available', recordedResetCount: 1 });
-                const retainedMetadata = (await db.providerAccountUsageRecord.findUniqueOrThrow({
-                    where: { accountId_recordId: { accountId: account.id, recordId: base.recordId } }, select: { metadata: true },
-                })).metadata;
-                if (!retainedMetadata || typeof retainedMetadata !== 'object' || Array.isArray(retainedMetadata)) throw new Error('Expected persisted projection');
-                const { encoding: _hint, ...unmarked } = StoredProviderAccountUsagePageProjectionV1Schema.parse(retainedMetadata.pageProjection);
+                const retained = await db.providerAccountUsageRecord.findUniqueOrThrow({
+                    where: { accountId_recordId: { accountId: account.id, recordId: base.recordId } }, select: { pageProjection: true },
+                });
+                const { encoding: _hint, ...pageProjection } = StoredProviderAccountUsagePageProjectionV1Schema.parse(retained.pageProjection);
                 await db.providerAccountUsageRecord.update({ where: { accountId_recordId: { accountId: account.id, recordId: base.recordId } },
-                    data: { metadata: { ...retainedMetadata, pageProjection: unmarked } } });
+                    data: { pageProjection } });
                 // A cold batch has no previous Resource value. Persisted B serves
                 // both distinct queries once, with no exact-page transfer.
                 const beforeCold = { exactPages, exactBytes, projectionReads, projectionBytes, projectionWrites };

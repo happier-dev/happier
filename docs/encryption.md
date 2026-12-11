@@ -1789,6 +1789,12 @@ legacy projection decoder is retained. The page projection does not rewrite
 exact history; the separate retention owner can remove summarized detail as
 described below.
 
+PostgreSQL, SQLite and MySQL keep the page projection in its own nullable
+column on the provider usage record. The additive migration copies existing
+projections. Reads prefer the dedicated column and fall back to the legacy
+metadata key. The next accepted write moves any remaining legacy projection
+out of observation metadata, and detail compaction clears both locations.
+
 An accepted observation at a new time appends an exact history point even
 when the allowance is unchanged. At the same observation time, the accepted
 write deduplicates unchanged material. Material equality ignores HTTP

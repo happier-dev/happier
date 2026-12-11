@@ -298,7 +298,8 @@ describe("provider account usage record storage (integration)", () => {
         expect(await writeProviderAccountUsagePageProjection({ accountId: account.id, value: pageProjection }, db)).toBeNull();
         await write({ ...first, planLabel: 'new plan', fetchedAtMs: first.fetchedAtMs + 1000, observedAtMs: first.observedAtMs + 1000 });
         const row = await db.providerAccountUsageRecord.findUniqueOrThrow({ where: { accountId_recordId: { accountId: account.id, recordId: first.recordId } } });
-        expect(row.metadata).toMatchObject({ pageProjection });
+        expect(row.pageProjection).toEqual(pageProjection);
+        expect(row.metadata).not.toHaveProperty('pageProjection');
         const accepted = await readProviderAccountUsageHistory({ accountId: account.id, recordId: first.recordId,
             history: { range, pageSize: 100 } });
         expect(accepted.entries.map(entry => entry.observedAtMs))

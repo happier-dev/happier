@@ -4232,6 +4232,7 @@ model ProviderAccountUsageRecord {
     staleAfterMs Int?
     refreshRequestedAt DateTime?
     metadata   Json?
+    pageProjection Json?
     createdAt  DateTime  @default(now())
     updatedAt  DateTime  @updatedAt
 

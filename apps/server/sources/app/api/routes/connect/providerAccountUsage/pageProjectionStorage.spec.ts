@@ -21,15 +21,15 @@ const value = { recordId: snapshot.recordId, encoding: PROVIDER_ACCOUNT_USAGE_PA
         recordId: snapshot.recordId, range: demand.range, history: { entries: [{ ...frontier, snapshot }], nextCursor: null },
     }) }) };
 
-function storedRecord(metadata: unknown) {
+function storedRecord(metadata: unknown, pageProjection: unknown = null) {
     return { accountId: 'owner', recordId: snapshot.recordId, recordKeyJson: recordKey,
         payloadMode: 'plain_json_v1', status: 'ok', snapshot, sealedPayload: null,
         fetchedAt: new Date(snapshot.fetchedAtMs), staleAfterMs: snapshot.staleAfterMs,
-        refreshRequestedAt: null, metadata };
+        refreshRequestedAt: null, metadata, pageProjection };
 }
 
 function databaseBoundary() {
-    const findUnique = vi.fn().mockResolvedValue(storedRecord({ materialFingerprint: 'retained', pageProjection: value }));
+    const findUnique = vi.fn().mockResolvedValue(storedRecord({ materialFingerprint: 'retained' }, value));
     const readCoverage = vi.fn().mockResolvedValue([{ ...frontier, observationCount: 1 }]);
     const findFirst = vi.fn().mockResolvedValue(null);
     const update = vi.fn().mockResolvedValue({ count: 1 });
@@ -90,7 +90,7 @@ describe('B page projection persistence', () => {
         const metadata = { materialFingerprint: 'retained', futureField: { retained: true } };
         db.findUnique.mockResolvedValue(storedRecord(metadata));
         expect(await writeProviderAccountUsagePageProjection({ accountId: 'owner', value }, db.storage)).toEqual(value);
-        expect(db.update.mock.calls[0]?.[0].data.metadata).toEqual({ ...metadata, pageProjection: value });
+        expect(db.update.mock.calls[0]?.[0].data).toEqual({ pageProjection: value });
         db.update.mockClear();
         db.readCoverage.mockResolvedValue([{ ...frontier, observationCount: 2 }]);
         expect(await writeProviderAccountUsagePageProjection({ accountId: 'owner', value }, db.storage)).toBeNull();
@@ -107,13 +107,15 @@ describe('B page projection persistence', () => {
             range: demand.range, history: { entries: [{ ...frontier, snapshot }], nextCursor: null } });
         const sealed = { ...value, content: sealProviderAccountUsagePageProjectionV1({ writePolicy: predecessorUsageWritePolicy, projection, accountMode: 'e2ee', material,
             randomBytes: length => new Uint8Array(length).fill(1) }) };
-        db.findUnique.mockResolvedValue(storedRecord({ pageProjection: sealed }));
+        db.findUnique.mockResolvedValue(storedRecord({}, sealed));
         for (let index = 0; index < 10; index++) {
             const range = { ...demand.range, endAtMs: demand.range.endAtMs + index };
+            const coverageReads = db.readCoverage.mock.calls.length;
             expect(await writeProviderAccountUsagePageProjection({ accountId: 'owner', value: { ...sealed,
                 demand: { ...demand, range },
                 content: sealProviderAccountUsagePageProjectionV1({ writePolicy: predecessorUsageWritePolicy, projection: { ...projection, range }, accountMode: 'e2ee', material,
                     randomBytes: length => new Uint8Array(length).fill(index + 2) }) } }, db.storage)).toEqual(sealed);
+            expect(db.readCoverage.mock.calls.length - coverageReads, 'one accepted history query for an unchanged or empty-tail renewal').toBe(1);
         }
         expect(db.update).not.toHaveBeenCalled();
         db.readCoverage.mockResolvedValue([{ id: 'next', observedAtMs: 2, observationCount: 2 }]);
@@ -128,16 +130,15 @@ describe('B page projection persistence', () => {
 
     it('transfers the retained projection metadata once when acknowledging unchanged accepted history', async () => {
         const db = databaseBoundary();
-        const metadata = { materialFingerprint: 'retained', pageProjection: value };
         let transferredBytes = 0;
         // Prisma transport is the boundary: the loaded QA record carries a multi-MB
         // ciphertext here. Re-reading that body amplifies I/O inside its transaction.
         db.findUnique.mockImplementation(async () => {
-            transferredBytes += new TextEncoder().encode(JSON.stringify(metadata)).length;
-            return storedRecord(metadata);
+            transferredBytes += new TextEncoder().encode(JSON.stringify(value)).length;
+            return storedRecord({}, value);
         });
         expect(await writeProviderAccountUsagePageProjection({ accountId: 'owner', value }, db.storage)).toEqual(value);
-        expect(transferredBytes).toBe(new TextEncoder().encode(JSON.stringify(metadata)).length);
+        expect(transferredBytes).toBe(new TextEncoder().encode(JSON.stringify(value)).length);
         expect(db.update).not.toHaveBeenCalled();
     });
 
