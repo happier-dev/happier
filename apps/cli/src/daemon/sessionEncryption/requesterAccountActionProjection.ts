@@ -508,13 +508,17 @@ async function projectAdmittedAccountCustody(
           const credentials = encodeRequesterCredentials(bootstrap.credentials, { requesterAccountId: stamp.accountId,
             targetOwnerAccountId: readRequesterAccountContextTargetOwnerAccountIdV1(request.authorization, request.purpose) });
           let executorKeyPin = request.executorKeyPin;
-          if (credentials.rotatedContent && executorKeyPin === undefined) {
-            // Rotated custody can only target the installation named by the signed root.
-            const installed = await readExternalActionInstalledMachine({ serverHttpBaseUrl: bootstrap.serverHttpBaseUrl,
-              machineId: binding.machineId, headers: { Authorization: `Bearer ${credentials.token}` }, signal: input.signal });
-            if (installed?.installationId === binding.installationId) {
-              executorKeyPin = await readOwnInstalledExecutorKeyPin(installed, bootstrap.credentials, currentness.mode);
-            }
+          if (credentials.rotatedContent) {
+            const recipient = request.purpose.kind === 'managed_finite_wake'
+              ? request.authorization.managedFiniteWake?.target.controller : binding;
+            const installed = recipient ? await readExternalActionInstalledMachine({ serverHttpBaseUrl: bootstrap.serverHttpBaseUrl,
+              machineId: recipient.machineId, headers: { Authorization: `Bearer ${credentials.token}` }, signal: input.signal }) : null;
+            executorKeyPin = installed && recipient
+              ? await readOwnInstalledExecutorKeyPin(installed, bootstrap.credentials, currentness.mode, {
+                  homeId: input.serverIdentityId, accountId: stamp.accountId, machineId: recipient.machineId,
+                  installationId: recipient.installationId, installationPublicKey: request.installationPublicKey,
+                })
+              : null;
             if (!await isCurrent()) return null;
           }
           const sealed = sealExternalActionRequesterAccountContextV1({ ...request, credentials, executorKeyPin,

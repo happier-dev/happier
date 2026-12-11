@@ -74,7 +74,7 @@ import { registerMachineRepairSetupReceiptRoute } from './registerMachineRepairS
 import { registerMachineMaintenanceRoutes } from './registerMachineMaintenanceRoutes';
 import { registerMachineSessionMessageReplyRoutes } from './registerMachineSessionMessageReplyRoutes';
 import { registerMachinePoolRoutes } from "./pools/registerMachinePoolRoutes";
-import { MachineInstallationBindingV2Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { MachineInstallationBindingV2Schema, MachineInstallationKeySelfBindingV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { ManagedEnrollmentCorrelationV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { confirmHostedRestrictedEnrollmentInTx } from '@/app/machines/managed/restrictedControllerEnrollment';
 import { registerMachinePresetRoutes } from "./managed/registerMachinePresetRoutes";
@@ -136,6 +136,7 @@ async function readAccessibleMachineProjectionsInTx(
     tx: Tx,
     input: Readonly<{ actorAccountId: string; machineIds: readonly string[]; request: FastifyRequest; projection?: MachineReadProjection;
         compactRevoked?: boolean;
+        includeOwnInstallationKeySelfBinding?: true;
         discovery?: Readonly<{ includeRevoked: boolean; persistentOnly: boolean }>;
         admission?: SocketRpcMachineAdmissionContextV1 }>,
 ) {
@@ -151,6 +152,7 @@ async function readAccessibleMachineProjectionsInTx(
     const openings = await readAccessibleMachineOpeningsInTx(tx, { actorAccountId: input.actorAccountId, machineIds: input.machineIds,
         discovery: input.discovery,
         ...(preparedBirth ? { includeInstallationRecipient: true as const } : {}),
+        ...(input.includeOwnInstallationKeySelfBinding ? { includeInstallationKeySelfBinding: true as const } : {}),
         ...(input.admission ? { admission: input.admission } : {}),
         ...(schedulesRecipientRepair ? { includeRecipientWork: schedulesTerminalRepair ? 'owned' : true } : {}) });
     const accessClasses = input.projection !== 'hostFacts'
@@ -190,6 +192,10 @@ async function readAccessibleMachineProjectionsInTx(
                         // Sealers verify this against the Account signing key from their own trusted scope.
                         ...readStoredMachineInstallationBinding(machine.installationBinding),
                     } : {}),
+                ...(input.includeOwnInstallationKeySelfBinding
+                    && machine.accountId === input.request.userId && opening.access.resourceMode === 'e2ee'
+                    && machine.installationKeySelfBindingV1
+                    ? { installationKeySelfBindingV1: Buffer.from(machine.installationKeySelfBindingV1).toString('base64') } : {}),
                 ...(includePresenceHistory ? { presenceTransitions: parseStoredMachinePresenceTransitions(machine.presenceTransitions) } : {}),
             };
             if (input.compactRevoked && machine.revokedAt !== null && !opening.recipientWorkPending) {
@@ -211,6 +217,7 @@ async function readRequestedMachineProjectionsInTx(
     request: FastifyRequest,
     machineIds: readonly string[],
     projection?: MachineReadProjection,
+    exactOwnerRead?: true,
 ) {
     let actorAccountId = request.userId;
     let admittedIds = machineIds;
@@ -233,6 +240,8 @@ async function readRequestedMachineProjectionsInTx(
         actorAccountId = binding.custodianAccountId;
     }
     const projections = await readAccessibleMachineProjectionsInTx(tx, { actorAccountId, machineIds: admittedIds, request, projection,
+        ...(exactOwnerRead && !guestProof && !deploymentProof && !request.authRestrictedMachine && projection === undefined
+            ? { includeOwnInstallationKeySelfBinding: true as const } : {}),
         ...(deploymentProof ? { admission: deploymentProof.codecAdmission } : {}) });
     return projections;
 }
@@ -379,6 +388,7 @@ export function machinesRoutes(app: Fastify) {
                 installationProof: z.optional(z.unknown()),
                 /** Account-signed binding of these installation keys from pairing (machineInstallationBindingV1). */
                 installationBinding: z.optional(z.unknown()),
+                installationKeySelfBindingV1: z.optional(MachineInstallationKeySelfBindingV1Schema),
                 replacesMachineId: z.optional(z.string()),
                 replacementReason: z.optional(z.string()),
                 rePairSignIn: z.optional(z.literal(true)),
@@ -428,6 +438,7 @@ export function machinesRoutes(app: Fastify) {
             installationXWingPublicKey,
             installationProof,
             installationBinding,
+            installationKeySelfBindingV1,
             replacesMachineId,
             replacementReason,
             rePairSignIn,
@@ -441,7 +452,7 @@ export function machinesRoutes(app: Fastify) {
             return reply.code(403).send({ error: 'credential_scope_denied' });
         }
         if ((!restricted && installationDataEncryptionKey !== undefined)
-            || (restricted && (replacesMachineId !== undefined || rePairSignIn))) {
+            || (restricted && (replacesMachineId !== undefined || rePairSignIn || installationKeySelfBindingV1 !== undefined))) {
             return reply.code(403).send({ error: 'credential_scope_denied' });
         }
         const [accountStorageState, machine] = await Promise.all([
@@ -698,6 +709,8 @@ export function machinesRoutes(app: Fastify) {
             installationPublicKey,
             installationXWingPublicKey,
             installationProof,
+            ...(installationKeySelfBindingV1 && accountMode === 'e2ee'
+                ? { installationKeySelfBindingV1: Uint8Array.from(Buffer.from(installationKeySelfBindingV1, 'base64')) } : {}),
             replacesMachineId,
             replacementReason: automaticReplacementReason,
             rePairSignInId,
@@ -1310,7 +1323,7 @@ export function machinesRoutes(app: Fastify) {
     }, async (request, reply) => {
         const { id } = request.params;
         const projection = readMachineProjection(request);
-        const result = await inReadSnapshot(async tx => (await readRequestedMachineProjectionsInTx(tx, request, [id], projection))[0] ?? null);
+        const result = await inReadSnapshot(async tx => (await readRequestedMachineProjectionsInTx(tx, request, [id], projection, true))[0] ?? null);
 
         if (!result) {
             return reply.code(404).send({ error: 'Machine not found' });

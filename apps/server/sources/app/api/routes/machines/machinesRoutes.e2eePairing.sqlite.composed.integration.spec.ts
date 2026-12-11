@@ -7,6 +7,7 @@ import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from 'privacy-kit';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, computeContentPublicKeyFingerprint, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { encodeBase64 as encodeProtocolBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
@@ -14,6 +15,7 @@ import { registerApiRoutes } from '@/app/api/api';
 import { resolveApiRateLimitPluginOptions } from '@/app/api/utils/apiRateLimitPolicy';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { db } from '@/storage/db';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
@@ -31,7 +33,11 @@ describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => 
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
-    it.each(['resource-envelope', 'legacy-account-key'] as const)('registers, discovers and publishes a %s Machine without access grants or recipient envelopes', async mode => {
+    it.each([
+        { mode: 'resource-envelope', restartBinding: false },
+        { mode: 'legacy-account-key', restartBinding: false },
+        { mode: 'resource-envelope', restartBinding: true },
+    ] as const)('registers, discovers and publishes a $mode Machine (restartBinding=$restartBinding)', async ({ mode, restartBinding }) => {
         // All key material is generated in this disposable fixture, never read from an Account or daemon file.
         const content = tweetnacl.box.keyPair();
         const binding = createSignedAccountContentBinding(content.publicKey);
@@ -43,9 +49,17 @@ describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => 
         const machineId = randomUUID();
         const installationId = randomUUID();
         const installation = tweetnacl.sign.keyPair();
+        // Home stores the canonical SELF envelope opaquely. Only the requester can authenticate it.
+        const installationKeySelfBindingV1 = restartBinding ? sealMachineInstallationKeySelfBindingV1({
+            target: { homeId: await getOrCreateServerIdentityId(), accountId: account.id, machineId,
+                installationId, installationPublicKey: installation.publicKey },
+            contentRoot: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes,
+        }) : undefined;
         const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(binding.contentPublicKey);
-        const metadata = encodeBase64(new Uint8Array(encrypt(dataKey, encryptionVariant, { host: 'paired-host', platform: 'linux', happyCliVersion: '0.3.0',
-            homeDir: '/home/test', happyHomeDir: '/home/test/.happier' })));
+        const sealMetadata = (host: string) => encodeBase64(new Uint8Array(encrypt(dataKey, encryptionVariant, {
+            host, platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/test', happyHomeDir: '/home/test/.happier',
+        })));
+        const metadata = sealMetadata('paired-host');
         const daemonState = encodeBase64(new Uint8Array(encrypt(dataKey, encryptionVariant, { status: 'running', pid: 1000, httpPort: 4000 })));
         const token = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
         const headers = { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' };
@@ -67,7 +81,8 @@ describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => 
         try {
             // Registration is the real pairing/daemon bootstrap POST, followed by the idempotent daemon re-registration.
             for (let attempt = 0; attempt < 2; attempt++) {
-                const registered = await app.inject({ method: 'POST', url: '/v1/machines', headers, payload });
+                const registered = await app.inject({ method: 'POST', url: '/v1/machines', headers,
+                    payload: attempt === 1 && installationKeySelfBindingV1 ? { ...payload, installationKeySelfBindingV1 } : payload });
                 expect(registered.statusCode, routeError?.stack ?? registered.body).toBe(200);
                 expect(registered.json()).toMatchObject({ machine: { id: machineId, metadata } });
             }
@@ -86,18 +101,22 @@ describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => 
             const detail = await app.inject({ method: 'GET', url: `/v1/machines/${machineId}`, headers });
             expect(detail.statusCode, routeError?.stack ?? detail.body).toBe(200);
             expect(detail.json()).toMatchObject({ machine: { id: machineId, active: false, metadata, daemonState } });
+            expect(detail.json().machine.installationKeySelfBindingV1).toBe(installationKeySelfBindingV1);
+            expect(list.json().find((row: { id: string }) => row.id === machineId)).not.toHaveProperty('installationKeySelfBindingV1');
             const reRegistered = await app.inject({ method: 'POST', url: '/v1/machines', headers, payload });
             expect(reRegistered.statusCode, routeError?.stack ?? reRegistered.body).toBe(200);
             expect(reRegistered.json()).toMatchObject({ machine: { id: machineId, metadata, daemonState } });
-            const apiTokenId = randomUUID();
-            const pat = await auth.createApiToken({
-                accountId: account.id,
-                tokenId: apiTokenId,
-                label: await prepareE2eeAccountApiTokenLabel(account.id, apiTokenId, 'Pairing bootstrap'),
-            });
-            const bootstrap = await app.inject({ method: 'GET', url: '/v1/machines', headers: { ...headers, authorization: `Bearer ${pat.token}` } });
-            expect(bootstrap.statusCode, routeError?.stack ?? bootstrap.body).toBe(200);
-            expect(bootstrap.json()).toContainEqual(expect.objectContaining({ id: machineId }));
+            if (!restartBinding) {
+                const apiTokenId = randomUUID();
+                const pat = await auth.createApiToken({
+                    accountId: account.id,
+                    tokenId: apiTokenId,
+                    label: await prepareE2eeAccountApiTokenLabel(account.id, apiTokenId, 'Pairing bootstrap'),
+                });
+                const bootstrap = await app.inject({ method: 'GET', url: '/v1/machines', headers: { ...headers, authorization: `Bearer ${pat.token}` } });
+                expect(bootstrap.statusCode, routeError?.stack ?? bootstrap.body).toBe(200);
+                expect(bootstrap.json()).toContainEqual(expect.objectContaining({ id: machineId }));
+            }
 
             // The transport fixture begins after installation-proof admission; internal access/update logic and DB remain real.
             const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId,
@@ -113,11 +132,13 @@ describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => 
             const paired = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
             expect(await publish('machine-update-state', { machineId, daemonState: updatedState, expectedVersion: paired.daemonStateVersion,
                 expectedDataEncryptionKey: payload.dataEncryptionKey })).toMatchObject({ result: 'success', version: paired.daemonStateVersion + 1 });
-            expect(await publish('machine-update-metadata', { machineId, metadata, expectedVersion: paired.metadataVersion,
+            expect(await publish('machine-update-metadata', { machineId, metadata: sealMetadata('restarted-host'), expectedVersion: paired.metadataVersion,
                 expectedDataEncryptionKey: payload.dataEncryptionKey })).toMatchObject({ result: 'success', version: paired.metadataVersion + 1 });
             expect(await publish(MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, { machineId, capabilities: {
                 sessionSpawn: { protocolVersions: [1] }, externalActionExecutionAuthorization: { protocolVersions: [1] } } })).toMatchObject({ result: 'success' });
             const persisted = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+            expect(persisted.installationKeySelfBindingV1 === null ? undefined
+                : Buffer.from(persisted.installationKeySelfBindingV1).toString('base64')).toBe(installationKeySelfBindingV1);
             expect(decodeMachineStoredContent(persisted)).toMatchObject({ active: true, daemonState: updatedState,
                 operationProtocolCapabilities: expect.objectContaining({ externalActionExecutionAuthorization: { protocolVersions: [1] } }) });
         } finally { await app.close(); }

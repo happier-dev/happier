@@ -1,5 +1,6 @@
 import { encodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import * as privacyKit from "privacy-kit";
+import { isPlainMachineDataKeyMarker } from "@happier-dev/protocol/machines/machineStoredContent";
 import type { MachineKeyBasisV1 } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
 import type { Tx } from "@/storage/inTx";
 
@@ -44,6 +45,7 @@ export async function compareAndSwapMachineContentInTx(params: Readonly<{
                 ? { contentPublicKeyFingerprint: params.next.contentPublicKeyFingerprint }
                 : {}),
             updatedAt: new Date(),
+            ...(isPlainMachineDataKeyMarker(params.next.dataEncryptionKey) ? { installationKeySelfBindingV1: null } : {}),
             // A new Machine data key leaves the copy sealed to the installation stale;
             // clearing it lets the trusted owner deliver the new key.
             ...(params.next.dataEncryptionKey !== params.expected.dataEncryptionKey ? { installationDataEncryptionKey: null } : {}),

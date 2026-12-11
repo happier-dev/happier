@@ -40,6 +40,7 @@ export const ACCOUNT_SIGNING_KEY_USAGE_V2 = 'Happier Account Signing';
 const encryptedDataKeyPurposes = [
   'session',
   'machine',
+  'machine-installation-key-binding',
   'artifact',
   'artifact-provenance',
   'discussion',

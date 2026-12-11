@@ -64,6 +64,7 @@ export type VerifiedMachineInstallationIdentity = Readonly<{
     replacesMachineId: string | null;
     /** Account-signed binding of exactly these keys, verified by the registration route. */
     installationBinding?: MachineInstallationBindingV1 | null;
+    installationKeySelfBindingV1?: Uint8Array<ArrayBuffer>;
 }>;
 
 export function computeContentPublicKeyFingerprint(contentPublicKey: Uint8Array): string {
@@ -157,6 +158,7 @@ export function validateMachineInstallationProof(params: Readonly<{
     installationPublicKey: string | null | undefined;
     installationXWingPublicKey?: string;
     installationProof: unknown;
+    installationKeySelfBindingV1?: Uint8Array<ArrayBuffer>;
     replacesMachineId: string | null | undefined;
     replacementReason: string | null | undefined;
     rePairSignInId?: string;
@@ -238,6 +240,7 @@ export function validateMachineInstallationProof(params: Readonly<{
             installationId,
             installationPublicKey,
             ...(recipient ? { installationXWingPublicKey: recipient } : {}),
+            ...(params.installationKeySelfBindingV1 ? { installationKeySelfBindingV1: params.installationKeySelfBindingV1 } : {}),
             contentPublicKeyFingerprint,
             replacesMachineId,
         },

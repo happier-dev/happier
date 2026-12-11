@@ -87,8 +87,12 @@ describe('requester bootstrap installation confidentiality', () => {
         ...(executorKeyPin ? { executorKeyPin } : {}),
         installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
       if (refusal) {
-        if (refusal === 're_link_required') expect(seal).toThrow(expect.objectContaining({ code: refusal }));
-        else expect(seal).toThrow(refusal);
+        if (refusal === 'installation_key_unbound') {
+          expect(seal).toThrow(expect.objectContaining({ code: refusal, error: expect.stringMatching(/restart .*daemon/i),
+            details: { machineId: 'machine', recovery: 'restart_daemon' } }));
+        } else {
+          expect(seal).toThrow(expect.objectContaining({ code: refusal }));
+        }
         return;
       }
       const opened = bootstrap.openExternalActionRequesterAccountContextV1({ authorization: seal(), purpose,

@@ -162,6 +162,7 @@ export function startMachineRegistrationRetryLoop(
               daemonState: params.initialDaemonState,
               timeoutMs: params.machineRegistrationTimeoutMs,
               caller: 'startDaemon',
+              publishInstallationKeySelfBinding: true,
               isShuttingDown: isRegistrationBlocked,
             });
           // Sync bootstrap can retry after Home already confirmed this registration.

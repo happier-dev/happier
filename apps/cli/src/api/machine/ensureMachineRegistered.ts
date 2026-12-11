@@ -80,6 +80,7 @@ export async function ensureMachineRegistered(opts: Readonly<{
   caller?: string;
   managedEnrollment?: MachineEnrollmentCorrelationV1;
   rePairInstallation?: MachineInstallationIdentityV1;
+  publishInstallationKeySelfBinding?: true;
   recoveryLogger?: RecoveryLogger;
   isShuttingDown?: () => boolean;
 }>): Promise<{
@@ -103,6 +104,7 @@ export async function ensureMachineRegistered(opts: Readonly<{
       metadata: opts.metadata,
       daemonState: opts.daemonState,
       timeoutMs: opts.timeoutMs,
+      publishInstallationKeySelfBinding: opts.publishInstallationKeySelfBinding,
       ...(opts.managedEnrollment ? { managedEnrollment: opts.managedEnrollment } : {}),
       ...(opts.rePairInstallation ? { rePairInstallation: opts.rePairInstallation } : {}),
     });
@@ -129,6 +131,7 @@ export async function ensureMachineRegistered(opts: Readonly<{
         metadata: opts.metadata,
         daemonState: opts.daemonState,
         timeoutMs: opts.timeoutMs,
+        publishInstallationKeySelfBinding: opts.publishInstallationKeySelfBinding,
         ...(opts.managedEnrollment ? { managedEnrollment: opts.managedEnrollment } : {}),
       });
 
@@ -155,6 +158,7 @@ export async function ensureMachineRegistered(opts: Readonly<{
       metadata: opts.metadata,
       daemonState: opts.daemonState,
       timeoutMs: opts.timeoutMs,
+      publishInstallationKeySelfBinding: opts.publishInstallationKeySelfBinding,
       ...(opts.managedEnrollment ? { managedEnrollment: opts.managedEnrollment } : {}),
     });
 

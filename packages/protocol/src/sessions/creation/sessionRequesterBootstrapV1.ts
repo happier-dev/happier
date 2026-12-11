@@ -677,8 +677,8 @@ export function readExecutorKeyPinFromMachineContentV1(machine: Readonly<{ machi
 }
 
 function refuseInstallationKey(code: 'installation_key_unbound' | 'installation_key_mismatch',
-  details: Readonly<Record<string, unknown>>): never {
-  throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code, effectAttempted: false, details: { ...details } });
+  details: Readonly<Record<string, unknown>>, message: string = code): never {
+  throw createActionExecuteFailureError({ ok: false, errorCode: code, error: message, effectAttempted: false, details: { ...details } });
 }
 
 function isInstallationKeyPinnedV1(pin: InstallationKeyPinV1, machineId: string, fingerprint: string): boolean {
@@ -746,11 +746,12 @@ function sealInstallationContext(input: Readonly<{
   plaintext: z.infer<typeof InstallationContextPlaintextV1Schema>; installationId: string;
   installationPublicKey: Uint8Array; randomBytes(length: number): Uint8Array;
   machineId: string; accountEncryptionMode: 'plain' | 'e2ee' | undefined; executorKeyPin?: InstallationKeyPinV1 | null | undefined;
+  unboundMessage?: string;
 }>) {
   if (!isValidEd25519PublicKey(input.installationPublicKey)) throw new Error('invalid_installation_public_key');
   if (input.accountEncryptionMode === 'e2ee' && input.executorKeyPin !== undefined) {
     const details = { machineId: input.machineId, recovery: 'restart_daemon' };
-    if (input.executorKeyPin === null) refuseInstallationKey('installation_key_unbound', details);
+    if (input.executorKeyPin === null) refuseInstallationKey('installation_key_unbound', details, input.unboundMessage);
     if (!isInstallationKeyPinnedV1(input.executorKeyPin, input.machineId,
       computeMachineInstallationKeyFingerprintV1(input.installationPublicKey))) refuseInstallationKey('installation_key_mismatch', details);
   }
@@ -840,6 +841,8 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
     machineId: moveRecipient?.machineId ?? preparation?.controller.machineId ?? wake?.target.controller?.machineId ?? authorization.binding.machineId,
     accountEncryptionMode: mode,
     executorKeyPin: plaintext.credentials.rotatedContent ? input.executorKeyPin ?? null : input.executorKeyPin,
+    ...(plaintext.credentials.rotatedContent
+      ? { unboundMessage: "Restart the Machine's daemon, then retry." } : {}),
   });
   return wake ? { ...authorization, managedFiniteWake: { ...wake, requesterAccountContext: sealed } }
     : { ...authorization, requesterAccountContext: sealed };

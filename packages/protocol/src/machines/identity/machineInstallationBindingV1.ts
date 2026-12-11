@@ -11,6 +11,9 @@ import {
     verifyAccountMlDsa65,
 } from '../../crypto/accountMlDsa65.js';
 import { encodeCanonicalLengthDelimited } from '../../crypto/canonicalDigest.js';
+import { encodeBase64 } from '../../crypto/base64.js';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
+import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { deriveAccountSigningSeedV2 } from '../../crypto/keyDerivation.js';
 import {
@@ -38,6 +41,50 @@ export {
     type MachineInstallationBindingPayloadV1, type MachineInstallationBindingV1,
 };
 export type { MachineInstallationPublicFactsV1 } from './installationKeySchemas.js';
+
+const selfBindingPurpose = 'machine-installation-key-binding';
+
+export const MachineInstallationKeySelfBindingV1Schema = lazyZodSchema(() => z.string().check(z.refine(
+    value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG,
+)));
+
+/** Use the requester's admitted Home and Account and the exact installation receiving the seal. */
+export type MachineInstallationKeySelfBindingTargetV1 = Readonly<{
+    homeId: string;
+    accountId: string;
+    machineId: string;
+    installationId: string;
+    installationPublicKey: Uint8Array;
+}>;
+
+function installationKeySelfBindingDigestV1(target: MachineInstallationKeySelfBindingTargetV1): Uint8Array {
+    return sha256(encodeCanonicalLengthDelimited([
+        'happier:machine-installation-key-binding', '1', target.homeId, target.accountId,
+        target.machineId, target.installationId, target.installationPublicKey,
+    ]));
+}
+
+export function sealMachineInstallationKeySelfBindingV1(input: Readonly<{
+    target: MachineInstallationKeySelfBindingTargetV1;
+    contentRoot: Uint8Array;
+    randomBytes(length: number): Uint8Array;
+}>): string {
+    return encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: selfBindingPurpose,
+        contentRoot: input.contentRoot, dataKey: installationKeySelfBindingDigestV1(input.target), randomBytes: input.randomBytes }));
+}
+
+export function verifyMachineInstallationKeySelfBindingV1(input: Readonly<{
+    binding: unknown;
+    expected: MachineInstallationKeySelfBindingTargetV1;
+    contentRoot: Uint8Array;
+}>): boolean {
+    const binding = MachineInstallationKeySelfBindingV1Schema.safeParse(input.binding);
+    if (!binding.success) return false;
+    const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(binding.data);
+    if (!envelope) return false;
+    const digest = openEncryptedDataKeyEnvelopeV1({ envelope, purpose: selfBindingPurpose, contentRoot: input.contentRoot });
+    return digest !== null && equalBytes(digest, installationKeySelfBindingDigestV1(input.expected));
+}
 
 /**
  * Account-signed binding of one Machine installation's keys.

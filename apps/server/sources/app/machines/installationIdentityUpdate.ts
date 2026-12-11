@@ -32,6 +32,7 @@ type ExistingMachineInstallationIdentity = Readonly<{
     installationPublicKey?: Uint8Array | null;
     installationXWingPublicKey?: Uint8Array | null;
     installationBinding?: unknown;
+    installationKeySelfBindingV1?: Uint8Array | null;
     contentPublicKeyFingerprint?: string | null;
 }>;
 
@@ -43,6 +44,7 @@ export type InstallationIdentityUpdateResolution =
             installationPublicKey?: Uint8Array<ArrayBuffer>;
             installationXWingPublicKey?: Uint8Array<ArrayBuffer> | null;
             installationBinding?: MachineInstallationBindingV1 | null;
+            installationKeySelfBindingV1?: Uint8Array<ArrayBuffer> | null;
             contentPublicKeyFingerprint?: string | null;
         };
     }>
@@ -89,6 +91,12 @@ export function resolveInstallationIdentityUpdate(
         ? storedBinding !== null
         : storedBinding === null || createCanonicalJsonSigningInput(storedBinding) !== createCanonicalJsonSigningInput(nextBinding);
 
+    const storedSelfBinding = machine.installationKeySelfBindingV1 ?? null;
+    const incomingSelfBinding = identity.installationKeySelfBindingV1;
+    const writesSelfBinding = !replacingInstallation && !isPlainMachineDataKeyMarker(machine.dataEncryptionKey)
+        && incomingSelfBinding !== undefined
+        && (!storedSelfBinding || !Buffer.from(incomingSelfBinding).equals(storedSelfBinding));
+
     return {
         ok: true,
         data: {
@@ -96,6 +104,7 @@ export function resolveInstallationIdentityUpdate(
             ...(changesSigningKey ? { installationPublicKey: identity.installationPublicKey } : {}),
             ...(writesRecipient ? { installationXWingPublicKey: identity.installationXWingPublicKey ?? null } : {}),
             ...(writesBinding ? { installationBinding: nextBinding as MachineInstallationBindingV1 | null } : {}),
+            ...(writesSelfBinding ? { installationKeySelfBindingV1: incomingSelfBinding } : {}),
             ...((machine.contentPublicKeyFingerprint ?? null) !== (currentFingerprint ?? incomingFingerprint)
                 ? { contentPublicKeyFingerprint: currentFingerprint ?? incomingFingerprint }
                 : {}),
@@ -166,7 +175,10 @@ export async function updateMachineInstallationIdentityInTx(
         data: {
             ...keys,
             ...(installationBinding === undefined ? {} : { installationBinding: installationBinding ?? getActivePrismaRuntime().DbNull }),
-            ...(changesKey ? { installationKeyIsPredecessor: false, contentRootUpgradeV1: getActivePrismaRuntime().DbNull } : {}),
+            ...(changesKey ? {
+                installationKeyIsPredecessor: false, contentRootUpgradeV1: getActivePrismaRuntime().DbNull,
+                installationKeySelfBindingV1: null,
+            } : {}),
             ...(changesRecipient ? { installationDataEncryptionKey: null } : {}),
         },
     }).then(decodeMachineStoredContent);

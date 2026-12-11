@@ -139,8 +139,22 @@ locator in an installation-sealed `rotatedContent` envelope only when the
 destination installation is verified to belong to the same Account. A rotated
 requester receives a relink refusal for foreign destinations, including
 Machines reached through Team or Group grants. The sealer also refuses a
-missing or mismatched installation key pin. It verifies the pin against
-Machine content opened with the requester's Account credentials.
+missing or mismatched installation key pin. For rotated custody, the CLI
+authenticates the key through SELF-wrapped Machine content or, when the Machine
+DEK is OTHER-wrapped, through the Machine's `installationKeySelfBindingV1`.
+The Machine's daemon writes this optional binding during registration and on
+restart. It contains a SELF-sealed, versioned digest of the Home, Account,
+Machine, installation and Ed25519 public key, under a dedicated wrapping purpose.
+The requester verifies it with its own content root and the exact seal recipient.
+Home clears the binding on installation key replacement or a switch to Plain.
+Missing or invalid OTHER bindings refuse with `installation_key_unbound`.
+Restart the Machine's daemon to publish its binding, then retry.
+
+A compromised Home can replay older SELF-wrapped Machine metadata under the
+same content root. If it names a replaced installation and someone still holds
+that installation's private key, the replay can direct a seal to that key
+even if the old installation never held the current root. Content-root
+rotation invalidates evidence sealed under the previous root.
 
 The host refuses requester bootstrap and custody credentials that carry a
 recovery secret. Custody files from earlier 0.3 development builds can still
@@ -216,21 +230,17 @@ receiving the reader's Account credentials. A new presentation of the signed
 root passes through the existing admission boundary.
 
 Home delivers the executor's installation key with the admission. Before
-sealing, the sealing owner compares the delivered key with a fingerprint read
-from the Machine's E2EE content. It uses the same refusals for every kind:
-`installation_key_mismatch` and `installation_key_unbound`. Neither falls back
-to the delivered key.
+sealing, the sealing owner compares that key with the expected fingerprint.
+It uses `installation_key_mismatch` and `installation_key_unbound` for pin
+failures. CLI dispatch of rotated custody authenticates the fingerprint with
+SELF-wrapped Machine content or the installation binding described above.
 
-The pin stops a Home that changes only the delivered key: Home cannot write
-E2EE content under a Machine data key it does not know. It does not stop a Home
-that replaces the Machine's data-key envelope and its content together. Under
-the accepted 2026-09-23 residual (in "Machine metadata + daemon state"), an
-Account-sealed per-Machine data key names no Machine, so such a Home can seal a
-key it chose to the Account and publish content that pins its own installation
-key. A reader that opens the Machine row Home serves now has no earlier key to
-compare. The CLI does this on every dispatch, so its pin is a consistency check
-on the current row, not independent proof. The pin is only as strong as the
-reader's trust in the Machine data key it opened.
+The non-rotated pin still reads the Machine's E2EE content. It detects a Home
+that changes only the delivered key, since Home cannot write content under
+the existing Machine data key. Under the accepted 2026-09-23 residual (in
+"Machine metadata + daemon state"), a Home can replace an OTHER-wrapped data
+key and the metadata together. A reader that can open the substituted
+envelope can then read the substituted installation key.
 
 - **Environment collector reads.** When the telemetry writer installs or moves
   the collector, it pins `telemetryCollector` (the collector Machine id and a

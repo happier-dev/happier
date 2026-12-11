@@ -370,6 +370,9 @@ export async function createMachineWithInstallationIdentityInTx(
                     installationXWingPublicKey: params.installationIdentity.installationXWingPublicKey,
                     ...(params.installationIdentity.installationBinding
                         ? { installationBinding: params.installationIdentity.installationBinding } : {}),
+                    ...(!restricted && !isPlainMachineDataKeyMarker(params.dataEncryptionKey)
+                        && params.installationIdentity.installationKeySelfBindingV1
+                        ? { installationKeySelfBindingV1: params.installationIdentity.installationKeySelfBindingV1 } : {}),
                 }
                 : {}),
             contentPublicKeyFingerprint: resolveMachineContentPublicKeyFingerprintForStorage({

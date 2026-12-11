@@ -3278,6 +3278,8 @@ model Machine {
     installationXWingPublicKey Bytes?
     /// Account-signed binding of these installation keys from pairing (machineInstallationBindingV1); cleared when the installation is replaced.
     installationBinding Json?
+    /// Current installation key binding sealed under its Account content root.
+    installationKeySelfBindingV1 Bytes?
     /// This Machine's data key sealed to its own installation X-Wing key (machineInstallationDataKeyV1, purpose `machine`); cleared with a new installation recipient.
     installationDataEncryptionKey Bytes?
     /// Retained 0.2 installation identity. No 0.3 key write can set this flag.

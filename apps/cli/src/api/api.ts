@@ -1,4 +1,7 @@
 import { readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
+import { sealMachineInstallationKeySelfBindingV1, verifyMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { fetchAccountProfile } from './accountProfile';
+
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -1607,6 +1610,7 @@ export class ApiClient {
     registrationIdentity?: MachineRegistrationIdentity,
     managedEnrollment?: MachineEnrollmentCorrelationV1,
     rePairInstallation?: MachineInstallationIdentityV1,
+    publishInstallationKeySelfBinding?: true,
   }): Promise<Machine> {
     const timeoutMs = typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
       ? Math.floor(opts.timeoutMs)
@@ -1625,6 +1629,8 @@ export class ApiClient {
     const accountMode = await this.getAccountEncryptionMode({ throwOnTransportError: true });
     if (accountMode === 'unknown') throw new MachineContentKeyUnavailableError(opts.machineId);
     const machineStorageMode = accountMode === 'plain' ? 'plain' : 'e2ee';
+    const registrationServerId = configuration.activeServerId;
+    const registrationServerUrl = resolveServerHttpBaseUrl();
     let incumbentRow = await this.readPublishedMachineRow(opts.machineId);
     if (incumbentRow && accountMode === 'plain'
       && !isPlainMachineDataKeyMarker(incumbentRow.dataEncryptionKey)) {
@@ -1662,6 +1668,12 @@ export class ApiClient {
       ...(registrationIdentity ? { installationPublicKey: registrationIdentity.installationPublicKey } : {}),
     });
     const machinesUrl = `${resolveServerHttpBaseUrl()}/v1/machines`;
+    const installationKeySelfBindingV1 = opts.publishInstallationKeySelfBinding
+      && machineStorageMode === 'e2ee' && registrationIdentity && !opts.registrationIdentity && !opts.rePairInstallation
+      ? await this.prepareOwnMachineInstallationKeySelfBinding({
+        machineId: opts.machineId, registrationIdentity, incumbent: incumbentRow?.installationKeySelfBindingV1,
+        serverId: registrationServerId, serverUrl: registrationServerUrl,
+      }) : undefined;
 
     // Registration material is prepared against the earlier Account mode. Recheck
     // current Home authority before transmitting it, even with live socket custody.
@@ -1672,7 +1684,10 @@ export class ApiClient {
       if (isAccountModeDowngradeUnverifiedError(error)) throw new MachineContentKeyUnavailableError(opts.machineId);
       throw error;
     }
-    if (registrationMode !== accountMode) throw new MachineContentKeyUnavailableError(opts.machineId);
+    if (registrationMode !== accountMode || (opts.publishInstallationKeySelfBinding
+      && (configuration.activeServerId !== registrationServerId || resolveServerHttpBaseUrl() !== registrationServerUrl))) {
+      throw new MachineContentKeyUnavailableError(opts.machineId);
+    }
 
     // Create machine
     try {
@@ -1706,6 +1721,7 @@ export class ApiClient {
                 replacementReason: registrationIdentity.replacementReason,
                 contentPublicKeyFingerprint: registrationIdentity.contentPublicKeyFingerprint,
                 installationBinding: registrationIdentity.installationBinding,
+                ...(installationKeySelfBindingV1 ? { installationKeySelfBindingV1 } : {}),
               }
             : null),
         },
@@ -1838,6 +1854,38 @@ export class ApiClient {
     } catch {
       return false;
     }
+  }
+
+  private async prepareOwnMachineInstallationKeySelfBinding(input: Readonly<{
+    machineId: string;
+    registrationIdentity: MachineRegistrationIdentity;
+    incumbent?: string;
+    serverId: string;
+    serverUrl: string;
+  }>): Promise<string | undefined> {
+    const matchesServer = () => input.serverId === configuration.activeServerId
+      && input.serverUrl === resolveServerHttpBaseUrl();
+    if (!matchesServer()) return undefined;
+    const credential = await readCurrentMachineContentRootCredential(input.serverId, this.credential);
+    if (readAccountE2eeCustody(credential) !== 'active' || credential.requesterSessionCredentialScope) return undefined;
+    const contentRoot = resolveCliAccountScopedCryptoMaterial(credential, 'exclude')?.contentRoot;
+    const accountId = readAccountIdFromToken(credential.token);
+    if (!accountId || !contentRoot || !matchesServer()) return undefined;
+    const homeId = await resolveServerProfileHomeIdentityId(input.serverId);
+    if (!homeId || !matchesServer()) return undefined;
+    const profile = await fetchAccountProfile({ token: credential.token, projection: 'self' }).catch(() => {
+      logger.warnLocalFile('[API] Machine installation key binding could not be published: Account profile unavailable', {
+        code: 'machine_installation_key_binding_profile_unavailable', phase: 'machine_registration',
+      });
+      return null;
+    });
+    if (profile?.id !== accountId || !matchesServer()) return undefined;
+    const target = {
+      homeId, accountId, machineId: input.machineId, installationId: input.registrationIdentity.installationId,
+      installationPublicKey: decodeBase64(input.registrationIdentity.installationPublicKey, 'base64url'),
+    };
+    if (verifyMachineInstallationKeySelfBindingV1({ binding: input.incumbent, expected: target, contentRoot })) return undefined;
+    return sealMachineInstallationKeySelfBindingV1({ target, contentRoot, randomBytes: getRandomBytes });
   }
 
   private async resolveMachineRegistrationIdentity(

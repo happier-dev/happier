@@ -1,11 +1,12 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol";
+import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { deriveAccountMlDsa65PublicKey } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { deriveEd25519KeyPair } from "@happier-dev/protocol/crypto/ed25519";
 import { deriveAccountSigningSeedV2 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { encodeCanonicalBase64Url } from "@happier-dev/protocol/machines/peer/mediation/strictBase64Url";
-import { signMachineInstallationBindingV1, type MachineInstallationBindingPayloadV1 } from "@happier-dev/protocol/machines/identity/machineInstallationBindingV1";
+import { sealMachineInstallationKeySelfBindingV1, signMachineInstallationBindingV1, type MachineInstallationBindingPayloadV1 } from "@happier-dev/protocol/machines/identity/machineInstallationBindingV1";
 import {
     openMachineInstallationDataKeyEnvelopeV1,
     sealMachineInstallationDataKeyEnvelopeV1,
@@ -155,6 +156,49 @@ describe("Machine installation data keys (SQLite integration)", () => {
         expect(await write(current)).toMatchObject({ ok: true, installationDataEncryptionKey: expect.any(Uint8Array) });
         expect(await write(Buffer.from(new Uint8Array(73).fill(1)).toString("base64")))
             .toEqual({ ok: true, installationDataEncryptionKey: null });
+    });
+
+    it("preserves the SELF installation key binding across E2EE writes and clears it on key replacement or Plain conversion", async () => {
+        const { accountId, machineId } = await boundMachine();
+        const key = await installation(4);
+        const selfEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            suite: "self", purpose: "machine", contentRoot: recoverySecret, dataKey: machineKey, randomBytes,
+        });
+        const proof = Buffer.from(sealMachineInstallationKeySelfBindingV1({
+            target: { homeId, accountId, machineId, installationId: key.installationId, installationPublicKey: key.ed25519 },
+            contentRoot: recoverySecret, randomBytes,
+        }), "base64");
+        const metadata = encodePlainMachineStoredContent({ host: "host", platform: "linux", happyCliVersion: "test",
+            homeDir: "/home/test", happyHomeDir: "/home/test/.happier" });
+        await db.machine.update({ where: { id: machineId }, data: {
+            dataEncryptionKey: selfEnvelope, metadata: Buffer.from([1, 2, 3]).toString("base64"), installationKeySelfBindingV1: proof,
+        } });
+        const read = () => db.machine.findUniqueOrThrow({ where: { id: machineId } });
+        const write = async (dataEncryptionKey: string, nextMetadata: string) => {
+            const row = await read();
+            const expected = { dataEncryptionKey: Buffer.from(row.dataEncryptionKey!).toString("base64"),
+                metadataVersion: row.metadataVersion, daemonStateVersion: row.daemonStateVersion };
+            expect(await inTx(tx => compareAndSwapMachineContentInTx({ tx, accountId, machineId, expected,
+                next: { dataEncryptionKey, metadata: nextMetadata, daemonState: null } }))).toBe(true);
+        };
+
+        // Ordinary content updates do not own this identity proof.
+        const initial = await read();
+        await write(Buffer.from(selfEnvelope).toString("base64"), initial.metadata);
+        expect(Buffer.from((await read()).installationKeySelfBindingV1 ?? [])).toEqual(proof);
+        await write(MACHINE_PLAIN_DATA_KEY_MARKER, metadata);
+        expect((await read()).installationKeySelfBindingV1).toBeNull();
+
+        await db.machine.update({ where: { id: machineId }, data: {
+            dataEncryptionKey: selfEnvelope, metadata: initial.metadata, installationKeySelfBindingV1: proof,
+        } });
+        const replacement = await installation(8);
+        const row = await read();
+        await inTx(tx => updateMachineInstallationIdentityInTx(tx, row, {
+            installationId: replacement.installationId,
+            installationPublicKey: new Uint8Array(replacement.ed25519),
+        }));
+        expect((await read()).installationKeySelfBindingV1).toBeNull();
     });
 
     it("refuses installation envelopes without a signed binding or for a foreign Account", async () => {
