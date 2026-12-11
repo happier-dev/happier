@@ -41,11 +41,17 @@ export type McpSignInCompletion = Readonly<{
   iss?: string;
 }>;
 
+type McpServerSignInOptions = Readonly<{
+  stepUp?: boolean;
+  client?: McpOAuthClientRegistrationV1;
+  scopes?: string[] | null;
+}>;
+
 export type McpServerSignIn = Readonly<{
   view: McpSignInView | null;
   /** The same state in the status owner's vocabulary (banner, rail chip). */
   fact: McpServerSignInFact;
-  start: (options?: Readonly<{ stepUp?: boolean; client?: McpOAuthClientRegistrationV1 }>) => Promise<void>;
+  start: (options?: McpServerSignInOptions) => Promise<void>;
   cancel: () => Promise<void>;
   complete: (completion: McpSignInCompletion) => Promise<boolean>;
   signOut: () => Promise<boolean>;
@@ -218,7 +224,7 @@ export function useMcpServerSignIn(
   }, [listening]);
 
   const start = React.useCallback(
-    async (startOptions?: Readonly<{ stepUp?: boolean; client?: McpOAuthClientRegistrationV1 }>) => {
+    async (startOptions?: McpServerSignInOptions) => {
       if (!server || !scope || currentLocal.current.target !== target) return;
       const starting: Local = { kind: 'starting', baseline: fingerprint };
       setLocal(starting);
@@ -226,6 +232,7 @@ export function useMcpServerSignIn(
         serverId: server.id,
         ...(startOptions?.stepUp ? { stepUp: true } : {}),
         ...(startOptions?.client !== undefined ? { client: startOptions.client } : {}),
+        ...(startOptions?.scopes !== undefined ? { scopes: startOptions.scopes } : {}),
       });
       if (!isLocalCurrent(starting) || !execution.isCurrent()) return;
       if (!result.ok) {

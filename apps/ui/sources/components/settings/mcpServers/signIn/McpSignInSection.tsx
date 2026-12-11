@@ -353,6 +353,16 @@ export function McpSignInSection(props: Props) {
       alertConnectedServiceSettingsFailure(error);
     }
   }, [signIn]);
+  const chooseScopes = async () => {
+    const value = await Modal.prompt(
+      t('capabilities.mcpSignIn.chooseScopes'),
+      t('capabilities.mcpSignIn.chooseScopesBody'),
+      { confirmText: t('capabilities.mcpSignIn.signIn') },
+    );
+    if (value === null) return;
+    const scopes = value.trim();
+    await signIn.start({ scopes: scopes ? scopes.split(/\s+/) : null });
+  };
 
   let body: React.ReactNode;
   switch (view.state) {
@@ -581,6 +591,9 @@ export function McpSignInSection(props: Props) {
       </SectionContentRow> : null}
       {!editingApp && (view.state === 'connected' || view.state === 'expired' || view.state === 'did_not_finish') ? <SectionContentRow>
         <Link testID={`${testID}:edit-own-app`} label={t('capabilities.mcpSignIn.editOwnApp')} onPress={() => setEditingApp(true)} />
+      </SectionContentRow> : null}
+      {!editingApp && (view.state === 'not_connected' || view.state === 'connected' || view.state === 'expired' || view.state === 'did_not_finish') ? <SectionContentRow>
+        <Link testID={`${testID}:choose-scopes`} label={t('capabilities.mcpSignIn.chooseScopes')} disabled={signIn.busy} onPress={() => void chooseScopes()} />
       </SectionContentRow> : null}
     </ItemGroup>
   );

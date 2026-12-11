@@ -39,6 +39,7 @@ const { Modal } = await import('@/modal');
 const server = McpServerCatalogEntryV1Schema.parse({ id: 'linear', name: 'linear', transport: 'http', env: {}, createdAt: 1, updatedAt: 1,
   remote: { url: 'https://mcp.linear.app/mcp', headers: {}, auth: { kind: 'oauth' } } });
 let disposeActionLoader: (() => void) | undefined;
+let harnessHomeId: string;
 
 function SigningLifecycle() {
   const signIn = useMcpServerSignIn(server, [{ machineId: 'mcp-machine', name: 'This computer', online: true }]);
@@ -56,6 +57,7 @@ beforeEach(async () => {
   boundary.rpc.mockReset();
   const serverId = await harness.addHome({ name: 'MCP signing', serverUrl: 'https://mcp-signing-lifecycle.test',
     serverIdentityId: 'srv_mcp_signing_lifecycle', accountId: 'owner', currentAccount: true });
+  harnessHomeId = serverId;
   const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
   const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' };
   const machine = createMachineFixture({ id: 'mcp-machine', activeAt: Date.now(),
@@ -132,6 +134,46 @@ describe('MCP signing display lifecycle', () => {
       expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain(status === 'outcomeUnknown'
         ? 'connected_account_revoke_outcome_unknown' : 'issuer_revoke_refused');
     }
+  });
+
+  it('starts sign-in with selected scopes and automatic client registration', async () => {
+    const mode = { id: 'oauth', kind: 'oauthAuthorizationCode', callbackUrl, pkce: 'required', outcomeReconciliation: 'none' };
+    const target = { kind: 'attempt', attemptId: 'scope-attempt', service, modeId: 'oauth' };
+    const source = { occurrenceId: 'signing-runtime', sourceCustody: { kind: 'host' } };
+    const now = Date.now();
+    harness.answer(harnessHomeId, 'GET /v2/connect/connected-account-attempt-transactions/scope-attempt', { body: {
+      kind: 'oauth', revision: 1, content: { t: 'plain', v: {} }, expiresAtMs: now + 60_000,
+      scope: { machineId: 'mcp-machine', service, modeId: 'oauth', intent: 'connect', phase: 'configurationRequired', createdAtMs: now },
+    } });
+    let configuration: Record<string, unknown> | undefined;
+    boundary.rpc.mockImplementation(async request => {
+      const command = request.payload.command;
+      switch (command.operation) {
+        case 'describeService': return { status: 'described', service, descriptor: { id: service.localId, title: 'MCP sign-in', authentication: {
+          defaultModeId: 'oauth', modes: [mode],
+        } }, accounts: [], operationTransport: { kind: 'v4' }, ...source };
+        case 'beginConnect': return { status: 'configurationRequired', attemptId: 'scope-attempt', target, missingFieldIds: ['serverId', 'resource'] };
+        case 'readConfiguration': return { status: 'configuration', target, mode, ...source,
+          configuration: { status: 'ready', revision: null, values: {}, configuredSecretFieldIds: [], missingFieldIds: [] } };
+        case 'replaceConfiguration':
+          configuration = command.values;
+          expect(command.secretValues).toEqual({});
+          return { status: 'configurationCommitted', target, mode, ...source,
+            configuration: { status: 'ready', revision: 'config-1', values: command.values, configuredSecretFieldIds: [], missingFieldIds: [] } };
+        case 'continueConnect': return { status: 'awaitingOAuth', attemptId: 'scope-attempt',
+          authorizationUrl: 'https://issuer.test/authorize?state=scope-attempt.nonce', callbackUrl, expiresAtMs: Date.now() + 60_000 };
+        default: throw new Error(`Unexpected signing RPC operation: ${command.operation}`);
+      }
+    });
+    vi.mocked(Modal.prompt).mockResolvedValueOnce('tools:read');
+    const tree = await renderScreen(<SigningLifecycle />);
+    await waitForHomeGovernance(() => expect(tree.findByTestId('mcp.server.signin:choose-scopes')).not.toBeNull());
+    await tree.pressByTestIdAsync('mcp.server.signin:choose-scopes');
+    await waitForHomeGovernance(() => expect(tree.findByTestId('mcp.server.signin:signing'), JSON.stringify({
+      view: tree.findByType(McpSignInSection).props.signIn.view.state,
+      operations: boundary.rpc.mock.calls.map(([request]) => request.payload.command.operation),
+    })).not.toBeNull());
+    expect(configuration).toMatchObject({ serverId: server.id, requestedScopes: ['tools:read'] });
   });
 
   it.each(['layout', 'document'] as const)('keeps signing display quiet while %s is hidden without extending authorization', async hiddenOwner => {

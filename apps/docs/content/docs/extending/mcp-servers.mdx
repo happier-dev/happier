@@ -139,7 +139,9 @@ Agents use the same `mcp.servers.signIn.start` Action with `client: { clientId, 
 
 ### Choose OAuth scopes
 
-If the service asks you to request specific scopes, use `happier mcp servers sign-in <name> --scopes tools:read` or pass a `scopes` list to the `mcp.servers.signIn.start` Action. Happier saves your scope preference for this server and reuses the existing OAuth app registration. Scopes specified in the server's authorization challenge take priority. Set `scopes` to `null` in the Action to return to automatic scope discovery.
+If the service asks you to request specific scopes, choose **Choose OAuth scopes** in the sign-in section and enter the scope names separated by spaces. The same OAuth app registration is used. Happier saves your preference for this server. A scope requested explicitly by the service's authorization challenge takes priority. Leave the field blank and continue to return to the service's defaults.
+
+In the CLI, use `happier mcp servers sign-in <name> --scopes tools:read`. The `mcp.servers.signIn.start` Action accepts a `scopes` list. Set it to `null` to return to automatic scope discovery.
 
 ### API keys and other values
 
