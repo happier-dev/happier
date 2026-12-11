@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { ACCOUNT_SCOPED_RESEAL_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { createPluginSurfaceHostReadStore } from '@/components/plugins/surfaces/pluginSurfaceHostReadStore';
 import { UsageRecapComposeResultSchema } from '@happier-dev/protocol/usage/usageRecap';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
@@ -9926,6 +9927,36 @@ describe('usage query captured Resource adapter', () => {
       await expect.poll(() => entry.getSnapshot().pending).toBe('idle');
       expect(acquisitions.slice(1), 'a newer consumed Session admits only that Session').toEqual([[ids[0]]]);
     } finally { releaseFirst.resolve(); release(); }
+  });
+
+  it('finishes an admitted Usage discovery when Home publishes reseal completion', async () => {
+    const entered = createDeferred<void>();
+    const releaseResponse = createDeferred<void>();
+    const captured = await context(async request => {
+      if (request.path === '/v2/usage/query') return Response.json(value);
+      if (request.path !== USAGE_SESSION_EVIDENCE_PATH) return undefined;
+      const { requests } = UsageSessionEvidenceRequestSchema.parse(request.body);
+      entered.resolve();
+      await releaseResponse.promise;
+      const evidence = { requests: requests.map(({ query }) => ({ query, sessionIds: [] })), results: [] } satisfies UsageSessionEvidenceResponse;
+      return Response.json(evidence);
+    });
+    const query = normalizeUsageQuery({ period: { relative: '7days' }, includeComparison: false,
+      includeWorkEvidence: false, includeTranscriptEvidence: false, workProjection: 'detail' });
+    const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries: [query] }) });
+    const unsubscribe = entry.subscribe(() => {}, true);
+    try {
+      await entered.promise;
+      publishHomeAccountChangeWake(captured.accountLifetime.scope.serverId, {
+        t: 'account-change', changeKinds: ['account'], entityIds: [ACCOUNT_SCOPED_RESEAL_ACCOUNT_CHANGE_ENTITY_ID_V1],
+      }, 'socket');
+      await flushHookEffects({ cycles: 10 });
+      releaseResponse.resolve();
+      await expect.poll(() => entry.getSnapshot().pending).toBe('idle');
+      expect(entry.getSnapshot().value).toBeTruthy();
+      expect(home!.httpRequests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH)).toHaveLength(1);
+    } finally { releaseResponse.resolve(); unsubscribe(); }
   });
 
   it('keeps one seven-day discovery cohort across member wakes and asks only about a changed Session outside it', async () => {

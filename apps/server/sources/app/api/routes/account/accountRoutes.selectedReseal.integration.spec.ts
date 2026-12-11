@@ -83,12 +83,18 @@ it("completes the selected re-seal only for the current root and every live sele
                 await complete(13, oldRevision),
                 await complete(13, revision, encodeBase64(new Uint8Array(recipient.publicKey.byteLength).fill(2), "base64url")),
             ]) expect(refused.statusCode, refused.body).toBe(409);
+            const { seq } = await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } });
             const current = await complete(13, revision);
             expect(current.statusCode, current.body).toBe(200);
             expect(current.json()).toEqual({ accountScopedResealComplete: true });
             const currentness = await app.inject({ method: "GET", url: "/v1/account/encryption/currentness", headers });
             expect(currentness.statusCode, currentness.body).toBe(200);
             expect(currentness.json()).toMatchObject({ accountScopedResealComplete: true });
+            const changes = await db.accountChange.findMany({
+                where: { accountId: account.id, cursor: { gt: seq } },
+                select: { kind: true, entityId: true },
+            });
+            expect(changes).toEqual([{ kind: 'account', entityId: 'account-scoped-reseal' }]);
         });
     } finally { await harness.close(); }
 }, 120_000);

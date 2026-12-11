@@ -237,6 +237,9 @@ export const TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'team-creden
  */
 export const ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'linked-identities' as const;
 
+/** Completion advances the Account cursor without changing its encryption identity or Settings document. */
+export const ACCOUNT_SCOPED_RESEAL_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'account-scoped-reseal' as const;
+
 export function buildAccountIdentitiesChangeV1() {
   return { kind: 'account', entityId: ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: { linkedProviders: true } } as const;
 }

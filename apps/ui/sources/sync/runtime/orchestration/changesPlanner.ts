@@ -10,6 +10,7 @@ import { readDeploymentReceiptCompletionWakeV1 } from '@happier-dev/protocol/plu
 import { ACCOUNT_PLAN_CHANGE_ENTITY_ID } from '@happier-dev/protocol/plans/accountPlanV1';
 import {
     ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1,
+    ACCOUNT_SCOPED_RESEAL_ACCOUNT_CHANGE_ENTITY_ID_V1,
     AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID,
     isAutomationDefinitionChangeV1,
     ChangeKindSchema,
@@ -756,6 +757,8 @@ export function planSyncActionsFromChanges(
         }
 
         if (kind === 'account') {
+            // The currentness witness carries reseal completion. No Account document needs refreshing.
+            if (change.entityId === ACCOUNT_SCOPED_RESEAL_ACCOUNT_CHANGE_ENTITY_ID_V1) continue;
             if (change.entityId.startsWith(MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1)) continue;
             // Receiver demand is routed separately from the ordinary Session
             // projection. This key changes neither Settings nor the Account profile.
@@ -1410,6 +1413,7 @@ export function plannedChangesAffectUsageQuery(planned: PlannedChangeActions): b
         if (['machine', 'machinePool', 'artifact', 'feed', 'friends', 'friend_request', 'friend_accepted',
             'pet', 'automation', 'kv', 'pluginDomain', 'savedSecretResource'].includes(change.kind)) return false;
         if (change.kind === 'account' && (change.entityId === 'public-profile'
+            || change.entityId === ACCOUNT_SCOPED_RESEAL_ACCOUNT_CHANGE_ENTITY_ID_V1
             || change.entityId.startsWith(MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1)
             || change.entityId === NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1
             || workflowEntityIds.has(change.entityId) || getChangeSessionDraftHint(change)

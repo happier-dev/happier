@@ -1,5 +1,5 @@
 import type { AccountScopedResealCompletionRequest } from '@happier-dev/protocol/account/encryptionMode';
-
+import { ACCOUNT_SCOPED_RESEAL_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import type { Tx } from '@/storage/inTx';
@@ -39,7 +39,7 @@ export async function completeAccountScopedResealInTx(
     if (!await verifySelectedCredentialResealRevisionsInTx(tx, accountId, fence, request.credentials)) return false;
 
     await tx.account.update({ where: { id: accountId }, data: { accountScopedResealComplete: true }, select: { id: true } });
-    await markAccountChanged(tx, { accountId, kind: 'account', entityId: 'self' });
+    await markAccountChanged(tx, { accountId, kind: 'account', entityId: ACCOUNT_SCOPED_RESEAL_ACCOUNT_CHANGE_ENTITY_ID_V1 });
     await publishAccountEncryptionCurrentnessAfterTx(tx, accountId);
     return true;
 }

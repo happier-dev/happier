@@ -12,6 +12,7 @@ import {
     buildAccountIdentitiesChangeV1,
     buildConnectedServicesAccountChangeV1,
     buildProviderAccountUsageRefreshChangeV1,
+    ACCOUNT_SCOPED_RESEAL_ACCOUNT_CHANGE_ENTITY_ID_V1,
     PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1,
     HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
     TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
@@ -93,6 +94,24 @@ it.each([false, true])('keeps Deployment changes out of generic Account refreshe
             expect(plannedChangesAffectUsageAccounting(mixed)).toBe(true);
         }
     }
+});
+
+it('keeps reseal completion out of Usage refreshes on both Home ingress paths', async () => {
+    const { publishHomeAccountChangeWake } = await import('./homeAccountChange');
+    const reseal: ApiChangeEntry = { cursor: 1, kind: 'account', entityId: ACCOUNT_SCOPED_RESEAL_ACCOUNT_CHANGE_ENTITY_ID_V1, changedAt: 1 };
+    const legacy: ApiChangeEntry = { ...reseal, cursor: 2, entityId: 'self' };
+
+    const feed = planSyncActionsFromChanges([reseal]);
+    const wake = publishHomeAccountChangeWake('reseal-complete-home', {
+        t: 'account-change', changeKinds: ['account'], entityIds: [reseal.entityId],
+    }, 'socket');
+    expect(feed.invalidate).toMatchObject({ settings: false, profile: false });
+    expect([plannedChangesAffectUsageQuery(feed), plannedChangesAffectUsageAccounting(feed),
+        wake.usageQueryAffects, wake.usageAccountingAffects]).toEqual([false, false, false, false]);
+
+    const mixed = planSyncActionsFromChanges([reseal, legacy]);
+    expect(mixed.invalidate).toMatchObject({ settings: true, profile: true });
+    expect([plannedChangesAffectUsageQuery(mixed), plannedChangesAffectUsageAccounting(mixed)]).toEqual([true, true]);
 });
 
 it('preserves exact managed rows across unrelated changes and recovers unclassified managed changes', () => {

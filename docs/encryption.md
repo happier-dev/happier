@@ -1174,6 +1174,11 @@ independent admission checks. A failed fresh read never becomes Plain authority.
 
 Observed encryption identity does not contain `version` or `settingsVersion`.
 The former is the Account-wide sequence, not an encryption-only revision.
+In unreleased 0.3, selected reseal completion advances that sequence with the
+`account-scoped-reseal` Account change. The encryption currentness witness
+carries the completion flag. The change leaves the encryption identity and
+Settings document intact, so mounted Usage evidence can finish its current read.
+Earlier publishers' unclassified `self` changes still request full recovery.
 Outside plugin Account Data admission below, UI exact cursor witnesses, sealing, mutation and cleanup-before-write
 keep a fresh server observation point; mode/storage
 readers identify that phase with `usage:'fresh-authority'`. They do not join an
