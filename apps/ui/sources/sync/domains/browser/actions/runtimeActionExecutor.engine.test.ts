@@ -63,6 +63,26 @@ describe('portable Browser engine choice', () => {
         expect(state.viewsById).toEqual({});
     });
 
+    it('carries an explicit user Browser open through a mounted viewer to daemon admission', async () => {
+        const state = createBrowserControlState();
+        const machine = vi.fn(async (_args: RuntimeActionExecuteArgs) => ({ v: 1, commandId: 'user-browser', status: 'failed',
+            adapterKind: 'userBrowserExtension', error: { code: 'permission_denied', message: 'User browser disabled by policy' } }));
+        const execute = createActionExecutor(createActionExecutorBoundaryFixture({
+            runtimeActionExecute: createBrowserRuntimeActionExecutor({
+                control: { readState: () => state, applyDispatchResult: () => {} },
+                executeOnMachine: machine,
+            }),
+        }));
+        expect(await execute.execute('browser.view.open', {
+            kind: 'openView', commandId: 'user-browser', browserSessionId: 'machine-session', viewId: 'page',
+            platform: 'web', engineOverride: 'userBrowser',
+            target: { kind: 'externalUrl', targetId: 'site', url: 'https://example.com/' },
+        }, { surface: 'ui', authority: 'present_user', bypassApprovals: true,
+            defaultSessionId: 'machine-session', externalActionTarget: { kind: 'machine', machineId: 'machine' } }))
+            .toMatchObject({ ok: false, errorCode: 'permission_denied' });
+        expect(machine.mock.calls[0]?.[0]).toMatchObject({ input: { engineOverride: 'userBrowser', browserSessionId: 'machine-session' } });
+    });
+
     it('keeps an explicit managed refusal visible instead of opening embedded', async () => {
         let state = createBrowserControlState();
         const execute = createActionExecutor(createActionExecutorBoundaryFixture({

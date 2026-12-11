@@ -41,7 +41,7 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
     expect(executeAction).not.toHaveBeenCalled();
   });
 
-  it('fetches browser.bridge.status once when open, selects userBrowser when connected, switches targets, and claims no control state of its own', async () => {
+  it('offers the connected browser while retaining the managed default until explicitly selected', async () => {
     const executeAction = vi.fn(async (actionId: string) => {
       if (actionId === 'browser.bridge.status') {
         return {
@@ -77,7 +77,7 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
       { machineId: 'machine-1' },
       expect.objectContaining({ surface: 'ui', authority: 'present_user' }),
     );
-    expect(screen.getTextContent()).toContain('Your Chrome tab group (Signed in)');
+    expect(screen.getTextContent()).toContain('Managed browser (Clean profile)');
 
     // Open menu: the connected tab group is named on its option, not repeated in the trigger.
     const trigger = screen.findByTestId('browser-target-switcher-trigger');
@@ -86,13 +86,12 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
     });
     expect(screen.getTextContent()).toContain('Happier');
 
-    // Switch to Managed browser
-    const managedOption = screen.findByTestId('browser-target-option-managed');
+    const userOption = screen.findByTestId('browser-target-option-userBrowser');
     await act(async () => {
-      await pressTestInstance(managedOption!);
+      await pressTestInstance(userOption!);
     });
-    expect(onSelectTarget).toHaveBeenCalledWith('managed');
-    expect(screen.getTextContent()).toContain('Managed browser (Clean profile)');
+    expect(onSelectTarget).toHaveBeenCalledWith('userBrowser');
+    expect(screen.getTextContent()).toContain('Your Chrome tab group (Signed in)');
 
     // Who drives the page is the presence capsule's (BrowserShellPresence, from the daemon or in-app
     // controller). The switcher never defaults to, or optimistically flips, an "Agent driving" claim:

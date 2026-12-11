@@ -374,6 +374,10 @@ async function executeBrowserControlAction(
             } }, { ...input, control });
         }
     }
+    if (command.data.kind === 'openView' && command.data.engineOverride === 'userBrowser') {
+        return await executeBrowserMachineAction(args, command.data, input.executeOnMachine,
+            'browser_control_route_unavailable', control);
+    }
     if (!control) {
         return await executeBrowserMachineAction(args, command.data, input.executeOnMachine, 'browser_control_unavailable');
     }

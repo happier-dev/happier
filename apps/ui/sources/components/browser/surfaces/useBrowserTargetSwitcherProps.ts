@@ -52,7 +52,6 @@ export function useBrowserTargetSwitcherProps(
     const [bridgeStatus, setBridgeStatus] = React.useState<BrowserBridgeConnectionStatus>('disconnected');
     const [groupLabel, setGroupLabel] = React.useState<string | null>(null);
     const [selectedTarget, setSelectedTarget] = React.useState<BrowserTargetChoice>(input.initialTarget ?? 'managed');
-    const userSelectedRef = React.useRef(false);
 
     const runAction = React.useCallback<BrowserTargetSwitcherActionExecutor>(
         async (actionId, actionInput, context) => {
@@ -84,9 +83,6 @@ export function useBrowserTargetSwitcherProps(
                 if (!parsed) return;
                 setBridgeStatus(parsed.status);
                 setGroupLabel(parsed.groups?.[0]?.title ?? null);
-                if (parsed.status === 'connected' && !userSelectedRef.current) {
-                    setSelectedTarget('userBrowser');
-                }
             } catch {
                 if (isCancelled?.()) return;
                 setBridgeStatus('disconnected');
@@ -106,7 +102,6 @@ export function useBrowserTargetSwitcherProps(
 
     const handleSelectTarget = React.useCallback(
         (target: BrowserTargetChoice) => {
-            userSelectedRef.current = true;
             setSelectedTarget(target);
             input.onSelectTarget?.(target);
         },
