@@ -7,6 +7,12 @@ import { Redis } from "ioredis";
 import tweetnacl from "tweetnacl";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { openBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { openXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { PluginWebhookDeliveryContentV1Schema, StoredPluginWebhookDeliveryContentV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 
 import {
     normalizePluginReleaseFactsV1,
@@ -272,6 +278,7 @@ function manifestWithWebhookRouting(routing: string): Record<string, unknown> {
 async function seedAccount(
     normalizedManifest: Record<string, unknown> = MANIFEST.normalizedManifest,
     machineId = MACHINE_ID,
+    enrolledAccountId?: string,
 ): Promise<string> {
     const pluginId = String(normalizedManifest.id);
     const version = String(normalizedManifest.version);
@@ -290,7 +297,7 @@ async function seedAccount(
         collectionContracts: [],
         uiSlots: [],
     });
-    const account = await db.account.create({
+    const account = enrolledAccountId ? { id: enrolledAccountId } : await db.account.create({
         data: { encryptionMode: "plain" },
         select: { id: true },
     });
@@ -653,6 +660,42 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             sourceInstanceId: ROUTING_SOURCE_INSTANCE_ID,
         });
         expect(endpoint.deliveries).toHaveLength(1);
+    });
+
+    it('durably admits a signed webhook sealed to the current Account recipient', async () => {
+        const rotated = await createRotatedE2eeAccount({ seed: 56 });
+        const accountId = rotated.accountId;
+        try {
+            await seedAccount(MANIFEST.normalizedManifest, MACHINE_ID, accountId);
+            const ensured = await ensureGithubEndpoint(accountId, 's4-source-webhook');
+            const secret = ensured.oneTimeGeneratedSecret;
+            if (!secret) throw new Error('Expected the disposable source endpoint credential');
+            const app = createAuthenticatedTestApp({ authentication: 'real' });
+            registerPluginWebhookIngressRoute(app, { env: {
+                HAPPIER_FEATURE_PLUGINS__ENABLED: '1', HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: '1',
+                HAPPIER_SERVER_FLAVOR: 'light',
+            } });
+            try {
+                const response = await app.inject({ method: 'POST', url: new URL(ensured.publicUrl).pathname,
+                    payload: PUSH_BODY, headers: githubHeaders(secret, 'delivery-s4-current') });
+                expect(response.statusCode, response.body).toBe(202);
+                const delivery = await db.pluginWebhookDelivery.findFirstOrThrow({ where: { accountId } });
+                expect(delivery).toMatchObject({ state: 'queued', payloadKind: 'encrypted' });
+                const envelope = StoredPluginWebhookDeliveryContentV1Schema.parse(delivery.payload);
+                if (envelope.t !== 'encrypted-other') throw new Error(`Unexpected webhook envelope ${envelope.t}`);
+                const sealed = decodeBase64(envelope.c);
+                expect(openBoxBundle({ bundle: sealed, recipientSecretKeyOrSeed: rotated.retiredContent.secretKey })).toBeNull();
+                const opened = openXWingBoxV1({ envelope: sealed, recipient: rotated.currentRecipient, purpose: 'webhook-delivery',
+                    context: new Uint8Array(0), kem: await loadXWingDraft11() });
+                if (!opened) throw new Error('Current Account could not open the Home delivery');
+                const content = PluginWebhookDeliveryContentV1Schema.parse(JSON.parse(new TextDecoder().decode(opened)));
+                expect(Buffer.from(decodeBase64(content.rawBodyBase64))).toEqual(PUSH_BODY);
+            } finally { await app.close(); }
+        } finally {
+            rotated.currentRecipient.secretKey.fill(0);
+            rotated.rotatedRoot.fill(0);
+            rotated.retiredContent.secretKey.fill(0);
+        }
     });
 
     it("rate-limits bogus webhook URLs by client IP while another client durably delivers a signed webhook", async () => {

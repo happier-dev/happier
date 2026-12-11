@@ -559,7 +559,8 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 endpointWebhookContributionId: endpoint.webhookContributionId,
                 endpointHandlerActionId: endpoint.handlerActionId,
                 endpointSourceInstanceId: endpoint.sourceInstanceId,
-                payloadKind: envelope.t,
+                // Persist the plaintext or ciphertext classification. The payload retains its envelope suite.
+                payloadKind: envelope.t === "plain" ? "plain" : "encrypted",
                 payload: envelope,
                 payloadBytes: BigInt(payloadBytes),
                 wireVersion: 1,
