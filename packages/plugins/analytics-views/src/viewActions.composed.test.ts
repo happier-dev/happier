@@ -101,12 +101,13 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
         if (!resource) throw new Error('The saved-view detail is unavailable');
         const bucketMs = 60_000;
         const window = { serverId: 'home', environmentId: 'prod', since: 0, until: bucketMs, bucketMs };
-        const checkout = { kind: 'product-analytics', query: { operation: 'funnel', input: {
-            ...window, steps: [{ event: 'checkout_started' }, { event: 'purchase' }],
-        } } } as const;
         const range = { from: bucketMs, to: 2 * bucketMs };
-        const authored = encodeAnalyticsViewArtifact({ title: 'Checkout', source: checkout,
-            presentation: { kind: 'chart', measure: 'conversionFromStart' } });
+        const authored = encodeAnalyticsViewArtifact({ title: 'Checkout',
+            source: { kind: 'product-analytics', query: { operation: 'funnel', input: {
+                ...window, steps: [{ event: 'checkout_started' }, { event: 'purchase' }],
+            } } },
+            presentation: { kind: 'chart', measure: 'conversionFromStart' },
+        });
         const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
         const execute = async (action: string, input: unknown): Promise<unknown> => {
             if (action === 'artifact.get') return { artifact: { ...authored, artifactId, revision,

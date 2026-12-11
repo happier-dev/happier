@@ -12,6 +12,7 @@ import {
     createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
 import { type ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -1102,21 +1103,20 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
     });
 
     it('saves a hosted funnel through Home when the Environment has no controller', async () => {
-        const detail = createDeploymentEnvironmentDetailV1();
-        detail.environment.controllerMachineId = null;
-        const path = `/v1/deployments/environments/${detail.environment.id}`;
-        homes.answer(serverId, `GET ${path}`, { body: { ok: true, environment: detail.environment, targetLinks: [] } });
+        const environment = createDeploymentEnvironmentHeaderV1({ controllerMachineId: null });
+        const path = `/v1/deployments/environments/${environment.id}`;
+        homes.answer(serverId, `GET ${path}`, { body: { ok: true, environment, targetLinks: [] } });
         const funnel = { expectedRevision: 0, steps: [{ event: 'checkout' }, { event: 'purchase' }] };
         homes.answer(serverId, `PATCH ${path}`, { select: body => {
-            expect(body).toMatchObject({ environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
+            expect(body).toMatchObject({ environmentId: environment.id, expectedRevision: environment.revision,
                 ...content, hostedTelemetryFunnel: funnel });
             expect(body).not.toHaveProperty('patch');
-            return { body: { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1 } };
+            return { body: { ok: true, environmentId: environment.id, revision: environment.revision + 1 } };
         } });
         expect(await createUiDeploymentActionDeps(requireAccount()).deploymentAction!('deployments.environments.update', {
-            serverId, environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
+            serverId, environmentId: environment.id, expectedRevision: environment.revision,
             ...content, patch: { telemetryFunnel: funnel },
-        }, uiHost)).toMatchObject({ ok: true, revision: detail.environment.revision + 1 });
+        }, uiHost)).toMatchObject({ ok: true, revision: environment.revision + 1 });
         expect(homes.requestsFor('/v1/actions/deployments.environments.update')).toHaveLength(0);
     });
 
