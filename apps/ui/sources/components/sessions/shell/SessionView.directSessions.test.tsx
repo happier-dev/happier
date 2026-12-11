@@ -8423,7 +8423,7 @@ describe('SessionView (direct sessions)', () => {
         purpose: { kind: 'external_action' }, machineId: 'machine-1', installationId: 'composer-ask-installation',
         serverIdentityId: serverIdentityId!, installationPrivateKey: installation.secretKey, includeInvocation: true }))
         .toMatchObject({ invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
-          defaultSessionId: withApproval ? 'peer-session' : 's1' } });
+          defaultSessionId: 's1' } });
       const leafSessionId = typeof authorized.envelope.input === 'object' && authorized.envelope.input !== null
         && 'sessionId' in authorized.envelope.input && typeof authorized.envelope.input.sessionId === 'string'
         ? authorized.envelope.input.sessionId : '';
@@ -8511,20 +8511,17 @@ describe('SessionView (direct sessions)', () => {
     expect(beforeSubmit?.target.kind === 'session' ? beforeSubmit.target.routing.agentContinuation.value : undefined).toEqual(sourceArm);
     const target = withPartial ? { selector: 'workers' as const, of: 's1' } : 'peer-session';
     if (withApproval) await homes.requireUiApproval(homeServerId, 'session.message.send');
+    // The person's own Ask confirms in place through the native review; it creates no Inbox Artifact.
+    const confirmation = withApproval ? (await import('@/dev/testkit/harness/nativeConfirmation')).holdNativeConfirmation() : null;
     await act(async () => { findAgentInput(screen).props.onSend({ sessionMessage: { kind: 'ask', target } }); });
-    if (withApproval) {
-      await waitForHomeGovernance(() => expect(homes.artifacts(homeServerId).list()).toHaveLength(1));
+    if (confirmation) {
+      await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
       await settleDirectSessionView();
-      const artifact = homes.artifacts(homeServerId).list()[0]!;
-      expect(StoredApprovalRequestSchema.parse(JSON.parse(homes.artifacts(homeServerId).readPlainBody(artifact.id)!)))
-        .toMatchObject({ status: 'open', approval: { flow: 'blocking' }, actionId: 'session.message.send' });
+      expect(homes.artifacts(homeServerId).list()).toHaveLength(0);
       expect(composerMediaCaptureIds.has('source-captured')).toBe(true);
       expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(0);
       if (content === 'media_cancel') await act(async () => { screen.unmount(); });
-      const { createDefaultActionExecutor } = await vi.importActual<typeof import('@/sync/ops/actions/defaultActionExecutor')>('@/sync/ops/actions/defaultActionExecutor');
-      await act(async () => { await createDefaultActionExecutor().execute('approval.request.decide', {
-        artifactId: artifact.id, decision: 'approve',
-      }, { surface: 'ui', serverId, expectedAccountId: canonicalDraftScope.accountId }); });
+      await act(async () => { confirmation.settle(true); });
       if (content === 'media_cancel') {
         await settleDirectSessionView();
         expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(0);
@@ -8626,6 +8623,7 @@ describe('SessionView (direct sessions)', () => {
       const { readSessionMessagingDraftMutationAttempt } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
       expect(readSessionMessagingDraftMutationAttempt({ scope: canonicalDraftScope, sessionId: 's1' })).toBeNull();
     }
+    await settleDirectSessionView();
     const retained = readCurrentSessionDraftDocument();
     expect(retained?.target.kind === 'session' ? retained.target.routing.agentContinuation.value : undefined).toEqual(sourceArm);
     expect(readCanonicalDraftRecipient()).toEqual(withBrowserContext ? { kind: 'execution_run', runId: 'run-source' } : undefined);
