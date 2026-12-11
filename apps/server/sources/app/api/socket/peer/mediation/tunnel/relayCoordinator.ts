@@ -858,6 +858,11 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
                     });
                 }
             }
+            // Keep outbound attachments routable while remote owners settle their disconnects.
+            await Promise.allSettled(remoteOwnerDisconnectRequests.map((request) =>
+                requestExactPeer(DISCONNECT_EVENT, { ...request, targetRouteId: request.ownerRouteId }),
+            ));
+
             const remoteDetachRequests: DetachRequest[] = [];
             for (const owner of ownerAttachmentsByTunnelKey.values()) {
                 if (owner.local) {
@@ -872,22 +877,7 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
             }
             ownerAttachmentsByTunnelKey.clear();
             ownerAttachmentById.clear();
-            await Promise.allSettled([
-                ...remoteOwnerDisconnectRequests.map(async (request) => {
-                    try {
-                        await requestExactPeer(DISCONNECT_EVENT, { ...request, targetRouteId: request.ownerRouteId });
-                    } catch {
-                        // The existing bounded peer-acknowledgement timeout is the shutdown boundary.
-                    }
-                }),
-                ...remoteDetachRequests.map(async (request) => {
-                    try {
-                        await requestExactPeer(DETACH_EVENT, request);
-                    } catch {
-                        // The existing bounded peer-acknowledgement timeout is the shutdown boundary.
-                    }
-                }),
-            ]);
+            await Promise.allSettled(remoteDetachRequests.map((request) => requestExactPeer(DETACH_EVENT, request)));
             consumedGrantExpById.clear();
             memoryGrantExpiryHeap.length = 0;
             input.io.off(ATTACH_EVENT, handleAttach);

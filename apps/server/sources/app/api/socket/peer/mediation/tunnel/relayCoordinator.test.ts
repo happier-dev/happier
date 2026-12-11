@@ -802,3 +802,137 @@ describe("createPeerTcpTunnelRelayCoordinator", () => {
         }
     });
 });
+
+it("forwards closing frames until remote disconnect settles and still detaches after a transport failure", async () => {
+    const accountId = "relay-account";
+    const localMachine = Object.assign(new EventEmitter(), {
+        id: "local-socket",
+        connected: true,
+        rooms: new Set(getSocketRooms({ userId: accountId, clientType: "machine-scoped", machineId: "local-machine" })),
+        data: { userId: accountId, clientType: "machine-scoped", machineId: "local-machine" },
+    });
+    const remotes = new Map(["a", "b"].map((suffix) => [`remote-${suffix}`, {
+        id: `remote-${suffix}`,
+        connected: true,
+        data: { userId: accountId, clientType: "machine-scoped", machineId: `machine-${suffix}` },
+    }]));
+    const redisValues = new Map<string, string>();
+    const redis = Object.assign(new EventEmitter(), {
+        status: "ready",
+        async set(key: string, value: string) {
+            if (redisValues.has(key)) return null;
+            redisValues.set(key, value);
+            return "OK";
+        },
+        async eval(script: string, _keyCount: number, key: string, previous: string, next?: string) {
+            if (redisValues.get(key) !== previous) return 0;
+            if (script.includes("redis.call('DEL'")) redisValues.delete(key);
+            else if (next !== undefined) redisValues.set(key, next);
+            else return 0;
+            return 1;
+        },
+        disconnect() {},
+    });
+    const attach = "happier:peer-tunnel:attach:v2";
+    const detach = "happier:peer-tunnel:detach:v2";
+    const disconnect = "happier:peer-tunnel:disconnect:v2";
+    type PeerRequest = {replyEvent: string; attachmentId: string; ownerRouteId: string; targetRouteId?: string};
+    let acknowledgeDisconnect: (() => void) | undefined;
+    const sends: string[] = [];
+    const emittedFrames: unknown[] = [];
+    const bus = Object.assign(new EventEmitter(), {
+        sockets: {sockets: new Map([[localMachine.id, localMachine]])},
+        in: (room: string) => ({
+            timeout: () => ({fetchSockets: async () => remotes.has(room) ? [remotes.get(room)] : []}),
+        }),
+        to: () => ({emit: (_event: string, payload: unknown) => emittedFrames.push(payload)}),
+        serverSideEmit(event: string, request: PeerRequest) {
+            const reply = (status: string, peerRouteId: string) => bus.emit(request.replyEvent, {
+                attachmentId: request.attachmentId, ownerRouteId: request.ownerRouteId, peerRouteId, status,
+            });
+            if (event === attach) {
+                queueMicrotask(() => reply("attached", "remote-machine-pod"));
+            } else if (event === disconnect) {
+                sends.push("disconnect");
+                acknowledgeDisconnect = () => {
+                    sends.push("disconnect-nack");
+                    reply("rejected", "remote-owner-pod");
+                };
+            } else if (event === detach) {
+                sends.push("detach");
+                if (sends.filter((value) => value === "detach").length === 1) throw new Error("remote transport closed");
+                queueMicrotask(() => {
+                    sends.push("detach-ack");
+                    reply("detached", "remote-machine-pod");
+                });
+            }
+        },
+    });
+    const io = bus as unknown as Server;
+    const coordinator = createPeerTcpTunnelRelayCoordinator({
+        io,
+        config: {
+            mode: "redis",
+            createRelayAdmissionRedis: () => redis as unknown as Redis,
+            readMachineSocketOwner: async ({ machineId }) => ({
+                socketId: machineId === "machine-a" ? "remote-a" : "remote-b",
+                instanceId: "remote-machine-pod",
+                runtimeId: "runtime",
+            }),
+        },
+    });
+    try {
+        for (const suffix of ["a", "b"]) {
+            const nowMs = Date.now();
+            await expect(coordinator.admit({
+                accountId,
+                machineId: `machine-${suffix}`,
+                tunnelKey: `tunnel-${suffix}`,
+                grantId: `grant-${suffix}`,
+                grantExpiresAt: nowMs + 60_000,
+                nowMs,
+                onMachineEnvelope: () => undefined,
+                onMachineDisconnect: () => undefined,
+            })).resolves.toEqual({ status: "attached" });
+        }
+        bus.emit(attach, {
+            ownerRouteId: "remote-owner-pod",
+            attachmentId: "incoming-attachment",
+            accountId,
+            tunnelKey: "incoming-tunnel",
+            machineId: "local-machine",
+            machineSocketId: localMachine.id,
+        });
+        expect(localMachine.listenerCount("disconnect")).toBe(1);
+        let closed = false;
+        const closing = coordinator.close().then(() => { closed = true; });
+        await vi.waitFor(() => expect(acknowledgeDisconnect).toBeTypeOf("function"));
+        const sentBeforeAck = sends.slice();
+        const closedBeforeAck = closed;
+        const envelope = {
+            v: 1, scopeUserId: accountId, sender: { kind: "user", socketId: "viewer" },
+            recipient: { kind: "machine", machineId: "machine-b" },
+            frame: { v: 1, kind: "close", tunnelId: "tunnel-b", halfClose: false, reasonCode: "test" },
+        } as const satisfies PeerTcpTunnelRelayEnvelope;
+        const routedBeforeAck = coordinator.routeOwnerEnvelope?.({
+            tunnelKey: "tunnel-b",
+            envelope,
+        });
+        acknowledgeDisconnect?.();
+        await closing;
+        expect(closedBeforeAck).toBe(false);
+        expect(sends.filter((value) => value === "detach")).toHaveLength(2);
+        expect(sends.filter((value) => value === "detach-ack")).toHaveLength(1);
+        expect(localMachine.listenerCount("disconnect")).toBe(0);
+        expect(coordinator.routeOwnerEnvelope?.({
+            tunnelKey: "tunnel-b",
+            envelope,
+        })).toBe(false);
+        expect(sentBeforeAck).toEqual(["disconnect"]);
+        expect(routedBeforeAck).toBe(true);
+        expect(emittedFrames).toEqual([envelope]);
+    } finally {
+        acknowledgeDisconnect?.();
+        await coordinator.close();
+    }
+});
