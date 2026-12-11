@@ -144,7 +144,7 @@ export type ScheduleTriggerPolicyV1 = Readonly<{
 
 /**
  * Encodes optional authored schedule `preflightFilter` and `overlapPolicy` into the
- * trigger's existing `definitionEnvelope` column. Returns `null` when neither field is
+ * trigger's `schedulePolicyEnvelope` column. Returns `null` when neither field is
  * configured so ordinary schedules retain a null envelope.
  */
 export function encodeScheduleTriggerPolicyEnvelopeV1(policy: Readonly<{

@@ -3362,7 +3362,11 @@ describe("Automation Event admission", () => {
         await expect(admitAutomationEventV1({
             ...request, input: input({ payload: event.payload, occurrenceId: "another-delivery-for-the-same-entry" }),
         })).resolves.toMatchObject({ results: [{ kind: "skipped", reason: "overlap_coalesced" }] });
-        await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).resolves.toBe(1);
+        const otherEntry = { ...entryRef, entryId: "13" };
+        await expect(admitAutomationEventV1({
+            ...request, input: input({ payload: { reviewTarget: { entryRef: otherEntry } }, occurrenceId: "different-entry" }),
+        })).resolves.toMatchObject({ results: [{ kind: "admitted" }] });
+        await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID, state: "queued" } })).resolves.toBe(2);
         await expect(listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID }))
             .resolves.toEqual([expect.objectContaining({ disposition: "no_matching_event", reasonCode: "overlap_coalesced" })]);
     });

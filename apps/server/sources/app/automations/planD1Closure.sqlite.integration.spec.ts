@@ -15,7 +15,7 @@ import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkf
 
 import { decodeAutomationRunCause } from './automationRunCauseCodec';
 import { claimAutomationRun } from "./automationClaimService";
-import { createAutomation } from "./automationCrudService";
+import { createAutomation, runAutomationNow } from "./automationCrudService";
 import { admitDueAutomationScheduleTriggersTx } from "./automationRunQueueService";
 import { runAutomationScheduleWorkerPass } from "./automationScheduleWorker";
 
@@ -301,6 +301,13 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
             select: { nextRunAt: true },
         });
         expect(overlapTriggerAfter2.nextRunAt?.getTime()).toBe(secondDue.getTime() + 60_000);
+
+        const manual = await runAutomationNow({ accountId, automationId: created.id });
+        expect(manual).toMatchObject({ state: "queued", causeKind: "manual", triggerId: null });
+        await expect(db.automationTrigger.findUniqueOrThrow({
+            where: { id: overlapTriggerId },
+            select: { nextRunAt: true },
+        })).resolves.toEqual(overlapTriggerAfter2);
     });
 
     it.each([undefined, "keep_latest"] as const)("retains only the newest pending Session schedule tick (%s)", async (overlapPolicy) => {
