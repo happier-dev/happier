@@ -389,25 +389,10 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
     expect(invalidResult.issues.some((issue) => issue.path === '/blocks/1/summary/producer/blockId' && issue.blockId === 'done-early')).toBe(true);
   });
 
-  it('STARTERS-01: triage-session-questions avoids undeclared inputs and all 5 check-first templates inspect trigger/source facts', async () => {
+  it('STARTERS-01: check-first templates inspect trigger and source facts', async () => {
     const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor as new (
       ...args: string[]
     ) => (input: unknown, steps: Record<string, unknown>, trigger: unknown) => Promise<Record<string, unknown>>;
-
-    const triage = WORKFLOW_STARTER_EXAMPLES_V1.find((ex) => ex.key === 'triage-session-questions');
-    expect(triage).toBeDefined();
-    const triageCheck = triage!.definition.blocks.find((block) => block.id === 'check');
-    expect(triageCheck?.kind).toBe('code');
-    if (triageCheck?.kind !== 'code') throw new Error('expected code block');
-    expect(triageCheck.code).not.toMatch(/\binputs\./);
-    const runTriageCheck = new AsyncFunction('input', 'steps', 'trigger', '"use strict";\n' + triageCheck.code);
-    await expect(runTriageCheck(['sess-1', 'req-1', 'turn-1', { pendingRequests: [{ requestId: 'req-1', turnId: 'turn-1' }] }], {}, null))
-      .resolves.toMatchObject({ outcome: 'continue' });
-    await expect(runTriageCheck(['sess-1', 'req-1', 'turn-1', { pendingRequests: [] }], {}, null))
-      .resolves.toMatchObject({ outcome: 'stale' });
-    await expect(runTriageCheck(['sess-1', 'req-1', 'turn-1', { pendingRequests: [{ requestId: 'req-1' }] }], {}, null))
-      .resolves.toMatchObject({ outcome: 'stale' });
-    await expect(runTriageCheck(['', ''], {}, null)).resolves.toMatchObject({ outcome: 'no_work' });
 
     const cases: ReadonlyArray<Readonly<{
       key: string;

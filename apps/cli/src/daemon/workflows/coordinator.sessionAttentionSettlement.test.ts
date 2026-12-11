@@ -6,6 +6,7 @@ import {
   projectSessionSummaryV1,
 } from '@happier-dev/protocol';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { setWorkflowStepExecutionField } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { buildWorkflowActionContext } from './workflowActionContext';
 
@@ -150,6 +151,57 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
     });
   });
 
+  it.each(['answer', 'abstain'] as const)('FD3-2: uses the triggering question in the gallery starter (%s)', async (decision) => {
+    const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'triage-session-questions')!;
+    const definition = setWorkflowStepExecutionField(
+      { ...starter.definition, defaults: { ...starter.definition.defaults, agentTarget } }, 'triage', 'roleId', undefined,
+    );
+    const triggeringRequest = { requestId: 'req-1', turnId: 'turn-1', kind: 'user_action' as const, tool: 'AskUserQuestion', arguments: { question: 'Continue?' } };
+    const answers: unknown[] = [];
+    const classifierInputs: unknown[] = [];
+    let statusReads = 0;
+    const profile = ApprovalProfileV1Schema.parse({ id: 'safe-questions', name: 'Safe questions', actions: {
+      'session.user_action.answer': { sessionAttention: { allowedAttentionKinds: ['decision'], allowDanger: false } },
+    } });
+    const session = projectSessionSummaryV1({ row: { id: 'sess-1', active: true, activeAt: 2000, createdAt: 1000, updatedAt: 2000 }, metadata: null, encryption: null });
+    const executor = createActionExecutor({
+      sessionStatusGet: async () => {
+        statusReads += 1;
+        return { session, pendingRequests: [{ ...triggeringRequest, requestId: 'unrelated', arguments: { question: 'Another question' } }, triggeringRequest] };
+      },
+      sessionUserActionAnswer: async (request) => { answers.push(request.answers); return { ok: true }; },
+      notificationsNotifyMe: async () => ({ attemptedChannels: 1, deliveredChannels: 1 }),
+    });
+    const coordinator = createTestWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(),
+      resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } }),
+      executeStep: async (invocation) => {
+        await invocation.beforeInputAdmission();
+        classifierInputs.push(invocation.input.values);
+        return { kind: 'completed', resultEncoding: 'typed', result: { decision, reason: 'checked', answers: [{ question: 'Continue?', values: ['Yes'] }] } };
+      },
+      action: {
+        executor,
+        observeRun: async () => { throw new Error('unused'); },
+        buildContext: async (execution) => ({
+          ...buildWorkflowActionContext(execution),
+          runtimeAccountId: 'requester', expectedAccountId: 'requester',
+          approvalProfileId: profile.id, approvalProfile: { profile, resolution: { status: 'available', requestedId: profile.id } },
+        }),
+      },
+    });
+    const outcome = await coordinator.run({ runId: `d3-gallery-${decision}`, definition, automationCause: attentionCause,
+      inputs: { sourceSessionId: 'sess-1' }, executionTarget: { kind: 'session' },
+      authorization: { principal: { kind: 'host' } },
+    });
+    expect(outcome, JSON.stringify(outcome)).toMatchObject(decision === 'answer'
+      ? { state: 'succeeded' }
+      : { state: 'skipped', skippedReason: 'abstain' });
+    expect(statusReads).toBe(1);
+    expect(classifierInputs).toEqual([[triggeringRequest]]);
+    expect(answers).toEqual(decision === 'answer' ? [[{ question: 'Continue?', values: ['Yes'] }]] : []);
+  });
+
   it('W4: pre-classifier currentness check settles resolved or missing-turnId asks as skipped/stale with zero classifier turns', async () => {
     const triage = WORKFLOW_STARTER_EXAMPLES_V1.find((ex) => ex.key === 'triage-session-questions');
     expect(triage).toBeDefined();
@@ -232,25 +284,12 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
         },
       });
 
-      const triageDefinition = {
-        ...triage!.definition,
-        defaults: { ...triage!.definition.defaults, agentTarget },
-        blocks: triage!.definition.blocks.map((block) =>
-          block.kind === 'if' && block.id === 'gate' && block.otherwise
-            ? {
-                ...block,
-                otherwise: block.otherwise.map((inner) =>
-                  inner.kind === 'step' && inner.id === 'triage'
-                    ? { ...inner, execution: { ...inner.execution, roleId: undefined, agentTarget } }
-                    : inner,
-                ),
-              }
-            : block,
-        ),
-      };
+      const triageDefinition = setWorkflowStepExecutionField(
+        { ...triage!.definition, defaults: { ...triage!.definition.defaults, agentTarget } }, 'triage', 'roleId', undefined,
+      );
       const runInput = {
         runId: `w4-precheck-${scenario.name}`,
-        inputs: { sourceSessionId: 'sess-1', requestId: 'req-1', sourceTurnId: 'turn-1' },
+        inputs: { sourceSessionId: 'sess-1' },
         automationCause: attentionCause,
         definition: triageDefinition,
         executionTarget: { kind: 'session' as const },
@@ -326,25 +365,12 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
         } as never,
       },
     });
-    const unavailableDefinition = {
-      ...triage!.definition,
-      defaults: { ...triage!.definition.defaults, agentTarget },
-      blocks: triage!.definition.blocks.map((block) =>
-        block.kind === 'if' && block.id === 'gate' && block.otherwise
-          ? {
-              ...block,
-              otherwise: block.otherwise.map((inner) =>
-                inner.kind === 'step' && inner.id === 'triage'
-                  ? { ...inner, execution: { ...inner.execution, roleId: undefined, agentTarget } }
-                  : inner,
-              ),
-            }
-          : block,
-      ),
-    };
+    const unavailableDefinition = setWorkflowStepExecutionField(
+      { ...triage!.definition, defaults: { ...triage!.definition.defaults, agentTarget } }, 'triage', 'roleId', undefined,
+    );
     const unavailableOutcome = await unavailableCoordinator.run({
       runId: 'w4-precheck-unavailable',
-      inputs: { sourceSessionId: 'sess-1', requestId: 'req-1', sourceTurnId: 'turn-1' },
+      inputs: { sourceSessionId: 'sess-1' },
       automationCause: attentionCause,
       definition: unavailableDefinition,
       executionTarget: { kind: 'session' },

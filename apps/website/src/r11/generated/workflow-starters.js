@@ -1671,7 +1671,7 @@ export const WORKFLOW_STARTERS = [
  {
   "key": "triage-session-questions",
   "title": "Triage session questions",
-  "text": "Check pending decision asks quietly first, bounce incomplete asks, or answer within your approval profile and abstain safely.",
+  "text": "Check the triggering question, answer within your approval profile, and leave uncertain questions for you.",
   "session": true,
   "trigger": {
    "g": "sessions",
@@ -1687,16 +1687,9 @@ export const WORKFLOW_STARTERS = [
     "depth": 0
    },
    {
-    "k": "agent",
-    "g": "agent",
-    "label": "Check whether the decision ask needs triage",
-    "note": "",
-    "depth": 0
-   },
-   {
     "k": "if",
     "g": "branch",
-    "label": "If nothing needs triage",
+    "label": "If there is no triggering question",
     "note": "branch",
     "depth": 0
    },
@@ -1710,54 +1703,40 @@ export const WORKFLOW_STARTERS = [
    {
     "k": "agent",
     "g": "agent",
-    "label": "Triage the pending decision question",
+    "label": "Triage the pending question",
     "note": "Scout role · read-only",
-    "depth": 1
+    "depth": 0
    },
    {
     "k": "if",
     "g": "branch",
-    "label": "Fail closed on abstain",
+    "label": "If the classifier abstains",
     "note": "branch",
-    "depth": 1
+    "depth": 0
    },
    {
     "k": "action",
     "g": "bell",
     "label": "Leave decision for the person",
     "note": "Happier Action",
-    "depth": 2
+    "depth": 1
    },
    {
     "k": "agent",
     "g": "agent",
     "label": "Abstained for human decision",
     "note": "",
-    "depth": 2
-   },
-   {
-    "k": "if",
-    "g": "branch",
-    "label": "Bounce incomplete ask or answer within ApprovalProfile",
-    "note": "branch",
-    "depth": 2
+    "depth": 1
    },
    {
     "k": "action",
     "g": "rocket",
-    "label": "Request changes on incomplete ask",
+    "label": "Answer within approval profile bounds",
     "note": "Happier Action",
-    "depth": 3
-   },
-   {
-    "k": "action",
-    "g": "rocket",
-    "label": "Answer within ApprovalProfile bounds",
-    "note": "Happier Action",
-    "depth": 3
+    "depth": 1
    }
   ],
-  "steps": 3
+  "steps": 4
  },
  {
   "key": "summarize-arrived-file",

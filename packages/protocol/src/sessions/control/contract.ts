@@ -674,6 +674,18 @@ export const V2SessionMessageResponseSchema = lazyZodSchema(() => z.looseObject(
   }));
 export type V2SessionMessageResponse = z.infer<typeof V2SessionMessageResponseSchema>;
 
+const SessionPendingRequestProjectionV1Schema = lazyZodSchema(() => z.strictObject({
+  requestId: SessionPermissionRequestIdV1Schema,
+  turnId: z.optional(TurnIdSchema),
+  kind: z.enum(['permission', 'user_action']),
+  tool: z.string(),
+  // Opened Session content, already redacted by the publishing owner; absent in older projections.
+  arguments: z.optional(z.unknown()),
+  nativeChoices: z.optional(NativePermissionChoicesV1Schema),
+  nativeChoiceAvailability: z.optional(z.array(NativePermissionChoiceAvailabilityV1Schema)),
+  permissionOwnerLabel: z.optional(z.string()),
+}));
+
 export const SessionStatusResultSchema = lazyZodSchema(() => z.looseObject({
   session: SessionSummarySchema,
   observedControls: z.optional(SessionObservedControlsV1Schema),
@@ -686,17 +698,7 @@ export const SessionStatusResultSchema = lazyZodSchema(() => z.looseObject({
   readiness: z.optional(SessionReadinessV1Schema),
   awareness: z.optional(SessionAwarenessProjectionV1Schema),
   // Omitted by older readers; null means request content could not be opened.
-  pendingRequests: z.nullish(z.array(z.strictObject({
-    requestId: SessionPermissionRequestIdV1Schema,
-    turnId: z.optional(TurnIdSchema),
-    kind: z.enum(['permission', 'user_action']),
-    tool: z.string(),
-    // Opened Session content, already redacted by the publishing owner; absent in older projections.
-    arguments: z.optional(z.unknown()),
-    nativeChoices: z.optional(NativePermissionChoicesV1Schema),
-    nativeChoiceAvailability: z.optional(z.array(NativePermissionChoiceAvailabilityV1Schema)),
-    permissionOwnerLabel: z.optional(z.string()),
-  }))),
+  pendingRequests: z.nullish(z.array(SessionPendingRequestProjectionV1Schema)),
   agentState: z.nullish(z.looseObject({
     controlledByUser: z.optional(z.boolean()),
     pendingRequestsCount: z.number().check(z.int(), z.nonnegative()),
@@ -706,7 +708,11 @@ export type SessionStatusResult = z.infer<typeof SessionStatusResultSchema>;
 
 /** The existing status envelope, now with a typed optional diagnostic projection. */
 export const SessionStatusActionResultV1Schema = lazyZodSchema(() => z.union([
-  z.looseObject({ ...SessionStatusResultSchema.shape, ok: z.optional(z.literal(true)) }),
+  z.looseObject({
+    ...SessionStatusResultSchema.shape,
+    ok: z.optional(z.literal(true)),
+    triggeringPendingRequest: z.optional(SessionPendingRequestProjectionV1Schema),
+  }),
   z.strictObject({ ok: z.literal(false), code: z.string(), candidates: z.optional(z.array(z.string())) }),
 ]));
 export type SessionStatusActionResultV1 = z.infer<typeof SessionStatusActionResultV1Schema>;

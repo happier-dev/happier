@@ -3470,16 +3470,16 @@ async function executeActionBlock(
   // The Action owner's definitive refusal is data to its other callers; here it settles the step.
   const refusal = validated.ok ? readWorkflowActionOutputRefusalV1(actionId, validated.value) : null;
   if (refusal && validated.ok) return await fail(refusal.code, 'failed', true, validated.value, refusal.failureCause);
-  if (validated.ok) {
-    await settleSessionAttentionStatus({ actionId, row, result: validated.value, context });
-  }
+  const actionResult = validated.ok && actionId === 'session.status.get'
+    ? await projectSessionAttentionStatus({ row, result: validated.value, context })
+    : validated.ok ? validated.value : null;
   const reviewRequired = classifyWorkflowReviewEntryV1({ mayEnterReview: true, pauseForReview: leaf.pauseForReview === true,
     isGeneration: false, inputCompleted: true, observation: { kind: validated.ok ? 'completed' : 'failed' } }) === 'waiting_for_review';
   if (!validated.ok && !reviewRequired) return await fail('schema_mismatch');
   if (reviewRequired) {
     row = await enterReview({ key: row.key, lifecycle: 'waiting_for_review',
       ...capturedExecution,
-      ...(validated.ok ? { result: validated.value, review: { resultSource: { kind: 'execution_input' as const } } }
+      ...(validated.ok ? { result: actionResult, review: { resultSource: { kind: 'execution_input' as const } } }
         : { reason: 'schema_mismatch', ...('issues' in validated && validated.issues ? { validationIssues: [...validated.issues] } : {}) }),
       resultContract: { kind: 'json', schema: outputSchema } }, context);
     row = await awaitReviewedInvocation(row, context);
@@ -3488,25 +3488,23 @@ async function executeActionBlock(
   } else {
     if (!validated.ok) return await fail('schema_mismatch');
     const advances = canAdvanceCompletedFrontier(leaf, scope, context, parentKey, memberOrdinal);
-    row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'completed', result: validated.value, ...capturedExecution,
+    row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'completed', result: actionResult, ...capturedExecution,
       ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}) });
   }
-  return row.result ?? (validated.ok ? validated.value : null);
+  return row.result ?? actionResult;
 }
 
-async function settleSessionAttentionStatus(params: Readonly<{
-  actionId: string;
+async function projectSessionAttentionStatus(params: Readonly<{
   row: Pick<WorkflowCoordinatorInvocation, 'key' | 'execution'>;
   result: unknown;
   context: ExecutionContext;
-}>): Promise<void> {
+}>): Promise<unknown> {
   if (
-    params.actionId !== 'session.status.get'
-    || params.context.automationCause?.kind !== 'trigger'
+    params.context.automationCause?.kind !== 'trigger'
     || params.context.automationCause.triggerKind !== 'sessionLifecycle'
     || params.context.automationCause.evidence.event !== 'userActionRequired'
   ) {
-    return;
+    return params.result;
   }
   const evidence = params.context.automationCause.evidence;
   const input = params.row.execution?.kind === 'action' ? params.row.execution.input : undefined;
@@ -3514,7 +3512,7 @@ async function settleSessionAttentionStatus(params: Readonly<{
     ? input as Record<string, unknown>
     : null;
   if (inputRecord?.sessionId !== evidence.sourceSessionId) {
-    return;
+    return params.result;
   }
   const resultRecord = params.result && typeof params.result === 'object' && !Array.isArray(params.result)
     ? params.result as Record<string, unknown>
@@ -3536,6 +3534,7 @@ async function settleSessionAttentionStatus(params: Readonly<{
     await params.context.deps.store.commitFact({ key: params.row.key, lifecycle: 'skipped', reason, reasonMessage: summary });
     throw new WorkflowFinishNoWorkTermination(reason, summary);
   }
+  return { ...resultRecord, triggeringPendingRequest: currentness.request };
 }
 
 function canAdvanceCompletedFrontier(

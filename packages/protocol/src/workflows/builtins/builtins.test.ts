@@ -193,23 +193,7 @@ describe('built-in workflow catalog', () => {
       filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'decision' }] },
     });
 
-    const triageBlocks = listBlocks(triage.definition.blocks);
-    expect(triageBlocks.some(block => block.kind === 'code' && block.id === 'check')).toBe(true);
-    expect(triageBlocks.some(block => block.kind === 'finish' && block.outcome === 'no_work')).toBe(true);
-    expect(triageBlocks.some(block => block.kind === 'finish' && block.outcome === 'abstain')).toBe(true);
-    expect(triageBlocks.some(block => block.kind === 'action' && block.id === 'notify-abstain' && block.actionId === 'notifications.notify_me')).toBe(true);
-    const bounceBlock = triageBlocks.find(block => block.kind === 'action' && block.id === 'bounce-incomplete');
-    const submitBlock = triageBlocks.find(block => block.kind === 'action' && block.id === 'submit-answer');
-    expect(bounceBlock && bounceBlock.kind === 'action' && bounceBlock.actionId === 'session.user_action.answer').toBe(true);
-    expect(submitBlock && submitBlock.kind === 'action' && submitBlock.actionId === 'session.user_action.answer').toBe(true);
-    expect(triage.definition.inputs.some(entry => entry.name === 'sourceTurnId')).toBe(true);
-    if (bounceBlock?.kind === 'action') {
-      expect(bounceBlock.input).toHaveProperty('turnId');
-    }
-    if (submitBlock?.kind === 'action') {
-      expect(submitBlock.input).toHaveProperty('turnId');
-      expect(submitBlock.input).not.toHaveProperty('decision');
-    }
+    expect(validateWorkflowDefinition(resolvedTriage.example.definition).valid).toBe(true);
   });
 
   it('opens repository hygiene as an editable starter using the existing Hunt definition', () => {

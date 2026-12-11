@@ -150,223 +150,85 @@ const notifyWhenSessionBlocked: WorkflowDefinitionV1 = {
 const triageSessionQuestions: WorkflowDefinitionV1 = {
   version: 1,
   defaults: { conversation: { kind: 'fresh' } },
-  inputs: [
-    { name: 'sourceSessionId', valueType: 'string', required: true },
-    { name: 'requestId', valueType: 'string', required: true },
-    { name: 'sourceTurnId', valueType: 'string', required: false },
-  ],
+  inputs: [{ name: 'sourceSessionId', valueType: 'string', required: true }],
   blocks: [
     {
       kind: 'action',
       id: 'status',
       name: 'Read pending session requests',
       actionId: 'session.status.get',
-      input: {
-        sessionId: input('sourceSessionId'),
-        live: literal(true),
-      },
-    },
-    {
-      kind: 'code',
-      id: 'check',
-      name: 'Check whether the decision ask needs triage',
-      code: 'const sourceSessionId = (Array.isArray(input) ? input[0] : undefined) ?? trigger?.sourceSessionId ?? trigger?.sessionId ?? ""; const requestId = (Array.isArray(input) ? input[1] : undefined) ?? trigger?.requestId ?? ""; const sourceTurnId = (Array.isArray(input) ? input[2] : undefined) ?? trigger?.sourceTurnId ?? ""; const status = Array.isArray(input) ? input[3] : undefined; if (!sourceSessionId || !requestId) { return { outcome: "no_work", summary: "Missing session or request context" }; } if (!Array.isArray(status?.pendingRequests)) { return { outcome: "source_unavailable", summary: "Session pending requests are unavailable" }; } const pending = status.pendingRequests; const matched = pending.find((candidate) => candidate && candidate.requestId === requestId && (!sourceTurnId || candidate.turnId === sourceTurnId)); if (!matched) { return { outcome: "stale", summary: "Pending decision ask already resolved or superseded" }; } return { outcome: "continue", summary: "Decision ask ready for triage", pendingRequest: matched };',
-      timeoutMs: 30_000,
-      input: [input('sourceSessionId'), input('requestId'), input('sourceTurnId'), result('status')],
-      output: {
-        kind: 'json',
-        schema: {
-          type: 'object',
-          required: ['outcome', 'summary'],
-          additionalProperties: false,
-          properties: {
-            outcome: { type: 'string', enum: ['stale', 'source_unavailable', 'no_work', 'continue'] },
-            summary: { type: 'string' },
-            pendingRequest: { type: 'object', additionalProperties: true },
-          },
-        },
-      },
-    },
-    {
-      kind: 'if',
-      id: 'gate-source-unavailable',
-      name: 'If session pending requests are unavailable',
-      when: {
-        kind: 'compare',
-        operator: 'eq',
-        left: result('check', ['outcome']),
-        right: literal('source_unavailable'),
-      },
-      then: [
-        {
-          kind: 'finish',
-          id: 'finish-source-unavailable',
-          name: 'Session pending requests are unavailable',
-          outcome: 'source_unavailable',
-          summary: { ...result('check', ['summary']), producer: { blockId: 'check', scope: { kind: 'outer', levels: 1 } } },
-        },
-      ],
-      otherwise: [],
-    },
-    {
-      kind: 'if',
-      id: 'gate-stale',
-      name: 'If the pending ask is already stale',
-      when: {
-        kind: 'compare',
-        operator: 'eq',
-        left: result('check', ['outcome']),
-        right: literal('stale'),
-      },
-      then: [
-        {
-          kind: 'finish',
-          id: 'finish-stale',
-          name: 'Pending ask already resolved or superseded',
-          outcome: 'stale',
-          summary: { ...result('check', ['summary']), producer: { blockId: 'check', scope: { kind: 'outer', levels: 1 } } },
-        },
-      ],
-      otherwise: [],
+      input: { sessionId: input('sourceSessionId'), live: literal(true) },
     },
     {
       kind: 'if',
       id: 'gate',
-      name: 'If nothing needs triage',
-      when: {
-        kind: 'compare',
-        operator: 'eq',
-        left: result('check', ['outcome']),
-        right: literal('no_work'),
+      name: 'If there is no triggering question',
+      when: { kind: 'not', condition: { kind: 'exists', value: result('status', ['triggeringPendingRequest']) } },
+      then: [{
+        kind: 'finish', id: 'finish-no-work', name: 'Nothing to triage', outcome: 'no_work',
+        summary: literal('This workflow needs a triggering question'),
+      }],
+      otherwise: [],
+    },
+    {
+      ...agent('triage', 'Triage the pending question', 'scout',
+        'Read the supplied decision question. Return decision "answer" with structured answers and a short reason only when the answer is low-risk and clear. If context is incomplete or you are unsure, return decision "abstain" with a short reason so the person can answer.',
+        [result('status', ['triggeringPendingRequest'])], true),
+      result: {
+        kind: 'json',
+        schema: {
+          type: 'object',
+          required: ['decision', 'reason'],
+          additionalProperties: false,
+          properties: {
+            decision: { type: 'string', enum: ['answer', 'abstain'] },
+            reason: { type: 'string' },
+            answers: {
+              type: 'array',
+              items: {
+                type: 'object',
+                required: ['question'],
+                additionalProperties: false,
+                properties: {
+                  question: { type: 'string' },
+                  values: { type: 'array', items: { type: 'string' } },
+                  freeText: { type: 'string' },
+                  note: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
       },
+    },
+    {
+      kind: 'if',
+      id: 'act',
+      name: 'If the classifier abstains',
+      when: { kind: 'compare', operator: 'eq', left: result('triage', ['decision']), right: literal('abstain') },
       then: [
         {
-          kind: 'finish',
-          id: 'finish-no-work',
-          name: 'Nothing to triage',
-          outcome: 'no_work',
-          summary: { ...result('check', ['summary']), producer: { blockId: 'check', scope: { kind: 'outer', levels: 1 } } },
-        },
-      ],
-      otherwise: [
-        {
-          ...agent(
-            'triage',
-            'Triage the pending decision question',
-            'scout',
-            'Read-only first: inspect the pending decision question on the supplied session and requestId. If the ask is incomplete or missing required context or options, return disposition "request_changes" with a concise reason explaining what is missing. If the decision carries high risk, ambiguity, or uncertainty, fail closed by returning disposition "abstain" so the person decides. Only when low-risk, unambiguous, and within the Session ApprovalProfileV1 bounds, return disposition "answer" with structured answers.',
-            [
-              input('sourceSessionId'),
-              input('requestId'),
-              { ...result('check', ['pendingRequest']), producer: { blockId: 'check', scope: { kind: 'outer', levels: 1 } } },
-            ],
-            true,
-          ),
-          result: {
-            kind: 'json',
-            schema: {
-              type: 'object',
-              required: ['disposition', 'reason'],
-              additionalProperties: false,
-              properties: {
-                disposition: { type: 'string', enum: ['answer', 'request_changes', 'abstain'] },
-                reason: { type: 'string' },
-                answers: {
-                  type: 'array',
-                  items: {
-                    type: 'object',
-                    required: ['question'],
-                    additionalProperties: false,
-                    properties: {
-                      question: { type: 'string' },
-                      values: { type: 'array', items: { type: 'string' } },
-                      freeText: { type: 'string' },
-                      note: { type: 'string' },
-                    },
-                  },
-                },
-              },
-            },
-          },
+          kind: 'action', id: 'notify-abstain', name: 'Leave decision for the person', actionId: 'notifications.notify_me',
+          input: { title: literal('Decision needs your input'), message: result('triage', ['reason'], { kind: 'outer', levels: 1 }) },
         },
         {
-          kind: 'if',
-          id: 'act',
-          name: 'Fail closed on abstain',
-          when: {
-            kind: 'compare',
-            operator: 'eq',
-            left: result('triage', ['disposition']),
-            right: literal('abstain'),
-          },
-          then: [
-            {
-              kind: 'action',
-              id: 'notify-abstain',
-              name: 'Leave decision for the person',
-              actionId: 'notifications.notify_me',
-              input: {
-                title: literal('Decision needs your input'),
-                message: { ...result('triage', ['reason']), producer: { blockId: 'triage', scope: { kind: 'outer', levels: 1 } } },
-              },
-            },
-            {
-              kind: 'finish',
-              id: 'finish-abstain',
-              name: 'Abstained for human decision',
-              outcome: 'abstain',
-              runWhen: 'always',
-              summary: { ...result('triage', ['reason']), producer: { blockId: 'triage', scope: { kind: 'outer', levels: 1 } } },
-            },
-          ],
-          otherwise: [
-            {
-              kind: 'if',
-              id: 'respond',
-              name: 'Bounce incomplete ask or answer within ApprovalProfile',
-              when: {
-                kind: 'compare',
-                operator: 'eq',
-                left: { ...result('triage', ['disposition']), producer: { blockId: 'triage', scope: { kind: 'outer', levels: 1 } } },
-                right: literal('request_changes'),
-              },
-              then: [
-                {
-                  kind: 'action',
-                  id: 'bounce-incomplete',
-                  name: 'Request changes on incomplete ask',
-                  actionId: 'session.user_action.answer',
-                  input: {
-                    sessionId: input('sourceSessionId'),
-                    requestId: input('requestId'),
-                    turnId: input('sourceTurnId'),
-                    decision: literal('request_changes'),
-                    reason: { ...result('triage', ['reason']), producer: { blockId: 'triage', scope: { kind: 'outer', levels: 2 } } },
-                  },
-                },
-              ],
-              otherwise: [
-                {
-                  kind: 'action',
-                  id: 'submit-answer',
-                  name: 'Answer within ApprovalProfile bounds',
-                  actionId: 'session.user_action.answer',
-                  input: {
-                    sessionId: input('sourceSessionId'),
-                    requestId: input('requestId'),
-                    turnId: input('sourceTurnId'),
-                    answers: { ...result('triage', ['answers']), producer: { blockId: 'triage', scope: { kind: 'outer', levels: 2 } } },
-                    reason: { ...result('triage', ['reason']), producer: { blockId: 'triage', scope: { kind: 'outer', levels: 2 } } },
-                  },
-                },
-              ],
-            },
-          ],
+          kind: 'finish', id: 'finish-abstain', name: 'Abstained for human decision', outcome: 'abstain', runWhen: 'always',
+          summary: result('triage', ['reason'], { kind: 'outer', levels: 1 }),
         },
       ],
+      otherwise: [{
+        kind: 'action', id: 'submit-answer', name: 'Answer within approval profile bounds', actionId: 'session.user_action.answer',
+        input: {
+          sessionId: input('sourceSessionId'),
+          requestId: result('status', ['triggeringPendingRequest', 'requestId'], { kind: 'outer', levels: 1 }),
+          turnId: result('status', ['triggeringPendingRequest', 'turnId'], { kind: 'outer', levels: 1 }),
+          answers: result('triage', ['answers'], { kind: 'outer', levels: 1 }),
+          reason: result('triage', ['reason'], { kind: 'outer', levels: 1 }),
+        },
+      }],
     },
   ],
-  finalOutput: result('check'),
+  finalOutput: result('triage'),
 };
 
 const dailySummaryInSession: WorkflowDefinitionV1 = {

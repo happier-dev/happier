@@ -49,7 +49,7 @@ export const workflowExamplesTranslationsEnglish: Pick<Record<'en'|'de'|'es'|'fr
         checkFirstDependencyAdvisory: { title: 'Check-first dependency advisory', description: 'Check for new dependency advisories quietly first and wake an agent only when actionable ones appear.' },
         checkFirstFlakyTestEvidence: { title: 'Check-first flaky test evidence', description: 'Check for repeated flaky test failures quietly first and wake an agent only when evidence accumulates.' },
         notifyWhenSessionBlocked: { title: 'Notify me when a session is blocked', description: 'Get a notification whenever a session is blocked and needs your attention to unblock it.' },
-        triageSessionQuestions: { title: 'Triage session questions', description: 'Check pending decision asks quietly first, bounce incomplete asks, or answer within your approval profile and abstain safely.' },
+        triageSessionQuestions: { title: 'Triage session questions', description: 'Check the triggering question, answer within your approval profile, and leave uncertain questions for you.' },
         summarizeArrivedFile: { title: 'Summarize an arrived file', description: 'Classify a settled file in a watched folder with a tool-free decision step, then summarize and notify when it needs attention.' },
         sessionNotifyDescription: "A notification whenever this session’s agent needs your input.",
         sessionDailySummaryDescription: "A summary here every day at 09:00.",
