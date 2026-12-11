@@ -7,11 +7,12 @@ import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ActionStartDiagnosticV1 } from '@happier-dev/protocol/actions/executor/actionStartDiagnostics';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionPreOpenFailureCodeSchema, type ExternalActionPreOpenFailureCode } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { isManagedEnrollmentPolicyChildActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readRequesterHomeActionFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PluginHttpTraceDiagnostic } from '@happier-dev/cli-common/plugins/http';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import type { CurrentIntentMismatchV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
@@ -146,7 +147,7 @@ export type ExternalActionPhaseFailure = Readonly<{
   phase: string;
   errorClass: string;
   message: string;
-  executionFailure?: ActionExecuteFailure & Readonly<{ errorCode: SignedHomeAuthorizationHttpError['code'] | 'project_requester_home_unavailable' | 'internal_error' | 'cancelled' }>;
+  executionFailure?: ActionExecuteFailure & Readonly<{ errorCode: ExternalActionPreOpenFailureCode }>;
 }>;
 
 type ModuleSourceLocation = Readonly<{ file: string; line: number; column?: number }>;
@@ -269,7 +270,16 @@ export async function runExternalActionPhase<T>(phase: string, machineId: string
   } catch (error) {
     const cancelled = isExternalActionRequestAbort(error, signal);
     const failure = refuseExternalActionPhase(phase, machineId, error);
-    if (failure.executionFailure || !cancelled) return failure;
-    return { ...failure, executionFailure: { ok: false, errorCode: 'cancelled', error: 'cancelled', effectAttempted: false } };
+    if (failure.executionFailure) return failure;
+    if (cancelled) return { ...failure, executionFailure: { ok: false, errorCode: 'cancelled', error: 'cancelled', effectAttempted: false } };
+    if (phase !== 'requester_prepare') return failure;
+
+    // No Action ciphertext has been opened. Forward only the bounded code
+    // and sanitized cause that the daemon relay can carry before open.
+    const declared = parseActionExecuteFailure(error);
+    const code = ExternalActionPreOpenFailureCodeSchema.safeParse(declared?.errorCode);
+    const errorCode = code.success ? code.data : 'internal_error';
+    return { ...failure, executionFailure: { ok: false, errorCode, error: errorCode,
+      failureCause: projectActionFailureCauseV1(error, 'requester.prepare') } };
   }
 }

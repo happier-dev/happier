@@ -1042,6 +1042,7 @@ async function admitRequesterAccountActionContextForAccount(
   } catch (error) {
     refuseAdmission(phase, 'exception', error);
     rethrowRequesterHomeReadFailure(error);
+    if (parseActionExecuteFailure(error)) throw error;
     if (phase === 'requester_profile' && !isAuthenticationError(error)) throw createActionExecuteFailureError({ ok: false,
       errorCode: 'internal_error', error: 'Requester Account profile could not be read.',
       failureCause: projectActionFailureCauseV1(error, 'requester.profile') });

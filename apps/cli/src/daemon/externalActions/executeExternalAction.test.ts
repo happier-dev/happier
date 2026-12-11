@@ -1,5 +1,6 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AccountStoredContentUpgradeRequiredV1Schema } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
@@ -817,9 +818,14 @@ describe('executeExternalAction', () => {
     { kind: 'account', settingsFailure: false, rootFailure: false, rootUnavailable: true },
     { kind: 'account', settingsFailure: false, rootFailure: false, rootUnavailable: false, profileFailure: 'schema' },
     { kind: 'account', settingsFailure: false, rootFailure: false, rootUnavailable: false, profileFailure: 'upgrade' },
+    { kind: 'account', settingsFailure: false, rootFailure: false, rootUnavailable: false, preparationFailure: 'typed' },
+    { kind: 'account', settingsFailure: false, rootFailure: false, rootUnavailable: false, preparationFailure: 'unexpected' },
   ] as const)('opens an own-Account E2EE Browser request through installed custody (%s)', async scenario => {
     const { kind, settingsFailure, rootFailure, rootUnavailable } = scenario;
     const profileFailure = 'profileFailure' in scenario ? scenario.profileFailure : undefined;
+    const preparationFailure = 'preparationFailure' in scenario ? scenario.preparationFailure : undefined;
+    const settingsCause = { phase: 'requester.settings', errorClass: 'Error' as const,
+      errorCode: 'requester_account_material_unavailable', httpStatus: null };
     const phaseLog = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
     const accountId = 'browser-own-account';
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(19) };
@@ -844,6 +850,8 @@ describe('executeExternalAction', () => {
           requirement: { v: 1, kind: 'account-stored-content', minimumProtocolVersion: 1 } }) }
         : { status: 200, data: { id: profileFailure === 'schema' ? null : accountId } };
       if (path === '/v2/account/settings') {
+        if (preparationFailure === 'typed') throw createActionExecuteFailureError({ ok: false,
+          errorCode: 'requester_account_material_unavailable', error: 'private-account-content', failureCause: settingsCause });
         if (settingsFailure) throw new TypeError('private-account-content must not enter diagnostics');
         return { status: 200, data: { content: settings, version: 1 } };
       }
@@ -867,17 +875,32 @@ describe('executeExternalAction', () => {
         currentMachineId: target.machineId, currentServerId: 'browser-profile', currentInstallationId: 'browser-installation',
         externalActionMachineRequestPrivateKey: installation.secretKey, verifyExecutionAuthorization: async () => true,
         resolveTarget: createDaemonExternalActionTargetResolver({ credentials }), executor,
-        prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ authorization: request.authorization,
-          purpose: { kind: 'external_action' }, machineId: target.machineId, installationId: 'browser-installation',
-          installationPrivateKey: installation.secretKey, serverId: 'browser-profile', serverIdentityId: binding.serverIdentityId,
-          serverHttpBaseUrl: 'https://browser-home.test', ownCredentials: credentials, isCurrent: async () => true,
-          createExecutor: () => executor }),
+        prepareRequesterAccountContext: async request => {
+          if (preparationFailure === 'unexpected') throw new ReferenceError('private-account-content');
+          return await prepareRequesterAccountActionContext({ authorization: request.authorization,
+            purpose: { kind: 'external_action' }, machineId: target.machineId, installationId: 'browser-installation',
+            installationPrivateKey: installation.secretKey, serverId: 'browser-profile', serverIdentityId: binding.serverIdentityId,
+            serverHttpBaseUrl: 'https://browser-home.test', ownCredentials: credentials, isCurrent: async () => true,
+            createExecutor: () => executor });
+        },
       });
       const diagnostics = JSON.stringify(phaseLog.mock.calls);
       expect(diagnostics).not.toContain('private-account-content');
       expect(diagnostics).not.toContain(accountId);
       expect(diagnostics).not.toContain(credentials.token);
       expect(diagnostics).not.toContain(envelope.payload.c);
+      if (preparationFailure) {
+        const code = preparationFailure === 'typed' ? 'requester_account_material_unavailable' : 'internal_error';
+        expect(result).toMatchObject({ kind: 'invalid_request', errorCode: code, requestId: binding.requestId,
+          failureCause: preparationFailure === 'typed' ? settingsCause : { phase: 'requester.prepare' } });
+        if (result.kind !== 'invalid_request') throw new Error('Expected requester preparation refusal');
+        expect(parseExternalActionDaemonDispatchResult(result)).toEqual(result);
+        const http = projectExternalActionHttpError(result.errorCode, result.requestId,
+          undefined, undefined, undefined, undefined, result.failureCause);
+        expect(ExternalActionHttpErrorSchema.parse(http.payload)).toMatchObject({ code, failureCause: result.failureCause });
+        expect(JSON.stringify(http.payload)).not.toContain('private-account-content');
+        return;
+      }
       if (profileFailure) {
         expect(result).toMatchObject({ kind: 'invalid_request', errorCode: 'internal_error', requestId: binding.requestId,
           failureCause: { phase: 'requester.profile', errorClass: profileFailure === 'schema' ? '$ZodError' : 'HttpStatusError',
