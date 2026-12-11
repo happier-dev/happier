@@ -1,5 +1,6 @@
 import type { ServerAccountScopeLifetime } from './domains/scope/serverAccountScope';
-import { getSyncLocalHydrator } from './syncLocalHydratorRegistry';
+// Explicit extension: Node's loader (getSyncSingleton's bundler-only require) cannot resolve extensionless TypeScript.
+import { getSyncLocalHydrator } from './syncLocalHydratorRegistry.ts';
 
 // The public sync handle stays independent of the implementation's graph:
 // Metro retains a separate transitive graph for every requested lazy entry.
