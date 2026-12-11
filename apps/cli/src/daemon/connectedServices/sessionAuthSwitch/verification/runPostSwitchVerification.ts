@@ -134,13 +134,17 @@ export async function runPostSwitchVerification<TFailure>(input: Readonly<{
       }),
     };
   }
-  for (const serviceId of input.serviceIds) {
+  const verifyProviderAccountAdoption = input.verifyProviderAccountAdoption;
+  const pendingVerifications = [...input.serviceIds].flatMap((serviceId) => {
     const target = input.nextByServiceId.get(serviceId);
-    if (!target || target.source !== 'connected') continue;
-    if (acceptedVerificationsByServiceId.has(serviceId)) continue;
+    if (!target || target.source !== 'connected') return [];
+    if (acceptedVerificationsByServiceId.has(serviceId)) return [];
+    return [{ serviceId, target }];
+  });
+  const verificationResults = await Promise.all(pendingVerifications.map(async ({ serviceId, target }) => {
     let verification: ConnectedServiceAccountTransitionVerificationResult;
     try {
-      verification = await input.verifyProviderAccountAdoption({
+      verification = await verifyProviderAccountAdoption({
         tracked: input.tracked,
         sessionId: input.sessionId,
         agentId: input.agentId,
@@ -163,6 +167,9 @@ export async function runPostSwitchVerification<TFailure>(input: Readonly<{
         reason: 'active_account_verification_threw',
       };
     }
+    return { serviceId, verification };
+  }));
+  for (const { serviceId, verification } of verificationResults) {
     if (isAcceptedAccountTransitionVerification(verification)) {
       acceptedVerificationsByServiceId.set(
         serviceId,

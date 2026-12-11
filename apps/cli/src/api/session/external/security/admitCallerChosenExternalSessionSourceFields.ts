@@ -176,15 +176,17 @@ export async function admitCallerChosenExternalSessionSourceFields(params: Reado
   // half above already ruled on every field an instance could have governed.
   if (supplied.length === 0 || applicable.length === 0) return ADMITTED;
 
-  let refusedField: string | null = null;
-  for (const instance of applicable) {
+  const authorizedInstances = await Promise.all(applicable.map(async (instance) => {
     const authorizedInput = parseExternalSessionsSourceForDeclaration(
       params.declaration,
       instance.source,
     );
-    const authorized = authorizedInput
+    return authorizedInput
       ? await params.canonicalize(authorizedInput).catch(() => null)
       : null;
+  }));
+  let refusedField: string | null = null;
+  for (const authorized of authorizedInstances) {
     if (!authorized) {
       // An Agent that cannot resolve its own authorized instance yields no
       // authorized value to compare against, which is not permission to use the

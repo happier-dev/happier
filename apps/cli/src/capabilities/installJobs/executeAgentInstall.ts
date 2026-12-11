@@ -180,21 +180,21 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
         } else if (unresolved) {
           result = fail('install_not_available', `Required dependency ${unresolved} is not installable on this host.`);
         } else if (input.intent === 'install' && isTargetInUse()
-          && (spec.managedInstall && await hasAgentCliManagedInstallForRuntime({ runtimeSpec: spec, env })
-            || await (async () => {
-              for (const dependency of dependencies) {
-                const descriptor = dependency.definition;
-                if (descriptor.source.kind === 'pinned_archive' || descriptor.source.kind === 'github_release_archive') {
-                  if (await hasPinnedArchiveManagedInstall({ installId: descriptor.capabilityId, env })) return true;
-                } else {
-                  const { getRuntimeInstallableAdapter } = await import('@/packagedRuntime/installables/registry');
-                  const adapter = await getRuntimeInstallableAdapter(descriptor.key, { installablesRegistry: dependencyRegistry });
-                  const command = await adapter.resolveLaunchCommand?.({ env });
-                  if (command?.ok && command.source === 'managed') return true;
-                }
+          && (await Promise.all([
+            spec.managedInstall
+              ? hasAgentCliManagedInstallForRuntime({ runtimeSpec: spec, env })
+              : Promise.resolve(false),
+            ...dependencies.map(async (dependency) => {
+              const descriptor = dependency.definition;
+              if (descriptor.source.kind === 'pinned_archive' || descriptor.source.kind === 'github_release_archive') {
+                return await hasPinnedArchiveManagedInstall({ installId: descriptor.capabilityId, env });
               }
-              return false;
-            })())) {
+              const { getRuntimeInstallableAdapter } = await import('@/packagedRuntime/installables/registry');
+              const adapter = await getRuntimeInstallableAdapter(descriptor.key, { installablesRegistry: dependencyRegistry });
+              const command = await adapter.resolveLaunchCommand?.({ env });
+              return Boolean(command?.ok && command.source === 'managed');
+            }),
+          ])).some(Boolean)) {
           result = fail('in_use', 'Stop the sessions using this Agent before replacing its managed installation.');
         } else {
           let cliFailure: AgentInstallJobOutcome | null = null;

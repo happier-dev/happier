@@ -128,12 +128,21 @@ export async function resolveUiAccountActionReceiverMachineId(account: LazyActio
     // activation, operation attempt, polling or fallback execution is added.
     const sections = receiverProjectionSections(relayOptions);
     const reachable = ownMachines(account).filter(machine => isMachineReachable(account, machine));
-    let sawProjectionError = false;
-    for (const machine of reachable) {
+    const uncachedDemands = reachable.flatMap((machine) => {
         const demand = { machineId: machine.id, serverId: account.serverId, accountLifetime: account.accountLifetime,
             sections, reuseFreshReady: true, signal: args.signal ?? args.context.signal };
-        if (readObservedDaemonMergedProjectionCacheEntry(demand)?.kind === 'ready') continue;
-        const answer = await loadDaemonMergedProjectionCacheEntry(demand);
+        return readObservedDaemonMergedProjectionCacheEntry(demand)?.kind === 'ready'
+            ? []
+            : [{ machine, demand }];
+    });
+    const loadedAnswers = await Promise.all(
+        uncachedDemands.map(async ({ machine, demand }) => ({
+            machine,
+            answer: await loadDaemonMergedProjectionCacheEntry(demand),
+        })),
+    );
+    let sawProjectionError = false;
+    for (const { machine, answer } of loadedAnswers) {
         if (answer?.kind !== 'ready') {
             if (answer?.kind === 'error' || answer === null) sawProjectionError = true;
             continue;

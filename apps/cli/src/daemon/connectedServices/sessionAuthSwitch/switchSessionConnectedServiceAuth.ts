@@ -1365,6 +1365,16 @@ async function normalizeRequestedBindings(input: Readonly<{
       if (!qualifiedService) {
         return { ok: false, errorCode: 'group_missing', serviceId };
       }
+      const listedAccountsPromise = (() => {
+        try {
+          return Promise.resolve(input.qualifiedConnectedAccountApi.listAccounts({
+            service: qualifiedService,
+          }));
+        } catch (error) {
+          return Promise.reject(error);
+        }
+      })();
+      listedAccountsPromise.catch(() => undefined);
       const group = await input.qualifiedConnectedAccountApi.readGroup({
         service: qualifiedService,
         groupId: binding.groupId,
@@ -1372,9 +1382,7 @@ async function normalizeRequestedBindings(input: Readonly<{
       if (!group) {
         return { ok: false, errorCode: 'group_missing', serviceId };
       }
-      const listedAccounts = await input.qualifiedConnectedAccountApi.listAccounts({
-        service: qualifiedService,
-      });
+      const listedAccounts = await listedAccountsPromise;
       if (
         listedAccounts.service.pluginId !== qualifiedService.pluginId
         || listedAccounts.service.localId !== qualifiedService.localId

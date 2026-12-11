@@ -101,6 +101,19 @@ export function createCliMachineInventoryActionDeps(
               method: RPC_METHODS.CAPABILITIES_DETECT, request, ...protectedRequest, ...(context.signal ? { signal: context.signal } : {}) });
             return projectMachineAgentsDetectResponse({ agents: [], definitions, response });
           }
+          const binding = context.externalActionExecutionAuthorization?.binding;
+          const isForeignBinding = Boolean(binding && binding.accountId !== binding.custodianAccountId);
+          const needsAccountCatalog = !isForeignBinding && (!args.agentId || Boolean(args.definitionId)) && !catalog;
+          const catalogPromise = needsAccountCatalog
+            ? (() => {
+                try {
+                  return Promise.resolve(inventoryDeps.readAccountAcpCatalog({ signal: context.signal }));
+                } catch (error) {
+                  return Promise.reject(error);
+                }
+              })()
+            : null;
+          catalogPromise?.catch(() => undefined);
           const roster = await readProjection({ machineId: args.machineId, serverId: args.serverId, selection: 'agents' }, {
             ...protectedRequest,
             ...(context.signal ? { signal: context.signal } : {}),
@@ -112,13 +125,12 @@ export function createCliMachineInventoryActionDeps(
           }
           const agents = buildMachineAgentInventoryDescriptors(roster)
             .filter(({ agentId }) => !args.agentId || args.agentId === agentId);
-          const binding = context.externalActionExecutionAuthorization?.binding;
           // A foreign root admits Machine facts, not this executor's Account catalog.
           // Requester-owned definitions arrive only through the draft path above.
-          const observedDefinitions: ReturnType<typeof projectAcpCatalogForMachineInventory> = binding && binding.accountId !== binding.custodianAccountId
+          const observedDefinitions: ReturnType<typeof projectAcpCatalogForMachineInventory> = isForeignBinding
             ? { definitionCatalog: { status: 'unavailable', reason: REQUESTER_DEFINITION_CATALOG_WITHHELD_REASON } }
             : !args.agentId || args.definitionId
-              ? projectAcpCatalogForMachineInventory(catalog ?? await inventoryDeps.readAccountAcpCatalog({ signal: context.signal })) : {};
+              ? projectAcpCatalogForMachineInventory(catalog ?? await catalogPromise!) : {};
           const definitionInventory = args.definitionId && 'definitions' in observedDefinitions
             ? { ...observedDefinitions, definitions: observedDefinitions.definitions?.filter(definition => definition.definitionId === args.definitionId) }
             : observedDefinitions;

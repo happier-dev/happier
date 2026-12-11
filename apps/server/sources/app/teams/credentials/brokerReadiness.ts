@@ -103,20 +103,31 @@ export async function readTeamCredentialBrokerReadiness(
         }
     }
     for (const accountId of wholeAccountIds) if (!machineIdsByAccount.has(accountId)) machineIdsByAccount.set(accountId, new Set());
-    const presenceByAccount = currentPresence ?? new Map(await Promise.all([...machineIdsByAccount].map(async ([accountId, machineIds]) => (
-        [accountId, await getMachineDaemonPresenceInventory({ accountId,
-            ...(wholeAccountIds.has(accountId) ? {} : { machineIds: [...machineIds] }), io: app.machineDaemonPresence })] as const
-    ))));
+    const presencePromise = currentPresence
+        ? Promise.resolve(currentPresence)
+        : Promise.all([...machineIdsByAccount].map(async ([accountId, machineIds]) => (
+            [accountId, await getMachineDaemonPresenceInventory({ accountId,
+                ...(wholeAccountIds.has(accountId) ? {} : { machineIds: [...machineIds] }), io: app.machineDaemonPresence })] as const
+        ))).then((entries) => new Map(entries));
     const unavailable = new Map<string, TeamCredentialResourceReadinessV1>();
     const candidateMachineIds = new Map<string, readonly string[]>();
     const poolSnapshots = new Map(currentPoolSnapshots);
-    if (!currentPoolSnapshots) await Promise.all([...poolIdsByAccount].map(async ([accountId, poolIds]) => {
-        // Pool acquisition owns roster changes during discovery and exact room
-        // demand. Only an actual Direct read needs the whole Account inventory.
-        const snapshots = await getMachinePoolCandidateSnapshots({ accountId, poolIds: [...poolIds],
-            ...(wholeAccountIds.has(accountId) ? { presence: presenceByAccount.get(accountId)! } : { io: app.machineDaemonPresence }) });
+    const poolEntries = currentPoolSnapshots ? [] : [...poolIdsByAccount];
+    const [presenceByAccount, poolSnapshotResults] = await Promise.all([
+        presencePromise,
+        Promise.all(poolEntries.map(async ([accountId, poolIds]) => {
+            // Pool acquisition owns roster changes during discovery and exact room
+            // demand. Only an actual Direct read needs the whole Account inventory.
+            const snapshots = await getMachinePoolCandidateSnapshots({ accountId, poolIds: [...poolIds],
+                ...(wholeAccountIds.has(accountId)
+                    ? { presence: (await presencePromise).get(accountId)! }
+                    : { io: app.machineDaemonPresence }) });
+            return [accountId, snapshots] as const;
+        })),
+    ]);
+    for (const [accountId, snapshots] of poolSnapshotResults) {
         for (const [poolId, snapshot] of snapshots) poolSnapshots.set(`${accountId}\u0000${poolId}`, snapshot);
-    }));
+    }
     if (demands.length === 0) return { unavailable, presenceByAccount, poolSnapshots, candidateMachineIds };
     await inReadSnapshot(async tx => {
         const machineTargets = [...machineIdsByAccount].flatMap(([custodianAccountId, ids]) =>

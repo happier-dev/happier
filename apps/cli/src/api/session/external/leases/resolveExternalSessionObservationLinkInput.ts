@@ -336,12 +336,16 @@ export async function resolveExternalSessionObservationLinkInputsBatch(params: R
     }
     const snapshotsByKey = new Map<string, ObservationRuntimeSnapshot | null>();
     try {
-        for (const agentId of uniqueAgentIds) {
-            await activateAgentRuntimeContributionOnDemand(
-                runtimeRegistryLease.registry,
-                agentId,
-            ).catch(() => undefined);
-        }
+        await Promise.all([...uniqueAgentIds].map(async (agentId) => {
+            try {
+                await activateAgentRuntimeContributionOnDemand(
+                    runtimeRegistryLease.registry,
+                    agentId,
+                );
+            } catch {
+                // Activation refusal leaves the snapshot absent below.
+            }
+        }));
         for (const [key, { agentId, sourceKind }] of uniqueSnapshotKeys) {
             snapshotsByKey.set(
                 key,

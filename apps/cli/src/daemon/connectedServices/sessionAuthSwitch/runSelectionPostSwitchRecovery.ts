@@ -67,30 +67,31 @@ export async function runSelectionPostSwitchRecovery(
     serviceIds: input.serviceIds,
   });
 
-  for (const serviceId of targetServiceIds) {
+  const recoveryTasks = targetServiceIds.flatMap((serviceId) => {
     const selection = readRecord(input.runtimeAuthSelectionsByServiceId?.get(serviceId));
     const postSwitchRecover = readProviderPostSwitchRecover(selection?.postSwitchRecover);
-    if (!postSwitchRecover) continue;
-    try {
-      await postSwitchRecover({
-        tracked: input.tracked,
-        sessionId: input.sessionId,
-        normalizedBindings: input.normalizedBindings,
-        serviceId,
-        action: input.action,
-        ...(input.countTrackedClaimsForStatePath
-          ? { countTrackedClaimsForStatePath: input.countTrackedClaimsForStatePath }
-          : {}),
-        ...(typeof input.hasUnknownTrackedClaims === 'boolean'
-          ? { hasUnknownTrackedClaims: input.hasUnknownTrackedClaims }
-          : {}),
-        ...(input.hasInFlightTurnForStatePath
-          ? { hasInFlightTurnForStatePath: input.hasInFlightTurnForStatePath }
-          : {}),
-      });
-    } catch {
-      return { ok: false, errorCode: 'post_switch_recovery_failed' };
-    }
+    return postSwitchRecover ? [{ serviceId, postSwitchRecover }] : [];
+  });
+  const settled = await Promise.allSettled(recoveryTasks.map(async ({ serviceId, postSwitchRecover }) => {
+    await postSwitchRecover({
+      tracked: input.tracked,
+      sessionId: input.sessionId,
+      normalizedBindings: input.normalizedBindings,
+      serviceId,
+      action: input.action,
+      ...(input.countTrackedClaimsForStatePath
+        ? { countTrackedClaimsForStatePath: input.countTrackedClaimsForStatePath }
+        : {}),
+      ...(typeof input.hasUnknownTrackedClaims === 'boolean'
+        ? { hasUnknownTrackedClaims: input.hasUnknownTrackedClaims }
+        : {}),
+      ...(input.hasInFlightTurnForStatePath
+        ? { hasInFlightTurnForStatePath: input.hasInFlightTurnForStatePath }
+        : {}),
+    });
+  }));
+  if (settled.some((entry) => entry.status === 'rejected')) {
+    return { ok: false, errorCode: 'post_switch_recovery_failed' };
   }
 
   return { ok: true };

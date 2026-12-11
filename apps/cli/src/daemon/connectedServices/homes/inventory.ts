@@ -19,17 +19,29 @@ export async function listExistingConnectedServiceHomeSelections(activeServerDir
   directory: string;
 }>[]> {
   const homesRoot = resolveConnectedServiceHomesDir(activeServerDir);
-  const selections: { serviceDirectoryName: string; kind: 'profile' | 'group'; selectionId: string; directory: string }[] = [];
-  for (const serviceDirectoryName of await readConnectedServiceHomeDirectoryNames(homesRoot)) {
+  const serviceDirectoryNames = await readConnectedServiceHomeDirectoryNames(homesRoot);
+  const nested = await Promise.all(serviceDirectoryNames.map(async (serviceDirectoryName) => {
     const serviceRoot = join(homesRoot, serviceDirectoryName);
-    for (const name of await readConnectedServiceHomeDirectoryNames(serviceRoot)) {
+    const entryNames = await readConnectedServiceHomeDirectoryNames(serviceRoot);
+    const entrySelections = await Promise.all(entryNames.map(async (name) => {
       if (name === CONNECTED_SERVICE_GROUPS_HOME_SEGMENT) {
         const groupsRoot = join(serviceRoot, name);
-        for (const selectionId of await readConnectedServiceHomeDirectoryNames(groupsRoot)) {
-          selections.push({ serviceDirectoryName, kind: 'group', selectionId, directory: join(groupsRoot, selectionId) });
-        }
-      } else selections.push({ serviceDirectoryName, kind: 'profile', selectionId: name, directory: join(serviceRoot, name) });
-    }
-  }
-  return selections;
+        const groupIds = await readConnectedServiceHomeDirectoryNames(groupsRoot);
+        return groupIds.map((selectionId) => ({
+          serviceDirectoryName,
+          kind: 'group' as const,
+          selectionId,
+          directory: join(groupsRoot, selectionId),
+        }));
+      }
+      return [{
+        serviceDirectoryName,
+        kind: 'profile' as const,
+        selectionId: name,
+        directory: join(serviceRoot, name),
+      }];
+    }));
+    return entrySelections.flat();
+  }));
+  return nested.flat();
 }

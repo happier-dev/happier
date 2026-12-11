@@ -95,17 +95,26 @@ export async function inspectExternalSessionDestructiveQuiescence(params: Readon
   let admitted: ExternalSessionDestructiveQuiescenceInspection | null = null;
   // Several Happier processes can resume the same provider Session. Every
   // matching owner must be stopped; a newer dead marker cannot hide a writer.
-  for (const ownerMarker of ownerMarkers.length > 0 ? ownerMarkers : [null]) {
-    if (ownerMarker && ownerMarker.processStartTimeMs === undefined) return unknown(ownerMarker);
+  const markersToInspect = ownerMarkers.length > 0 ? ownerMarkers : [null];
+  const verifyMarkerLiveness = params.verifySessionMarkerProcessLivenessFn ?? verifySessionMarkerProcessLiveness;
+  const livenessChecks = await Promise.all(markersToInspect.map(async (ownerMarker) => {
+    if (ownerMarker && ownerMarker.processStartTimeMs === undefined) {
+      return { ownerMarker, missingStartTime: true as const };
+    }
     const pid = ownerMarker?.pid ?? retainedIdentity!.pid;
     const startedAtMs = ownerMarker?.processStartTimeMs ?? retainedIdentity!.startedAtMs;
     const liveness = ownerMarker
-      ? await (params.verifySessionMarkerProcessLivenessFn ?? verifySessionMarkerProcessLiveness)(ownerMarker).catch(() => null)
+      ? await verifyMarkerLiveness(ownerMarker).catch(() => null)
       : await verifyProcessLiveness({
           pid,
           processStartTimeMs: startedAtMs,
           verifyIdentity: async () => 'unknown',
         });
+    return { ownerMarker, missingStartTime: false as const, pid, startedAtMs, liveness };
+  }));
+  for (const check of livenessChecks) {
+    if (check.missingStartTime) return unknown(check.ownerMarker);
+    const { ownerMarker, pid, startedAtMs, liveness } = check;
     if (!liveness || liveness.pid !== pid || liveness.processStartTimeMs !== startedAtMs) {
       return unknown(ownerMarker);
     }

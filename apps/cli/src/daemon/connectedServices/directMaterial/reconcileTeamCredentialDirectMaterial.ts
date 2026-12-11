@@ -176,15 +176,15 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
         budget = createServerHttpRequestBodyItemBudgetV1({ items });
         return reason;
       };
-      for (const recipient of page.recipients) {
-        // A missing/stale census, not a whole-audience repair (child 06
-        // L10D-R13): a tuple the Home reports current for the version this
-        // snapshot would produce is already delivered, and re-sealing it would
-        // only publish a Team change that restarts this reconciliation.
-        if (recipient.storedTupleCurrent && page.publishedSourceVersion === sourceSnapshot.currentness.sourceVersion) {
-          continue;
-        }
-        const result = await prepareTeamCredentialDirectMaterial({
+      // A missing/stale census, not a whole-audience repair (child 06
+      // L10D-R13): a tuple the Home reports current for the version this
+      // snapshot would produce is already delivered, and re-sealing it would
+      // only publish a Team change that restarts this reconciliation.
+      const recipientsToPrepare = page.recipients.filter((recipient) => !(
+        recipient.storedTupleCurrent && page.publishedSourceVersion === sourceSnapshot.currentness.sourceVersion
+      ));
+      const preparedResults = await Promise.all(recipientsToPrepare.map((recipient) => (
+        prepareTeamCredentialDirectMaterial({
           sourceSnapshot,
           expected: {
             sourceMember: page.sourceMember,
@@ -204,11 +204,15 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
           resourceId: page.resourceId,
           recipientAccountId: recipient.recipientAccountId,
           ...(input.signal ? { signal: input.signal } : {}),
-        });
+        })
+      )));
+      for (const result of preparedResults) {
         if (!result.ok) return await fail(result.reason);
         // The preparation page already owns the item-count limit. Respect
         // the HTTP body limit as well when credentials are large.
-        let item = result.item;
+        let item = result.item.expectedPublishedSourceVersion === publishedSourceVersion
+          ? result.item
+          : { ...result.item, expectedPublishedSourceVersion: publishedSourceVersion };
         if (!budget.tryAdmit(item)) {
           const reason = await flush();
           if (reason) return await fail(reason);

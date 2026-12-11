@@ -142,18 +142,15 @@ async function sealTeamGroupNameToCurrentAudienceInTx(params: Readonly<{
     }
     const dataKey = tweetnacl.randomBytes(tweetnacl.secretbox.keyLength);
     try {
-        const prepared = [];
-        {
-            for (const { signedXWingRecipient } of recipients) {
-                // The in-transaction Home census verifies this proof against the Account row.
-                prepared.push(await sealAccountRecipientDataKey({
-                    recipient: signedXWingRecipient
-                        ? { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(signedXWingRecipient.binding) }
-                        : { kind: 'unavailable', reason: 'encryption_setup_required' },
-                    purpose: 'private-label', dataKey, randomBytes: tweetnacl.randomBytes,
-                }));
-            }
-        }
+        const prepared = await Promise.all(recipients.map(({ signedXWingRecipient }) => (
+            // The in-transaction Home census verifies this proof against the Account row.
+            sealAccountRecipientDataKey({
+                recipient: signedXWingRecipient
+                    ? { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(signedXWingRecipient.binding) }
+                    : { kind: 'unavailable', reason: 'encryption_setup_required' },
+                purpose: 'private-label', dataKey, randomBytes: tweetnacl.randomBytes,
+            })
+        )));
         if (prepared.length !== recipients.length) return { kind: 'recipient_unavailable' };
         return {
             kind: 'ready',

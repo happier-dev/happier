@@ -6,6 +6,7 @@ import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { narrowTeamCredentialAudience, readTeamCredentialAudience, readTeamCredentialDeliveryConfiguration, serializeTeamCredentialAudience, serializeTeamCredentialAudienceWithAutomationScopes } from './resourceDeliveryRead';
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { storageSql } from "@/storage/storageSql";
 import { acquireTeamMembershipAccountAdmissionInTx } from "../memberships/membershipService";
 import { AccountStatus } from "@/storage/enums.generated";
 import { acquireTeamMutationLockInTx, resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
@@ -485,11 +486,13 @@ async function applyResourceReplacementInTx(
         maximum: string;
         enabled: boolean;
     }> = [];
+    const limitsToUpdate: Array<{ id: string; maximum: string; enabled: boolean }> = [];
     for (const limit of validatedUpserts) {
         if (limit.existingId !== null) {
-            await tx.teamCredentialUsageLimit.update({
-                where: { id: limit.existingId },
-                data: { maximum: limit.maximum, enabled: limit.enabled },
+            limitsToUpdate.push({
+                id: limit.existingId,
+                maximum: limit.maximum,
+                enabled: limit.enabled,
             });
         } else {
             limitsToCreate.push({
@@ -500,6 +503,41 @@ async function applyResourceReplacementInTx(
                 metric: limit.metric,
                 maximum: limit.maximum,
                 enabled: limit.enabled,
+            });
+        }
+    }
+    if (limitsToUpdate.length > 1 && typeof (tx as Partial<Pick<Tx, '$executeRaw'>>).$executeRaw === 'function') {
+        const { sql, identifier } = storageSql();
+        const table = identifier('TeamCredentialUsageLimit');
+        const idCol = identifier('id');
+        const resourceIdCol = identifier('resourceId');
+        const maximumCol = identifier('maximum');
+        const enabledCol = identifier('enabled');
+        const updatedAtCol = identifier('updatedAt');
+        const now = new Date();
+        for (const chunk of portableQueryChunks({ values: limitsToUpdate, bindingsPerValue: 4, fixedBindings: 2 })) {
+            const maximumCases = sql.join(
+                chunk.map((item) => sql.sql`WHEN ${item.id} THEN ${item.maximum}`),
+                ' ',
+            );
+            const enabledCases = sql.join(
+                chunk.map((item) => sql.sql`WHEN ${item.id} THEN ${item.enabled ? sql.raw('TRUE') : sql.raw('FALSE')}`),
+                ' ',
+            );
+            const ids = sql.join(chunk.map((item) => sql.sql`${item.id}`));
+            await tx.$executeRaw(sql.sql`
+                UPDATE ${table}
+                SET ${maximumCol} = CASE ${idCol} ${maximumCases} ELSE ${maximumCol} END,
+                    ${enabledCol} = CASE ${idCol} ${enabledCases} ELSE ${enabledCol} END,
+                    ${updatedAtCol} = ${now}
+                WHERE ${resourceIdCol} = ${resource.id} AND ${idCol} IN (${ids})
+            `);
+        }
+    } else {
+        for (const limit of limitsToUpdate) {
+            await tx.teamCredentialUsageLimit.update({
+                where: { id: limit.id },
+                data: { maximum: limit.maximum, enabled: limit.enabled },
             });
         }
     }
