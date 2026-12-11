@@ -114,7 +114,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'postgresql' && provider
 
                 const zeroDay = { accountId_dayKey: { accountId: zeroCostAccount.id, dayKey: first } };
                 expect(await db.accountDailyCostRollup.findUnique({ where: zeroDay })).toBeNull();
-                await materializeDailyAccountCosts(env, first);
+                await materializeDailyAccountCosts({ HAPPIER_PLANS__CONFIG: 'cloud' }, first);
                 const zeroSnapshot = await db.accountDailyCostRollup.findUniqueOrThrow({ where: zeroDay });
                 expect(zeroSnapshot).toMatchObject({
                     voiceCents: 0, voiceConversationCount: 2, totalCents: 0,
