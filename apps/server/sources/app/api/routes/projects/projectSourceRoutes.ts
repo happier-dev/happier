@@ -16,6 +16,7 @@ import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { createProjectSourceInTx, readProjectSourceInTx, listProjectSourcesInTx, updateProjectSourceInTx, deleteProjectSourceInTx, resolveProjectSourceAccessInTx } from '@/app/projects/sources/projectSourceService';
 import type { Fastify } from '../../types';
+import { sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
 import {
     ProjectDeploymentDefaultsReadInputV1Schema, ProjectDeploymentDefaultsSetInputV1Schema,
     ProjectDeploymentDefaultsOutputV1Schema, ProjectDeploymentDefaultsFailureV1Schema,
@@ -58,7 +59,7 @@ async function renderSetupLink(deps: ProjectSourceRouteDeps, sourceId: string): 
 
 /** Metadata-only front doors share one admission, membership and CAS owner. */
 export function projectSourceRoutes(app: Fastify, deps: ProjectSourceRouteDeps = {}): void {
-    const defaultsResponse = { 200: ProjectDeploymentDefaultsOutputV1Schema,
+    const defaultsResponse = { 200: ProjectDeploymentDefaultsOutputV1Schema, 304: z.undefined(),
         400: ProjectDeploymentDefaultsFailureV1Schema, 403: ProjectDeploymentDefaultsFailureV1Schema,
         404: ProjectDeploymentDefaultsFailureV1Schema, 409: ProjectDeploymentDefaultsFailureV1Schema };
     app.get(homeDomainActionPathForMethod(PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1, 'GET'), { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true, schema: {
@@ -68,6 +69,7 @@ export function projectSourceRoutes(app: Fastify, deps: ProjectSourceRouteDeps =
         const result = await inReadSnapshot(tx => readProjectDeploymentDefaultsInTx(tx, request.userId,
             { serverId: request.query.serverId, projectSourceId: request.params.id }, readTeamOperationAuthenticationFromRequest(request),
             request.externalActionExecutionAuthorizationBinding));
+        if (result.ok) return sendJsonWithHttpEntityTag(request, reply, result);
         return reply.code(defaultsResultStatus(result)).send(result);
     });
     app.put('/v1/projects/:id/deployment-defaults', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true, schema: {
@@ -80,16 +82,17 @@ export function projectSourceRoutes(app: Fastify, deps: ProjectSourceRouteDeps =
             readTeamOperationAuthenticationFromRequest(request)), { isolationLevel: 'Serializable' });
         return reply.code(defaultsResultStatus(result)).send(result);
     });
-    const readResponse = { 200: ProjectSourcesReadOutputV1Schema, 400: ProjectSourcesReadOutputV1Schema, 403: ProjectSourcesReadOutputV1Schema, 404: ProjectSourcesReadOutputV1Schema, 409: ProjectSourcesFailureV1Schema, 503: ProjectSourcesFailureV1Schema };
+    const readResponse = { 200: ProjectSourcesReadOutputV1Schema, 304: z.undefined(), 400: ProjectSourcesReadOutputV1Schema, 403: ProjectSourcesReadOutputV1Schema, 404: ProjectSourcesReadOutputV1Schema, 409: ProjectSourcesFailureV1Schema, 503: ProjectSourcesFailureV1Schema };
     app.get('/v1/projects/sources', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true, schema: {
         querystring: extend(omit(ProjectSourcesListInputV1Schema, { audience: true, limit: true }), { audience: z.optional(z.string()), limit: z.optional(z.coerce.number().check(z.int(), z.positive())) }),
-        response: { 200: ProjectSourcesListOutputV1Schema, 400: ProjectSourcesListOutputV1Schema, 403: ProjectSourcesListOutputV1Schema, 404: ProjectSourcesListOutputV1Schema, 409: ProjectSourcesFailureV1Schema, 503: ProjectSourcesFailureV1Schema },
+        response: { 200: ProjectSourcesListOutputV1Schema, 304: z.undefined(), 400: ProjectSourcesListOutputV1Schema, 403: ProjectSourcesListOutputV1Schema, 404: ProjectSourcesListOutputV1Schema, 409: ProjectSourcesFailureV1Schema, 503: ProjectSourcesFailureV1Schema },
     } }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ ok: false, error: 'source_invalid' });
         let audience: unknown;
         try { audience = request.query.audience === undefined ? undefined : JSON.parse(request.query.audience); }
         catch { return reply.code(400).send({ ok: false, error: 'source_invalid' }); }
         const result = await inReadSnapshot(tx => listProjectSourcesInTx(tx, request.userId, { ...request.query, audience }, readTeamOperationAuthenticationFromRequest(request)));
+        if (result.ok) return sendJsonWithHttpEntityTag(request, reply, result);
         return reply.code(resultStatus(result)).send(result);
     });
     app.get('/v1/projects/sources/:id', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true, schema: {
@@ -103,8 +106,9 @@ export function projectSourceRoutes(app: Fastify, deps: ProjectSourceRouteDeps =
         const result = admittedSource ? { ok: true as const, ...admittedSource }
             : await inReadSnapshot(tx => readProjectSourceInTx(tx, request.userId, { serverId: request.query.serverId, sourceId: request.params.id }, readTeamOperationAuthenticationFromRequest(request)));
         if (result.ok && result.source.attachments?.some(attachment => attachment.purpose === 'setup')) {
-            return reply.code(200).send({ ...result, setupLink: await renderSetupLink(deps, result.source.id) });
+            return sendJsonWithHttpEntityTag(request, reply, { ...result, setupLink: await renderSetupLink(deps, result.source.id) });
         }
+        if (result.ok) return sendJsonWithHttpEntityTag(request, reply, result);
         return reply.code(resultStatus(result)).send(result);
     });
     app.post('/v1/projects/sources', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true, schema: {

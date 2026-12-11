@@ -81,7 +81,8 @@ import { listQueuedExecutionRunPendingTargetsForSessions } from "@/app/session/p
 import { loadPendingActivationPublicationsInTx } from '@/app/session/pending/publishPendingMutation';
 import { PRESENT_USER_REQUIRED_ERROR, resolveRestrictedMachineSessionDetailAdmissionInTx } from "@/app/api/utils/apiTokenRouteAdmission";
 import { projectSessionManagerForRowsInTx, readSessionFinishedTurnsInTx, SESSION_FINISHED_TURN_SELECT } from "@/app/session/awareness/sessionManagerProjection";
-import { projectSessionTurnWaitingHttpResponse } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
+import { projectSessionTurnWaitingCompatibility, projectSessionTurnWaitingHttpResponse } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
+import { makeHttpEntityTag, matchesHttpIfNoneMatch } from '@/app/api/utils/httpEntityTag';
 import { readAcceptedSessionTeamCredentialProviderModelBindingsInTx } from '@/app/teams/credentials/sessionBinding';
 import { readSessionManagedSubtreeSessionIdsInTx, projectSessionRuntimeManagedSubtreeAccess } from '@/app/session/follow/sessionManagerSubtree';
 import { SessionRuntimeManagedSubtreeSnapshotRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
@@ -1497,6 +1498,7 @@ export function registerSessionListingRoutes(app: Fastify) {
         schema: {
             response: {
                 200: V2SessionListResponseSchema,
+                304: z.undefined(),
                 409: SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_RESPONSE_SCHEMA,
             },
             querystring: V2_ACTIVE_SESSION_LIST_QUERYSTRING_SCHEMA,
@@ -1520,6 +1522,15 @@ export function registerSessionListingRoutes(app: Fastify) {
             });
             if (!payload) return;
             timing.apply(reply);
+            const projectedForValidator = projectSessionTurnWaitingCompatibility(
+                payload,
+                readAccountStoredContentCompatibilityForHttpRequest(request),
+            );
+            const etag = makeHttpEntityTag(JSON.stringify(projectedForValidator));
+            reply.header('etag', etag);
+            if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) {
+                return reply.code(304).send(undefined);
+            }
             return reply.send(recordAssembledResponse(
                 V2SessionListResponseSchema,
                 payload,
@@ -1539,6 +1550,7 @@ export function registerSessionListingRoutes(app: Fastify) {
         schema: {
             response: {
                 200: V2SessionListResponseSchema,
+                304: z.undefined(),
                 400: z.object({ error: z.literal('Invalid cursor format') }),
                 409: SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_RESPONSE_SCHEMA,
             },
@@ -1561,6 +1573,15 @@ export function registerSessionListingRoutes(app: Fastify) {
             });
             if (!payload) return;
             timing.apply(reply);
+            const projectedForValidator = projectSessionTurnWaitingCompatibility(
+                payload,
+                readAccountStoredContentCompatibilityForHttpRequest(request),
+            );
+            const etag = makeHttpEntityTag(JSON.stringify(projectedForValidator));
+            reply.header('etag', etag);
+            if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) {
+                return reply.code(304).send(undefined);
+            }
             return reply.send(recordAssembledResponse(
                 V2SessionListResponseSchema,
                 payload,
@@ -1586,6 +1607,7 @@ export function registerSessionListingRoutes(app: Fastify) {
         schema: {
             response: {
                 200: V2SessionListResponseSchema,
+                304: z.undefined(),
                 400: z.object({ error: z.literal('Invalid cursor format') }),
                 409: SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_RESPONSE_SCHEMA,
             },
@@ -1605,6 +1627,15 @@ export function registerSessionListingRoutes(app: Fastify) {
             });
             if (!payload) return;
             timing.apply(reply);
+            const projectedForValidator = projectSessionTurnWaitingCompatibility(
+                payload,
+                readAccountStoredContentCompatibilityForHttpRequest(request),
+            );
+            const etag = makeHttpEntityTag(JSON.stringify(projectedForValidator));
+            reply.header('etag', etag);
+            if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) {
+                return reply.code(304).send(undefined);
+            }
             return reply.send(recordAssembledResponse(
                 V2SessionListResponseSchema,
                 payload,
@@ -1640,6 +1671,7 @@ export function registerSessionListingRoutes(app: Fastify) {
             })),
             response: {
                 200: V2SessionByIdResponseSchema,
+                304: z.undefined(),
                 403: z.union([
                     z.strictObject({ error: z.literal("team_authentication_required") }),
                     z.strictObject({ error: z.literal(PRESENT_USER_REQUIRED_ERROR) }),
@@ -1675,7 +1707,18 @@ export function registerSessionListingRoutes(app: Fastify) {
                     ...(admission.signedRuntime ? { restrictedRuntimeAdmission: { v: 1 } } : {}),
                 }) } as const;
             });
-            if (result.status === 200) return reply.serializer(JSON.stringify).code(200).send(result.body);
+            if (result.status === 200) {
+                const projectedForValidator = projectSessionTurnWaitingCompatibility(
+                    result.body,
+                    input.storedContentCompatibility,
+                );
+                const etag = makeHttpEntityTag(JSON.stringify(projectedForValidator));
+                reply.header('etag', etag);
+                if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) {
+                    return reply.code(304).send(undefined);
+                }
+                return reply.serializer(JSON.stringify).code(200).send(result.body);
+            }
             return reply.code(result.status).send(result.body);
         }
         const result = await readSessionDetail({ ...input, userId: request.userId,
@@ -1683,7 +1726,18 @@ export function registerSessionListingRoutes(app: Fastify) {
                 ? { runtimeSnapshot: true, finishedTurn: true }
                 : request.query?.projection === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION ? { runtimeSnapshot: true } : {}) });
         // readSessionDetails admitted this body with the same response schema.
-        if (result.status === 200) return reply.serializer(JSON.stringify).code(200).send(result.body);
+        if (result.status === 200) {
+            const projectedForValidator = projectSessionTurnWaitingCompatibility(
+                result.body,
+                input.storedContentCompatibility,
+            );
+            const etag = makeHttpEntityTag(JSON.stringify(projectedForValidator));
+            reply.header('etag', etag);
+            if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) {
+                return reply.code(304).send(undefined);
+            }
+            return reply.serializer(JSON.stringify).code(200).send(result.body);
+        }
         return reply.code(result.status).send(result.body);
     });
 }

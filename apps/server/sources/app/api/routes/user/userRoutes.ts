@@ -1,5 +1,6 @@
 import { z } from "zod/mini";
 import { Fastify } from "../../types";
+import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 import { db, getDbProviderFromEnv } from "@/storage/db";
 import { RelationshipStatus, type RelationshipStatus as RelationshipStatusType } from "@/storage/prisma";
 import { friendAdd } from "@/app/social/friendAdd";
@@ -83,6 +84,7 @@ export async function userRoutes(app: Fastify) {
             }),
             response: {
                 200: UserRecipientEnvelopeResponseSchema,
+                304: z.undefined(),
                 404: z.object({
                     error: z.literal('User not found')
                 })
@@ -122,7 +124,7 @@ export async function userRoutes(app: Fastify) {
         const identities = toSocialIdentities(user.AccountIdentity);
         const profile = buildUserProfile(user as any, status, identities, await describeIdentityPresentation(identities));
         const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(user);
-        return reply.send({
+        return sendJsonWithHttpEntityTag(request, reply, {
             user: {
                 ...profile,
                 recipientEnvelopeReadiness: readiness.status === "available"
@@ -306,12 +308,13 @@ export async function userRoutes(app: Fastify) {
                 200: z.object({
                     friends: z.array(UserProfileSchema)
                 }),
+                304: z.undefined(),
                 404: NotFoundSchema,
             }
         },
         preHandler: app.authenticate
     }, async (request, reply) => {
         const friends = await friendList(Context.create(request.userId));
-        return reply.send({ friends });
+        return sendJsonWithHttpEntityTag(request, reply, { friends });
     });
 };

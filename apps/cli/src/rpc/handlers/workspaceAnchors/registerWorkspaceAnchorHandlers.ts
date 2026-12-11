@@ -77,7 +77,12 @@ export function registerWorkspaceAnchorHandlers(
         return promise;
       };
 
-      const resolutions: WorkspaceAnchorResolutionV1[] = [];
+      type PreparedComment =
+        | Readonly<{ kind: 'unsupported'; resolution: WorkspaceAnchorResolutionV1 }>
+        | Readonly<{ kind: 'file'; comment: typeof parsed.data.comments[number]; originalAnchor: WorkspaceAnchorV1; anchor: NormalizedAnchor }>;
+      const prepared: PreparedComment[] = [];
+      const uniqueFilePaths: string[] = [];
+      const seenFilePaths = new Set<string>();
       for (const comment of parsed.data.comments) {
         const originalAnchor = comment.anchor;
         const anchor = normalizeWorkspaceAnchor({ filePath: comment.filePath, anchor: originalAnchor });
@@ -85,21 +90,61 @@ export function registerWorkspaceAnchorHandlers(
         // evidence that either historical diff side is the current working file.
         const sameFile = relative(resolve(workspace.resolvedPath, anchor.filePath), resolve(workspace.resolvedPath, comment.filePath)) === '';
         if (comment.source === 'diff' || anchor.side || !sameFile || originalAnchor.kind === 'diffLine') {
-          resolutions.push({
-            id: comment.id, filePath: comment.filePath, originalAnchor,
-            status: 'unsupported', confidence: 0,
-            reason: comment.source === 'diff' || anchor.side || originalAnchor.kind === 'diffLine'
-              ? 'Diff anchors require captured comparison-side evidence; V1 workspace resolution only reads the current file'
-              : 'Anchor file path does not match the requested file',
+          prepared.push({
+            kind: 'unsupported',
+            resolution: {
+              id: comment.id, filePath: comment.filePath, originalAnchor,
+              status: 'unsupported', confidence: 0,
+              reason: comment.source === 'diff' || anchor.side || originalAnchor.kind === 'diffLine'
+                ? 'Diff anchors require captured comparison-side evidence; V1 workspace resolution only reads the current file'
+                : 'Anchor file path does not match the requested file',
+            },
           });
           continue;
         }
-        const file = await readWorkspaceFile(comment.filePath);
+        prepared.push({ kind: 'file', comment, originalAnchor, anchor });
+        if (!seenFilePaths.has(comment.filePath)) {
+          seenFilePaths.add(comment.filePath);
+          uniqueFilePaths.push(comment.filePath);
+        }
+      }
+
+      if (uniqueFilePaths.length > 0) {
+        let nextIndex = 0;
+        let firstError: unknown;
+        let hasError = false;
+        const workerCount = Math.min(8, uniqueFilePaths.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+          while (!hasError) {
+            const index = nextIndex;
+            nextIndex += 1;
+            if (index >= uniqueFilePaths.length) return;
+            try {
+              await readWorkspaceFile(uniqueFilePaths[index]!);
+            } catch (error) {
+              if (!hasError) {
+                hasError = true;
+                firstError = error;
+              }
+              return;
+            }
+          }
+        }));
+        if (hasError) throw firstError;
+      }
+
+      const resolutions: WorkspaceAnchorResolutionV1[] = [];
+      for (const item of prepared) {
+        if (item.kind === 'unsupported') {
+          resolutions.push(item.resolution);
+          continue;
+        }
+        const file = await readWorkspaceFile(item.comment.filePath);
         if (!file.ok) {
           resolutions.push({
-            id: comment.id,
-            filePath: comment.filePath,
-            originalAnchor,
+            id: item.comment.id,
+            filePath: item.comment.filePath,
+            originalAnchor: item.originalAnchor,
             status: 'missing',
             confidence: 0,
             reason: file.reason,
@@ -108,10 +153,10 @@ export function registerWorkspaceAnchorHandlers(
         }
 
         resolutions.push(resolveAnchorAgainstFile({
-          id: comment.id,
-          filePath: comment.filePath,
-          originalAnchor,
-          anchor,
+          id: item.comment.id,
+          filePath: item.comment.filePath,
+          originalAnchor: item.originalAnchor,
+          anchor: item.anchor,
           lines: file.lines,
           hashes: file.hashes,
         }));

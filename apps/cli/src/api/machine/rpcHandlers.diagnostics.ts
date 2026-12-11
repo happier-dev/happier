@@ -61,17 +61,19 @@ async function readAllowedBugReportLogTail(rawParams: any, signal?: AbortSignal)
     }
   }
 
+  const allowedPathList = Array.from(allowedPaths);
+  const [canonicalAllowedList, canonicalRequestedPath] = await Promise.all([
+    Promise.all(allowedPathList.map(candidatePath => toCanonicalPath(candidatePath))),
+    path ? toCanonicalPath(path) : Promise.resolve<string | null>(null),
+  ]);
   const canonicalAllowedPaths = new Set<string>();
-  for (const candidatePath of allowedPaths) {
-    const canonicalPath = await toCanonicalPath(candidatePath);
+  for (const canonicalPath of canonicalAllowedList) {
     if (canonicalPath) {
       canonicalAllowedPaths.add(canonicalPath);
     }
   }
 
-  let canonicalRequestedPath: string | null = null;
   if (path) {
-    canonicalRequestedPath = await toCanonicalPath(path);
     if (!canonicalRequestedPath || !canonicalAllowedPaths.has(canonicalRequestedPath)) {
       return {
         ok: false,

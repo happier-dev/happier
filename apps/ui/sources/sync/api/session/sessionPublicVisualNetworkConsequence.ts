@@ -72,8 +72,12 @@ export async function readSessionPublicVisualNetworkConsequence(options: Readonl
                     // Omission means the producer did not prove reference availability;
                     // explicit null means it proved this row has no admitted visual.
                     if (message.surfaceItemReference === undefined) return { status: 'unavailable' as const };
-                    const opened = await openSessionStoredContent(contentContext, message.content);
-                    assertCurrent();
+                }
+                const openedMessages = await Promise.all(page.messages.map((message) => openSessionStoredContent(contentContext, message.content)));
+                assertCurrent();
+                for (let index = 0; index < page.messages.length; index += 1) {
+                    const message = page.messages[index]!;
+                    const opened = openedMessages[index]!;
                     if (opened.status !== 'ready') return { status: 'unavailable' as const };
                     messages.push({ id: message.id, seq: message.seq, localId: message.localId ?? null, createdAt: message.createdAt,
                         publishedSessionId: options.sessionId, raw: opened.value, reference: message.surfaceItemReference ?? null,

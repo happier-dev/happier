@@ -73,25 +73,37 @@ export async function loadScmPullRequestDraftEvidence(input: Readonly<{
   if (parsed.data.template.kind === 'needs_input') {
     throw Object.assign(new Error(parsed.data.template.error), { code: 'DIFF_UNAVAILABLE' });
   }
-  const inventory = await scmDiffSummaryResultStore.list({ admitScope: scope => Promise.resolve(
-    resolve(scope.cwd) === resolve(input.cwd) && scope.sessionId === input.sessionId
-      && (!scope.sourceSessionId || scope.sourceSessionId === input.sessionId)) });
-  let summary: (NonNullable<NonNullable<ScmDiffSummaryOutputs['summary']>['value']> & {
-    resultId: string; revision: number; state: ScmDiffSummaryOutputState | 'unknown';
-  }) | undefined;
-  for (const item of inventory.results.filter(item => item.comparisonId === input.comparison.id)) {
+  const readSummary = async () => {
+    const inventory = await scmDiffSummaryResultStore.list({ admitScope: scope => Promise.resolve(
+      resolve(scope.cwd) === resolve(input.cwd) && scope.sessionId === input.sessionId
+        && (!scope.sourceSessionId || scope.sourceSessionId === input.sessionId)) });
     input.signal?.throwIfAborted();
-    const saved = await scmDiffSummaryResultStore.read({ cwd: input.cwd, sessionId: input.sessionId, resultId: item.resultId });
-    if (!saved.success) continue;
-    const output = saved.result.output;
-    const value = output.outputs?.summary?.value ?? (output.success && output.summaryMarkdown ? {
-      summaryMarkdown: output.summaryMarkdown, ...(output.testImpact ? { testImpact: output.testImpact } : {}),
-    } : undefined);
-    if (!value) continue;
-    summary = { ...value, resultId: item.resultId, revision: saved.result.revision, state: output.outputs?.summary?.state ?? 'unknown' };
-    break;
-  }
-  const testing = await readTestingContext(input);
+    const matching = inventory.results.filter(item => item.comparisonId === input.comparison.id);
+    if (matching.length === 0) return undefined;
+    const loaded = await Promise.all(matching.map(item =>
+      scmDiffSummaryResultStore.read({ cwd: input.cwd, sessionId: input.sessionId, resultId: item.resultId }),
+    ));
+    input.signal?.throwIfAborted();
+    for (let index = 0; index < matching.length; index += 1) {
+      const saved = loaded[index]!;
+      if (!saved.success) continue;
+      const output = saved.result.output;
+      const value = output.outputs?.summary?.value ?? (output.success && output.summaryMarkdown ? {
+        summaryMarkdown: output.summaryMarkdown, ...(output.testImpact ? { testImpact: output.testImpact } : {}),
+      } : undefined);
+      if (!value) continue;
+      return { ...value, resultId: matching[index]!.resultId, revision: saved.result.revision, state: output.outputs?.summary?.state ?? 'unknown' } as (
+        NonNullable<NonNullable<ScmDiffSummaryOutputs['summary']>['value']> & {
+          resultId: string; revision: number; state: ScmDiffSummaryOutputState | 'unknown';
+        }
+      );
+    }
+    return undefined;
+  };
+  const [summary, testing] = await Promise.all([
+    readSummary(),
+    readTestingContext(input),
+  ]);
   input.signal?.throwIfAborted();
   return JSON.stringify({ comparisonId: input.comparison.id, template: parsed.data.template.body ?? null,
     ...(summary ? { summary } : {}), testing });

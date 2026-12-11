@@ -20,6 +20,7 @@ import {
     type AccountFollowFailure,
 } from "@/app/session/follow/accountFollowService";
 import type { Fastify } from "../../types";
+import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
 import { changeDeliveryMute, listDeliveryMutes, type DeliveryMuteFailure } from '@/app/session/follow/sessionDeliveryMuteService';
 import { SESSION_FOLLOW_RULES_ROUTE_V1, SessionFollowRuleIdV1Schema, SessionFollowRuleErrorResponseV1Schema,
@@ -72,14 +73,14 @@ export function registerSessionFollowRoutes(app: Fastify) {
     const ruleFeature = createServerFeatureGatePreHandler('sessions.following', process.env, { error: 'feature_unavailable' });
     app.get(SESSION_FOLLOW_HTTP_PATHS_V1.otherSource, { preHandler: [app.authenticate, ruleFeature],
         config: { ...ruleConfig, apiTokenSessionAction: 'follow.get' },
-        schema: { querystring: otherSourceQuerySchema, response: { 200: GetOtherAccountFollowResponseV1Schema, ...errorResponses } },
+        schema: { querystring: otherSourceQuerySchema, response: { 200: GetOtherAccountFollowResponseV1Schema, 304: z.undefined(), ...errorResponses } },
     }, async (request, reply) => {
         const query = otherSourceQuerySchema.safeParse(request.query);
         const source = query.success ? parseOtherFollowSourceRefV1(query.data.sourceRef) : null;
         if (!source) return reply.code(400).send({ error: 'invalid_parameters' });
         const result = await getOtherAccountFollow({ accountId: request.userId, source,
             authentication: readSessionAccessAuthenticationFromRequest(request) });
-        return result.ok ? reply.send(result.value) : reply.code(FAILURE_STATUS[result.error]).send({ error: result.error });
+        return result.ok ? sendJsonWithHttpEntityTag(request, reply, result.value) : reply.code(FAILURE_STATUS[result.error]).send({ error: result.error });
     });
     app.put(SESSION_FOLLOW_HTTP_PATHS_V1.otherSource, { preHandler: [app.authenticate, ruleFeature],
         config: { ...ruleConfig, apiTokenSessionAction: 'follow.set' },
@@ -125,31 +126,31 @@ export function registerSessionFollowRoutes(app: Fastify) {
         return result.ok ? reply.send(result.value) : reply.code(ruleFailureStatus[result.error]).send({ error: result.error });
     });
     app.get('/v2/account/session-follows', { preHandler: [app.authenticate, ruleFeature], config: { ...ruleConfig, apiTokenSessionAction: 'follow.list' },
-        schema: { querystring: FollowListQueryV1Schema, response: { 200: ListAccountSessionFollowsResponseV1Schema, ...errorResponses } },
+        schema: { querystring: FollowListQueryV1Schema, response: { 200: ListAccountSessionFollowsResponseV1Schema, 304: z.undefined(), ...errorResponses } },
     }, async (request, reply) => {
         let query: FollowListRequestV1;
         try { query = parseFollowListQueryV1(request.query); }
         catch { return reply.code(400).send({ error: 'invalid_parameters' }); }
         const result = await listAccountSessionFollows({ accountId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), ...query });
-        return result.ok ? reply.send(result.value) : reply.code(FAILURE_STATUS[result.error]).send({ error: result.error });
+        return result.ok ? sendJsonWithHttpEntityTag(request, reply, result.value) : reply.code(FAILURE_STATUS[result.error]).send({ error: result.error });
     });
     app.get(SESSION_FOLLOW_RULES_ROUTE_V1, { preHandler: [app.authenticate, ruleFeature], config: { ...ruleConfig, apiTokenSessionAction: 'follow.list' },
-        schema: { response: { 200: ListSessionFollowRulesResponseV1Schema, ...ruleErrors } },
+        schema: { response: { 200: ListSessionFollowRulesResponseV1Schema, 304: z.undefined(), ...ruleErrors } },
     }, async (request, reply) => {
         const query = ListSessionFollowRulesRequestV1Schema.safeParse(request.query);
         if (!query.success) return reply.code(400).send({ error: 'invalid_parameters' });
         const result = await listAccountFollowRules({ accountId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request),
             ...(query.data.destinationSessionId ? { destinationSessionId: query.data.destinationSessionId } : {}),
             ...(query.data.sourceSessionId ? { sourceSessionId: query.data.sourceSessionId } : {}) });
-        return result.ok ? reply.send(result.value) : reply.code(ruleFailureStatus[result.error]).send({ error: result.error });
+        return result.ok ? sendJsonWithHttpEntityTag(request, reply, result.value) : reply.code(ruleFailureStatus[result.error]).send({ error: result.error });
     });
     const ruleParams = z.strictObject({ ruleId: SessionFollowRuleIdV1Schema });
     app.get(`${SESSION_FOLLOW_RULES_ROUTE_V1}/:ruleId`, { preHandler: [app.authenticate, ruleFeature], config: { ...ruleConfig, apiTokenSessionAction: 'follow.get' },
-        schema: { params: ruleParams, response: { 200: GetSessionFollowRuleResponseV1Schema, ...ruleErrors } },
+        schema: { params: ruleParams, response: { 200: GetSessionFollowRuleResponseV1Schema, 304: z.undefined(), ...ruleErrors } },
     }, async (request, reply) => {
         const result = await getAccountFollowRule({ accountId: request.userId, ruleId: request.params.ruleId,
             authentication: readSessionAccessAuthenticationFromRequest(request) });
-        return result.ok ? reply.send(result.value) : reply.code(ruleFailureStatus[result.error]).send({ error: result.error });
+        return result.ok ? sendJsonWithHttpEntityTag(request, reply, result.value) : reply.code(ruleFailureStatus[result.error]).send({ error: result.error });
     });
     app.put(`${SESSION_FOLLOW_RULES_ROUTE_V1}/:ruleId`, { preHandler: [app.authenticate, ruleFeature], config: { ...ruleConfig, apiTokenSessionAction: 'follow.set' },
         schema: { params: ruleParams, response: { 200: SetSessionFollowRuleResponseV1Schema, ...ruleErrors } },
@@ -173,11 +174,11 @@ export function registerSessionFollowRoutes(app: Fastify) {
         preHandler: app.authenticate,
         config: { allowApiToken: true, apiTokenSessionAction: 'session.delivery.mute.list',
             restrictedCredentialBinding: { scope: 'account', allowSessionRuntime: false } },
-        schema: { response: { 200: ListDeliveryMutesResponseV1Schema, ...muteErrorResponses } },
+        schema: { response: { 200: ListDeliveryMutesResponseV1Schema, 304: z.undefined(), ...muteErrorResponses } },
     }, async (request, reply) => {
         const result = await listDeliveryMutes({ accountId: request.userId, receiver: { kind: 'account' },
             authentication: readSessionAccessAuthenticationFromRequest(request) });
-        return result.ok ? reply.send(result.value) : reply.code(MUTE_FAILURE_STATUS[result.error]).send({ error: result.error });
+        return result.ok ? sendJsonWithHttpEntityTag(request, reply, result.value) : reply.code(MUTE_FAILURE_STATUS[result.error]).send({ error: result.error });
     });
     app.put('/v2/account/session-delivery-mutes', {
         preHandler: app.authenticate,
@@ -206,12 +207,12 @@ export function registerSessionFollowRoutes(app: Fastify) {
         config: { allowApiToken: true, apiTokenSessionAction: 'session.delivery.mute.list',
             restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId' } },
         schema: { params: paramsSchema,
-            response: { 200: ListDeliveryMutesResponseV1Schema, ...muteErrorResponses } },
+            response: { 200: ListDeliveryMutesResponseV1Schema, 304: z.undefined(), ...muteErrorResponses } },
     }, async (request, reply) => {
         const result = await listDeliveryMutes({ accountId: request.userId,
             receiver: { kind: 'session', sessionId: request.params.sessionId },
             authentication: readSessionAccessAuthenticationFromRequest(request) });
-        return result.ok ? reply.send(result.value) : reply.code(MUTE_FAILURE_STATUS[result.error]).send({ error: result.error });
+        return result.ok ? sendJsonWithHttpEntityTag(request, reply, result.value) : reply.code(MUTE_FAILURE_STATUS[result.error]).send({ error: result.error });
     });
     app.put('/v2/sessions/:sessionId/delivery-mutes', {
         preHandler: app.authenticate,
@@ -245,10 +246,10 @@ export function registerSessionFollowRoutes(app: Fastify) {
     app.get("/v2/sessions/:sessionId/follow", { preHandler: [app.authenticate, requireFeature],
         config: { allowApiToken: true, apiTokenSessionAction: 'follow.get',
             restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId', allowSessionRuntime: false } },
-        schema: { params: paramsSchema, response: { 200: GetSessionFollowResponseSchema, ...errorResponses } },
+        schema: { params: paramsSchema, response: { 200: GetSessionFollowResponseSchema, 304: z.undefined(), ...errorResponses } },
     }, async (request, reply) => {
         const result = await getAccountSessionFollow({ accountId: request.userId, sessionId: request.params.sessionId, authentication: readSessionAccessAuthenticationFromRequest(request) });
-        return result.ok ? reply.send(result.value) : reply.code(FAILURE_STATUS[result.error]).send({ error: result.error });
+        return result.ok ? sendJsonWithHttpEntityTag(request, reply, result.value) : reply.code(FAILURE_STATUS[result.error]).send({ error: result.error });
     });
     app.put("/v2/sessions/:sessionId/follow", { preHandler: [app.authenticate, requireFeature],
         config: { allowApiToken: true, apiTokenSessionAction: 'follow.set',
@@ -270,10 +271,10 @@ export function registerSessionFollowRoutes(app: Fastify) {
     });
     app.get("/v2/account/session-follow-preferences", { preHandler: [app.authenticate, requireFeature],
         config: { allowApiToken: true, apiTokenSessionAction: 'follow.preferences.get' },
-        schema: { response: { 200: SessionAutoFollowPreferencesV1Schema, ...errorResponses } },
+        schema: { response: { 200: SessionAutoFollowPreferencesV1Schema, 304: z.undefined(), ...errorResponses } },
     }, async (request, reply) => {
         const result = await getSessionAutoFollowPreferences({ accountId: request.userId });
-        return result.ok ? reply.send(result.value) : reply.code(FAILURE_STATUS[result.error]).send({ error: result.error });
+        return result.ok ? sendJsonWithHttpEntityTag(request, reply, result.value) : reply.code(FAILURE_STATUS[result.error]).send({ error: result.error });
     });
     app.put("/v2/account/session-follow-preferences", { preHandler: [app.authenticate, requireFeature],
         config: { allowApiToken: true, apiTokenSessionAction: 'follow.preferences.set' },

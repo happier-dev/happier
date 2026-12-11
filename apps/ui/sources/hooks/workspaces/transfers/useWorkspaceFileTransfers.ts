@@ -202,6 +202,7 @@ async function planUploadEntries(input: UploadEntryPlanInput): Promise<UploadEnt
     const tasks: Array<{ entry: WorkspaceUploadEntry; targetPath: string; overwrite: boolean; sizeBytes: number }> = [];
 
     const invalidPaths: string[] = [];
+    const validEntries: Array<{ entry: WorkspaceUploadEntry; targetPath: string; knownSizeBytes: number | null }> = [];
     for (const entry of input.entries) {
         if (input.signal?.aborted) return uploadCanceledPlan();
         const relativePath = String(entry.relativePath ?? '').trim();
@@ -210,24 +211,64 @@ async function planUploadEntries(input: UploadEntryPlanInput): Promise<UploadEnt
             invalidPaths.push(relativePath || '(empty)');
             continue;
         }
+        const knownSizeBytes = entry.kind === 'web'
+            ? entry.file.size
+            : (typeof entry.sizeBytes === 'number' && Number.isFinite(entry.sizeBytes) ? entry.sizeBytes : null);
+        validEntries.push({ entry, targetPath, knownSizeBytes });
+    }
 
-        let sizeBytes: number | null = null;
-        if (entry.kind === 'web') {
-            sizeBytes = entry.file.size;
-        } else {
-            sizeBytes = typeof entry.sizeBytes === 'number' && Number.isFinite(entry.sizeBytes) ? entry.sizeBytes : null;
-            if (sizeBytes == null) {
-                const resolvedSize = await awaitUploadPreflight(resolveLocalUploadSourceSizeBytes(entry), input.signal);
-                if (resolvedSize.status === 'aborted') return uploadCanceledPlan();
-                sizeBytes = resolvedSize.value;
+    const resolvedSizes = new Array<number | null>(validEntries.length);
+    const missingSizeIndices: number[] = [];
+    for (let i = 0; i < validEntries.length; i += 1) {
+        const known = validEntries[i]!.knownSizeBytes;
+        resolvedSizes[i] = known;
+        if (known == null) missingSizeIndices.push(i);
+    }
+
+    if (missingSizeIndices.length > 0) {
+        let nextIndex = 0;
+        let aborted = false;
+        let firstError: unknown;
+        let hasError = false;
+        const workerCount = Math.min(8, missingSizeIndices.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+            while (!aborted && !hasError) {
+                if (input.signal?.aborted) {
+                    aborted = true;
+                    return;
+                }
+                const slot = nextIndex;
+                nextIndex += 1;
+                if (slot >= missingSizeIndices.length) return;
+                const entryIndex = missingSizeIndices[slot]!;
+                const candidate = validEntries[entryIndex]!.entry;
+                if (candidate.kind === 'web') continue;
+                try {
+                    const resolvedSize = await awaitUploadPreflight(resolveLocalUploadSourceSizeBytes(candidate), input.signal);
+                    if (resolvedSize.status === 'aborted') {
+                        aborted = true;
+                        return;
+                    }
+                    resolvedSizes[entryIndex] = resolvedSize.value;
+                } catch (error) {
+                    if (!hasError) {
+                        hasError = true;
+                        firstError = error;
+                    }
+                    return;
+                }
             }
-        }
+        }));
+        if (hasError) throw firstError;
+        if (aborted || input.signal?.aborted) return uploadCanceledPlan();
+    }
 
+    for (let i = 0; i < validEntries.length; i += 1) {
+        const sizeBytes = resolvedSizes[i];
         if (sizeBytes == null || sizeBytes < 0 || !Number.isFinite(sizeBytes)) {
             return { ok: false, error: 'Unable to resolve upload file size' };
         }
-
-        tasks.push({ entry, targetPath, overwrite: false, sizeBytes: Math.floor(sizeBytes) });
+        tasks.push({ entry: validEntries[i]!.entry, targetPath: validEntries[i]!.targetPath, overwrite: false, sizeBytes: Math.floor(sizeBytes) });
     }
 
     if (invalidPaths.length > 0) {
@@ -267,14 +308,60 @@ async function planUploadEntries(input: UploadEntryPlanInput): Promise<UploadEnt
         usedPaths.add(resolvedResult.value);
     }
 
-    const conflicts: Array<{ index: number; targetPath: string }> = [];
+    const conflictFlags = new Array<boolean>(tasks.length).fill(false);
+    if (tasks.length > 0) {
+        const statController = new AbortController();
+        const parentSignal = input.signal;
+        const onParentAbort = () => statController.abort(parentSignal?.reason);
+        if (parentSignal?.aborted) {
+            statController.abort(parentSignal.reason);
+        } else {
+            parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+        }
+        let nextIndex = 0;
+        let aborted = false;
+        let firstError: unknown;
+        let hasError = false;
+        try {
+            const workerCount = Math.min(8, tasks.length);
+            await Promise.all(Array.from({ length: workerCount }, async () => {
+                while (!aborted && !hasError && !statController.signal.aborted) {
+                    const index = nextIndex;
+                    nextIndex += 1;
+                    if (index >= tasks.length) return;
+                    try {
+                        const statResult = await awaitUploadPreflight(
+                            statUploadDestination(scope, tasks[index]!.targetPath, statController.signal),
+                            statController.signal,
+                        );
+                        if (statResult.status === 'aborted') {
+                            aborted = true;
+                            return;
+                        }
+                        const stat = statResult.value;
+                        if (stat.success === true && stat.exists === true) {
+                            conflictFlags[index] = true;
+                        }
+                    } catch (error) {
+                        if (!hasError) {
+                            hasError = true;
+                            firstError = error;
+                            statController.abort();
+                        }
+                        return;
+                    }
+                }
+            }));
+        } finally {
+            parentSignal?.removeEventListener('abort', onParentAbort);
+        }
+        if (hasError) throw firstError;
+        if (aborted || parentSignal?.aborted) return uploadCanceledPlan();
+    }
 
+    const conflicts: Array<{ index: number; targetPath: string }> = [];
     for (let i = 0; i < tasks.length; i += 1) {
-        if (input.signal?.aborted) return uploadCanceledPlan();
-        const statResult = await awaitUploadPreflight(statUploadDestination(scope, tasks[i]!.targetPath, input.signal), input.signal);
-        if (statResult.status === 'aborted') return uploadCanceledPlan();
-        const stat = statResult.value;
-        if (stat.success === true && stat.exists === true) {
+        if (conflictFlags[i]) {
             conflicts.push({ index: i, targetPath: tasks[i]!.targetPath });
         }
     }

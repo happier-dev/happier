@@ -183,26 +183,33 @@ export function createSessionBoardActionAdapter(options: SessionSystemRecordTran
                     ? { v: 1 as const, serverId: options.session.serverId, sessionId, count: result.value.count }
                     : projectRecordOwnerFailure(actionId, result.status);
             }
-            const layout = args.itemIds !== undefined && options.boardEnabled !== true
-                ? { ok: true as const, layout: null }
-                : await readLayout(session, actionId);
+            const layoutPromise = args.itemIds !== undefined && options.boardEnabled !== true
+                ? Promise.resolve({ ok: true as const, layout: null })
+                : readLayout(session, actionId);
+            const itemsPromise = args.itemIds === undefined
+                ? records.list(session, { namespace: 'surface', kind: 'item.v1', limit: args.limit, cursor: args.cursor })
+                    .then(listed => ({ kind: 'listed' as const, listed }))
+                : Promise.all([...new Set(args.itemIds)].map((localId) => records.read(session, { owner: 'host', namespace: 'surface', kind: 'item.v1', localId })))
+                    .then(entries => ({ kind: 'explicit' as const, entries }));
+            const [layout, itemsResult] = await Promise.all([layoutPromise, itemsPromise]);
             if (!layout.ok) return layout;
-            const listed = args.itemIds === undefined
-                ? await records.list(session, { namespace: 'surface', kind: 'item.v1', limit: args.limit, cursor: args.cursor })
-                : null;
+            const listed = itemsResult.kind === 'listed' ? itemsResult.listed : null;
             if (listed && listed.status !== 'ok') return projectRecordOwnerFailure(actionId, listed.status);
-            const entries = listed?.status === 'ok'
-                ? listed.value.records.map((value) => ({ status: 'ok' as const, value }))
-                : await Promise.all([...new Set(args.itemIds)].map((localId) => records.read(session, { owner: 'host', namespace: 'surface', kind: 'item.v1', localId })));
-            const projectedEntries: SessionBoardReadProjectionEntryV1[] = [];
+            const entries = itemsResult.kind === 'listed'
+                ? (itemsResult.listed.status === 'ok' ? itemsResult.listed.value.records.map((value) => ({ status: 'ok' as const, value })) : [])
+                : itemsResult.entries;
             for (const entry of entries) {
-                if (entry.status === 'not_found') { projectedEntries.push({ status: 'unavailable' }); continue; }
-                if (entry.status !== 'ok') return projectRecordOwnerFailure(actionId, entry.status);
+                if (entry.status !== 'not_found' && entry.status !== 'ok') {
+                    return projectRecordOwnerFailure(actionId, entry.status);
+                }
+            }
+            const projectedEntries: SessionBoardReadProjectionEntryV1[] = await Promise.all(entries.map(async (entry): Promise<SessionBoardReadProjectionEntryV1> => {
+                if (entry.status !== 'ok') return { status: 'unavailable' };
                 const record = entry.value;
                 const opened = await open(record, { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: record.address.localId }, SessionSurfaceItemV1StoredSchema);
-                if (opened.status !== 'ready') { projectedEntries.push({ status: 'unavailable' }); continue; }
-                projectedEntries.push({ status: 'ready', itemId: record.address.localId, revision: record.revision, item: opened.value });
-            }
+                if (opened.status !== 'ready') return { status: 'unavailable' };
+                return { status: 'ready', itemId: record.address.localId, revision: record.revision, item: opened.value };
+            }));
             return projectSessionBoardGetResultV1({ serverId: options.session.serverId, sessionId, capabilities: options.capabilities,
                 layout: layout.layout, entries: projectedEntries,
                 ...(args.itemIds !== undefined ? { requestedItemIds: args.itemIds } : {}),

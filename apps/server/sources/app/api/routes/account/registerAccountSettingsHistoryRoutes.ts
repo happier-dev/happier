@@ -24,6 +24,7 @@ import {
 } from "@/app/encryption/accountContentKeyAdmission";
 import { log } from "@/utils/logging/log";
 import { type Fastify } from "../../types";
+import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 import {
     AccountSettingsStorageUnavailableResponseSchema,
     resolveAccountSettingsStorageUnavailableRouteError,
@@ -107,6 +108,7 @@ export function registerAccountSettingsHistoryRoutes(app: Fastify): void {
         schema: {
             response: {
                 200: AccountSettingsV2HistoryListResponseSchema,
+                304: z.undefined(),
                 503: AccountSettingsStorageUnavailableResponseSchema,
                 500: AccountSettingsHistoryErrorResponseSchema,
             },
@@ -137,6 +139,7 @@ export function registerAccountSettingsHistoryRoutes(app: Fastify): void {
                 return { statusCode: 200, body: { snapshots } } as const;
             }, { transactionClass: "account-settings-history-list" });
             // Sending inside the callback commits HTTP before the database settles.
+            if (result.statusCode === 200) return sendJsonWithHttpEntityTag(request, reply, result.body);
             return reply.code(result.statusCode).send(result.body);
         } catch (error) {
             const storageUnavailable = resolveAccountSettingsStorageUnavailableRouteError(error);
@@ -157,6 +160,7 @@ export function registerAccountSettingsHistoryRoutes(app: Fastify): void {
             params: AccountSettingsHistoryVersionParamsSchema,
             response: {
                 200: AccountSettingsV2HistoryDetailResponseSchema,
+                304: z.undefined(),
                 404: AccountSettingsHistoryErrorResponseSchema,
                 503: AccountSettingsStorageUnavailableResponseSchema,
                 500: AccountSettingsHistoryErrorResponseSchema,
@@ -215,6 +219,7 @@ export function registerAccountSettingsHistoryRoutes(app: Fastify): void {
                     createdAt: snapshot.createdAt.toISOString(),
                 } } as const;
             }, { transactionClass: "account-settings-history-read" });
+            if (result.statusCode === 200) return sendJsonWithHttpEntityTag(request, reply, result.body);
             return reply.code(result.statusCode).send(result.body);
         } catch (error) {
             const storageUnavailable = resolveAccountSettingsStorageUnavailableRouteError(error);

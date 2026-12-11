@@ -10,6 +10,7 @@ import {
     ArtifactSharedFolderV1Schema, type ArtifactSharedFolderFailureV1,
 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import type { Fastify } from '@/app/api/types';
+import { sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
 import {
     createArtifactSharedFolderInTx, listArtifactSharedFoldersInTx, moveArtifactSharedFolderInTx,
     moveArtifactToSharedFolderInTx, mutateArtifactSharedFolderGrantInTx, previewArtifactSharedFolderPlacementInTx,
@@ -39,8 +40,8 @@ const mutation = { isolationLevel: 'Serializable', transactionClass: 'artifact-s
 export function registerArtifactSharedFolderRoutes(app: Fastify): void {
     const preHandler = app.authenticate;
     app.get('/v1/artifact-folders', {
-        preHandler, schema: { querystring: ArtifactSharedFolderListQueryV1Schema, response: { 200: ArtifactSharedFolderListResponseV1Schema } },
-    }, async (request, reply) => reply.send(await inReadSnapshot(tx =>
+        preHandler, schema: { querystring: ArtifactSharedFolderListQueryV1Schema, response: { 200: ArtifactSharedFolderListResponseV1Schema, 304: z.undefined() } },
+    }, async (request, reply) => sendJsonWithHttpEntityTag(request, reply, await inReadSnapshot(tx =>
         listArtifactSharedFoldersInTx(tx, { actorAccountId: request.userId, ...request.query }))));
 
     app.post('/v1/artifact-folders', {
@@ -59,10 +60,10 @@ export function registerArtifactSharedFolderRoutes(app: Fastify): void {
     });
 
     app.get('/v1/artifact-folders/:id/access/grants', {
-        preHandler, schema: { params, response: { 200: ArtifactSharedFolderGrantsV1Schema, ...failure } },
+        preHandler, schema: { params, response: { 200: ArtifactSharedFolderGrantsV1Schema, 304: z.undefined(), ...failure } },
     }, async (request, reply) => {
         const result = await inReadSnapshot(tx => readArtifactSharedFolderGrantsInTx(tx, { actorAccountId: request.userId, folderId: request.params.id }));
-        return result.ok ? reply.send(result.value) : reply.code(folderFailureStatus[result.error]).send({ error: result.error });
+        return result.ok ? sendJsonWithHttpEntityTag(request, reply, result.value) : reply.code(folderFailureStatus[result.error]).send({ error: result.error });
     });
 
     app.put('/v1/artifact-folders/:id/access/grants', {
@@ -82,11 +83,11 @@ export function registerArtifactSharedFolderRoutes(app: Fastify): void {
     });
 
     app.get('/v1/artifacts/:id/folder', {
-        preHandler, schema: { params, response: { 200: ArtifactSharedFolderPlacementV1Schema, 404: ArtifactSharedFolderFailureV1Schema } },
+        preHandler, schema: { params, response: { 200: ArtifactSharedFolderPlacementV1Schema, 304: z.undefined(), 404: ArtifactSharedFolderFailureV1Schema } },
     }, async (request, reply) => {
         const result = await inReadSnapshot(tx => readArtifactSharedFolderPlacementInTx(tx,
             { actorAccountId: request.userId, artifactId: request.params.id }));
-        return result ? reply.send(result) : reply.code(404).send({ error: 'artifact_folder_not_found' });
+        return result ? sendJsonWithHttpEntityTag(request, reply, result) : reply.code(404).send({ error: 'artifact_folder_not_found' });
     });
 
     app.post('/v1/artifacts/:id/folder/preview', {

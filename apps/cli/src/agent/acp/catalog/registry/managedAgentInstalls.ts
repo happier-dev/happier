@@ -32,25 +32,41 @@ async function directories(path: string): Promise<string[]> {
 export async function listManagedAcpInstalls(params: Readonly<{ env?: NodeJS.ProcessEnv; accountId?: string; accountNamespace?: string }> = {}): Promise<readonly ManagedAcpInstall[]> {
   const tools = resolveManagedToolsRoot(params.env ?? process.env);
   const namespace = params.accountId === undefined ? params.accountNamespace : managedAcpAccountNamespace(params.accountId);
-  const installs: ManagedAcpInstall[] = [];
-  for (const installId of await directories(tools)) {
-    if (namespace && !installId.startsWith(`dep.acp.${namespace}.`)) continue;
-    const metadata = await readPinnedArchiveManagedVersion({ installId, env: params.env });
-    const accountNamespace = metadata?.kind === 'archive' && installId.startsWith('dep.')
-      ? readManagedAcpInstallNamespace(installId.slice(4), metadata.definitionId, metadata.version) : null;
-    if (accountNamespace && metadata?.kind === 'archive') {
-      installs.push({ accountNamespace, installId, definitionId: metadata.definitionId, title: metadata.title, kind: 'archive', version: metadata.version, installRoot: join(tools, installId) });
-    }
-  }
-  for (const id of await directories(join(tools, 'providers'))) {
-    if (namespace && !id.startsWith(`acp.${namespace}.`)) continue;
-    const runtimeSpec = { id };
-    const metadata = await readManagedAgentCliInstallMetadata({ runtimeSpec, env: params.env });
-    const accountNamespace = metadata && readManagedAcpInstallNamespace(id, metadata.definitionId, metadata.version);
-    if (metadata && accountNamespace) installs.push({ ...metadata, accountNamespace, installId: id,
-      installRoot: resolveAgentCliManagedInstallRootForRuntime(runtimeSpec, { processEnv: params.env }) });
-  }
-  return installs;
+  const [toolDirs, providerDirs] = await Promise.all([
+    directories(tools),
+    directories(join(tools, 'providers')),
+  ]);
+  const archiveCandidates = namespace
+    ? toolDirs.filter(installId => installId.startsWith(`dep.acp.${namespace}.`))
+    : toolDirs;
+  const providerCandidates = namespace
+    ? providerDirs.filter(id => id.startsWith(`acp.${namespace}.`))
+    : providerDirs;
+  const [archiveInstalls, providerInstalls] = await Promise.all([
+    Promise.all(archiveCandidates.map(async (installId): Promise<ManagedAcpInstall | null> => {
+      const metadata = await readPinnedArchiveManagedVersion({ installId, env: params.env });
+      const accountNamespace = metadata?.kind === 'archive' && installId.startsWith('dep.')
+        ? readManagedAcpInstallNamespace(installId.slice(4), metadata.definitionId, metadata.version) : null;
+      if (accountNamespace && metadata?.kind === 'archive') {
+        return { accountNamespace, installId, definitionId: metadata.definitionId, title: metadata.title, kind: 'archive', version: metadata.version, installRoot: join(tools, installId) };
+      }
+      return null;
+    })),
+    Promise.all(providerCandidates.map(async (id): Promise<ManagedAcpInstall | null> => {
+      const runtimeSpec = { id };
+      const metadata = await readManagedAgentCliInstallMetadata({ runtimeSpec, env: params.env });
+      const accountNamespace = metadata && readManagedAcpInstallNamespace(id, metadata.definitionId, metadata.version);
+      if (metadata && accountNamespace) {
+        return { ...metadata, accountNamespace, installId: id,
+          installRoot: resolveAgentCliManagedInstallRootForRuntime(runtimeSpec, { processEnv: params.env }) };
+      }
+      return null;
+    })),
+  ]);
+  return [
+    ...archiveInstalls.filter((item): item is ManagedAcpInstall => item !== null),
+    ...providerInstalls.filter((item): item is ManagedAcpInstall => item !== null),
+  ];
 }
 
 /** The daemon's actual tracked runner set owns use, including adopted and requester-Account sessions. */

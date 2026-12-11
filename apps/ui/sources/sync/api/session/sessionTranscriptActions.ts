@@ -53,11 +53,13 @@ export async function readSessionTranscriptForAction(input: Input, scope: Server
             // a paginated response, even when a server ignored the selector.
             if (input.messageId !== undefined && (page.messages.length > 1 || page.messages.some(row => row.id !== input.messageId)
                 || page.hasMore !== false || page.nextBeforeSeq != null || page.nextAfterSeq != null)) return failure('session_transcript_unavailable');
+            const openedRows = await Promise.all(page.messages.map((row) => openSessionStoredContent(contentContext, row.content)));
+            check();
             const items: SessionTranscriptGetItem[] = [];
             let payloadTruncations = 0;
-            for (const row of page.messages) {
-                const opened = await openSessionStoredContent(contentContext, row.content);
-                check();
+            for (let index = 0; index < page.messages.length; index += 1) {
+                const row = page.messages[index]!;
+                const opened = openedRows[index]!;
                 if (opened.status !== 'ready') return failure('session_transcript_content_unavailable');
                 const body = projectTranscriptBodySemanticContent(opened.value);
                 if (!body) continue;
