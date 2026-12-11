@@ -422,6 +422,36 @@ describe('requester credential disclosure at the human Action front door', () =>
         expect(harness.artifacts(serverId).list()).toEqual([]);
     });
 
+    // A shared Machine whose secure access is still pending must refuse the start typed, exactly like the
+    // Session spawn path, and mint nothing: the unconfirmed start never reaches the Home or the daemon.
+    it('refuses a foreign Workflow start while the shared Machine secure access is pending, and mints nothing', async () => {
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Workflow pending Home', serverUrl: 'https://workflow-pending.test',
+            serverIdentityId: 'srv_workflow_pending', accountId: 'bob', currentAccount: true });
+        await harness.requireUiApproval(serverId, 'workflow.run.start');
+        const custodian = { accountId: 'alice', displayName: 'Alice' };
+        const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
+            installationId: 'alice-installation',
+            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'key_pending' } as const };
+        answerMachineAccessClass(serverId, machine);
+        harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
+            machineId: 'alice-machine', custodian, access: machine.access,
+            canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
+        } });
+        const prompts: unknown[] = [];
+        const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async ({ preview }) => { prompts.push(preview); return true; } });
+        const definition = { version: 1, blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+            input: { message: { kind: 'literal', value: 'Hello' } } }] };
+        const result = await createFrontDoorActionExecute(executor)('workflow.run.start', {
+            runId: '66666666-6666-4666-8666-666666666666', source: { kind: 'inline', definition },
+        }, { surface: 'ui', serverId, actionRequestId: 'pending-access-start',
+            externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } });
+        expect(result).toMatchObject({ ok: false, errorCode: 'session_data_key_unavailable' });
+        expect(prompts).toEqual([]);
+        expect(harness.requestsFor('/v1/actions/workflow.run.start/execution-authorization')).toEqual([]);
+        expect(harness.requestsFor('/v1/actions/workflow.run.start')).toEqual([]);
+    });
+
     // Neighbour of the shared-Machine case: no requester sign-in leaves for the person's own Machine,
     // so its Workflow start stays Machine-owned and the receiving daemon's own review is the Ask.
     it('keeps a Workflow start on the person\'s own Machine at the receiving daemon, with no requester disclosure', async () => {

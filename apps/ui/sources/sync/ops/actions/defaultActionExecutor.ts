@@ -140,7 +140,7 @@ import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/ex
 import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { materializeSessionCreationActionInput } from '@happier-dev/protocol/actions/executor/sessionSpawn';
-import { SessionSpawnNewActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1, readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createUiSessionCapabilityActionDeps } from './sessionCapabilityActionDeps';
 import { createUiMachineRecipesRead } from './machineRecipeActionDeps';
 import { setSessionCapabilityV1 } from '@happier-dev/protocol/actions/executor/sessionCapabilities';
@@ -6035,18 +6035,20 @@ function deferActionPort<T>(create: () => T): () => T {
   };
 
   // The effective-class owner decides whose Machine this is; an unconfirmed start never reaches it first.
-  const isRequesterWorkflowStartTarget = async (context: ActionExecutorContext): Promise<boolean> => {
+  // A target whose access is not ready refuses with the same typed result a Session spawn gets, before any mint.
+  const readRequesterWorkflowStartDisposition = async (context: ActionExecutorContext):
+    Promise<'requester' | 'own' | ActionExecuteFailure> => {
     const target = context.externalActionTarget;
     const machineAccessAction = readMachineAccessAction();
     if (target?.kind !== 'machine' || !accountContext || !machineAccessAction
-      || context.presentUserConfirmation || context.presentUserApproval) return false;
+      || context.presentUserConfirmation || context.presentUserApproval) return 'own';
     const machine = resolveServerScopedMachine(storage.getState(), accountContext.serverId, target.machineId);
     const disposition = await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId, machineId: target.machineId,
       publishedAccess: machine?.access, readAccess: () => machineAccessAction({ actionId: 'machines.access.grants.list',
         input: { serverId: accountContext.serverId, machineId: target.machineId, includeAccessClass: true }, context,
         ...(context.signal ? { signal: context.signal } : {}) }) });
     accountContext.assertCurrent();
-    return disposition.kind === 'requester';
+    return disposition.kind === 'refused' ? projectSessionSpawnNewRefusalFailureV1(disposition.result) : disposition.kind;
   };
 
   const resolveMachineAdmissionContext = async (actionId: ActionId, input: unknown, context: ActionExecutorContext):
@@ -6056,7 +6058,9 @@ function deferActionPort<T>(create: () => T): () => T {
     if (isMachineOwnedAdmissionAction(actionId, input)) {
       // A start on another person's Machine is confirmed here first (P03 12-10 Option 1): the core review
       // carries the requester disclosure, and only the confirmed relay mints and seals requester material.
-      return actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && await isRequesterWorkflowStartTarget(context) ? null : context;
+      if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1) return context;
+      const disposition = await readRequesterWorkflowStartDisposition(context);
+      return disposition === 'requester' ? null : disposition === 'own' ? context : disposition;
     }
     if (actionId !== MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 || !accountContext) return null;
     const target = await resolveUiMachinePresetArchiveExecutionTarget(input, accountContext, context.signal);
