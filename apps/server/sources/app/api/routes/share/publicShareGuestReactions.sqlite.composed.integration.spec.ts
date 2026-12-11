@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
-import tweetnacl from 'tweetnacl';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
@@ -9,17 +8,18 @@ import {
     StoredContentPublicShareCreateResponseV1Schema,
 } from '@happier-dev/protocol';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { inReadSnapshot } from '@/storage/inTx';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import type { MessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { setDiscussionMessageReaction } from '@/app/discussions/setDiscussionMessageReaction';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { db } from '@/storage/db';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createPublicShareReviewClient } from './publicShareReviewClient';
 import { loadPublicShareViewerContent } from './publicShareViewerClient';
@@ -295,24 +295,30 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
     });
 
     it('lets a guest add, replace, and remove E2EE reactions and cascades on link deletion', async () => {
-        const ownerBox = tweetnacl.box.keyPair();
-        const owner = await db.account.create({
-            data: { ...createSignedAccountContentBinding(ownerBox.publicKey), encryptionMode: 'e2ee' },
-        });
+        const owner = await createRotatedE2eeAccount({ seed: 224 });
+        const ownerId = owner.accountId;
+        const recipient = (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [ownerId]))).get(ownerId)!.recipient;
         const artifactId = crypto.randomUUID();
         const lookupId = crypto.randomUUID();
         const fragmentSecret = 'a'.repeat(43);
         const artifactKey = crypto.getRandomValues(new Uint8Array(32));
         const discussionKey = crypto.getRandomValues(new Uint8Array(32));
         const randomBytes = (size: number) => crypto.getRandomValues(new Uint8Array(size));
+        const artifactEnvelope = await sealAccountRecipientDataKey({
+            recipient: { kind: 'other', recipient }, purpose: 'artifact', dataKey: artifactKey, randomBytes,
+        });
+        const discussionEnvelope = await sealAccountRecipientDataKey({
+            recipient: { kind: 'other', recipient }, purpose: 'discussion', dataKey: discussionKey, randomBytes,
+        });
         const header = { kind: 'design_preview.v1', title: 'Encrypted Review' };
         expect(await createArtifact({
             artifactId,
-            actorUserId: owner.id,
+            actorUserId: ownerId,
             kind: tryDeriveArtifactStoredKindV1(header),
             header: await sealSessionDataKeyBundleV0(header, artifactKey),
             body: await sealSessionDataKeyBundleV0({ body: 'Encrypted' }, artifactKey),
-            dataEncryptionKey: Uint8Array.of(31),
+            dataEncryptionKey: privacyKit.decodeBase64(artifactEnvelope.encryptedDataKey),
+            expectedOwnerContentPublicKeyFingerprint: artifactEnvelope.recipientContentPublicKeyFingerprint,
         })).toMatchObject({ ok: true });
 
         const sealed = async (value: unknown) => ({
@@ -322,15 +328,11 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
         const wrapGuest = (dataKey: Uint8Array) => sealPublicShareDataKeyV1({ dataKey, secret: fragmentSecret, randomBytes });
 
         await withAuthenticatedTestApp(publicShareRoutes, async app => {
-            const ownerHeaders = { 'x-test-user-id': owner.id };
+            const ownerHeaders = { 'x-test-user-id': ownerId };
             const reviewKeys = {
                 sealedDiscussionKey: wrapGuest(discussionKey),
-                dataEncryptionKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-                    dataKey: discussionKey,
-                    recipientPublicKey: ownerBox.publicKey,
-                    randomBytes,
-                })),
-                expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(ownerBox.publicKey),
+                dataEncryptionKey: discussionEnvelope.encryptedDataKey,
+                expectedOwnerContentPublicKeyFingerprint: discussionEnvelope.recipientContentPublicKeyFingerprint,
                 titleContent: await sealed({ v: 1, title: 'Review' }),
             };
             const created = await app.inject({

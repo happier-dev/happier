@@ -28,9 +28,11 @@ import { projectSessionDisplayV1, sealSessionSharedDisplayEnvelopeV1 } from '@ha
 import { readPublishedSessionTranscript } from '@happier-dev/session-core/transcript';
 import { resolveToolRowPresentation, normalizeToolCallForRendering } from '@happier-dev/session-core/tools';
 import { createArtifact, updateArtifact } from '@/app/artifacts/artifactWriteService';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { inReadSnapshot } from '@/storage/inTx';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { sealBoxBundle, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readDiscussionAttention } from '@/app/discussions/attentionFacts';
 import { readDiscussionMessages } from '@/app/discussions/queries';
@@ -252,36 +254,39 @@ describe("stored-content public share owner (real SQLite)", () => {
     });
 
     it('serves encrypted guest review content without releasing the owner-only email box', async () => {
-        const ownerBox = tweetnacl.box.keyPair();
-        const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(ownerBox.publicKey), encryptionMode: 'e2ee' } });
+        const owner = await createRotatedE2eeAccount({ seed: 223 });
+        const ownerId = owner.accountId;
+        const recipient = (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [ownerId]))).get(ownerId)!.recipient;
+        const ownerBox = owner.retiredContent;
         const artifactId = crypto.randomUUID();
         const lookupId = crypto.randomUUID();
         const fragmentSecret = 'a'.repeat(43);
         const artifactKey = crypto.getRandomValues(new Uint8Array(32));
         const discussionKey = crypto.getRandomValues(new Uint8Array(32));
         const randomBytes = (size: number) => crypto.getRandomValues(new Uint8Array(size));
+        const artifactEnvelope = await sealAccountRecipientDataKey({
+            recipient: { kind: 'other', recipient }, purpose: 'artifact', dataKey: artifactKey, randomBytes,
+        });
+        const discussionEnvelope = await sealAccountRecipientDataKey({
+            recipient: { kind: 'other', recipient }, purpose: 'discussion', dataKey: discussionKey, randomBytes,
+        });
         const header = { kind: 'design_preview.v1', title: 'Preview' };
         expect(await createArtifact({
-            artifactId, actorUserId: owner.id, kind: tryDeriveArtifactStoredKindV1(header),
+            artifactId, actorUserId: ownerId, kind: tryDeriveArtifactStoredKindV1(header),
             header: await sealSessionDataKeyBundleV0(header, artifactKey),
             body: await sealSessionDataKeyBundleV0({ body: 'Preview' }, artifactKey),
-            dataEncryptionKey: Uint8Array.of(31),
+            dataEncryptionKey: privacyKit.decodeBase64(artifactEnvelope.encryptedDataKey),
+            expectedOwnerContentPublicKeyFingerprint: artifactEnvelope.recipientContentPublicKeyFingerprint,
         })).toMatchObject({ ok: true });
         const sealed = async (value: unknown) => ({ t: 'encrypted' as const,
             c: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, discussionKey)) });
         const wrapGuest = (dataKey: Uint8Array) => sealPublicShareDataKeyV1({ dataKey, secret: fragmentSecret, randomBytes });
         await withAuthenticatedTestApp(publicShareRoutes, async app => {
-            const ownerHeaders = { 'x-test-user-id': owner.id };
+            const ownerHeaders = { 'x-test-user-id': ownerId };
             const legacyLookup = crypto.randomUUID();
             const reviewKeys = { sealedDiscussionKey: wrapGuest(discussionKey),
-                dataEncryptionKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-                    purpose: 'discussion',
-                    suite: 'legacy',
-                    dataKey: discussionKey,
-                    recipientPublicKey: ownerBox.publicKey,
-                    randomBytes,
-                })),
-                expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(ownerBox.publicKey),
+                dataEncryptionKey: discussionEnvelope.encryptedDataKey,
+                expectedOwnerContentPublicKeyFingerprint: discussionEnvelope.recipientContentPublicKeyFingerprint,
                 titleContent: await sealed({ v: 1, title: 'Review' }) };
             const legacy = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: ownerHeaders, payload: {
                 subject: { kind: 'artifact', id: artifactId }, lookupId: legacyLookup, keyDerivation: 'fragment_v1',
@@ -376,7 +381,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect((await history()).json().discussions).toContainEqual({ id: discussionId });
             expect((await app.inject({ method: 'DELETE', url: `/v1/public-shares/${rotatedId}`, headers: ownerHeaders })).statusCode).toBe(200);
             expect((await history()).json().discussions).toContainEqual({ id: discussionId });
-            const retained = await readDiscussionMessages({ actorAccountId: owner.id, discussionId, messageId: id,
+            const retained = await readDiscussionMessages({ actorAccountId: ownerId, discussionId, messageId: id,
                 authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user' }) });
             expect(retained).toMatchObject({ ok: true, value: { messages: [{ id, content: row.content }] } });
         });
