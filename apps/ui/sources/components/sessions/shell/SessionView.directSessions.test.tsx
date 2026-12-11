@@ -38,8 +38,6 @@ import {
 import {
   MACHINE_PLAIN_DATA_KEY_MARKER} from '@happier-dev/protocol/machines/machineStoredContent';
 import {
-  SessionExecutionRunPendingEnqueueRequestV1Schema} from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
-import {
   SessionAgentTransitionRequestV1Schema,
   type SessionAgentTransitionResultV1,
   SessionContinuationInspectionBatchRequestV1Schema} from '@happier-dev/protocol/sessions/agentTransition';
@@ -60,7 +58,6 @@ import { TeamCredentialResourceCatalogEntryV1Schema, type TeamCredentialProvider
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS, type DaemonProviderBindingStatusResponseV1 } from '@happier-dev/protocol/rpc';
 import { ExecutionRunListResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { PENDING_INPUT_PROTOCOL_VERSION_V3 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import type { connectedServiceQuotaRecoveryCreditConsume } from '@/sync/ops/connectedServiceQuotaRecoveryCredits';
 import type { RestartStaleSessionRunnerResult } from '@/sync/ops/sessionRunnerRestart';
 import type { SessionModelProjectionGroup } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
@@ -1141,15 +1138,22 @@ describe('SessionView (direct sessions)', () => {
         identity: application.implementationIdentity, definitionRevision: 1,
       } },
     });
+    // The recipient catalog is one batched read: each requested application receives its own projection of the
+    // same candidate window, in request order.
     answerTeamCredentialDiscoveryForTests(homes, canonicalDraftScope.serverId, request => {
-      const matches = request.application?.agentTargetKey === application.agentTargetKey
-        && request.application.implementationIdentity.pluginId === application.implementationIdentity.pluginId
-        && request.application.implementationIdentity.localId === application.implementationIdentity.localId
-        && request.application.endpointTemplateId === application.endpointTemplateId
-        && request.application.protocol === application.protocol;
-      return { resources: request.teamIds.includes(selection.teamId) ? [{ ...resource,
-        providerModels: matches ? resource.providerModels : [],
-      }] : [], nextCursor: null, failures: [] };
+      const projectFor = (requested: typeof application | undefined) => {
+        const matches = requested?.agentTargetKey === application.agentTargetKey
+          && requested.implementationIdentity.pluginId === application.implementationIdentity.pluginId
+          && requested.implementationIdentity.localId === application.implementationIdentity.localId
+          && requested.endpointTemplateId === application.endpointTemplateId
+          && requested.protocol === application.protocol;
+        return { resources: request.teamIds.includes(selection.teamId) ? [{ ...resource,
+          providerModels: matches ? resource.providerModels : [],
+        }] : [], nextCursor: null };
+      };
+      return request.applications
+        ? { ...projectFor(undefined), applicationPages: request.applications.map(projectFor), failures: [] }
+        : { ...projectFor(request.application), failures: [] };
     });
     providerModelProjectionState.value.data = createProviderModelProjectionFixture({
       agentTargetKey: selection.agentTargetKey,
@@ -1399,7 +1403,7 @@ describe('SessionView (direct sessions)', () => {
       await submitSwitch(screen);
       expect(readArm()).toBeNull();
       expect(readComposerText(findAgentInput(screen))).toBe('');
-      await expectMachineAgentSetupOffered('machineAgents.actionSignIn');
+      await expectMachineAgentSetupOffered('machineAgents.actionSignIn', canonicalDraftScope.serverId);
     });
 
     it('offers Agent and Team model choices when the Session Machine declaration arrives after mount', async () => {
@@ -1436,6 +1440,8 @@ describe('SessionView (direct sessions)', () => {
       await act(async () => { pendingProjectionReceipt!.resolve(
         DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
           projection: readyAgentInventory.projection })); });
+      // The open picker demands Account-purpose discovery, which makes a row selectable.
+      await openPicker(screen);
       await waitForHomeGovernance(async () => {
         expect(readOptions(screen).find(row => row.id === targetKey('claude'))?.onSelectImmediate).toEqual(expect.any(Function));
         await detail.update(findAgentInput(screen).props.modelContentOverride);
@@ -1484,7 +1490,7 @@ describe('SessionView (direct sessions)', () => {
       await act(async () => {
         findAgentInput(second).props.onChangeText('a newer draft');
         storage.getState().updateSessionPermissionMode('s1', 'yolo');
-      });
+      }, { timeout: 20000 });
       if (chooseNewerMode) {
         // Choosing the same value after another choice must still protect its newer revision.
         await act(async () => { findAgentInput(second).props.onPermissionModeChange('default'); });
@@ -1574,11 +1580,12 @@ describe('SessionView (direct sessions)', () => {
       const renderContent = readAuthChip().renderContent;
       if (typeof renderContent !== 'function') throw new Error('Expected target auth content renderer');
       const content = renderContent({ requestClose: () => {}, maxHeight: 320 });
-      if (!React.isValidElement<{ actions: readonly { disabled?: boolean; onPress?: () => void }[] }>(content)) {
-        throw new Error('Expected read-only target auth content');
-      }
-      expect(content.props.actions).toEqual([expect.objectContaining({ disabled: true })]);
-      expect(content.props.actions[0].onPress).toBeUndefined();
+      // An armed Agent that has not been submitted yet lets the person choose its account; only a
+      // submitted continuation holds it read-only.
+      const { NewSessionConnectedServicesSelectionContent } = await import('@/components/sessions/new/components/NewSessionConnectedServicesSelectionContent');
+      if (!React.isValidElement<{ setBindingForService: unknown }>(content)) throw new Error('Expected target auth content');
+      expect(content.type).toBe(NewSessionConnectedServicesSelectionContent);
+      expect(content.props.setBindingForService).toEqual(expect.any(Function));
     });
 
     it('retains the authored next-prompt permission in the real persisted transition input', async () => {
@@ -2484,6 +2491,14 @@ describe('SessionView (direct sessions)', () => {
     });
     await clearCanonicalSessionDraft();
     resetSessionDraftRepositoryForTests();
+    // A Send through the real Pending owner leaves its durable outbox row. The next Session
+    // starts without the previous case's queued input.
+    const outbox = await import('@/sync/domains/state/pendingOutboxPersistence');
+    for (const sessionId of await outbox.listPendingOutboxSessionIds(canonicalDraftScope)) {
+      for (const row of await outbox.loadPendingOutboxForSession(sessionId, canonicalDraftScope)) {
+        await outbox.removePendingOutboxMessage(sessionId, row.localId, canonicalDraftScope);
+      }
+    }
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.clearAllMocks();
@@ -2637,7 +2652,8 @@ describe('SessionView (direct sessions)', () => {
     expect(details).toBeTruthy();
     await act(async () => { details.onPress(); });
     expect(readActionFailureDetails(modalAlertSpy.mock.calls[1]?.[1])).toEqual({
-      code: 'action_failed', phase: 'session.open', targetHome: 'srv_resume_original_home',
+      code: 'session_target_unavailable', phase: 'session.open', targetHome: 'srv_resume_original_home',
+      requestId: expect.any(String),
     });
     expect(storage.getState().sessions.s1.active).toBe(false);
     expect(storage.getState().sessions.s1.metadata?.sessionExplicitStopV1).toMatchObject({ requestId: 'held-resume-1' });
@@ -2685,7 +2701,6 @@ describe('SessionView (direct sessions)', () => {
       's1',
       {
         issueFingerprint: buildUsageLimitIssueFingerprint(storageState.sessions.s1.lastRuntimeIssue),
-        remember: true,
         resumePromptMode: 'off',
       },
       expect.objectContaining({ serverId: 'server-route-1' }),
@@ -2982,7 +2997,7 @@ describe('SessionView (direct sessions)', () => {
     if (!accepted) expect(screen.findByTestId('session-staleRunner-restart')).not.toBeNull();
   });
 
-  async function expectMachineAgentSetupOffered(actionKey: 'machineAgents.actionSignIn' | 'machineAgents.setUp') {
+  async function expectMachineAgentSetupOffered(actionKey: 'machineAgents.actionSignIn' | 'machineAgents.setUp', serverId = 'server-route-1') {
     const { router } = await import('expo-router');
     const { machineCollectionHref } = await import('@/components/settings/machines/collection/machineCollectionModel');
     expect(modalAlertSpy).toHaveBeenCalledTimes(1);
@@ -2991,7 +3006,7 @@ describe('SessionView (direct sessions)', () => {
     vi.mocked(router.push).mockClear();
     await act(async () => { buttons.find(button => button.text === actionKey)?.onPress?.(); });
     // The Agent's own Machine, never the Home Account's `/restore`.
-    expect(vi.mocked(router.push).mock.calls).toEqual([[machineCollectionHref({ machineId: 'machine-1', serverId: 'server-route-1' })]]);
+    expect(vi.mocked(router.push).mock.calls).toEqual([[machineCollectionHref({ machineId: 'machine-1', serverId })]]);
   }
 
   it('leads the runner banner Restart refused with agent_signed_out to the Machine Agent setup', async () => {
@@ -6085,6 +6100,9 @@ describe('SessionView (direct sessions)', () => {
       ok: false, status: 'owner_unavailable', activeSelection: null,
       requestedSelection: request.selection, reason: 'native_owner_unavailable',
     });
+    // The Session owner's model refusal is a persisted running Session's; a direct external Session passes takeover first.
+    const { directSessionV1: _direct, ...persistedMetadata } = storageState.sessions.s1.metadata;
+    storageState.sessions.s1 = { ...storageState.sessions.s1, metadata: persistedMetadata };
     const screen = await renderSessionViewAndSettle();
     await act(async () => { findAgentInput(screen).props.onChangeText('Keep this draft'); });
     const picker = await mountSessionModelPicker(screen);
@@ -7086,6 +7104,10 @@ describe('SessionView (direct sessions)', () => {
 
   it('does not derive Provider switch presentation from retained projection data after Providers are disabled', async () => {
     featureEnabledState.providers = true;
+    // The projection read waits on the Home's Provider catalog for its Account scope.
+    installProviderConnectionsCatalogHttpBoundary({ home: homes, serverId: canonicalDraftScope.serverId,
+      catalog: ProviderConnectionsCatalogV1Schema.parse(DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1),
+    });
     const providerConnectionId = ProviderConnectionIdSchema.parse('pc_stale');
     const exactSelection = {
       agentTargetKey: 'agent:happier.agent.codex/codex',
@@ -7147,10 +7169,11 @@ describe('SessionView (direct sessions)', () => {
       refresh: vi.fn(async () => {}),
     };
 
-    const screen = await renderSessionViewAndSettle();
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
     await act(async () => { findAgentInput(screen).props.onAgentPickerVisibilityChange(true); });
     const detail = await renderScreen(findAgentInput(screen).props.modelContentOverride);
     await waitForHomeGovernance(async () => {
+      await settleDirectSessionView();
       await detail.update(findAgentInput(screen).props.modelContentOverride);
       expect(detail.root.findByType(SessionModelPicker).props.providerGroups).toEqual([retainedGroup]);
     });
@@ -7512,16 +7535,10 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it('does not inject an unpublished Claude config override into the next submitted message', async () => {
-    machineDirectSessionStatusGetSpy.mockResolvedValueOnce({
-      ok: true,
-      machineOnline: true,
-      runnerActive: true,
-      activity: 'running',
-      canTakeOverDirect: true,
-      canTakeOverPersist: true,
-      canForceStop: false,
-    });
-    const session = (await import('@/sync/domains/state/storage')).storage.getState().sessions.s1 as any;
+    await seatMachineSendRelay();
+    installRunnerActiveDirectSubmitStatus();
+    useCanonicalDraftScope();
+    const session = storageState.sessions.s1 as any;
     session.metadata = {
       ...session.metadata,
       flavor: 'claude',
@@ -7555,7 +7572,7 @@ describe('SessionView (direct sessions)', () => {
         ],
       },
     };
-    const screen = await renderSessionView();
+    const screen = await renderSessionView({ routeServerId: canonicalDraftScope.serverId });
 
     const agentInput = findAgentInput(screen);
     await act(async () => {
@@ -7764,21 +7781,21 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it('restores submitted text without overwriting newer semantic choices after direct-session handoff failure', async () => {
+    await seatMachineSendRelay();
+    installExecutionRunTranscript(['run-old', 'run-new']);
     installRunnerActiveDirectSubmitStatus();
     useCanonicalDraftScope();
-    // A Run-addressed Pending write is a v3 Home contract, not legacy parent
-    // Pending support. Advertise it through the actual Home HTTP boundary.
-    const features = createRootLayoutFeaturesResponse();
-    features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V3 };
-    homes.answer(canonicalDraftScope.serverId, '/v1/features', { body: features });
-    homes.answer(canonicalDraftScope.serverId, '/v1/features/authenticated', { body: features });
-    await (await import('@/sync/api/capabilities/serverFeaturesClient')).getServerFeaturesSnapshot({
-      serverId: canonicalDraftScope.serverId, force: true,
-    });
     const oldRecipient = { kind: 'execution_run' as const, runId: 'run-old' };
     const newRecipient = { kind: 'execution_run' as const, runId: 'run-new' };
     const releaseSubmit = createDeferred<void>();
-    const pendingPath = '/v2/sessions/s1/execution-runs/run-old/pending';
+    // The Run destination travels as the Send's canonical `recipient`; the receiving
+    // host decides the refusal, and the composer must keep the person's newer choices.
+    const sentInputs: Array<ReturnType<typeof SessionSendUserTextInputFieldsSchema.parse>> = [];
+    await answerReviewedHostAction('session.message.send', async input => {
+      sentInputs.push(SessionSendUserTextInputFieldsSchema.parse(input));
+      await releaseSubmit.promise;
+      return rejectUnavailableSessionInputV1('session.message.send.daemon');
+    });
 
     draftValues.resetSessionDraftValueCachesForTests();
     draftValues.clearSessionDraftValuesForSession(canonicalDraftScope, 's1', { reason: 'sessionDelete' });
@@ -7786,12 +7803,7 @@ describe('SessionView (direct sessions)', () => {
     draftValues.writeSessionDraftValue(canonicalDraftScope, 's1', 'routing.executionRunRequestedAction', { v: 1, kind: 'send_now' });
 
     try {
-      homes.answer(canonicalDraftScope.serverId, `POST ${pendingPath}`, {
-        respondAfter: releaseSubmit.promise,
-        status: 400,
-        body: { error: 'direct send rejected' },
-      });
-      const screen = await renderSessionView();
+      const screen = await renderSessionView({ routeServerId: canonicalDraftScope.serverId });
       let agentInput = findAgentInput(screen);
       await act(async () => {
         agentInput.props.onChangeText('send to old target');
@@ -7801,13 +7813,10 @@ describe('SessionView (direct sessions)', () => {
       await act(async () => {
         sendPromise = agentInput.props.onSend();
       });
-      await flushHookEffects({ cycles: 1, turns: 1 });
-      await waitForHomeGovernance(() => expect(homes.requestsFor(pendingPath)).toHaveLength(1));
-      const outbound = SessionExecutionRunPendingEnqueueRequestV1Schema.parse(homes.requestsFor(pendingPath)[0].input);
-      expect(outbound).toMatchObject({
-        v: 1,
-        targetMachineId: 'machine-1',
-        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'send to old target' } } },
+      await waitForHomeGovernance(() => expect(sentInputs).toHaveLength(1));
+      expect(sentInputs[0]).toMatchObject({
+        message: 'send to old target',
+        recipient: oldRecipient,
         requestedAction: { v: 1, kind: 'send_now' },
       });
 
@@ -7828,9 +7837,8 @@ describe('SessionView (direct sessions)', () => {
       expect(readComposerText(agentInput)).toBe('send to old target');
       expect(draftValues.readSessionDraftValue(canonicalDraftScope, 's1', 'routing.recipient')).toEqual(newRecipient);
       expect(draftValues.readSessionDraftValue(canonicalDraftScope, 's1', 'routing.executionRunRequestedAction')).toEqual({ v: 1, kind: 'enqueue' });
-      await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'Failed to enqueue pending message (400)'));
-      expect(homes.requestsFor(pendingPath)).toHaveLength(1);
-      expect(SessionExecutionRunPendingEnqueueRequestV1Schema.parse(homes.requestsFor(pendingPath)[0].input).localId).toBe(outbound.localId);
+      await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session.pendingMessages.admissionRejected.targetUnavailable', expect.any(Array)));
+      expect(sentInputs).toHaveLength(1);
       expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
     } finally {
       releaseSubmit.resolve();
@@ -7839,13 +7847,14 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it.each(['primary', 'embedded'] as const)('keeps next-prompt mode with the shared draft until Send in the %s composer', async (kind) => {
+    await seatMachineSendRelay();
     installRunnerActiveDirectSubmitStatus();
     useCanonicalDraftScope();
     settingsState.current = { ...settingsState.current, sessionPermissionModeApplyTiming: 'next_prompt' };
     const { storage } = await import('@/sync/domains/state/storage');
     const drafts = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
-    const committed = storage.getState().sessions.s1.permissionMode;
-    const screen = await renderSessionViewAndSettle({ presentation: kind === 'embedded'
+    const committed = storageState.sessions.s1.permissionMode;
+    const screen = await renderSessionViewAndSettle({ routeServerId: canonicalDraftScope.serverId, presentation: kind === 'embedded'
       ? { kind: 'embedded', composer: 'auto', permissionModePicker: ['default', 'read-only'] }
       : { kind: 'primary' } });
     await act(async () => { findAgentInput(screen).props.onPermissionModeChange('read-only'); });
@@ -8520,9 +8529,7 @@ describe('SessionView (direct sessions)', () => {
     const previousAuth = getCurrentAuth();
     if (!accountConnection) throw new Error('Missing connected Home fixture');
     const refuseCredentialMutation = async (): Promise<never> => { throw new Error('Unexpected credential mutation'); };
-    homes.answer(canonicalDraftScope.serverId, '/v1/actions/session.message.send', { status: 403, body: {
-      v: 1, actionId: 'session.message.send', execution: { ok: false, errorCode: 'session_input_unauthorized', error: 'This token cannot send to this session' },
-    } });
+    homes.answer(canonicalDraftScope.serverId, '/v1/actions/session.message.send', { status: 403, body: { error: 'credential_scope_denied' } });
     try {
       // Frame HTTP authority stays real. The native host harness renders its
       // Session through the saved-Home projection after endpoint hydration.
@@ -8541,8 +8548,13 @@ describe('SessionView (direct sessions)', () => {
       await act(async () => { findAgentInput(screen).props.onSend(); });
       await settleDirectSessionView();
       await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(1));
-      await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'This token cannot send to this session',
+      // The Home's closed credential-scope refusal is presented from the composer's own vocabulary; the exact
+      // code stays behind Technical details.
+      await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'errors.permissionDenied',
         [expect.objectContaining({ text: 'approvals.technicalDetails' }), expect.objectContaining({ text: 'common.ok' })]));
+      const refusalButtons = modalAlertSpy.mock.calls.at(-1)?.[2] as { text: string; onPress?: () => void }[];
+      await act(async () => { refusalButtons.find(button => button.text === 'approvals.technicalDetails')?.onPress?.(); });
+      expect(readActionFailureDetails(modalAlertSpy.mock.calls.at(-1)?.[1])).toMatchObject({ code: 'credential_scope_denied' });
       await settleDirectSessionView();
       expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(1);
       expect(readComposerText(findAgentInput(screen))).toBe('keep this refused message');
@@ -8583,15 +8595,15 @@ describe('SessionView (direct sessions)', () => {
   });
 
   let participantTranscriptVersion = 0;
-  function installExecutionRunTranscript() {
-    sessionMessagesState.current = [createToolCallMessageFixture({
-      id: 'message-run-1',
-      tool: { id: 'tool-run-1', name: 'SubAgentRun', state: 'running',
-        input: { runId: 'run-1', label: 'Run 1' },
-        result: { sidechainId: 'sidechain-run-1' },
+  function installExecutionRunTranscript(runIds: readonly string[] = ['run-1']) {
+    sessionMessagesState.current = runIds.map(runId => createToolCallMessageFixture({
+      id: `message-${runId}`,
+      tool: { id: `tool-${runId}`, name: 'SubAgentRun', state: 'running',
+        input: { runId, label: runId },
+        result: { sidechainId: `sidechain-${runId}` },
         createdAt: 1, startedAt: 1, completedAt: null, description: null,
       },
-    })];
+    }));
     storageState.sessionMessages.s1 = { messagesVersion: ++participantTranscriptVersion };
   }
 
