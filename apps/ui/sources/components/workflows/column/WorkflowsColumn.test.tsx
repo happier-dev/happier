@@ -288,7 +288,8 @@ describe('WorkflowsColumn', () => {
         const createCommand = create.command;
         await act(async () => { expect(await createCommand.invoke({ signal: new AbortController().signal,
             context: { surface: 'agent' } })).toMatchObject({ ok: true }); });
-        expect(screen.findHostByTestId('workflow-builder')).not.toBeNull();
+        // The sentence builder is a lazy chunk: it mounts once its import settles.
+        await vi.waitFor(() => expect(screen.findHostByTestId('workflow-builder')).not.toBeNull());
     });
     it('opens New automation from the sidebar menus when the current context cannot resolve their command', async () => {
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
@@ -303,7 +304,7 @@ describe('WorkflowsColumn', () => {
         const select = async (menuId: string) => {
             const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === menuId)!;
             await act(async () => { menu.props.onSelect('trigger'); });
-            expect(screen.findHostByTestId('workflow-builder')).not.toBeNull();
+            await vi.waitFor(() => expect(screen.findHostByTestId('workflow-builder')).not.toBeNull());
         };
         await select('workflows-column:add:menu');
         await screen.pressByTestIdAsync('workflow-builder-cancel');
@@ -871,8 +872,10 @@ describe('WorkflowsColumn', () => {
                 state: 'succeeded', finishedAt, updatedAt: finishedAt });
         });
         executeMock.mockImplementation((actionId: string, input: Record<string, unknown>) => {
-            if (actionId === 'workflow.run.list' && input.projection === 'membership') {
-                return Promise.resolve({ ok: true, result: { runs, metadataByRunId: {}, projection: 'membership' } });
+            if (actionId === 'workflow.run.list' && input.projection === 'activity') {
+                // The Events feed reads the activity projection: each Run row carries its private title.
+                return Promise.resolve({ ok: true, result: { runs, projection: 'activity', metadataByRunId: Object.fromEntries(
+                    runs.map(run => [run.id, { kind: 'available', value: { title: `Run ${run.id}` } }])) } });
             }
             return answer(actionId, input);
         });
@@ -1981,7 +1984,7 @@ describe('WorkflowsColumn', () => {
         const libraryViewSpy = vi.spyOn(libraryViewMod, 'useWorkflowLibraryView');
         const spaceHeaderSpy = vi.spyOn(spaceHeaderMod, 'useWorkflowLibrarySpaceHeader');
         try {
-            // 1. Tablet (`!phone`) with `surface="page"`: 0 Runs hooks, 0 phone-only `useWorkflowLibraryView` / `useWorkflowLibrarySpaceHeader` from WorkflowsPhonePage.
+            // 1. Tablet (`!phone`) with `surface="page"`: 0 Runs hooks, no enabled `useWorkflowLibraryView` and 0 `useWorkflowLibrarySpaceHeader` from WorkflowsPhonePage.
             phoneWindow.on = false;
             runsHookSpy.mockClear();
             runsHeaderSpy.mockClear();
@@ -1990,7 +1993,9 @@ describe('WorkflowsColumn', () => {
             const tabletBare = await renderScreen(<WorkflowsColumn surface="page" definitionsContent={<View testID="tablet-defs" />} />, { wrapper: TestAuth });
             expect(runsHookSpy).not.toHaveBeenCalled();
             expect(runsHeaderSpy).not.toHaveBeenCalled();
-            expect(libraryViewSpy).not.toHaveBeenCalled();
+            // The page keeps one tree for every viewport class, so its library controller is always called, and only
+            // the phone head enables it: beside the wider chrome the instance carries no demand and no phone head hooks run.
+            expect(libraryViewSpy.mock.calls.every(([focused, , options]) => focused === false && options?.enabled === false)).toBe(true);
             expect(spaceHeaderSpy).not.toHaveBeenCalled();
 
             // Switching to Runs mounts Runs page & collection once.

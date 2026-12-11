@@ -114,10 +114,10 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
     // returns shows them as they stood rather than rebuilding every row (P03-TAB-CONTENT-2 W6).
     const demand = activeFocus ? DEMANDED : UNDEMANDED;
     const libraryRef = React.useRef<ReturnType<typeof useWorkflowDefinitionLibrary> | undefined>(undefined);
-    const library = retainShallow(libraryRef.current, useWorkflowDefinitionLibrary(demand));
+    const library = retainShallow(libraryRef.current, useWorkflowDefinitionLibrary({ ...demand, enabled }));
     libraryRef.current = library;
     const accountWorkflowsRef = React.useRef<ReturnType<typeof useWorkflowTriggerSets> | undefined>(undefined);
-    const accountWorkflows = retainShallow(accountWorkflowsRef.current, useWorkflowTriggerSets(ACCOUNT_ALL, undefined, demand));
+    const accountWorkflows = retainShallow(accountWorkflowsRef.current, useWorkflowTriggerSets(enabled ? ACCOUNT_ALL : null, undefined, demand));
     accountWorkflowsRef.current = accountWorkflows;
     const split = React.useMemo(() => enabled ? splitLibraryDefinitions(library.definitions, library.pluginWorkflows) : EMPTY_SPLIT,
         [enabled, library.definitions, library.pluginWorkflows]);

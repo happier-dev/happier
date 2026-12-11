@@ -1715,6 +1715,53 @@ describe('workflow library page anatomy', () => {
         expect(routerPush).not.toHaveBeenCalled();
         windowSize.width = 800;
     });
+    it.each([390, 800, 1440])('reads the saved library once through the Workflows page at width %i', async (width) => {
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.trigger.list') return { ok: true, result: { sets: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const { AppShellColumnContext } = await import('@/components/navigation/shell/appRail/appShellColumnContext');
+        windowSize.width = width;
+        const screen = await renderScreen(<AppShellColumnContext.Provider value={{ present: width === 1440, columnVisible: width === 1440 }}>
+            <WorkflowsDestinationIndex />
+        </AppShellColumnContext.Provider>, { wrapper: Wrapper });
+        await vi.waitFor(() => expect(screen.findByTestId('workflows-home:firstVisit')).not.toBeNull());
+        const reads = (actionId: string) => execute.mock.calls.filter(([id]) => id === actionId).length;
+        // One library controller reads for the page whatever the viewport class: the phone head's instance is the
+        // only one enabled on a phone, and beside the wider chrome the home owns the only enabled one.
+        expect({ definitions: reads('workflow.definition.list'), triggers: reads('workflow.trigger.list') })
+            .toEqual({ definitions: 1, triggers: 0 });
+        windowSize.width = 800;
+    });
+    it('keeps the Events kind filter through a pure responsive crossing', async () => {
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.trigger.list') return { ok: true, result: { sets: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const { AppShellColumnContext } = await import('@/components/navigation/shell/appRail/appShellColumnContext');
+        const destination = () => <AppShellColumnContext.Provider value={{ present: false, columnVisible: false }}>
+            <WorkflowsDestinationIndex />
+        </AppShellColumnContext.Provider>;
+        windowSize.width = 390;
+        const screen = await renderScreen(destination(), { wrapper: Wrapper });
+        await vi.waitFor(() => expect(screen.findByTestId('workflows-home:firstVisit')).not.toBeNull());
+        await screen.pressByTestIdAsync('workflows-column:view:events');
+        const runKind = () => screen.findHostByTestId('workflows-column:events:filter:run');
+        await vi.waitFor(() => expect(runKind()).not.toBeNull());
+        await screen.pressByTestIdAsync('workflows-column:events:filter:run');
+        expect(runKind()?.props.accessibilityState).toMatchObject({ selected: true });
+        for (const width of [800, 390]) {
+            windowSize.width = width;
+            await screen.update(destination());
+            await vi.waitFor(() => expect(runKind()).not.toBeNull());
+            expect(runKind()?.props.accessibilityState).toMatchObject({ selected: true });
+        }
+        windowSize.width = 800;
+    });
     it('keeps first-visit Workflows narrowed by the active Hunt filter and search', async () => {
         execute.mockImplementation(async (actionId: string) => {
             if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };

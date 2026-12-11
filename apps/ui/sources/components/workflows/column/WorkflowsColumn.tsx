@@ -75,9 +75,6 @@ const LazyWorkflowRunsHome = retryableLazy(() =>
 const LazyWorkflowsColumnEventsPanel = retryableLazy(() =>
     import('../events/WorkflowsColumnEvents').then((m) => ({ default: m.WorkflowsColumnEventsPanel })),
 );
-const LazyWorkflowsColumnEventsPage = retryableLazy(() =>
-    import('../events/WorkflowsColumnEvents').then((m) => ({ default: m.WorkflowsColumnEventsPage })),
-);
 
 
 function isRunPath(pathname: string): boolean {
@@ -162,8 +159,6 @@ export const WorkflowsColumn = React.memo(function WorkflowsColumn(props: Readon
         </View>;
     const hasShownRunsRef = React.useRef(view === 'runs');
     if (view === 'runs') hasShownRunsRef.current = true;
-    const hasShownEventsRef = React.useRef(view === 'events');
-    if (view === 'events') hasShownEventsRef.current = true;
     // Without a shell column, Definitions is the full home, not a second compact navigation list.
     // The same view owner still reaches Runs; the home carries its own page identity, actions and spaces.
     if (props.definitionsContent !== undefined && access.kind === 'workflows') {
@@ -191,10 +186,7 @@ export const WorkflowsColumn = React.memo(function WorkflowsColumn(props: Readon
                                 ? <React.Suspense fallback={<CollectionSkeletonRows count={3} />}><LazyWorkflowRunsHome /></React.Suspense>
                                 : headsPage
                                     ? <PageFrame column="wide" content="column" style={styles.pageRuns}><WorkflowsColumnRunsPage pathname={pathname} active={view === 'runs'} /></PageFrame>
-                                    : <WorkflowsColumnRunsPage pathname={pathname} active={view === 'runs'} />}
-                        eventsContent={hasShownEventsRef.current
-                            ? <React.Suspense fallback={<CollectionSkeletonRows count={3} />}><LazyWorkflowsColumnEventsPage active={view === 'events'} /></React.Suspense>
-                            : null} />
+                                    : <WorkflowsColumnRunsPage pathname={pathname} active={view === 'runs'} />} />
                 </WorkflowsColumnHeadsPageContext.Provider>
             </WorkflowsColumnOwnsCreationContext.Provider>
         </WorkflowsColumnCreationRefContext.Provider>;

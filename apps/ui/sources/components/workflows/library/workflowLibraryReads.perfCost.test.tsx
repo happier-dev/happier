@@ -25,6 +25,7 @@ const { disconnectActiveServerConnection } = await import('@/sync/runtime/orches
 const { apiSocket } = await import('@/sync/api/session/apiSocket');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { useWorkflowDefinitionLibrary, useWorkflowRunWindow, refreshRunWindow, resetWorkflowLibraryReadsForTests } = await import('./workflowLibraryReads');
+const { useWorkflowLibraryView } = await import('./useWorkflowLibraryView');
 const { useWorkflowReferenceTitleRead } = await import('../presentation/workflowReferenceOptions');
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 
@@ -119,6 +120,23 @@ describe('W10-A UI workflow library & reference options perf contracts', () => {
         const second = hook.getCurrent();
         // Before fix: unmemoized object literal returned on every render (first !== second).
         expect(second).toBe(first);
+    });
+
+    it('a disabled library view observes no store while another reader loads the saved library', async () => {
+        let renders = 0;
+        await renderHook(() => {
+            renders += 1;
+            return useWorkflowLibraryView(false, false, { enabled: false });
+        });
+        await flushHookEffects({ cycles: 2 });
+
+        renders = 0;
+        const reader = await renderHook(() => useWorkflowDefinitionLibrary({ enabled: true }));
+        await act(async () => { await vi.waitFor(() => expect(reader.getCurrent().status).toBe('loaded')); });
+        await flushHookEffects({ cycles: 2 });
+
+        // The page keeps a disabled instance mounted beside the wider chrome; it must cost no re-render.
+        expect(renders).toBe(0);
     });
 
     it('useWorkflowReferenceTitleRead ignores machine activeAt heartbeats without rebuilding readers or re-subscribing', async () => {

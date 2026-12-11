@@ -144,41 +144,34 @@ export const WorkflowsColumnEventsPanel = React.memo(function WorkflowsColumnEve
   </ItemList>;
 });
 
-/** The Events view as the destination's page: the listening line and chips on the page's edge, then the rows. */
-export const WorkflowsColumnEventsPage = React.memo(function WorkflowsColumnEventsPage(props: Readonly<{ active: boolean }>) {
+/**
+ * The Events view as the destination's body: the listening line and chips, then the rows. One component for the wide
+ * page and a phone's main screen, so a width crossing keeps the kind filter and the list's scroll. The wide page draws
+ * the head on the page's edge; a phone passes `onHead` and its main-screen header carries the head instead.
+ */
+export const WorkflowsColumnEventsPage = React.memo(function WorkflowsColumnEventsPage(props: Readonly<{
+  active: boolean;
+  onHead?: (head: React.ReactNode) => void;
+}>) {
+  const { active, onHead } = props;
   const presented = useLayoutPresentationActive();
-  const events = useWorkflowsColumnEvents(presented && props.active);
-  return <PageFrame column="wide" content="column" style={styles.pageRuns}>
-    <View style={styles.eventsPageHead}>
+  const events = useWorkflowsColumnEvents(presented && active);
+  const inHeader = onHead !== undefined;
+  const head = React.useMemo(() => (
+    <View style={inHeader ? styles.eventsHead : styles.eventsPageHead}>
       <WorkflowsColumnEventsListening state={events} />
       <WorkflowsColumnEventsFilters state={events} />
     </View>
+  ), [events, inHeader]);
+  React.useLayoutEffect(() => {
+    if (active) onHead?.(head);
+  }, [head, active, onHead]);
+  return <PageFrame column="wide" content="column" style={styles.pageRuns}>
+    {inHeader ? null : head}
     <ItemList presentation="grouped" style={styles.list}>
-      <WorkflowsColumnEventsRows feed={events.feed} scope={events.scope} filter={events.filter} surface="page" active={presented && props.active} />
+      <WorkflowsColumnEventsRows feed={events.feed} scope={events.scope} filter={events.filter} surface="page" active={presented && active} />
     </ItemList>
   </PageFrame>;
-});
-
-/** The phone main-screen Events host: feeds its listening/filter head up into MainScreenHeader and renders rows. */
-export const WorkflowsPhoneEventsHost = React.memo(function WorkflowsPhoneEventsHost(props: Readonly<{
-  active: boolean;
-  onHead: (head: React.ReactNode) => void;
-}>) {
-  const presented = useLayoutPresentationActive();
-  const events = useWorkflowsColumnEvents(presented && props.active);
-  const head = React.useMemo(() => (
-    <View style={styles.eventsHead}>
-      <WorkflowsColumnEventsListening state={events} />
-      <WorkflowsColumnEventsFilters state={events} />
-    </View>
-  ), [events]);
-  React.useLayoutEffect(() => {
-    if (props.active) props.onHead(head);
-  }, [head, props.active, props.onHead]);
-  return <ItemList presentation="grouped" style={styles.list}>
-    <WorkflowsColumnEventsRows feed={events.feed} scope={events.scope} filter={events.filter} surface="page"
-      active={presented && props.active} />
-  </ItemList>;
 });
 
 const styles = StyleSheet.create((theme) => ({

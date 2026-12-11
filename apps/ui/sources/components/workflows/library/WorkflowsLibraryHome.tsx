@@ -300,7 +300,8 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     }, [creationRef, deleted, deletionFocusRequest]);
 
     const newWorkflow = () => router.push(WORKFLOWS_NEW_ROUTE as never);
-    usePublishPageCreateAction({ label: t('workflows.newWorkflow'), testID: 'workflows-home:new', onPress: newWorkflow });
+    // A phone's main-screen head lends this page and publishes the bar's "+" itself (its Add menu), so the home adds no second one.
+    usePublishPageCreateAction(lent === null ? { label: t('workflows.newWorkflow'), testID: 'workflows-home:new', onPress: newWorkflow } : null);
     const importWorkflow = () => router.pushRetainingCurrent(WORKFLOWS_IMPORT_ROUTE as never);
     const createWithAgent = () => openAgent(buildWorkflowAgentAuthoringSeed({ kind: 'create' }));
 
