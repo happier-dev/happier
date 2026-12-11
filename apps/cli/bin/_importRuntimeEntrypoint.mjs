@@ -44,10 +44,22 @@ async function waitForValidRuntimeEntrypoint(projectRoot, relativePath, opts) {
   return null;
 }
 
+function hasLocalRepoSyncModule(physicalProjectRoot) {
+  return existsSync(resolve(physicalProjectRoot, '..', '..', 'scripts', 'workspaces', 'syncBundledWorkspacePackages.mjs'));
+}
+
 export async function importPreparedRuntimeEntrypoint(projectRoot, relativePath, opts = {}) {
   const importModule = opts.importModule ?? ((specifier) => import(specifier));
-  const entrypoint = await prepareRuntimeEntrypoint(projectRoot, relativePath);
   const physicalProjectRoot = realpathSync.native(resolve(projectRoot));
+  const isRepoCheckout = hasLocalRepoSyncModule(physicalProjectRoot);
+  let selectedSnapshot = null;
+  let entrypoint;
+  if (!isRepoCheckout) {
+    selectedSnapshot = resolveValidRuntimeSnapshot(physicalProjectRoot, relativePath);
+    entrypoint = selectedSnapshot?.entrypoint ?? await prepareRuntimeEntrypoint(physicalProjectRoot, relativePath);
+  } else {
+    entrypoint = await prepareRuntimeEntrypoint(physicalProjectRoot, relativePath);
+  }
   if (entrypoint.startsWith(resolve(physicalProjectRoot, 'src') + sep)) {
     const { createCliSourceLoader } = await import(pathToFileURL(
       resolve(physicalProjectRoot, '..', '..', 'packages', 'cli-common', 'cliSourceLoader.mjs'),
@@ -57,15 +69,14 @@ export async function importPreparedRuntimeEntrypoint(projectRoot, relativePath,
     // The runtime owns this loader for the rest of the process, including lazy imports.
     return await loader.import(pathToFileURL(entrypoint).href, import.meta.url);
   }
-  const selectedSnapshot = resolveValidRuntimeSnapshot(projectRoot, relativePath);
-  const selectedEntrypointExisted = existsSync(entrypoint);
+  const selectedEntrypointExisted = selectedSnapshot !== null || existsSync(entrypoint);
 
   try {
     return await importModule(runtimeImportSpecifier(entrypoint, 0));
   } catch (error) {
     if (!isModuleResolutionFailure(error)) throw error;
 
-    const currentSnapshot = resolveValidRuntimeSnapshot(projectRoot, relativePath);
+    const currentSnapshot = resolveValidRuntimeSnapshot(physicalProjectRoot, relativePath);
     const snapshotChanged = selectedSnapshot
       ? !currentSnapshot
         || currentSnapshot.entrypoint !== selectedSnapshot.entrypoint
@@ -77,7 +88,7 @@ export async function importPreparedRuntimeEntrypoint(projectRoot, relativePath,
     if (!swapObserved) throw error;
 
     const replacementEntrypoint = currentSnapshot?.entrypoint
-      ?? await waitForValidRuntimeEntrypoint(projectRoot, relativePath, opts);
+      ?? await waitForValidRuntimeEntrypoint(physicalProjectRoot, relativePath, opts);
     if (!replacementEntrypoint) throw error;
 
     return await importModule(runtimeImportSpecifier(replacementEntrypoint, 1));

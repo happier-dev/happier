@@ -30,7 +30,7 @@ export async function readDaemonControlHttpResponse(params: Readonly<{
   params.signal?.throwIfAborted();
   const [{ Agent, fetch: fetchWithDispatcher }, { fetchWithCredentialRedirectRefusal }] = await Promise.all([
     loadUndici(),
-    import('@happier-dev/cli-common/homeTarget'),
+    import('@happier-dev/release-runtime/httpRedirects'),
   ]);
   params.signal?.throwIfAborted();
   const dispatcher = new Agent({ connect: { timeout: 0 }, headersTimeout: 0, bodyTimeout: 0 });
@@ -189,7 +189,7 @@ export async function daemonPost(path: string, body?: unknown, options: DaemonPo
     await logControlError(error);
     return { error, errorCode, response: parsed, ...diagnostic };
   } catch (cause) {
-    const { CredentialRequestRedirectError } = await import('@happier-dev/cli-common/homeTarget');
+    const { CredentialRequestRedirectError } = await import('@happier-dev/release-runtime/httpRedirects');
     if (cause instanceof CredentialRequestRedirectError) {
       return { error: cause.message, errorCode: cause.code, retryable: cause.retryable, status: cause.status };
     }

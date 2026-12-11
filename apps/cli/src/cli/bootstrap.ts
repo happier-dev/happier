@@ -60,8 +60,36 @@ function isDirectLocalDaemonStopArgs(args: readonly string[]): boolean {
   return true;
 }
 
+function isDirectLocalAuthStatusArgs(args: readonly string[]): boolean {
+  if (args[0] !== 'auth' || args[1] !== 'status') return false;
+  for (let index = 2; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === '--json') continue;
+    return false;
+  }
+  return true;
+}
+
+function isDirectPluginsPackArgs(args: readonly string[]): boolean {
+  if (args[0] !== 'plugins' || args[1] !== 'pack') return false;
+  for (let index = 2; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === '--') return true;
+    if (arg === '--json' || arg === '-h' || arg === '--help') continue;
+    if (arg === '--out' || arg === '--sdk-registry') {
+      const value = args[index + 1];
+      if (typeof value !== 'string' || value.length === 0) return false;
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith('--out=') || arg.startsWith('--sdk-registry=')) continue;
+    if (arg.startsWith('-')) return false;
+  }
+  return true;
+}
+
 let defaultTlsCaCertificatesApplied = false;
-function ensureDefaultTlsCaCertificates(): void {
+export function ensureDefaultTlsCaCertificates(): void {
   if (defaultTlsCaCertificatesApplied) return;
   defaultTlsCaCertificatesApplied = true;
   // Extend process defaults before dispatch opens HTTPS or WebSocket connections.
@@ -119,7 +147,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
     const localCandidateArgs = runtimeContextParsed.args;
     const noAmbientApiToken = !hasAmbientCliApiTokenEnv(process.env);
     if (noAmbientApiToken && isDirectLocalDaemonStatusArgs(localCandidateArgs)) {
-      if (localCandidateArgs.includes('--json') || localCandidateArgs.includes('--all')) {
+      if (localCandidateArgs.includes('--all')) {
         ensureDefaultTlsCaCertificates();
       }
       if (process.stderr.isTTY && !localCandidateArgs.includes('--json')) {
@@ -151,6 +179,68 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
       }
       const { handleDaemonControlCliCommand } = await import('@/cli/commands/daemonControl');
       await handleDaemonControlCliCommand({ args: localCandidateArgs, rawArgv: process.argv, terminalRuntime: null });
+      return;
+    }
+    if (noAmbientApiToken && isDirectLocalAuthStatusArgs(localCandidateArgs)) {
+      const {
+        hasStoredCredentialsFileSync,
+        resolveLightweightActiveServerContext,
+      } = await import('@/daemon/lightweightLocalState');
+      const lightCtx = resolveLightweightActiveServerContext(process.env, process.argv);
+      if (lightCtx && !hasStoredCredentialsFileSync(lightCtx)) {
+        const json = localCandidateArgs.includes('--json');
+        if (process.stderr.isTTY && !json) {
+          const { maybeAutoUpdateNotice } = await import('@/cli/runtime/update/autoUpdateNotice');
+          maybeAutoUpdateNotice({
+            argv: normalizedArgv,
+            isTTY: true,
+            homeDir: happyHomeDir,
+            cliRootDir,
+            env: process.env,
+            publicReleaseRing,
+          });
+        }
+        if (json) {
+          const { printJsonEnvelope } = await import('@/cli/output/jsonEnvelope');
+          await printJsonEnvelope({
+            ok: false,
+            kind: 'auth_status',
+            error: { code: 'not_authenticated', credentialState: 'missing' },
+          });
+          return;
+        }
+        const { cmd, fail, gray, sectionTitle } = await import('@happier-dev/cli-common/output');
+        console.log(sectionTitle('Authentication'));
+        console.log(fail('Not authenticated'));
+        console.log(gray(`  Run ${cmd('happier auth login')} to sign in.`));
+        return;
+      }
+    }
+    if (noAmbientApiToken && isDirectPluginsPackArgs(localCandidateArgs)) {
+      const hasHttpsSdkRegistry = localCandidateArgs.some((arg, idx) => (
+        (arg === '--sdk-registry' && (localCandidateArgs[idx + 1] ?? '').startsWith('https://'))
+        || arg.startsWith('--sdk-registry=https://')
+      ));
+      if (hasHttpsSdkRegistry) ensureDefaultTlsCaCertificates();
+      if (process.stderr.isTTY && !localCandidateArgs.includes('--json')) {
+        const { maybeAutoUpdateNotice } = await import('@/cli/runtime/update/autoUpdateNotice');
+        maybeAutoUpdateNotice({
+          argv: normalizedArgv,
+          isTTY: true,
+          homeDir: happyHomeDir,
+          cliRootDir,
+          env: process.env,
+          publicReleaseRing,
+        });
+      }
+      const { handlePluginsCliCommand } = await import('@/cli/commands/plugins');
+      await handlePluginsCliCommand({ args: localCandidateArgs, rawArgv: process.argv, terminalRuntime: null });
+      return;
+    }
+    if (noAmbientApiToken && localCandidateArgs[0] === 'session-host' && localCandidateArgs.length !== 1) {
+      const { fail } = await import('@happier-dev/cli-common/output');
+      console.error(fail('session-host takes no arguments'));
+      process.exitCode = 1;
       return;
     }
     ensureDefaultTlsCaCertificates();

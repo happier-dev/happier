@@ -24,6 +24,11 @@ export async function handlePluginsCommand(
     await (subcommand === 'list' ? runPluginsListCommand : runPluginsShowCommand)(args);
     return;
   }
+  if (subcommand === 'pack') {
+    const { runPluginsPackCommand } = await import('@/plugins/packaging/packCommand');
+    await runPluginsPackCommand(args);
+    return;
+  }
   const { handlePluginsManagementCommand } = await import('./pluginsManagementCommands');
   await handlePluginsManagementCommand(args, subcommand, deps, runtime);
 }

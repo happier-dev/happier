@@ -33,7 +33,24 @@ async function prepareBundledAgentHelp(
     candidate.identity?.pluginId === agent.pluginId && candidate.identity.localId === agent.id);
   if (!row?.runtimeSpec) return null;
   const launch = await resolveAgentCliLaunchSpecForRuntimeAsync(row.runtimeSpec, { processEnv: process.env, cwd: process.cwd() });
-  if (!launch) return null;
+  if (!launch) {
+    const [{ renderRootHelpText }, { renderProviderSessionHelpText }] = await Promise.all([
+      import('./rootHelpText'),
+      import('./providerSessionHelpText'),
+    ]);
+    const agentId = row.id;
+    const capitalized = agentId ? `${agentId[0]!.toUpperCase()}${agentId.slice(1)}` : agentId;
+    const envKey = `HAPPIER_${row.runtimeSpec.id.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_PATH`;
+    const overrideSet = Boolean((process.env[envKey] ?? '').trim());
+    const missingMessage = overrideSet
+      ? `${capitalized} CLI (${agentId}) is unavailable because ${envKey} is set but does not point to a supported CLI entrypoint. Fix ${envKey} or unset it, then restart the daemon.`
+      : `${capitalized} CLI (${agentId}) is not available from any configured source. Install a system install of ${agentId}, use a managed install, or set ${envKey}, then restart the daemon.`;
+    return () => {
+      console.log(renderProviderSessionHelpText(renderRootHelpText(declarations.entries), agentId));
+      console.error(`Error: ${missingMessage}`);
+      process.exitCode = 1;
+    };
+  }
   const [{ renderRootHelpText }, { renderProviderSessionHelpText }, { spawnProviderCliPassthrough }] = await Promise.all([
     import('./rootHelpText'), import('./providerSessionHelpText'), import('./spawnProviderCliPassthrough'),
   ]);

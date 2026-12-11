@@ -6,18 +6,15 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createMarketplaceNpmDiscoveryProjectionV1, deriveMarketplaceNpmDiscoveryKeywordsV1 } from '@happier-dev/protocol/marketplace/marketplaceIndexV1';
 import { createPluginCompatibilityProjectionV1 } from '@happier-dev/protocol/plugins/availability/compatibilityProjectionV1';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { PluginUiArtifactsManifestV2 } from '@happier-dev/protocol/plugins/ui';
-import { PUBLIC_TOOLCHAIN_SCAFFOLD_BINDINGS_V1 } from '@happier-dev/plugin-sdk/ui/build';
 
 import {
   type ResolvedLocalPathPluginSourceSuccess,
 } from '@/plugins/discovery/sources/localPath';
 import { serializeCanonicalPluginManifest } from '@/plugins/manifest/serialize';
-import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
 import {
@@ -44,24 +41,10 @@ import { readGeneratedPluginUiArtifactsManifest } from '../install/ui/generatedA
 import { archiveSha256IntegrityFromDigest } from '../distribution/archive/integrity';
 import { PLUGIN_SDK_PACKAGE_NAME } from '../authoring/hostSdkResolution';
 import {
-  resolvePluginAuthoringSource,
-} from '../authoring/sourceModule';
-import {
-  stagePluginDaemonRuntime,
-} from '../authoring/bundleDaemonRuntime';
-import { evaluatePluginAuthorRuntimeStagingSource } from '../authoring/runtimeStagingSource';
-import {
-  cleanupPluginAuthorGeneratedArtifacts,
-  normalizePluginSdkRegistryOrigin,
-  preparePluginAuthorDependencies,
-  runPluginUiArtifactBuild,
-  runPreparedPluginAuthorTests,
-} from '../authoring/toolchain';
-import {
   cleanupPluginDaemonOutputManifest,
   isPluginDaemonOutputManifestPath,
 } from '../authoring/daemonOutputManifest';
-import { generatePluginActionContracts } from '../authoring/actionContracts';
+import { resolvePluginAuthoringSource } from '../authoring/sourceModule';
 import type { ValidatedAgentSessionRunnerFactoryFactV1 } from '../runtime/activationSources';
 
 export type PackPluginPublicationMetadata = Readonly<{
@@ -118,7 +101,8 @@ function createDiagnostic(message: string): PluginCompatibilityDiagnostic {
   };
 }
 
-function canonicalPluginSdkSpecifier(): string {
+async function canonicalPluginSdkSpecifier(): Promise<string> {
+  const { PUBLIC_TOOLCHAIN_SCAFFOLD_BINDINGS_V1 } = await import('@happier-dev/plugin-sdk/ui/build');
   const specifier = PUBLIC_TOOLCHAIN_SCAFFOLD_BINDINGS_V1.dependencies[PLUGIN_SDK_PACKAGE_NAME];
   if (typeof specifier !== 'string' || specifier.trim().length === 0) {
     throw new Error('The public toolchain compatibility packet does not declare a Plugin SDK dependency');
@@ -165,11 +149,11 @@ function isForbiddenDistributableSdkSpecifier(specifier: string): boolean {
  * resolve it through normal package semantics. Host SDK resolution is never
  * used to make pack pass.
  */
-function createPluginSdkDependencyDiagnostic(
+async function createPluginSdkDependencyDiagnostic(
   declaration: PluginSdkDependencyDeclaration,
   failure?: Readonly<{ cause: string }>,
-): PluginCompatibilityDiagnostic {
-  const canonicalSpecifier = canonicalPluginSdkSpecifier();
+): Promise<PluginCompatibilityDiagnostic> {
+  const canonicalSpecifier = await canonicalPluginSdkSpecifier();
   if (declaration.status === 'absent' || declaration.specifier === null) {
     return {
       code: 'plugin_pack_sdk_dependency_invalid',
@@ -209,9 +193,9 @@ async function validatePackPluginSdkDependency(
     declaration.status === 'absent'
     || declaration.specifier === null
     || isForbiddenDistributableSdkSpecifier(declaration.specifier)
-    || declaration.specifier !== canonicalPluginSdkSpecifier()
+    || declaration.specifier !== await canonicalPluginSdkSpecifier()
   ) {
-    return createPluginSdkDependencyDiagnostic(declaration);
+    return await createPluginSdkDependencyDiagnostic(declaration);
   }
   return null;
 }
@@ -226,7 +210,7 @@ async function createPluginSdkEvaluationFailureDiagnostic(
   if (!/@happier-dev\/plugin-sdk(?![\w./-])/.test(message)) return null;
   const declaration = await readPluginSdkRuntimeDependencyDeclaration(packageRootPath);
   if (declaration === null) return null;
-  return createPluginSdkDependencyDiagnostic(declaration, { cause: message });
+  return await createPluginSdkDependencyDiagnostic(declaration, { cause: message });
 }
 
 function sanitizeArchiveSegment(value: string): string {
@@ -823,6 +807,7 @@ async function resolvePackSource(locator: string): Promise<
   }
 
   try {
+    const { evaluatePluginAuthorRuntimeStagingSource } = await import('../authoring/runtimeStagingSource');
     const runtimeSource = await evaluatePluginAuthorRuntimeStagingSource({
       locator: sourceResolution.entry.locator,
       rootPath: sourceResolution.entry.packageRoot,
@@ -893,6 +878,7 @@ async function preparePackOperationAuthoringSource(
   const sdkDependencyDiagnostic = await validatePackPluginSdkDependency(operation.operationRootPath);
   if (sdkDependencyDiagnostic) return [sdkDependencyDiagnostic];
 
+  const { preparePluginAuthorDependencies } = await import('../authoring/toolchain');
   const preparation = await preparePluginAuthorDependencies({
     projectRoot: operation.operationRootPath,
     ...(sdkRegistryOrigin ? { sdkRegistryOrigin } : {}),
@@ -934,6 +920,7 @@ async function applyReviewedPublicationMetadata(params: Readonly<{
     addedFiles.push(resourcePath);
     uploadedIcon = { iconResourceId, resourcePath };
   }
+  const { normalizePluginManifestV2 } = await import('@/plugins/manifest/normalize');
   const manifest = normalizePluginManifestV2({
     ...source.manifest,
     displayName: title,
@@ -980,17 +967,21 @@ export async function packLocalPlugin(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<PackLocalPluginResult> {
   params.signal?.throwIfAborted();
-  let sdkRegistryOrigin: string | null;
-  try {
-    sdkRegistryOrigin = normalizePluginSdkRegistryOrigin(params.sdkRegistryOrigin);
-  } catch (error) {
-    return {
-      ok: false,
-      diagnostics: [{
-        ...createDiagnostic('Plugin SDK registry must be a credential-free HTTPS origin or loopback HTTP origin'),
-        details: { failureCause: projectActionFailureCauseV1(error, 'plugin.pack') },
-      }],
-    };
+  let sdkRegistryOrigin: string | null = null;
+  if (typeof params.sdkRegistryOrigin === 'string' && params.sdkRegistryOrigin.trim().length > 0) {
+    const { normalizePluginSdkRegistryOrigin } = await import('../authoring/toolchain');
+    try {
+      sdkRegistryOrigin = normalizePluginSdkRegistryOrigin(params.sdkRegistryOrigin);
+    } catch (error) {
+      const { projectActionFailureCauseV1 } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+      return {
+        ok: false,
+        diagnostics: [{
+          ...createDiagnostic('Plugin SDK registry must be a credential-free HTTPS origin or loopback HTTP origin'),
+          details: { failureCause: projectActionFailureCauseV1(error, 'plugin.pack') },
+        }],
+      };
+    }
   }
   const operationResolution = await createPackOperationSource(params.locator);
   if (!operationResolution.ok) return operationResolution;
@@ -1019,7 +1010,12 @@ export async function packLocalPlugin(params: Readonly<{
     // remove reserved outputs from the isolated pack copy before selected-file
     // traversal. The author tree itself remains untouched.
     if (resolvedSource.authorEntryPath === null) {
-      await cleanupPluginAuthorGeneratedArtifacts(operation.operationRootPath);
+      await cleanupPluginDaemonOutputManifest(operation.operationRootPath);
+      const actionContractsPath = join(operation.operationRootPath, '.happier-plugin', 'action-contracts.json');
+      if (await pathExists(actionContractsPath)) {
+        const { cleanupPluginAuthorActionContracts } = await import('../authoring/actionContracts');
+        await cleanupPluginAuthorActionContracts(operation.operationRootPath);
+      }
     } else {
       // The Plugin UI builder consumes the canonical source manifest. A cold
       // code-defined package has no authored JSON file, so publish the already
@@ -1034,6 +1030,7 @@ export async function packLocalPlugin(params: Readonly<{
           'plugin.json',
         ),
       });
+      const { runPluginUiArtifactBuild } = await import('../authoring/toolchain');
       const uiBuild = await runPluginUiArtifactBuild({
         projectRoot: operation.operationRootPath,
         ...(params.signal ? { signal: params.signal } : {}),
@@ -1110,6 +1107,7 @@ export async function packLocalPlugin(params: Readonly<{
         // evaluated author value so selected files cannot carry stale output;
         // this is an idempotent verification/current-output step, not a
         // second declaration producer.
+        const { generatePluginActionContracts } = await import('../authoring/actionContracts');
         await generatePluginActionContracts({
           projectRoot: resolvedSource.pluginRootPath,
           manifest: resolvedSource.manifest,
@@ -1157,6 +1155,7 @@ export async function packLocalPlugin(params: Readonly<{
         if (!daemonEntrypoint) {
           throw new Error('Code-defined plugin pack requires entrypoints.daemon');
         }
+        const { stagePluginDaemonRuntime } = await import('../authoring/bundleDaemonRuntime');
         const stagedRuntime = await stagePluginDaemonRuntime({
           sourceRootPath: resolvedSource.pluginRootPath,
           sourceEntryPath: resolvedSource.authorEntryPath,
@@ -1181,6 +1180,7 @@ export async function packLocalPlugin(params: Readonly<{
           // copy, replacing its public files with the finalized candidate bytes.
           // Running tests here cannot add test fixtures/output to the archive.
           await cp(stagedRoot, resolvedSource.pluginRootPath, { recursive: true, force: true });
+          const { runPreparedPluginAuthorTests } = await import('../authoring/toolchain');
           const tests = await runPreparedPluginAuthorTests({
             projectRoot: resolvedSource.pluginRootPath,
             ...(params.signal ? { signal: params.signal } : {}),

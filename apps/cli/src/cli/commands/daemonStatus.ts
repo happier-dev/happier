@@ -4,6 +4,105 @@ import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 
 import { printDaemonHelp, shouldPrintDaemonHelp } from './daemonHelp';
 
+async function tryReadLightweightDaemonStatusSnapshot(): Promise<unknown | null> {
+  const {
+    hasInstalledDaemonServiceHintSync,
+    hasStoredCredentialsFileSync,
+    isLightweightDaemonServiceManaged,
+    readLightweightDaemonStateSync,
+    readLightweightMachineRegistrationSync,
+    resolveLightweightActiveServerContext,
+  } = await import('@/daemon/lightweightLocalState');
+  const ctx = resolveLightweightActiveServerContext();
+  if (!ctx) return null;
+  if (hasStoredCredentialsFileSync(ctx)) return null;
+  if (hasInstalledDaemonServiceHintSync(ctx.happyHomeDir)) return null;
+
+  const stateResult = readLightweightDaemonStateSync(ctx);
+  if (!stateResult.ok) return null;
+  const registrationResult = readLightweightMachineRegistrationSync(ctx);
+  if (!registrationResult.ok) return null;
+
+  const daemonState = stateResult.state;
+  const pid = typeof daemonState?.pid === 'number' ? daemonState.pid : null;
+  let daemonRunning = false;
+  let publishedPresence: Awaited<ReturnType<typeof import('@/daemon/controlLiveness').inspectPublishedDaemonPresence>> | null = null;
+  if (pid != null) {
+    const { isPidPresent } = await import('@happier-dev/cli-common/process');
+    daemonRunning = isPidPresent(pid);
+    if (daemonRunning && daemonState?.controlToken && daemonState.machineControlReady === true) {
+      const { inspectPublishedDaemonPresence } = await import('@/daemon/controlLiveness');
+      publishedPresence = await inspectPublishedDaemonPresence(daemonState).catch(() => null);
+    }
+  }
+
+  const daemonServiceLabel = typeof daemonState?.serviceLabel === 'string' ? daemonState.serviceLabel : null;
+  const daemonServiceManaged = isLightweightDaemonServiceManaged(daemonState?.startupSource, daemonServiceLabel);
+  if (daemonServiceManaged && daemonServiceLabel !== null) {
+    // A service-managed daemon needs full service installation verification.
+    return null;
+  }
+
+  const currentPublication = publishedPresence?.status === 'running' && publishedPresence.controlVerified
+    ? publishedPresence
+    : null;
+  let daemonHealthy: boolean | null = daemonRunning ? daemonState?.machineControlReady ?? null : false;
+  if (daemonHealthy === true) daemonHealthy = currentPublication?.machineControlReady ?? null;
+
+  const localServerUrl = ctx.apiServerUrl !== ctx.serverUrl ? ctx.apiServerUrl : null;
+  const rawComparableInput = ctx.publicServerUrl || ctx.serverUrl;
+  let comparableKey: string | null = null;
+  if (rawComparableInput) {
+    try {
+      const { createServerUrlComparableKey } = await import('@happier-dev/protocol/server/urls/serverUrlComparableKey');
+      comparableKey = createServerUrlComparableKey(rawComparableInput);
+    } catch {
+      comparableKey = null;
+    }
+  }
+
+  const { machineId, machineRegistrationState, machineRegistered } = registrationResult.registration;
+  return {
+    server: {
+      activeServerId: ctx.activeServerId,
+      serverUrl: ctx.serverUrl,
+      localServerUrl,
+      publicServerUrl: ctx.publicServerUrl,
+      webappUrl: ctx.webappUrl,
+      comparableKey,
+    },
+    daemon: {
+      running: daemonRunning,
+      healthy: daemonHealthy,
+      pid,
+      httpPort: typeof daemonState?.httpPort === 'number' && daemonState.httpPort > 0 ? daemonState.httpPort : null,
+      startedWithCliVersion: typeof daemonState?.startedWithCliVersion === 'string'
+        ? daemonState.startedWithCliVersion
+        : undefined,
+      startedWithPublicReleaseChannel: daemonState?.startedWithPublicReleaseChannel ?? null,
+      runtimeId: typeof daemonState?.runtimeId === 'string' ? daemonState.runtimeId : undefined,
+      startupSource: typeof daemonState?.startupSource === 'string' ? daemonState.startupSource : undefined,
+      serviceManaged: daemonServiceManaged,
+      serviceLabel: daemonServiceLabel,
+    },
+    service: {
+      installed: false,
+      autostart: null,
+      running: false,
+    },
+    auth: {
+      authenticated: false,
+      credentialState: 'missing',
+      machineRegistered,
+      machineRegistrationState,
+      machineId,
+      needsAuth: true,
+      accountId: null,
+      accountLabel: null,
+    },
+  };
+}
+
 export async function handleDaemonStatusCommand(args: readonly string[]): Promise<void> {
   if (shouldPrintDaemonHelp(args)) {
     printDaemonHelp();
@@ -67,7 +166,17 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
       });
       process.exit(0);
     }
-    const snapshot = await (await import('@/daemon/statusSnapshot')).readDaemonStatusSnapshot();
+    const fastSnapshot = await tryReadLightweightDaemonStatusSnapshot();
+    if (fastSnapshot !== null) {
+      await writeJsonStdout(fastSnapshot);
+      process.exit(0);
+    }
+    const [{ ensureDefaultTlsCaCertificates }, { readDaemonStatusSnapshot }] = await Promise.all([
+      import('@/cli/bootstrap'),
+      import('@/daemon/statusSnapshot'),
+    ]);
+    ensureDefaultTlsCaCertificates();
+    const snapshot = await readDaemonStatusSnapshot();
     await writeJsonStdout(snapshot);
     process.exit(0);
   }
@@ -97,25 +206,38 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
         ? null
         : await (await import('@/persistence')).readDaemonState();
 
+    const lightStateMod = state ? await import('@/daemon/lightweightLocalState') : null;
+    const lightCtx = lightStateMod?.resolveLightweightActiveServerContext() ?? null;
+
     if (inspection.status === 'running') {
       const runningState = inspection.state;
-      const [
-        { configuration },
-        { resolveActiveServerAuthReadiness },
-        { formatRelayAccountIdentity },
-        { readAccountIdFromToken },
-      ] = await Promise.all([
-        import('@/configuration'),
-        import('@/auth/resolveActiveServerAuthReadiness'),
-        import('@/auth/formatRelayAccountIdentity'),
-        import('@/cloud/decodeJwtPayload'),
-      ]);
+      const { formatRelayAccountIdentity } = await import('@/auth/formatRelayAccountIdentity');
+      const hasStoredCreds = lightCtx && lightStateMod ? lightStateMod.hasStoredCredentialsFileSync(lightCtx) : true;
+      let serverUrl: string;
+      let accountLabel: string | null = null;
+      let accountId: string | null = null;
+      if (lightCtx && !hasStoredCreds) {
+        serverUrl = lightCtx.publicServerUrl || lightCtx.serverUrl;
+      } else {
+        const [
+          { configuration },
+          { resolveActiveServerAuthReadiness },
+          { readAccountIdFromToken },
+        ] = await Promise.all([
+          import('@/configuration'),
+          import('@/auth/resolveActiveServerAuthReadiness'),
+          import('@/cloud/decodeJwtPayload'),
+        ]);
+        serverUrl = configuration.publicServerUrl || configuration.serverUrl;
+        const readiness = await resolveActiveServerAuthReadiness().catch(() => null);
+        accountLabel = readiness?.accountLabel ?? null;
+        accountId = readiness?.credentials?.token ? readAccountIdFromToken(readiness.credentials.token) : null;
+      }
       console.log(chalk.green('✓ Daemon is running'));
-      const readiness = await resolveActiveServerAuthReadiness().catch(() => null);
       console.log(`  Connected to ${formatRelayAccountIdentity({
-        serverUrl: configuration.publicServerUrl || configuration.serverUrl,
-        accountLabel: readiness?.accountLabel ?? null,
-        accountId: readiness?.credentials?.token ? readAccountIdFromToken(readiness.credentials.token) : null,
+        serverUrl,
+        accountLabel,
+        accountId,
       })}`);
       console.log(`  PID: ${runningState.pid}`);
       console.log(`  Started: ${new Date(runningState.startedAt).toLocaleString()}`);
@@ -142,13 +264,23 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
     }
 
     if (state) {
-      const [{ configuration }, { redactDaemonStateForDisplay }] = await Promise.all([
-        import('@/configuration'),
-        import('@/ui/doctorRedaction'),
-      ]);
+      const lightRedacted = lightStateMod?.redactDaemonStateForDisplayLightweight(state) ?? null;
+      let daemonStateLocation: string;
+      let redactedState: Record<string, unknown>;
+      if (lightCtx && lightRedacted !== null) {
+        daemonStateLocation = lightCtx.daemonStateFile;
+        redactedState = lightRedacted;
+      } else {
+        const [{ configuration }, { redactDaemonStateForDisplay }] = await Promise.all([
+          import('@/configuration'),
+          import('@/ui/doctorRedaction'),
+        ]);
+        daemonStateLocation = configuration.daemonStateFile;
+        redactedState = redactDaemonStateForDisplay(state);
+      }
       console.log(chalk.bold('\n📄 Daemon State:'));
-      console.log(chalk.blue(`Location: ${configuration.daemonStateFile}`));
-      console.log(chalk.gray(JSON.stringify(redactDaemonStateForDisplay(state), null, 2)));
+      console.log(chalk.blue(`Location: ${daemonStateLocation}`));
+      console.log(chalk.gray(JSON.stringify(redactedState, null, 2)));
     }
   } catch {
     console.log(chalk.red('❌ Error checking daemon status'));

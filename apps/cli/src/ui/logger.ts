@@ -182,28 +182,20 @@ function recordMatchesPluginInvocationLogQuery(
 }
 
 /**
- * Consistent date/time formatting functions
+ * Consistent date/time formatting functions (HH:MM:SS.mmm in local timezone).
+ * Avoids eager/first-call ICU `Intl.DateTimeFormat` construction (~18ms self CPU)
+ * while still honoring dynamic `process.env.TZ` changes on every call.
  */
-function createLogEntryTimestampFormatter() {
-  return new Intl.DateTimeFormat('en-US', {
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    fractionalSecondDigits: 3
-  })
+function pad2(value: number): string {
+  return value < 10 ? `0${value}` : String(value)
 }
 
-let logEntryTimeZone: string | undefined = undefined
-let logEntryTimestampFormatter: Intl.DateTimeFormat | null = null
+function pad3(value: number): string {
+  return value < 10 ? `00${value}` : value < 100 ? `0${value}` : String(value)
+}
 
 function createTimestampForLogEntry(date: Date = new Date()): string {
-  // An explicit process timezone change still takes effect on the next line.
-  if (logEntryTimestampFormatter === null || process.env.TZ !== logEntryTimeZone) {
-    logEntryTimeZone = process.env.TZ
-    logEntryTimestampFormatter = createLogEntryTimestampFormatter()
-  }
-  return logEntryTimestampFormatter.format(date)
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}.${pad3(date.getMilliseconds())}`
 }
 
 function resolveLogsDir(): string {

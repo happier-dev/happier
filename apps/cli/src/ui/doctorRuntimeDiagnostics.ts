@@ -54,7 +54,7 @@ export function buildDoctorRuntimeDiagnostics(params?: Readonly<{
   }
 
   const wrapperPath = join(resolvedProjectRoot, 'bin', 'happier.mjs');
-  const cliEntrypointPath = resolveRunningCliRuntimeIdentity(params?.moduleUrl ?? import.meta.url).entrypoint;
+  const cliEntrypointPath = resolveRunningCliRuntimeIdentity(params?.moduleUrl ?? import.meta.url, { verifyManifest: false }).entrypoint;
 
   return {
     runtime,

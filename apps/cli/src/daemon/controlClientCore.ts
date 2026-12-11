@@ -23,6 +23,10 @@ import {
 import type { readDaemonState as readDaemonStateFn } from '@/persistence';
 import { daemonPost, type DaemonControlRequestOptions } from './controlHttp';
 import { inspectPublishedDaemonPresence } from './controlLiveness';
+import {
+  readLightweightDaemonStateSync,
+  resolveLightweightActiveServerContext,
+} from './lightweightLocalState';
 
 export type { DaemonControlRequestOptions } from './controlHttp';
 
@@ -144,6 +148,22 @@ export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<D
   if (!hasAnyDaemonLifecycleArtifactSync()) {
     return { status: 'not-running' };
   }
+  const lightCtx = resolveLightweightActiveServerContext();
+  if (lightCtx) {
+    const lightState = readLightweightDaemonStateSync(lightCtx);
+    if (lightState.ok && lightState.state) {
+      const state = lightState.state;
+      if (!state.controlToken || (typeof state.httpPort === 'number' && state.httpPort > 0)) {
+        const presence = await inspectPublishedDaemonPresence(state);
+        if (presence.status === 'running') {
+          return state.httpPort === 0
+            ? { status: 'starting', state }
+            : { status: 'running', state, machineControlReady: presence.machineControlReady };
+        }
+        if (presence.status === 'unverified') return { status: 'starting', state };
+      }
+    }
+  }
   const {
     readDaemonLockSnapshot,
     readDaemonState,
@@ -199,11 +219,12 @@ export async function stopDaemonHttp(params: {
   logout?: boolean;
   stopSessions?: boolean;
   signal?: AbortSignal;
+  target?: DaemonControlRequestOptions['target'];
 } = {}): Promise<void> {
   const result = await daemonPost('/stop', {
     ...(params.logout === true ? { logout: true } : {}),
     ...(params.stopSessions === true ? { stopSessions: true } : {}),
-  }, { signal: params.signal });
+  }, { signal: params.signal, ...(params.target ? { target: params.target } : {}) });
   if (result?.error) {
     throw new Error(result.error);
   }
@@ -538,6 +559,35 @@ export async function stopDaemon(params: {
   if (!hasAnyDaemonLifecycleArtifactSync()) {
     return { status: 'not_running' };
   }
+  const lightCtx = resolveLightweightActiveServerContext();
+  if (lightCtx) {
+    const lightRead = readLightweightDaemonStateSync(lightCtx);
+    if (lightRead.ok && lightRead.state && lightRead.state.httpPort > 0) {
+      const state = lightRead.state;
+      const observation = createPublishedDaemonOwnerObservation(state, lightCtx.daemonLockFile);
+      if (!await observation.isPresent()) {
+        await observation.reclaimIfDead();
+        return { status: 'not_running' };
+      }
+      try {
+        await stopDaemonHttp({
+          logout: params.logout,
+          stopSessions: params.stopSessions === true,
+          signal: params.signal,
+          target: state,
+        });
+        observation.acknowledgeStop();
+        await waitForProcessDeath(state.pid, resolveDaemonStopWaitForDeathTimeoutMs(), observation, params.signal);
+        await observation.reclaimIfDead();
+        return { status: 'stopped', method: 'graceful' };
+      } catch (error) {
+        params.signal?.throwIfAborted();
+        const { logger } = await import('@/ui/logger');
+        logger.debug('HTTP stop failed, will force kill', error);
+        return await forceKillKnownDaemonPid(state.pid, state, observation);
+      }
+    }
+  }
   const [{ readDaemonLockPid, readDaemonState }, { configuration }, { logger }] = await Promise.all([
     import('@/persistence'),
     import('@/configuration'),
@@ -631,6 +681,8 @@ export function createPublishedDaemonOwnerObservation(
     },
     async reclaimIfDead() {
       if (hiddenPid || observedLockRaw === undefined || options.unobservablePidIsUnverified) return;
+      const stateFile = lockFile.slice(0, -'.lock'.length);
+      if (!existsSync(stateFile) && !existsSync(lockFile)) return;
       const { reclaimDeadDaemonPublication } = await import('@/persistence');
       await reclaimDeadDaemonPublication({
         stateFile: lockFile.slice(0, -'.lock'.length),
@@ -639,6 +691,17 @@ export function createPublishedDaemonOwnerObservation(
       });
     },
     async isPresent() {
+      if (shutdownAcknowledged && !hiddenPid) {
+        if (isPidProvablyAbsent(state.pid)) return false;
+        if (observedLock) {
+          try {
+            const snapshot = readDaemonLockSnapshotStrict(lockFile);
+            return snapshot !== null && (snapshot.pid === null || snapshot.raw === observedLock.raw);
+          } catch {
+            return true;
+          }
+        }
+      }
       const inspection = await inspectPublishedDaemonPresence(state);
       if (inspection.status === 'running') {
         if (inspection.hiddenPid) hiddenPid = true;

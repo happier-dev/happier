@@ -429,16 +429,33 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     }
     const { hasAnyDaemonLifecycleArtifactSync, stopDaemon } = await import('@/daemon/controlClientCore');
     if (hasAnyDaemonLifecycleArtifactSync() || process.env.HAPPIER_DAEMON_PROCESS_INVENTORY_FALLBACK === '1') {
-      const { evaluateCurrentDaemonOwner } = await import('@/daemon/ownership/evaluateCurrentDaemonOwner');
-      const ownership = await evaluateCurrentDaemonOwner();
-      if (ownership.kind !== 'none' && ownership.owner.serviceManaged !== false) {
-        const { renderDaemonOwnerConflict } = await import('@/daemon/ownership/renderDaemonOwnerConflict');
-        const message = renderDaemonOwnerConflict({
-          intent: 'daemon-stop',
-          owner: ownership.owner,
-        });
-        console.error(errorFrame(message.title, [...message.lines]));
-        process.exit(1);
+      let skipOwnerEvaluation = false;
+      if (process.env.HAPPIER_DAEMON_PROCESS_INVENTORY_FALLBACK !== '1') {
+        const {
+          isLightweightDaemonServiceManaged,
+          readLightweightDaemonStateSync,
+          resolveLightweightActiveServerContext,
+        } = await import('@/daemon/lightweightLocalState');
+        const lightCtx = resolveLightweightActiveServerContext();
+        if (lightCtx) {
+          const lightState = readLightweightDaemonStateSync(lightCtx);
+          if (lightState.ok && lightState.state && !isLightweightDaemonServiceManaged(lightState.state.startupSource, lightState.state.serviceLabel)) {
+            skipOwnerEvaluation = true;
+          }
+        }
+      }
+      if (!skipOwnerEvaluation) {
+        const { evaluateCurrentDaemonOwner } = await import('@/daemon/ownership/evaluateCurrentDaemonOwner');
+        const ownership = await evaluateCurrentDaemonOwner();
+        if (ownership.kind !== 'none' && ownership.owner.serviceManaged !== false) {
+          const { renderDaemonOwnerConflict } = await import('@/daemon/ownership/renderDaemonOwnerConflict');
+          const message = renderDaemonOwnerConflict({
+            intent: 'daemon-stop',
+            owner: ownership.owner,
+          });
+          console.error(errorFrame(message.title, [...message.lines]));
+          process.exit(1);
+        }
       }
     }
     await steps.run('Stopping daemon', () => stopDaemon({

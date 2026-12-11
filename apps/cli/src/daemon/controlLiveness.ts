@@ -13,7 +13,7 @@ async function pingAuthenticatedControl(input: Readonly<{
   controlToken: string;
   timeoutMs: number;
 }>): Promise<DaemonControlLivenessProbeResult> {
-  const { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } = await import('@happier-dev/cli-common/homeTarget');
+  const { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } = await import('@happier-dev/release-runtime/httpRedirects');
   try {
     const response = await fetchWithCredentialRedirectRefusal(`http://127.0.0.1:${input.httpPort}/ping`, {
       method: 'POST',
