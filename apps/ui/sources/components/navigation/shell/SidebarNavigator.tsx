@@ -34,6 +34,7 @@ import type { CompactAppDestination } from '@/components/appShell/destinations/c
 import { createWorkspaceBarGeometry, WorkspaceBarGeometryContext } from '@/components/appShell/workspace/titleBar/workspaceBarGeometry';
 import { registerShellColumnActionOwner } from '@/sync/ops/actions/scopeActionFamily';
 import { VoiceTopBarPresenceMount } from '@/components/voice/presence/VoiceTopBarPresence';
+import { SideChatTitleStripLauncherSlot } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
@@ -90,7 +91,8 @@ if (process.env.EXPO_PUBLIC_HAPPIER_DEMO_BUILD === '1') {
 }
 
 const TITLE_STRIP_TRAILING_ROW = { flexDirection: 'row', alignItems: 'center' } as const;
-const TITLE_STRIP_TRAILING = <View style={TITLE_STRIP_TRAILING_ROW}><AppShellTitleMoreSlot />{VOICE_TOP_BAR_TRAILING}{DEMO_TITLE_STRIP_TRAILING}</View>;
+// The Side Chat launcher stands in the strip's own row, immediately before Voice.
+const TITLE_STRIP_TRAILING = <View style={TITLE_STRIP_TRAILING_ROW}><AppShellTitleMoreSlot /><SideChatTitleStripLauncherSlot />{VOICE_TOP_BAR_TRAILING}{DEMO_TITLE_STRIP_TRAILING}</View>;
 
 /** Sessions is the column people return to most: once shown it stays mounted, hidden while another destination is open. */
 const SESSIONS_COLUMN: AppShellColumnModel = { kind: 'builtin', id: 'sessions' };

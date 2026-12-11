@@ -14,6 +14,7 @@ import { SessionCreationKeyV1Schema, type SessionCreationKeyV1 } from '@happier-
 import { SessionServerStartSpawnDraftV1Schema, projectSessionSpawnNewActionAuthoringInputV2, type SessionServerStartSpawnDraftV1, type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { ManagedAcquireAgentStartV1Schema, type ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { RawIngressStructuredInputV1Schema, type RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { countSessionStructuredInputAttachmentsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAuthoringV1';
 import { buildSessionConfigOptionOverridesFromServerStart } from '@happier-dev/protocol/workflows/workflowSessionAuthoringV1';
 import type { SecretReferenceOverlayV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SessionModelSelectionSchema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
@@ -1373,6 +1374,8 @@ type SessionSpawnNewInputFromAuthoringParams = Readonly<
         sourceContext?: SessionSpawnSourceContextV1 | null;
         agentInstallConsent?: SessionSpawnNewInputV2['agentInstallConsent'];
         secretReferenceOverlay?: SecretReferenceOverlayV1;
+        /** A Side Chat's exact renderer route: part of the immutable birth, on every producer's first spawn. */
+        sideChatUiRouteV1?: SessionSpawnNewInputV2['sideChatUiRouteV1'];
     }
 >;
 
@@ -1385,7 +1388,7 @@ function resolveSessionAuthoringCreationInput(params: SessionSpawnNewInputFromAu
     return {
         creationKey,
         ...(params.recordAssociationKey === undefined ? {} : { recordAssociationKey: params.recordAssociationKey }),
-        ...(normalizedInitialMessage || structuredInput?.composerAttachments?.length || params.initialReviewComments
+        ...(normalizedInitialMessage || countSessionStructuredInputAttachmentsV1(structuredInput) || params.initialReviewComments
             ? { initialInput: {
                 ...(normalizedInitialMessage ? { text: normalizedInitialMessage } : {}),
                 ...(structuredInput ? { structuredInput } : {}),
@@ -1395,6 +1398,7 @@ function resolveSessionAuthoringCreationInput(params: SessionSpawnNewInputFromAu
         ...(params.sourceContext ? { sourceContext: params.sourceContext } : {}),
         ...(params.agentInstallConsent ? { agentInstallConsent: params.agentInstallConsent } : {}),
         ...(params.secretReferenceOverlay ? { secretReferenceOverlay: params.secretReferenceOverlay } : {}),
+        ...(params.sideChatUiRouteV1 ? { sideChatUiRouteV1: params.sideChatUiRouteV1 } : {}),
         ...(params.draft.access?.grants.length ? { initialAccess: params.draft.access } : {}),
         ...(params.draft.initialTriggers?.length ? { initialTriggers: params.draft.initialTriggers } : {}),
     };

@@ -7,6 +7,15 @@ export type SideChatOpenResult =
     | Readonly<{ status: 'applied' }>
     | Readonly<{ status: 'unavailable'; reason: string }>;
 
+/**
+ * Whether an open left its window on screen: applied, or refused only because another renderer holds the route,
+ * where the window stands with its own explicit reclaim and the route stays unclaimed. Every open caller reads this
+ * instead of treating that refusal as a failed open.
+ */
+export function isSideChatOpenPresented(result: SideChatOpenResult | Readonly<{ status: 'unavailable'; reason?: string }>): boolean {
+    return result.status === 'applied' || result.reason === 'route_claim_refused';
+}
+
 export function isSideChatBodyVisible(chat: SideChat, pageTookSeat: boolean): boolean {
     return !chat.collapsed && !pageTookSeat;
 }

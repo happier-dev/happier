@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { Modal } from '@/modal';
 import { storage } from '@/sync/domains/state/storageStore';
 import { SideChatSwitcher } from './SideChatSwitcher';
 
@@ -90,6 +91,56 @@ it('shows live bodyless rows in the current Home and opens the exact row once', 
         expect(close).toHaveBeenCalledOnce();
     } finally {
         await act(async () => root.unmount());
+        measure.mockRestore();
+        storage.setState(previous);
+        container.remove();
+    }
+});
+
+it('closes without an error when the window opened with its reclaim offer, and explains a real refusal', async () => {
+    const home = 'side-chat-switcher-refusal-home';
+    const target = { serverId: home, sessionId: 'occupied' };
+    const previous = storage.getState();
+    storage.setState({
+        profileScope: { serverId: home, accountId: 'account' },
+        sessionListRowsByServerId: { [home]: { [target.sessionId]: createSessionListRenderableSessionFixture({
+            id: target.sessionId, metadata: { name: 'Occupied route', host: 'runner', path: '/workspace' },
+        }) } },
+    });
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(async () => {});
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        x: 100, y: 120, width: 200, height: 40, top: 120, left: 100, right: 300, bottom: 160, toJSON: () => ({}),
+    });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const close = vi.fn();
+    let result: { status: 'unavailable'; reason: string } = { status: 'unavailable', reason: 'route_claim_refused' };
+    const open = vi.fn(async () => result);
+    function Harness() {
+        const anchorRef = React.useRef<HTMLButtonElement>(null);
+        return <>
+            <button ref={anchorRef}>Switcher</button>
+            <SideChatSwitcher anchorRef={anchorRef} active={[target]} recents={[]} serverId={home} open={open} onClose={close} />
+        </>;
+    }
+    const row = () => document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-active-occupied"]');
+    try {
+        await act(async () => root.render(<Harness />));
+        expect(row()).not.toBeNull();
+        await act(async () => row()?.click());
+        expect(open).toHaveBeenCalledOnce();
+        expect(close).toHaveBeenCalledOnce();
+        expect(alert).not.toHaveBeenCalled();
+
+        result = { status: 'unavailable', reason: 'side_chat_target_unavailable' };
+        close.mockClear();
+        await act(async () => row()?.click());
+        expect(alert).toHaveBeenCalledOnce();
+        expect(close).not.toHaveBeenCalled();
+    } finally {
+        await act(async () => root.unmount());
+        alert.mockRestore();
         measure.mockRestore();
         storage.setState(previous);
         container.remove();

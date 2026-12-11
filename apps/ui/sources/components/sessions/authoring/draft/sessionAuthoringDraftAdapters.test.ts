@@ -326,6 +326,19 @@ describe('sessionAuthoringDraftAdapters', () => {
         expect(executionTarget.machineId).toBe('enrolled');
         expect(continuation).toEqual(spawnAuthoring);
     });
+    it('births a Side Chat with its renderer route on both the managed first birth and the ordinary spawn', () => {
+        const draft = buildNewSessionAuthoringDraftFromResolvedInputs({
+            directory: '/workspace/project', prompt: 'Draft in Side Chat',
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            connectedServices: null,
+        });
+        const sideChatUiRouteV1 = { rendererId: 'renderer-1', recordPin: { kind: 'workflow', id: 'workflow-1' } } as const;
+        const params = { draft, creationKey: 'side-chat-birth', permissionMode: 'default', configurationUpdatedAtMs: 1, sideChatUiRouteV1 };
+        expect(buildManagedAcquireAgentStartV1FromAuthoringDraft(params)).toMatchObject({ sideChatUiRouteV1 });
+        expect(buildSessionSpawnNewInputV2FromAuthoringDraft({ ...params,
+            draft: { ...draft, executionTarget: { kind: 'machine', target: { serverId: 'home', machineId: 'enrolled' } } } }))
+            .toMatchObject({ sideChatUiRouteV1 });
+    });
     it('retains qualified Project context through reopen and both Session admission paths', () => {
         const projectContext = { projectRef: { serverId: 'server-1', projectKey: 'project-key' }, sourceRef: { serverId: 'server-1', sourceId: 'source-id' } };
         const draft = buildNewSessionAuthoringDraftFromTempData({ prompt: 'Start here', directory: '/workspace/project',

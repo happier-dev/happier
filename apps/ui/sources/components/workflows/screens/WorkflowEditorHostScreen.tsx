@@ -149,6 +149,7 @@ import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDra
 import { readWorkflowAgentRevision, type WorkflowAgentRevision } from '@/sync/domains/workflows/workflowAgentRevision';
 import { useWorkflowAgentAuthoring, workflowSideChatRecord } from '../authoring/useWorkflowAgentAuthoring';
 import { useSideChat, useSideChatRecordSession } from '@/components/sessions/sideChat/SideChatProvider';
+import { isSideChatOpenPresented } from '@/components/sessions/sideChat/sideChatPresentation';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { useWorkflowAgentRevision } from '../authoring/useWorkflowAgentRevision';
 import type { WorkflowTestStepRequest } from '../editor/stepIo/WorkflowStepIoOverlay';
@@ -2334,8 +2335,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const isCurrent = () => sourceIsCurrent() && (accountLifetime?.isCurrent() ?? true);
         if (authoringSessionId && authoringServerId && sideChat) {
             const result = await sideChat.open({ sessionId: authoringSessionId, serverId: authoringServerId }, recordRef, isCurrent);
-            if (result.status === 'applied' || !isCurrent()) return;
-            if (result.reason !== 'not_found') {
+            if (isSideChatOpenPresented(result) || !isCurrent()) return;
+            if (result.status === 'unavailable' && result.reason !== 'not_found') {
                 Modal.alert(t('common.error'), t('sideChat.unavailable'));
                 return;
             }

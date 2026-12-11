@@ -2,17 +2,21 @@ import * as React from 'react';
 import { Keyboard, Platform, TextInput, View, useWindowDimensions, type ViewStyle } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_ICON_BUTTON_SIZE, type FrameRect } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_ICON_BUTTON_SIZE, resolveHappierTitleRowInsetPx, type FrameRect } from '@happier-dev/plugin-ui/presentation';
 import type { SideChatCurrentUiRouteV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 
 import { captureSideChatCurrentUiRoute, claimSideChatCurrentUiRoute, readSideChatRendererId,
     subscribeSideChatRendererId } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
+import { AppShellTailSlot } from '@/components/navigation/shell/appShellTail';
+import { DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX } from '@/components/navigation/shell/desktopChrome/desktopChromeMetrics';
 import { useComposerKeyboardLayout } from '@/components/sessions/keyboardAvoidance';
 import { useSideChatBodyTakenOver } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
+import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { NativeBackLayerBoundary } from '@/components/ui/overlays/NativeBackLayerBoundary';
@@ -43,14 +47,14 @@ import { resolveWorkspaceDestinationEntityItem } from '@/components/appShell/wor
 import { useDragSessionWindowBounds } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
 import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { SideChatContext, type SideChatTarget } from './SideChatProvider';
-import { SideChatDockedContext, SideChatLauncherReserveContext } from './sideChatLauncherReserve';
+import { SideChatDockedContext, SideChatLauncherReserveContext, SideChatLauncherSlotContext } from './sideChatLauncherReserve';
 import { SideChatFloatingFrame } from './SideChatFloatingFrame';
 import { SideChatSheetGrabber, SideChatWindowSurface, SideChatWindowTitle } from './SideChatWindowChrome';
 import type { SideChatSheetDetentChange } from './sideChatSheetDetent';
 import { registerSideChatActionOwner } from './sideChatActionOwner';
 import { createSideChatLauncherDropTarget } from './sideChatEntityDrop';
 import { readSideChatDeviceState, saveSideChatDeviceState } from './sideChatDeviceState';
-import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOverlayPresented, type SideChat, type SideChatOpenResult, type SideChatPlacement, type SideChatPresentation } from './sideChatPresentation';
+import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOpenPresented, isSideChatOverlayPresented, type SideChat, type SideChatOpenResult, type SideChatPlacement, type SideChatPresentation } from './sideChatPresentation';
 import { useSideChatSwitcherShortcut } from './useSideChatSwitcherShortcut';
 
 const EMPTY_ADDRESSES: readonly SideChatTarget[] = Object.freeze([]);
@@ -161,6 +165,13 @@ function useSideChatWindowSlice(
     return React.useSyncExternalStore(subscribe, getSnapshot, () => null);
 }
 const CHAT_MIN_WIDTH = PAGE_LIST_METRICS.dialogWidthPx.default;
+/**
+ * The launcher's hit area in the desktop title strip, as Voice's resting mic beside it: 6 px above stops at the window
+ * edge, 4 below. It reaches its whole leading gap and none of the trailing one, which Voice's mic takes.
+ */
+const TITLE_STRIP_LAUNCHER_TARGET_EDGES_PX = { leading: 8, trailing: 0, top: 6, bottom: 4 } as const;
+/** Elsewhere the launcher stands on the shell's one title row, level with the page header's trailing controls. */
+const TITLE_ROW_LAUNCHER_TOP_PX = resolveHappierTitleRowInsetPx(HAPPIER_ICON_BUTTON_SIZE);
 const SHEET_MEDIUM = 0.56;
 const SHEET_LARGE = 0.74;
 // The floating window's header is its drag handle; touch on a wide tablet browser must not pan the page instead.
@@ -262,6 +273,9 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     const { lifetime, presentation } = useSideChatPresentationHost(enabled, desktop);
     const layout = useSideChatHostLayout(presentation, desktop);
     const launcher = React.useRef<View>(null);
+    // A desktop window's title strip offers the launcher a place in its trailing controls, before Voice.
+    const [launcherSlot, setLauncherSlot] = React.useState<HTMLElement | null>(null);
+    const attachLauncherSlot = React.useCallback((node: unknown) => setLauncherSlot(node as HTMLElement | null), []);
     const launcherControl = React.useRef<FocusReturnTarget>(null);
     const registerLauncherControl = React.useCallback((target: FocusReturnTarget) => { launcherControl.current = target; }, []);
     const focusOrigin = React.useRef<FocusReturnTarget>(null);
@@ -316,7 +330,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                 });
             },
         });
-        if (result.status === 'applied' || result.reason === 'route_claim_refused') {
+        if (isSideChatOpenPresented(result)) {
             if (fromOutsideOverlay) focusOrigin.current = origin;
             closeSwitcher();
         }
@@ -410,26 +424,31 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                     it, keeps its own header controls on top (W5 Chromium hit-tested the docked Close to the launcher). */}
                 <View style={styles.page} testID="side-chat-page">
                     <SideChatDockedContext.Provider value={sideChatDocked}>
-                        <SideChatLauncherReserveBoundary reserveActive={Boolean(presentation && lifetime && !desktop)}>
-                            {children}
-                        </SideChatLauncherReserveBoundary>
+                        <SideChatLauncherSlotContext.Provider value={attachLauncherSlot}>
+                            <SideChatLauncherReserveBoundary reserveActive={Boolean(presentation && lifetime && !desktop)}>
+                                {children}
+                            </SideChatLauncherReserveBoundary>
+                        </SideChatLauncherSlotContext.Provider>
                     </SideChatDockedContext.Provider>
-                    {presentation && lifetime ? <SideChatLauncherButton
-                        launcherRef={launcher}
-                        scope={lifetime.scope}
-                        isScopeCurrent={lifetime.isCurrent}
-                        onPress={pressLauncher}
-                        controlRef={registerLauncherControl}
-                        expanded={activeSwitcher !== null}
-                    /> : null}
+                    {presentation && lifetime ? <AppShellTailSlot host={desktop ? launcherSlot : null}>
+                        <SideChatLauncherButton
+                            launcherRef={launcher}
+                            scope={lifetime.scope}
+                            isScopeCurrent={lifetime.isCurrent}
+                            onPress={pressLauncher}
+                            controlRef={registerLauncherControl}
+                            expanded={activeSwitcher !== null}
+                            inTitleStrip={desktop && launcherSlot !== null}
+                        />
+                    </AppShellTailSlot> : null}
                 </View>
-                {presentation && layout.expandedDockSessionId && showExpandedDock ? <SideChatDockedWindow
+                {presentation && layout.expandedDockSessionId && showExpandedDock ? <SideChatWindow
                     key={layout.expandedDockSessionId}
                     sessionId={layout.expandedDockSessionId} presentation={presentation}
-                    desktop toggleSwitcher={toggleSwitcher} restoreOpener={restoreOpener}
+                    desktop docked toggleSwitcher={toggleSwitcher} restoreOpener={restoreOpener}
                     closeChat={close} reclaim={reclaim}
                 /> : null}
-                {activeDraft && desktop ? <View style={[styles.dockedSheet, { width: CHAT_MIN_WIDTH, flex: 0 }]}>{draftContent}</View> : null}
+                {activeDraft && desktop ? <SideChatDraftDock presentation={activeDraft.owner}>{draftContent}</SideChatDraftDock> : null}
             </View>
             {presentation && lifetime ? <>
                 <View pointerEvents={pointer.nativePointerEvents} style={[styles.floatLayer, pointer.webStyle]} testID="side-chat-overlay">
@@ -517,12 +536,16 @@ const SideChatLauncherButton = React.memo(function SideChatLauncherButton(props:
     onPress: (event: Parameters<typeof readPressFocusReturnTarget>[0]) => void;
     controlRef: (target: FocusReturnTarget) => void;
     expanded: boolean;
+    /** In the desktop title strip's own flow, before Voice; otherwise it floats in the page column's top corner. */
+    inTitleStrip: boolean;
 }>): React.ReactElement {
     const insets = useChromeSafeAreaInsets();
     const { theme } = useUnistyles();
+    const { inTitleStrip } = props;
     const launcherStyle = React.useMemo(
-        () => [styles.launcher, { top: insets.top + theme.space.s8, right: insets.right + theme.space.s8 }],
-        [insets.right, insets.top, theme.space.s8],
+        () => inTitleStrip ? styles.launcherInTitleStrip
+            : [styles.launcher, { top: insets.top + TITLE_ROW_LAUNCHER_TOP_PX, right: insets.right + theme.space.s8 }],
+        [inTitleStrip, insets.right, insets.top, theme.space.s8],
     );
     // A Session dragged onto the launcher opens in Side Chat; the switcher and menu stay the keyboard path.
     const runtime = useEntityDragDropRuntime();
@@ -539,7 +562,11 @@ const SideChatLauncherButton = React.memo(function SideChatLauncherButton(props:
         dropRef(node);
     }, [dropRef, hostBounds, launcherRef]);
     return <View ref={attach} collapsable={false} style={launcherStyle} onLayout={hostBounds.onLayout}>
-        <IconButton iconName="sparkle" accessibilityLabel={t('sideChat.openSwitcher')}
+        {/* A top-bar control like its neighbours: the plain chrome square and glyph ink, never a filled disc. */}
+        <IconButton variant="plain" size={HAPPIER_ICON_BUTTON_SIZE}
+            icon={<ChromeGlyph name="sparkle" size={inTitleStrip ? DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX : ICON_SIZE.md} />}
+            interactiveTargetEdgesPx={inTitleStrip ? TITLE_STRIP_LAUNCHER_TARGET_EDGES_PX : undefined}
+            accessibilityLabel={t('sideChat.openSwitcher')} tooltip={t('sideChat.openSwitcher')} tooltipPlacement="bottom"
             onPress={props.onPress}
             controlRef={props.controlRef} expanded={props.expanded} hasPopup="dialog"
             shortcutCommandId="sideChat.switcher.open" testID="side-chat-launcher" />
@@ -547,21 +574,43 @@ const SideChatLauncherButton = React.memo(function SideChatLauncherButton(props:
     </View>;
 });
 
-const SideChatDockedWindow = React.memo(function SideChatDockedWindow(props: Readonly<{
-    sessionId: string;
-    presentation: SideChatPresentation;
-    desktop: boolean;
-    toggleSwitcher: (anchor: SwitcherAnchor, origin?: FocusReturnTarget) => void;
-    restoreOpener: () => void;
-    closeChat: (sessionId: string) => void;
-    reclaim: (chat: SideChat) => Promise<void> | undefined;
+/**
+ * The docked column beside the page, the one width owner for an expanded docked Side Chat and the New Side Chat draft:
+ * the device's committed dock width, kept between the chat minimum and what leaves the page its own minimum. It reads
+ * the window width here, so a resize never re-renders the chat inside it.
+ */
+const SideChatDockColumn = React.memo(function SideChatDockColumn(props: Readonly<{
+    dockWidth: number | undefined;
+    onCommitDockWidth: (widthPx: number) => void;
+    onStartShouldSetResponderCapture?: () => boolean;
+    testID: string;
+    children: React.ReactNode;
 }>) {
     const viewport = useSideChatDockedViewport();
-    return <SideChatWindow
-        sessionId={props.sessionId} presentation={props.presentation} viewport={viewport}
-        desktop={props.desktop} docked toggleSwitcher={props.toggleSwitcher} restoreOpener={props.restoreOpener}
-        closeChat={props.closeChat} reclaim={props.reclaim}
-    />;
+    const limit = Math.max(0, viewport.width - CHAT_MIN_WIDTH);
+    const minWidth = Math.min(CHAT_MIN_WIDTH, limit);
+    const width = Math.min(limit, Math.max(minWidth, props.dockWidth ?? CHAT_MIN_WIDTH));
+    return <View style={styles.dock} onStartShouldSetResponderCapture={props.onStartShouldSetResponderCapture}>
+        <ResizableDockedPane widthPx={width} minWidthPx={minWidth} maxWidthPx={limit}
+            testID={props.testID} onCommitWidthPx={props.onCommitDockWidth}>
+            <View style={styles.dockedSheet}>{props.children}</View>
+        </ResizableDockedPane>
+    </View>;
+});
+
+const readNoDockWidth = () => undefined;
+
+/** New Side Chat on a desktop window: the draft stands in the docked column a chat it becomes will keep. */
+const SideChatDraftDock = React.memo(function SideChatDraftDock(props: Readonly<{
+    presentation: SideChatPresentation;
+    children: React.ReactNode;
+}>) {
+    const { presentation } = props;
+    const readDockWidth = React.useCallback(() => presentation.readDevice().dockWidth, [presentation]);
+    const dockWidth = React.useSyncExternalStore(presentation.subscribe, readDockWidth, readNoDockWidth);
+    return <SideChatDockColumn dockWidth={dockWidth} onCommitDockWidth={presentation.commitDockWidth} testID="side-chat-draft-docked">
+        {props.children}
+    </SideChatDockColumn>;
 });
 
 const SideChatPhoneDraftOverlay = React.memo(function SideChatPhoneDraftOverlay(props: Readonly<{
@@ -757,7 +806,6 @@ const SideChatWindowBody = React.memo(function SideChatWindowBody(props: Readonl
 const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     sessionId: string;
     presentation: SideChatPresentation;
-    viewport?: FrameRect;
     desktop: boolean;
     docked?: boolean;
     toggleSwitcher: (anchor: SwitcherAnchor, origin?: FocusReturnTarget) => void;
@@ -767,7 +815,7 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     withdrawn?: boolean;
 }>) {
     const { theme } = useUnistyles();
-    const { sessionId, presentation, desktop, viewport, toggleSwitcher, restoreOpener, closeChat, reclaim: reclaimProp } = props;
+    const { sessionId, presentation, desktop, toggleSwitcher, restoreOpener, closeChat, reclaim: reclaimProp } = props;
     const slice = useSideChatWindowSlice(presentation, sessionId, Boolean(props.docked));
     const chat = slice?.chat ?? null;
     const chatRef = React.useRef(chat);
@@ -850,15 +898,10 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
         styles.dockedCollapsed, { right: theme.space.s12, bottom: theme.space.s12 + collapsedStackIndex * (headerHeight + theme.space.s8) },
     ]}><SideChatWindowSurface shape="bar" focused={focused}>{header}</SideChatWindowSurface></View>;
 
-    const limit = Math.max(0, (viewport?.width ?? 0) - CHAT_MIN_WIDTH);
-    const minWidth = Math.min(CHAT_MIN_WIDTH, limit);
-    const width = Math.min(limit, Math.max(minWidth, slice?.dockWidth ?? CHAT_MIN_WIDTH));
-    return <View style={styles.dock} onStartShouldSetResponderCapture={focusOnDockCapture}>
-        <ResizableDockedPane widthPx={width} minWidthPx={minWidth} maxWidthPx={limit}
-        testID="side-chat-docked" onCommitWidthPx={presentation.commitDockWidth}>
-            <View style={styles.dockedSheet}>{header}{body}</View>
-        </ResizableDockedPane>
-    </View>;
+    return <SideChatDockColumn dockWidth={slice?.dockWidth} onCommitDockWidth={presentation.commitDockWidth}
+        onStartShouldSetResponderCapture={focusOnDockCapture} testID="side-chat-docked">
+        {header}{body}
+    </SideChatDockColumn>;
 });
 
 const SideChatReclaimButton = React.memo(function SideChatReclaimButton({ address, reclaim }: { address: SideChatTarget; reclaim: () => void | Promise<void> }) {
@@ -923,6 +966,8 @@ const styles = StyleSheet.create(theme => ({
     dock: { alignSelf: 'stretch' },
     floatLayer: { position: 'absolute', top: 0, bottom: 0, right: 0, left: 0, zIndex: VOICE_ORB_Z_INDEX - 1 },
     launcher: { position: 'absolute', zIndex: VOICE_ORB_Z_INDEX - 1 },
+    // Voice follows in the strip's row: the gap its resting mic's hit area takes on its leading side.
+    launcherInTitleStrip: { marginRight: TITLE_STRIP_LAUNCHER_TARGET_EDGES_PX.leading },
     header: {
         flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s4,
         paddingLeft: theme.space.s12, paddingRight: theme.space.s4,

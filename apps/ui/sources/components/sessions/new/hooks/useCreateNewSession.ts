@@ -1043,6 +1043,7 @@ export function useCreateNewSession(params: Readonly<{
                             initialReviewComments: opts.initialInputReviewComments,
                             sourceContext: submitted.sourceContext ?? null,
                             agentInstallConsent,
+                            sideChatUiRouteV1: embeddedHost?.sideChatUiRouteV1,
                         }),
                     } : {}),
                     retryInstallation: opts.managedMachineRetryInstallation,
@@ -2056,13 +2057,12 @@ export function useCreateNewSession(params: Readonly<{
                         agentInstallConsent,
                         secretReferenceOverlay,
                         managedCreation,
+                        sideChatUiRouteV1: embeddedHost?.sideChatUiRouteV1,
                     });
                 const birthOrigin = current.authoringOrigin && supportsMachineOperationProtocolCapabilityV1(
                     current.selectedMachine?.operationProtocolCapabilities, 'sessionSpawnAuthoringOrigin',
                 ) ? current.authoringOrigin : undefined;
-                const spawnInput = { ...authoredSpawnInput,
-                    ...(embeddedHost?.sideChatUiRouteV1 ? { sideChatUiRouteV1: embeddedHost.sideChatUiRouteV1 } : {}),
-                    ...(birthOrigin ? { authoringOrigin: birthOrigin } : {}) };
+                const spawnInput = { ...authoredSpawnInput, ...(birthOrigin ? { authoringOrigin: birthOrigin } : {}) };
                 // Readiness and strict input construction may refuse before dispatch.
                 // Publish spawning only after those synchronous admissions succeed.
                 launchAttempt = markNewSessionLaunchAttemptSpawning(launchAttempt);

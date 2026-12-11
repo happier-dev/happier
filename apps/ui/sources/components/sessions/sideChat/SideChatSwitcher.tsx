@@ -22,7 +22,7 @@ import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
 import { getSessionName, getSessionStatus, getSessionSubtitle } from '@/utils/sessions/sessionUtils';
 import type { SideChatTarget } from './SideChatProvider';
-import type { SideChatOpenResult } from './sideChatPresentation';
+import { isSideChatOpenPresented, type SideChatOpenResult } from './sideChatPresentation';
 import { useSideChatRecordHistory } from './useSideChatRecordHistory';
 
 const styles = StyleSheet.create(theme => ({
@@ -146,7 +146,7 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
     }, [active, isRecordingVisible, recents, recordRef, recordRows, serverId]);
     const choose = React.useCallback(async (target: SideChatTarget, record?: CurrentUiContextRecordRef) => {
         const result = await (record ? open(target, record) : open(target));
-        if (result.status === 'applied') onClose();
+        if (isSideChatOpenPresented(result)) onClose();
         else Modal.alert(t('common.error'), t('sideChat.unavailable'));
     }, [onClose, open]);
     const chooseForRecord = React.useCallback(({ serverId, sessionId }: SideChatTarget) => {

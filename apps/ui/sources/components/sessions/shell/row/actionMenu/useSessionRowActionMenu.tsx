@@ -4,6 +4,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { confirmSessionDelete } from '@/components/sessions/actions/confirmSessionDelete';
 import { confirmSessionArchive } from '@/components/sessions/actions/confirmSessionArchive';
 import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
+import { isSideChatOpenPresented } from '@/components/sessions/sideChat/sideChatPresentation';
 import { isReadableSessionSelectionCandidate } from '@/components/sessions/selection/sessionSelectionCandidates';
 import * as React from 'react';
 import type { View } from 'react-native';
@@ -422,7 +423,8 @@ export function useSessionRowActionMenu(params: Readonly<{
         const reminderTarget = openedTarget.current ?? target;
         if (itemId === SESSION_ROW_ACTION_OPEN_SIDE_CHAT_ID) {
             const selectedAddress = normalizeSessionAddress(reminderTarget.serverId, reminderTarget.sessionId);
-            if (selectedAddress && (await sideChat?.open(selectedAddress))?.status === 'applied') params.onOpenedInSideChat?.();
+            const opened = selectedAddress ? await sideChat?.open(selectedAddress) : undefined;
+            if (opened && isSideChatOpenPresented(opened)) params.onOpenedInSideChat?.();
             else Modal.alert(t('common.error'), t('sideChat.unavailable'));
             return;
         }

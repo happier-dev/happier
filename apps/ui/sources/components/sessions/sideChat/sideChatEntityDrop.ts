@@ -7,6 +7,7 @@ import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntime
 import { matchWorkspaceDestinationRoute } from '@/components/appShell/workspace/workspaceRoutes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
+import { isSideChatOpenPresented } from './sideChatPresentation';
 
 const SESSION_KINDS = Object.freeze(['session'] as const);
 const LAUNCHER_ACCEPTED_KINDS_WITH_TABS: readonly EntityDragKindV1[] = Object.freeze(['session', 'destination', 'workspace-tab'] as const);
@@ -90,7 +91,7 @@ export function createSideChatLauncherDropTarget(input: Readonly<{
             }
             if (!result.ok) return { status: 'refused', reason: { code: result.errorCode ?? 'action_failed', message: t('sideChat.unavailable') } };
             const opened = AppShellActionOutputSchemas[SIDE_CHAT_ACTION_IDS.open].safeParse(result.result);
-            return opened.success && opened.data.status === 'applied' ? { status: 'applied' } : { status: 'refused', reason: unavailable() };
+            return opened.success && isSideChatOpenPresented(opened.data) ? { status: 'applied' } : { status: 'refused', reason: unavailable() };
         },
     };
 }
