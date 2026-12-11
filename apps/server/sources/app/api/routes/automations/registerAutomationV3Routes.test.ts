@@ -1704,7 +1704,10 @@ describe("registerAutomationV3Routes", () => {
         const route = createRouteTestBuilder({
             method: "GET",
             path: "/v3/automations/:id/runs",
-            registerRoutes: registerAutomationV3Routes,
+            registerRoutes(app) {
+                // The route harness implements the Fastify registration methods used here.
+                registerAutomationV3Routes(app as unknown as Parameters<typeof registerAutomationV3Routes>[0]);
+            },
         });
         listAutomationRuns.mockResolvedValueOnce({ runs: [], nextCursor: null });
         const { response } = await route.invoke({
