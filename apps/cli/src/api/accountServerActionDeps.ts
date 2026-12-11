@@ -99,7 +99,7 @@ import { resolveSessionProjectScopeV1 } from '@happier-dev/protocol/sessions/lis
 import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { resolveUsagePageAggregation, UsageAccountingSourceSnapshot, UsagePoolSourceSnapshot, UsageQueryPoolSnapshot, UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import { ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, type ConnectedServicePoolSelectionGetRequestV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { ConnectedServiceQuotaGetResultV1Schema, type ConnectedServiceQuotaGetResultV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
@@ -107,7 +107,6 @@ import { PublicProfileReadResultV1Schema } from '@happier-dev/protocol/account/p
 import { USAGE_PUBLIC_RECAP_ACTION_IDS, isUsagePublicRecapActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import { createCliAccountKvJsonTransport, resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import type { UsageCoachSuppressionPort, UsageCoachSuppressionStateV1 } from '@happier-dev/protocol/usage/coach/coachActions';
 import { readAccountSettingsV2Raw } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
@@ -937,30 +936,29 @@ export function createAccountServerActionDeps(input: Readonly<{
             });
             const canReadSelection = !context.externalActionCredential && !context.externalActionExecutionAuthorization;
             const { callExactMachineRpc, withSharedMachineRpcTransport } = await import('@/session/transport/rpc/machineRpc');
+            const settingsLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+            const assertPoolReadCurrent = () => {
+              context.signal?.throwIfAborted();
+              if (getActiveAccountSettingsSnapshotLifetimeToken() !== settingsLifetime) {
+                throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
+              }
+            };
+            const poolHost = {
+              assertCurrent: assertPoolReadCurrent,
+              readPoolSelection: (request: ConnectedServicePoolSelectionGetRequestV1) => {
+                assertPoolReadCurrent();
+                return callExactMachineRpc({ credentials, serverUrl: serverHttpBaseUrl, machineId: request.machineId,
+                  method: CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, request, signal: context.signal, requireCurrentMachine: true });
+              },
+            };
+            let poolAction: Promise<typeof import('@happier-dev/protocol/connect/execute-configuration-action')> | undefined;
             const readSelection = async (machineId: string, group: (typeof groups)[number]['group'],
               includeBorrowedQuota: boolean): Promise<UsageQueryPoolSnapshot['selection']> => {
               try {
-                context.signal?.throwIfAborted();
-                const { createCliConnectedServiceAction } = await import('@/session/actions/connectedServiceActionDeps');
-                const action = createCliConnectedServiceAction({ credentials, serverId, serverHttpBaseUrl,
-                  resolveHeaders: (caller, actionId, read) => {
-                    const authorization = resolveRequestHeaders({ context: caller, effectActionId: actionId, ...read });
-                    return requireExternalActionHeaders(authorization);
-                  },
-                  callMachineAction: async request => {
-                    context.signal?.throwIfAborted();
-                    const result = await callExactMachineRpc({ credentials, serverUrl: serverHttpBaseUrl,
-                      ...request, requireCurrentMachine: true });
-                    context.signal?.throwIfAborted();
-                    return result;
-                  },
-                });
-                const value = ConnectedServicePoolSelectionGetResponseV1Schema.parse(await action({
-                  actionId: 'connectedServices.pools.selection.get', input: { machineId, group,
-                    ...(includeBorrowedQuota ? { includeBorrowedQuota: true } : {}) }, context,
-                  ...(context.signal ? { signal: context.signal } : {}),
-                }));
-                context.signal?.throwIfAborted();
+                const { readConnectedServicePoolSelectionV1 } = await (poolAction ??= import('@happier-dev/protocol/connect/execute-configuration-action'));
+                const value = await readConnectedServicePoolSelectionV1(poolHost, { machineId, group,
+                  ...(includeBorrowedQuota ? { includeBorrowedQuota: true } : {}) });
+                if ('ok' in value) return { status: 'unknown', machineId, errorCode: value.errorCode };
                 return 'group' in value ? { status: 'available', machineId, value, asOfMs: value.observedAtMs }
                   : { status: value.code === 'unsupported' ? 'unsupported' : 'unknown', machineId, errorCode: value.code };
               } catch {
@@ -1026,10 +1024,6 @@ export function createAccountServerActionDeps(input: Readonly<{
                 errorCode: error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'usage_query_failed' };
             }
           }))));
-          const snapshots = await snapshotsRead;
-          if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-          const refusal = snapshots.find((snapshot): snapshot is ActionExecuteFailure => 'ok' in snapshot);
-          if (refusal) return refusal;
           const signed = Boolean(context.externalActionCredential || context.externalActionExecutionAuthorization);
           const authorizeQuotaRead = (request: Readonly<{ method: 'POST'; path: string; body: unknown }>) =>
             requireExternalActionHeaders(resolveRequestHeaders({ context, effectActionId: CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1, ...request }));
@@ -1043,37 +1037,6 @@ export function createAccountServerActionDeps(input: Readonly<{
             if (refusal) throw createActionExecuteFailureError(refusal);
             return result.response;
           };
-          // Cold plugin discovery has no abort signal, so start quota after the Accounting refusal check.
-          const quotaRead = settleRead(connectedAccountInputs.then(async result => {
-            if (!result.ok) throw result.error;
-            if (!result.value) return undefined;
-            const { storage, settings, parsedSettings, profile } = result.value;
-            const [{ readCliUsageQuota }, { createCliConnectedServiceQuotaAccountRead }, { createProviderAccountUsageHistoryWitnessReader }] = await Promise.all([
-              import('@/usage/readCliUsageQuota'), import('@/session/actions/connectedServiceActionDeps'),
-              import('@/daemon/connectedServices/accountUsage/readQuota'),
-            ]);
-            // Every quota child shares the Account inputs admitted for this invocation.
-            // Signed children carry their own exact Home proofs for quota effects.
-            const quotaAccountRead = createCliConnectedServiceQuotaAccountRead({
-              credentials, serverHttpBaseUrl, signal: context.signal, source: settings, settings: parsedSettings, storage,
-              ...(signed ? {} : { readHistoryWitness: createProviderAccountUsageHistoryWitnessReader() }),
-            });
-            const pendingBatch = signed ? undefined : (await import('./session/pendingQueueV2Transport')).createPendingResetStartsBatchReader;
-            return await readCliUsageQuota({ queries: userQueries, nowMs: accountingNowMs, context,
-              readQuota: createQuotaReader(true, quotaAccountRead), accounts: profile.connectedAccountsV4,
-              ...(pendingBatch ? { createPendingResetStartsBatchReader: sources => pendingBatch(sources, authorizeQuotaRead) } : {}),
-              includeDaySummariesInHeads: !signed,
-              readQuotaHeads: async (refs, range) => {
-                const { readQualifiedProviderAccountUsageHeadsV4 } = await import('./client/qualifiedConnectedAccountApi');
-                return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedProviderAccountUsageHeadsV4({
-                  refs, token: credentials.token, signal: context.signal,
-                  // Signed quota admission allows batch current records and scalar history/coverage proofs.
-                  ...(range ? { range } : {}),
-                  dispatch: dispatchQuotaRead,
-                }));
-              },
-            });
-          }));
           const sharedQuotaRead = settleRead(readUsageSharedQuotaByQuery(userQueries, async sessionId => {
             try {
               const [{ readQualifiedProviderAccountSessionTeamQuotaV1 }, { createTeamCredentialQuotaReader },
@@ -1121,6 +1084,41 @@ export function createAccountServerActionDeps(input: Readonly<{
               return { kind: 'error', errorCode: refusal?.errorCode ?? 'usage_quota_read_failed' };
             }
           }));
+          const snapshots = await snapshotsRead;
+          if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+          const refusal = snapshots.find((snapshot): snapshot is ActionExecuteFailure => 'ok' in snapshot);
+          if (refusal) return refusal;
+          // Cold plugin discovery has no abort signal, so start quota after the Accounting refusal check.
+          const quotaRead = settleRead(connectedAccountInputs.then(async result => {
+            if (!result.ok) throw result.error;
+            if (!result.value) return undefined;
+            const { storage, settings, parsedSettings, profile } = result.value;
+            const [{ readCliUsageQuota }, { createCliConnectedServiceQuotaAccountRead }, { createProviderAccountUsageHistoryWitnessReader }] = await Promise.all([
+              import('@/usage/readCliUsageQuota'), import('@/session/actions/connectedServiceActionDeps'),
+              import('@/daemon/connectedServices/accountUsage/readQuota'),
+            ]);
+            // Every quota child shares the Account inputs admitted for this invocation.
+            // Signed children carry their own exact Home proofs for quota effects.
+            const quotaAccountRead = createCliConnectedServiceQuotaAccountRead({
+              credentials, serverHttpBaseUrl, signal: context.signal, source: settings, settings: parsedSettings, storage,
+              ...(signed ? {} : { readHistoryWitness: createProviderAccountUsageHistoryWitnessReader() }),
+            });
+            const pendingBatch = signed ? undefined : (await import('./session/pendingQueueV2Transport')).createPendingResetStartsBatchReader;
+            return await readCliUsageQuota({ queries: userQueries, nowMs: accountingNowMs, context,
+              readQuota: createQuotaReader(true, quotaAccountRead), accounts: profile.connectedAccountsV4,
+              ...(pendingBatch ? { createPendingResetStartsBatchReader: sources => pendingBatch(sources, authorizeQuotaRead) } : {}),
+              includeDaySummariesInHeads: !signed,
+              readQuotaHeads: async (refs, range) => {
+                const { readQualifiedProviderAccountUsageHeadsV4 } = await import('./client/qualifiedConnectedAccountApi');
+                return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedProviderAccountUsageHeadsV4({
+                  refs, token: credentials.token, signal: context.signal,
+                  // Signed quota admission allows batch current records and scalar history/coverage proofs.
+                  ...(range ? { range } : {}),
+                  dispatch: dispatchQuotaRead,
+                }));
+              },
+            });
+          }));
           // Reading legacy Coach suppressions can reseal Account KV, so start it only after Accounting admits the query.
           const suppressionsRead = coachQueryKeys.size > 0 && settingsRead
             ? settingsRead.then(result => result.ok
@@ -1145,10 +1143,22 @@ export function createAccountServerActionDeps(input: Readonly<{
               return requireExternalActionHeaders(authorization);
             },
           });
-          const [detail, appAccounting, quotaResult, sharedQuotaResult, poolResult, connectedAccounts, settingsResult, suppressions] = await Promise.all([
+          const mcpCatalogRead = Promise.all([detailRead, suppressionsRead]).then(async ([detail, suppressions]) => {
+            if (!accountStorage || suppressions?.ok === false
+              || !detail.howYouWork.some(row => row.detail.coach?.detail?.mcpUsage?.length)) return;
+            context.signal?.throwIfAborted();
+            const [{ loadMcpServerCatalogV1 }, { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema }] = await Promise.all([
+              import('@happier-dev/protocol/mcp/servers/serverCatalogV1'), import('@happier-dev/protocol/mcp/servers/serverRowsV1'),
+            ]);
+            const catalog = await loadMcpServerCatalogV1({ ...accountStorage, signal: context.signal,
+              readRow: async () => McpServerCatalogRowReadResponseV1Schema.parse(await read(MCP_SERVER_CATALOG_ROWS_ROUTE_V1)) });
+            context.signal?.throwIfAborted();
+            return catalog;
+          });
+          const [detail, appAccounting, quotaResult, sharedQuotaResult, poolResult, connectedAccounts, settingsResult, suppressions, mcpCatalog] = await Promise.all([
             detailRead, appAccountingRead, quotaRead, sharedQuotaRead,
             Promise.race([poolsRead, connectedAccountInputs.then(result => result.ok ? poolsRead : result)]),
-            connectedAccountInputs, settingsRead, suppressionsRead,
+            connectedAccountInputs, settingsRead, suppressionsRead, mcpCatalogRead,
           ]);
           if (!appAccounting.ok) throw appAccounting.error;
           accounting.push(...appAccounting.value);
@@ -1194,15 +1204,6 @@ export function createAccountServerActionDeps(input: Readonly<{
                 });
               }
             }
-            context.signal?.throwIfAborted();
-          }
-          let mcpCatalog: McpServerCatalogSnapshotV1 | undefined;
-          if (accountStorage && !coachFailure && detail.howYouWork.some(row => row.detail.coach?.detail?.mcpUsage?.length)) {
-            const [{ loadMcpServerCatalogV1 }, { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema }] = await Promise.all([
-              import('@happier-dev/protocol/mcp/servers/serverCatalogV1'), import('@happier-dev/protocol/mcp/servers/serverRowsV1'),
-            ]);
-            mcpCatalog = await loadMcpServerCatalogV1({ ...accountStorage, signal: context.signal,
-              readRow: async () => McpServerCatalogRowReadResponseV1Schema.parse(await read(MCP_SERVER_CATALOG_ROWS_ROUTE_V1)) });
             context.signal?.throwIfAborted();
           }
           const aggregation = { queries: request.queries, accountSettings, quota, quotaByQuery, pools, pricingOverrides, coachPreferences: preferences ?? null, nowMs: accountingNowMs,

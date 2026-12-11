@@ -189,6 +189,29 @@ export async function prepareConnectedServiceRevokeInputV1(
   return inputs['connectedServices.accounts.revoke'].parse({ ...args, expectedCredentialRevision: profile.credentialRevision });
 }
 
+/** Read the exact requested pool and validate the Machine's response before disclosing it. */
+export async function readConnectedServicePoolSelectionV1(
+  host: Pick<ConnectedServiceConfigurationActionHostV1, 'assertCurrent' | 'readPoolSelection'>,
+  input: unknown,
+) {
+  const actionId = 'connectedServices.pools.selection.get';
+  const args = inputs[actionId].parse(input);
+  if (!host.readPoolSelection) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' } as const;
+  const value = await host.readPoolSelection(args);
+  host.assertCurrent();
+  const result = outputs[actionId].parse(value);
+  if ('group' in result && !sameQualifiedConnectedAccountGroupRef(result.group, args.group)) {
+    throw Object.assign(new Error('qualified_connected_accounts_inconsistent_peer'), { code: 'qualified_connected_accounts_inconsistent_peer' });
+  }
+  if ('group' in result && args.hypothetical && (!result.hypothetical
+      || result.hypothetical.strategy !== result.selection.decisionTrace.strategy
+      || (args.hypothetical.strategy !== undefined && result.hypothetical.strategy !== args.hypothetical.strategy)
+      || (args.hypothetical.atMs !== undefined && result.hypothetical.atMs !== args.hypothetical.atMs))) {
+    return { ok: false, errorCode: 'connected_account_daemon_response_invalid', error: 'connected_account_daemon_response_invalid' } as const;
+  }
+  return result;
+}
+
 /** Thin Action adapter over the existing settings writers, pool endpoints and reset RPC. */
 export async function executeConnectedServiceConfigurationActionV1(
   host: ConnectedServiceConfigurationActionHostV1,
@@ -506,23 +529,8 @@ export async function executeConnectedServiceConfigurationActionV1(
       }
       return result;
     }
-    case 'connectedServices.pools.selection.get': {
-      const args = inputs[actionId].parse(input);
-      if (!host.readPoolSelection) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-      const value = await host.readPoolSelection(args);
-      host.assertCurrent();
-      const result = outputs[actionId].parse(value);
-      if ('group' in result && !sameQualifiedConnectedAccountGroupRef(result.group, args.group)) {
-        throw Object.assign(new Error('qualified_connected_accounts_inconsistent_peer'), { code: 'qualified_connected_accounts_inconsistent_peer' });
-      }
-      if ('group' in result && args.hypothetical && (!result.hypothetical
-          || result.hypothetical.strategy !== result.selection.decisionTrace.strategy
-          || (args.hypothetical.strategy !== undefined && result.hypothetical.strategy !== args.hypothetical.strategy)
-          || (args.hypothetical.atMs !== undefined && result.hypothetical.atMs !== args.hypothetical.atMs))) {
-        return { ok: false, errorCode: 'connected_account_daemon_response_invalid', error: 'connected_account_daemon_response_invalid' };
-      }
-      return result;
-    }
+    case 'connectedServices.pools.selection.get':
+      return await readConnectedServicePoolSelectionV1(host, input);
     case 'connectedServices.accounts.revoke': {
       const { machineId, ...command } = inputs[actionId].parse(input);
       if (machineId && !host.controlCommand) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };

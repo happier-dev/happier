@@ -1,6 +1,6 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
-import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, CONNECTED_PRESENTATION_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { randomBytes } from 'node:crypto';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -427,10 +427,11 @@ describe('CLI and MCP personal usage Account transport', () => {
       machine: { ...createAvailableSessionSpawnMachineSnapshot(machineId), storageMode: 'plain',
         activeAt: Date.now(), presenceProtocolVersion: 1 },
     }));
+    let responseGroup = group.ref;
     socketBoundary.mockImplementation(() => createApiSessionSocketStub({ emitWithAck: async (event, payload) => {
       expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
       expect(payload).toMatchObject({ method: `${machineId}:${CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD}` });
-      return { ok: true, result: { group: group.ref, observedAtMs: now, borrowedQuota, selection: {
+      return { ok: true, result: { group: responseGroup, observedAtMs: now, borrowedQuota, selection: {
         selected: null, reason: 'manual_strategy', excluded: [],
         decisionTrace: { activeProfileId: null, reason: 'manual_strategy', strategy: 'manual', selectionBasis: 'manual_strategy',
           sticky: false, orderedEligibleCandidates: [], candidates: [] },
@@ -441,17 +442,25 @@ describe('CLI and MCP personal usage Account transport', () => {
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...createAccountServerActionDeps({
       token: 'recipient-token', serverId: 'home', serverHttpBaseUrl,
     }) });
+    const parseSelection = vi.spyOn(ConnectedServicePoolSelectionGetResponseV1Schema, 'parse');
     try {
-      const result = await executor.execute(USAGE_QUERY_ACTION_ID_V1, { queries: [{ machines: [machineId],
+      const readPool = () => executor.execute(USAGE_QUERY_ACTION_ID_V1, { queries: [{ machines: [machineId],
         includeAccounting: false, includeComparison: false, includeQuota: true, includeQuotaHistory: false,
         includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false, includeCoach: false,
       }] }, { surface: 'mcp', serverId: 'home' });
+      const result = await readPool();
+      expect.soft(parseSelection).toHaveBeenCalledTimes(1);
       expect(result.ok).toBe(true);
       const { results } = UsageQueryBatchResultSchema.parse(result.ok ? result.result : undefined);
       expect(results[0]?.pooledHeadline).toEqual({ kind: 'member_count', accountCount: 2 });
       expect(results[0]?.pools).toMatchObject([{ group: group.ref, memberAccountIds: borrowedQuota.map(row => row.profileId),
         selection: { status: 'available', machineId, value: { borrowedQuota } } }]);
+      responseGroup = { ...group.ref, groupId: 'other-pool' };
+      const mismatched = await readPool();
+      const mismatchedPool = UsageQueryBatchResultSchema.parse(mismatched.ok ? mismatched.result : undefined).results[0]?.pools?.[0];
+      expect(mismatchedPool?.selection).toEqual({ status: 'unknown', machineId, errorCode: 'pool_selection_unavailable' });
     } finally {
+      parseSelection.mockRestore();
       await app.close();
     }
   });
@@ -1440,6 +1449,14 @@ describe('CLI and MCP personal usage Account transport', () => {
     let catalog: McpServerCatalogV1 = { v: 1, servers: [{ id: 'docs', name: 'docs', transport: 'stdio', stdio: { command: 'docs', args: [] },
         env: {}, createdAt: 1, updatedAt: 10 }], bindings: [{ id: 'docs-binding', serverId: 'docs', enabled: true,
         target: { t: 'allMachines' }, createdAt: 1, updatedAt: 20 }] };
+    const releaseBroker = createDeferred();
+    let holdBroker = detail === 'full';
+    let brokerRequests = 0;
+    app.post(PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, async (_request, reply) => {
+      brokerRequests++;
+      if (holdBroker) await releaseBroker.promise;
+      return reply.code(404).send({ error: 'not_found' });
+    });
     app.get('/v1/account/entity-rows/mcp', async () => ({ status: 'present', revision, content: { t: 'plain', v: catalog } }));
     app.post('/v1/account/entity-rows/mcp', async (request, reply) => {
       const mutation = McpServerCatalogRowMutationV1Schema.parse(request.body);
@@ -1509,7 +1526,21 @@ describe('CLI and MCP personal usage Account transport', () => {
       expect(result.ok, JSON.stringify(result)).toBe(true);
       return UsageQueryBatchResultSchema.parse(result.ok ? result.result : undefined).results[0]!;
     };
-    const opened = await read();
+    const opening = read();
+    if (holdBroker) {
+      let overlap = false;
+      try {
+        overlap = await vi.waitFor(() => {
+          expect(brokerRequests).toBe(1);
+          expect(reads.filter(path => path === '/v1/account/entity-rows/mcp')).toHaveLength(1);
+        }).then(() => true, () => false);
+      } finally {
+        holdBroker = false;
+        releaseBroker.resolve();
+      }
+      expect.soft(overlap, 'Coach MCP and broker quota should overlap').toBe(true);
+    }
+    const opened = await opening;
     expect(workPackets).toHaveLength(1);
     if (detail === 'summary') {
       expect(opened.howYouWork).toMatchObject({ intervals: { agentTimeMs: 60, elapsedWaitMs: 10 }, detailStatus: 'partial',
@@ -2441,6 +2472,24 @@ describe('CLI and MCP personal usage Account transport', () => {
         grant: API_TOKEN_FULL_GRANT_V1, machineId: 'machine', actionId: USAGE_QUERY_ACTION_ID_V1, requestId: 'request',
         requestEnvelopeDigest: 'A'.repeat(43), target },
     }));
+    const releaseAccounting = createDeferred();
+    const accountingActors: string[] = [];
+    app.post('/v2/usage/query', async request => {
+      const framed = decodeExternalActionHttpBodyV1(request.body);
+      const actor = grants.find(candidate => candidate.token === framed?.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]);
+      if (!actor) throw new Error('Expected the requester’s signed Accounting read');
+      expect(request.headers.authorization).toBeUndefined();
+      const signature = framed?.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+      expect(typeof signature === 'string' && verifyExternalActionMachineRequestV1({
+        authorizationToken: actor.token, effectActionId: USAGE_QUERY_ACTION_ID_V1, target,
+        installationId: 'installation', requestId: 'request', method: 'POST', path: request.url,
+        body: framed?.body, publicKey: signer.publicKey, signature,
+      })).toBe(true);
+      UsageAnalyticsQueryRequestSchema.parse(framed?.body);
+      accountingActors.push(actor.binding.accountId);
+      await releaseAccounting.promise;
+      return response;
+    });
     app.post('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
     app.post('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
     app.post('/v1/account/profile', async request => {
@@ -2472,18 +2521,29 @@ describe('CLI and MCP personal usage Account transport', () => {
     cleanup = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
     const deps = createAccountServerActionDeps({ token: 'lender-bearer-must-not-cross', serverId: 'home', serverIdentityId: 'home',
       serverHttpBaseUrl, externalActionMachineRequestPrivateKey: signer.secretKey, externalActionMachineInstallationId: 'installation' });
-    const query = normalizeUsageQuery({ session: [sessionId], includeAccounting: false, includeComparison: false, includeQuotaHistory: false });
+    const query = normalizeUsageQuery({ session: [sessionId], includeAccounting: true, includeComparison: false, includeQuotaHistory: false,
+      includeSessionEvidence: false, includeWorkEvidence: false, includeCoach: false });
+    const reading = Promise.all(grants.map(async authorization => UsageQueryBatchResultSchema.parse(
+      await deps.usageActions!.query({ queries: [query] }, { surface: 'api', externalActionTarget: target,
+        externalActionExecutionAuthorization: authorization }),
+    ).results[0]));
     try {
-      const [recipient, foreign] = await Promise.all(grants.map(async authorization => UsageQueryBatchResultSchema.parse(
-        await deps.usageActions!.query({ queries: [query] }, { surface: 'api', externalActionTarget: target,
-          externalActionExecutionAuthorization: authorization }),
-      ).results[0]));
+      let overlap = false;
+      try {
+        overlap = await vi.waitFor(() => {
+          expect([...accountingActors].sort()).toEqual(['borrower', 'foreign']);
+          expect([...brokerActors].sort()).toEqual(['borrower', 'foreign']);
+        }).then(() => true, () => false);
+      } finally { releaseAccounting.resolve(); }
+      expect.soft(overlap, 'Both signed broker reads should start while Accounting is held').toBe(true);
+      const [recipient, foreign] = await reading;
+      expect(accountingActors.sort()).toEqual(['borrower', 'foreign']);
       expect(brokerActors.sort()).toEqual(['borrower', 'foreign']);
       expect(recipient).toMatchObject({ sharedQuota: [{ ...selection, windows }], sources: expect.arrayContaining([{ source: 'quota', status: 'available' }]) });
       expect(recipient?.quota).toBeUndefined();
       expect(foreign?.sharedQuota).toBeUndefined();
       expect(foreign?.sources).toContainEqual({ source: 'quota', status: 'error', errorCode: 'resource_forbidden' });
-    } finally { await app.close(); }
+    } finally { releaseAccounting.resolve(); await reading; await app.close(); }
   });
 
   it('starts account settings fetch in parallel with encryption currentness during usage.query', async () => {
