@@ -500,9 +500,11 @@ COPY --from=server-runtime --chown=node:node /repo/packages/peer-mediation /repo
 COPY --from=server-runtime --chown=node:node /repo/packages/peer-transport /repo/packages/peer-transport
 COPY --from=server-runtime --chown=node:node /repo/packages/plugin-sdk /repo/packages/plugin-sdk
 COPY --from=server-runtime --chown=node:node /repo/packages/plugin-ui /repo/packages/plugin-ui
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/analytics-views /repo/packages/plugins/analytics-views
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-discord /repo/packages/plugins/channel-discord
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-slack /repo/packages/plugins/channel-slack
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-telegram /repo/packages/plugins/channel-telegram
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channels /repo/packages/plugins/channels
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/deploy-cloudflare /repo/packages/plugins/deploy-cloudflare
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/deploy-railway /repo/packages/plugins/deploy-railway
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/deploy-vercel /repo/packages/plugins/deploy-vercel
@@ -528,6 +530,7 @@ COPY --from=server-runtime --chown=node:node /repo/packages/protocol /repo/packa
 COPY --from=server-runtime --chown=node:node /repo/packages/railway-api /repo/packages/railway-api
 COPY --from=server-runtime --chown=node:node /repo/packages/release-runtime /repo/packages/release-runtime
 COPY --from=server-runtime --chown=node:node /repo/packages/session-core /repo/packages/session-core
+COPY --from=server-runtime --chown=node:node /repo/packages/seo-protocol /repo/packages/seo-protocol
 COPY --from=server-runtime --chown=node:node /repo/packages/transfers /repo/packages/transfers
 COPY --from=server-runtime --chown=node:node /repo/packages/triage-protocol /repo/packages/triage-protocol
 COPY --from=server-runtime --chown=node:node /repo/packages/triage-sources /repo/packages/triage-sources
