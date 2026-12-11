@@ -1,3 +1,5 @@
+import { isClaudeCliContinueFlag } from '@/backends/claude/cli/flagArity';
+
 import { createClaudeReadyHandler } from '../ready/createClaudeReadyHandler';
 import { createClaudePendingAwareInputConsumer } from '../createClaudePendingAwareInputConsumer';
 import { PendingQueueMaterializationAuthError } from '@/agent/runtime/sessionInput/SessionProviderInputConsumer';
@@ -130,7 +132,7 @@ function readClaudeResumeSessionId(claudeArgs: readonly string[]): string | null
 }
 
 function hasClaudeContinueArg(claudeArgs: readonly string[]): boolean {
-  return claudeArgs.some((arg) => arg === '--continue' || arg === '-c');
+  return claudeArgs.some(isClaudeCliContinueFlag);
 }
 
 function areSameUserMessageLocalIds(a: readonly string[], b: readonly string[] | null | undefined): boolean {

@@ -1,3 +1,5 @@
+import { isClaudeCliContinueFlag } from '@/backends/claude/cli/flagArity';
+
 import type { ClaudeUnifiedStartupLifecycleIntent } from './startupLifecycle';
 
 /**
@@ -11,7 +13,7 @@ export function applyClaudeUnifiedTerminalLaunchIntent(
   const argsWithoutSessionIdentity: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
-    if (arg === '--continue' || arg === '-c' || arg === '--fork-session') continue;
+    if (isClaudeCliContinueFlag(arg) || arg === '--fork-session') continue;
     if (arg === '--resume' || arg === '-r' || arg === '--session-id') {
       const next = args[index + 1];
       if (typeof next === 'string' && !next.startsWith('-')) index += 1;

@@ -1,3 +1,5 @@
+import { isClaudeCliContinueFlag } from '@/backends/claude/cli/flagArity';
+
 import { createClaudeSessionModelsReconciler } from './sessionModels/reconcileClaudeSessionModelsState';
 import { MessageQueue2 } from "@/agent/runtime/modeMessageQueue";
 import type { EnhancedMode } from "./loop";
@@ -1138,7 +1140,7 @@ export class Session {
         for (let i = 0; i < this.claudeArgs.length; i++) {
             const arg = this.claudeArgs[i];
             
-            if (arg === '--continue' || arg === '-c') {
+            if (isClaudeCliContinueFlag(arg)) {
                 logger.debug('[Session] Consumed --continue flag');
                 continue;
             }

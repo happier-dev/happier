@@ -1,3 +1,5 @@
+import { isClaudeCliContinueFlag } from '@/backends/claude/cli/flagArity';
+
 import {
   claudeCheckSession,
   ClaudeResumeSessionUnavailableError,
@@ -66,7 +68,7 @@ export function resolveClaudeRemoteSessionStartPlan(
   }
 
   if (!startFrom && opts.claudeArgs) {
-    if (opts.claudeArgs.includes('--continue') || opts.claudeArgs.includes('-c')) {
+    if (opts.claudeArgs.some(isClaudeCliContinueFlag)) {
       shouldContinue = true;
     }
 

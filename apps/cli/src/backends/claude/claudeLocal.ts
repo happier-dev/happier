@@ -1,3 +1,5 @@
+import { CLAUDE_CONTINUE_FLAGS, isClaudeCliContinueFlag } from '@/backends/claude/cli/flagArity';
+
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { mkdirSync, existsSync } from "node:fs";
@@ -122,7 +124,7 @@ export async function claudeLocal(opts: {
     mkdirSync(projectDir, { recursive: true });
 
     // Check if claudeArgs contains --continue or --resume (user passed these flags)
-    const hasContinueFlag = opts.claudeArgs?.includes('--continue') || opts.claudeArgs?.includes('-c');
+    const hasContinueFlag = opts.claudeArgs?.some(isClaudeCliContinueFlag);
     const hasResumeFlag = opts.claudeArgs?.includes('--resume') || opts.claudeArgs?.includes('-r');
     const hasUserSessionControl = hasContinueFlag || hasResumeFlag;
 
@@ -140,7 +142,7 @@ export async function claudeLocal(opts: {
     // --session-id <uuid>       : Use specific UUID for new session
 
     // Helper to find and extract flag with optional value
-    const extractFlag = (flags: string[], withValue: boolean = false): { found: boolean; value?: string } => {
+    const extractFlag = (flags: readonly string[], withValue: boolean = false): { found: boolean; value?: string } => {
         if (!opts.claudeArgs) return { found: false };
 
         for (const flag of flags) {
@@ -198,7 +200,7 @@ export async function claudeLocal(opts: {
 
         // 3. Check for --continue / -c (resume last session)
         if (!startFrom && !sessionIdFlag.value) {
-            const continueFlag = extractFlag(['--continue', '-c'], false);
+            const continueFlag = extractFlag(CLAUDE_CONTINUE_FLAGS, false);
             if (continueFlag.found) {
                 const lastSession = claudeFindLastSession(opts.path, claudeConfigDir);
                 if (lastSession) {

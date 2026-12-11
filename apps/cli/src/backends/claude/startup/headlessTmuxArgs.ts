@@ -1,3 +1,5 @@
+import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
+
 import {
   ensureRemoteStartingModeArgs,
   ensureUnifiedTerminalStartingModeArgs,
@@ -7,8 +9,9 @@ import {
 const STARTING_MODE_FLAG = '--happy-starting-mode';
 
 function hasExplicitUnifiedStartingMode(argv: readonly string[]): boolean {
-  for (let index = 0; index < argv.length; index++) {
-    if (argv[index] === STARTING_MODE_FLAG && argv[index + 1] === HAPPY_STARTING_MODE_UNIFIED) {
+  const options = argvBeforeOptionTerminator(argv);
+  for (let index = 0; index < options.length; index++) {
+    if (options[index] === STARTING_MODE_FLAG && options[index + 1] === HAPPY_STARTING_MODE_UNIFIED) {
       return true;
     }
   }

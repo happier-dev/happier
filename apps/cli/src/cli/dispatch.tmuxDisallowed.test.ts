@@ -36,7 +36,7 @@ describe('dispatchCli --tmux disallowed controller commands', () => {
     try {
       delete process.env.HAPPIER_SESSION_AUTOSTART_DAEMON;
       await dispatchCli({ args: ['--profile', 'codex', '--tmux'], rawArgv: [], terminalRuntime: null });
-      expect(startHappyHeadlessInTmux).toHaveBeenCalledWith(['--profile', 'codex', '--tmux']);
+      expect(startHappyHeadlessInTmux).toHaveBeenCalledWith(['--profile', 'codex'], expect.objectContaining({ id: 'claude' }));
       expect(process.env.HAPPIER_SESSION_AUTOSTART_DAEMON).toBeUndefined();
       process.env.HAPPIER_SESSION_AUTOSTART_DAEMON = '1';
       await dispatchCli({ args: ['--profile', 'codex', '--tmux'], rawArgv: [], terminalRuntime: null });

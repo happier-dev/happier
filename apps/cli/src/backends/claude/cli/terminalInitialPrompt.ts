@@ -1,14 +1,13 @@
 import {
   claudeCliFlagHasOptionalValue,
   claudeCliFlagHasRequiredValue,
+  isClaudeCliPrintFlag,
 } from './flagArity';
 
 export type ClaudeTerminalInitialPromptExtraction = Readonly<{
   prompt: string | null;
   claudeArgs: string[];
 }>;
-
-const promptFlagsWithValue = new Set(['-p', '--print']);
 
 function readValue(args: readonly string[], index: number): string | null {
   const value = args[index + 1];
@@ -36,17 +35,17 @@ export function extractClaudeTerminalInitialPrompt(
       break;
     }
 
-    if (promptFlagsWithValue.has(arg)) {
-      const value = readValue(args, index);
-      if (value && !value.startsWith('-')) {
-        appendPromptPart(promptParts, value);
-        index += 1;
+    if (isClaudeCliPrintFlag(arg)) {
+      const equals = arg.indexOf('=');
+      if (equals >= 0) {
+        appendPromptPart(promptParts, arg.slice(equals + 1));
+      } else {
+        const value = readValue(args, index);
+        if (value && !value.startsWith('-')) {
+          appendPromptPart(promptParts, value);
+          index += 1;
+        }
       }
-      continue;
-    }
-
-    if (arg.startsWith('--print=') || arg.startsWith('-p=')) {
-      appendPromptPart(promptParts, arg.slice(arg.indexOf('=') + 1));
       continue;
     }
 

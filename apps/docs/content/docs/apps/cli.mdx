@@ -188,10 +188,12 @@ Claude session and sends the prompt first. Scripts should use
   your account settings. An invalid `--prompt` value is refused in the parent before
   the tmux window opens; this remote-mode refusal is reported inside the window.
 
-A bare first word is a command, never a prompt. `happier presence` fails with
-`Unknown command "presence"` and starts nothing, so a mistyped or retired command
-cannot open a session by accident. Name the agent to pass a prompt positionally
-(`happier claude "fix the bug"`), or use `--prompt` for the default agent.
+In an interactive terminal, `happier "fix the bug"` starts the default agent with
+that prompt. In a noninteractive shell or a `--tmux` launch, a bare word with no
+explicit session selection is treated as a command. An unrecognized command exits
+with an error before a session or tmux window opens. To pass a prompt explicitly,
+name the agent (`happier claude "fix the bug"`), use `--prompt` for the default
+agent, or put provider arguments after `--`.
 
 ## Authenticate
 

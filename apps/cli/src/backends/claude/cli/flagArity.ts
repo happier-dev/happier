@@ -1,3 +1,15 @@
+const printFlags = ['-p', '--print'];
+export const CLAUDE_CONTINUE_FLAGS = ['--continue', '-c'] as const;
+
+export function isClaudeCliPrintFlag(arg: string): boolean {
+    const [flag] = arg.split('=', 1);
+    return printFlags.includes(flag);
+}
+
+export function isClaudeCliContinueFlag(arg: string): boolean {
+    return CLAUDE_CONTINUE_FLAGS.some((flag) => flag === arg);
+}
+
 const flagsWithRequiredValue = new Set<string>([
     '--add-dir',
     '--agent',
@@ -22,8 +34,7 @@ const flagsWithRequiredValue = new Set<string>([
     '-n',
     '--output-format',
     '--permission-mode',
-    '--print',
-    '-p',
+    ...printFlags,
     '--plugin-dir',
     '--plugin-url',
     '--remote-control-session-name-prefix',
@@ -48,4 +59,20 @@ export function claudeCliFlagCanConsumeNextArg(flag: string, nextArg: string | u
     if (nextArg === undefined) return false;
     if (claudeCliFlagHasRequiredValue(flag)) return true;
     return claudeCliFlagHasOptionalValue(flag) && !nextArg.startsWith('-');
+}
+
+/** Find a bare word that would launch Claude without an explicit print or continuation option. */
+export function findImplicitClaudeCliPositional(args: readonly string[]): string | null {
+    let positional: string | null = null;
+    for (let index = 0; index < args.length; index += 1) {
+        const arg = args[index];
+        if (arg === '--') break;
+        if (isClaudeCliPrintFlag(arg) || isClaudeCliContinueFlag(arg)) return null;
+        if (arg.startsWith('-')) {
+            if (claudeCliFlagCanConsumeNextArg(arg, args[index + 1])) index += 1;
+            continue;
+        }
+        positional ??= arg;
+    }
+    return positional;
 }

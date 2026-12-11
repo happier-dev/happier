@@ -7,7 +7,8 @@ import {
   stubClaudeCliSessionBoundaries,
 } from '@/testkit/cli/claudeCliSessionBoundaries';
 
-import { commandRegistry } from '@/cli/commandRegistry';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { parseAndStripTerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFlags';
 import { dispatchCli } from './dispatch';
 
 // The tmux host is the only stub on the --tmux path: the launcher itself stays real.
@@ -34,10 +35,8 @@ const dispatch = (args: string[]) => dispatchCli({ args, rawArgv: ['happier', ..
 
 describe('dispatchCli unknown command', () => {
   let consoleErrorSpy: MockInstance;
-  let exitSpy: MockInstance;
+  let consoleLogSpy: MockInstance;
   let runClaudeSpy: ReturnType<typeof spyRunClaude>;
-  const pluginsHandlerSpy = vi.fn(async () => {});
-  let previousPluginsHandler: unknown;
   const stderr = () => consoleErrorSpy.mock.calls.flat().join(' ');
   const claudeArgs = () => {
     const options = runClaudeSpy.mock.calls[0]?.[1];
@@ -46,32 +45,47 @@ describe('dispatchCli unknown command', () => {
 
   beforeEach(() => {
     consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    exitSpy = vi.spyOn(process, 'exit').mockImplementation((code?: string | number | null) => {
+    vi.stubEnv('HAPPIER_NONINTERACTIVE', '1');
+    vi.stubEnv('HAPPIER_SESSION_AUTOSTART_DAEMON', '0');
+    consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(process, 'exit').mockImplementation((code?: string | number | null) => {
       throw new Error(`process.exit(${code ?? 0})`);
     });
     stubClaudeCliSessionBoundaries();
     stubAccountSettings({});
     runClaudeSpy = spyRunClaude();
-    // Registered non-session commands are observed where dispatch looks them up; the
-    // registry itself stays real so the typo suggestion reads the real command list.
-    previousPluginsHandler = (commandRegistry as any).plugins as unknown;
-    (commandRegistry as any).plugins = pluginsHandlerSpy;
-    pluginsHandlerSpy.mockClear();
     tmuxHostCalls.spawnInTmux.mockClear();
   });
 
   afterEach(() => {
-    (commandRegistry as any).plugins = previousPluginsHandler;
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
-  it('refuses an unknown first word instead of starting a session with it as the prompt', async () => {
+  it('refuses an unknown first word in an unattended invocation', async () => {
     await expect(dispatch(['presence'])).rejects.toThrow('process.exit(1)');
     expect(runClaudeSpy).not.toHaveBeenCalled();
     expect(stderr()).toContain('Unknown command "presence"');
     expect(stderr()).toContain('--prompt');
     // The hint must stay generic: echoing the word as a prompt would recreate the accident.
     expect(stderr()).not.toContain('--prompt "presence"');
+  });
+
+  it.each(['review this change', 'constructor'])('accepts the positional prompt %j in an interactive terminal', async (prompt) => {
+    vi.stubEnv('HAPPIER_NONINTERACTIVE', undefined);
+    const stdinIsTty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+    const stdoutIsTty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+    try {
+      Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
+      Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
+      await dispatch([prompt]);
+      expect(claudeArgs()).toEqual([prompt]);
+    } finally {
+      if (stdinIsTty) Object.defineProperty(process.stdin, 'isTTY', stdinIsTty);
+      else Reflect.deleteProperty(process.stdin, 'isTTY');
+      if (stdoutIsTty) Object.defineProperty(process.stdout, 'isTTY', stdoutIsTty);
+      else Reflect.deleteProperty(process.stdout, 'isTTY');
+    }
   });
 
   it('names the closest registered command when it is a single typo away', async () => {
@@ -101,28 +115,97 @@ describe('dispatchCli unknown command', () => {
     expect(runClaudeSpy).not.toHaveBeenCalled();
   });
 
-  it('keeps flag-first invocations on the session path', async () => {
-    await dispatch(['--yolo', 'fix the bug']);
-    expect(runClaudeSpy.mock.calls[0]?.[1]?.permissionMode).toBe('yolo');
-    // `--yolo` is Happier sugar; the prompt stays the positional argument after it.
-    expect(claudeArgs()).toEqual(['--dangerously-skip-permissions', 'fix the bug']);
+  it.each([
+    { args: [], expected: [] },
+    { args: ['--system-prompt', 'rules'], expected: ['--system-prompt', 'rules'] },
+    { args: ['review this change', '--print'], expected: ['review this change', '--print'] },
+    { args: ['-p', 'review this change'], expected: ['-p', 'review this change'] },
+    { args: ['--continue', 'review this change'], expected: ['--continue', 'review this change'] },
+    { args: ['--started-by', 'terminal', 'review this change'], expected: ['review this change'] },
+    { args: ['--yolo', '--', 'fix the bug'], expected: ['--dangerously-skip-permissions', '--', 'fix the bug'] },
+  ])('keeps deliberate noninteractive invocations on the session path for $args', async ({ args, expected }) => {
+    await dispatch(args);
+    expect(runClaudeSpy).toHaveBeenCalled();
+    expect(claudeArgs()).toEqual(expected);
   });
 
-  it('fails in the parent process even when --tmux or --help follows the unknown word', async () => {
-    for (const args of [['presence', '--tmux'], ['presence', '--help']]) {
+  it.each([
+    { args: ['presence', '--tmux'] },
+    { args: ['--tmux', 'presence'] },
+    { args: ['presence', '--help'] },
+    { args: ['--tmux', 'presence', '--help'] },
+  ])('refuses an unknown word in the parent for argv $args', async ({ args }) => {
+    await expect(dispatch(args)).rejects.toThrow('process.exit(1)');
+    expect(stderr()).toContain('Unknown command "presence"');
+    expect(tmuxHostCalls.spawnInTmux).not.toHaveBeenCalled();
+    expect(consoleLogSpy).not.toHaveBeenCalled();
+    expect(runClaudeSpy).not.toHaveBeenCalled();
+  });
+
+  it.each(['status', 'capabilities'])('refuses to open tmux for the %s controller in either flag order', async (command) => {
+    for (const args of [[command, '--tmux'], ['--tmux', command]]) {
       await expect(dispatch(args)).rejects.toThrow('process.exit(1)');
+    }
+    expect(tmuxHostCalls.spawnInTmux).not.toHaveBeenCalled();
+    expect(consoleLogSpy).not.toHaveBeenCalled();
+    expect(runClaudeSpy).not.toHaveBeenCalled();
+  });
+
+  it('routes controller and agent commands normally', async () => {
+    consoleLogSpy.mockRestore();
+    const output = captureStdoutJsonOutput<{ kind: string }>();
+    try {
+      await dispatch(['capabilities', '--json']);
+      expect(output.json().kind).toBe('capabilities_describe');
+      expect(runClaudeSpy).not.toHaveBeenCalled();
+    } finally {
+      output.restore();
+    }
+
+    await dispatch(['claude', 'fix the bug']);
+    expect(claudeArgs()).toEqual(['fix the bug']);
+  });
+
+  it('does not set daemon autostart for a controller omitted from root help', async () => {
+    vi.stubEnv('HAPPIER_SESSION_AUTOSTART_DAEMON', undefined);
+    const output = captureStdoutJsonOutput<{ kind: string }>();
+    try {
+      await dispatch(['plugins', 'list', '--json']);
+      expect(output.json().kind).toBe('plugins_list');
+      expect(process.env.HAPPIER_SESSION_AUTOSTART_DAEMON).toBeUndefined();
+    } finally {
+      output.restore();
+    }
+  });
+
+  it.each([
+    { args: ['--json', 'presence'] },
+    { args: ['--tmux', '--json', 'presence'] },
+    { args: ['-unknown', 'presence'] },
+    { args: ['--system-prompt', 'rules', 'presence'] },
+    { args: ['--system-prompt', '--print', 'presence'] },
+  ])('refuses unrecognized noninteractive fallback options in $args', async ({ args }) => {
+    await expect(dispatch(args)).rejects.toThrow('process.exit(1)');
+    expect(tmuxHostCalls.spawnInTmux).not.toHaveBeenCalled();
+    expect(runClaudeSpy).not.toHaveBeenCalled();
+  });
+
+  it('prints root help without opening tmux', async () => {
+    for (const args of [['--help'], ['--tmux', '--help'], ['--help', '--tmux']]) {
+      await dispatch(args);
+      expect(consoleLogSpy).toHaveBeenLastCalledWith(expect.stringContaining('Usage'));
     }
     expect(tmuxHostCalls.spawnInTmux).not.toHaveBeenCalled();
     expect(runClaudeSpy).not.toHaveBeenCalled();
   });
 
-  it('keeps registered commands and agent subcommands on their own paths', async () => {
-    await dispatch(['plugins', 'list', '--json']);
-    expect(pluginsHandlerSpy).toHaveBeenCalledWith(expect.objectContaining({ args: ['plugins', 'list', '--json'] }));
-    expect(runClaudeSpy).not.toHaveBeenCalled();
-
-    await dispatch(['claude', 'fix the bug']);
-    expect(claudeArgs()).toEqual(['fix the bug']);
+  it('routes the effective agent and preserves literal tmux arguments after --', async () => {
+    await dispatch(['--tmux', 'claude', '--', '--tmux', '--happy-starting-mode', 'local']);
+    const child = parseAndStripTerminalRuntimeFlags(tmuxHostCalls.spawnInTmux.mock.calls[0]![0]);
+    expect(child.terminal?.mode).toBe('tmux');
+    expect(child.argv.slice(-7)).toEqual([
+      'claude', '--happy-starting-mode', 'remote', '--', '--tmux', '--happy-starting-mode', 'local',
+    ]);
   });
 
   it('leaves a word after the option terminator to the session it was typed for', async () => {
