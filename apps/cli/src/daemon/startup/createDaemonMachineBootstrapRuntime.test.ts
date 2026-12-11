@@ -17,6 +17,7 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { updateSettings, writeStoredCredentialsForServerId } from '@/persistence';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createMachineRoleActivationRuntime } from '../roles/machineRoleActivation';
+import { readVoiceInferencePaths } from '../voiceInference/voiceInferencePaths';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonExecutionRunListResponseSchema } from '@happier-dev/protocol/daemon/executionRuns';
@@ -843,11 +844,11 @@ describe('createDaemonMachineBootstrapRuntime', () => {
   });
 
   it.each([
-    { override: undefined, voiceRole: true, useModels: true },
-    { override: undefined, voiceRole: true, useModels: false },
-    { override: 'false', voiceRole: true, useModels: false },
-    { override: undefined, voiceRole: false, useModels: false },
-  ])('defers pack recovery with local override $override, Voice role $voiceRole and model use $useModels', async ({ override, voiceRole, useModels }) => {
+    { override: undefined, forwardWorker: true, readCatalog: true },
+    { override: undefined, forwardWorker: true, readCatalog: false },
+    { override: 'false', forwardWorker: true, readCatalog: false },
+    { override: undefined, forwardWorker: false, readCatalog: false },
+  ])('defers pack recovery with local override $override, forwarding $forwardWorker and catalog read $readCatalog', async ({ override, forwardWorker, readCatalog }) => {
     const home = await mkdtemp(join(tmpdir(), 'daemon-inference-default-'));
     const envScope = createEnvKeyScope([
       'HAPPIER_HOME_DIR', 'HAPPIER_FEATURE_POLICY_ENV', 'HAPPIER_BUILD_FEATURES_ALLOW',
@@ -863,7 +864,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       HAPPIER_FEATURE_VOICE_DAEMON_INFERENCE__ENABLED: override,
     });
     reloadConfiguration();
-    const packsRoot = join(configuration.activeServerDir, 'voiceInference', 'packs');
+    const packsRoot = readVoiceInferencePaths().packsRootDir;
     const interruptedBackup = join(packsRoot, '.previous-pack.backup');
     await mkdir(interruptedBackup, { recursive: true });
     await mkdir(join(packsRoot, 'previous-pack'));
@@ -877,8 +878,10 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       workspaceSyncHandoffAdapter: undefined,
     }));
     let apiMachine: ApiMachineClient | null = null;
-    let roles: ReturnType<typeof createMachineRoleActivationRuntime> | undefined;
+    let worker: Awaited<ReturnType<typeof runtime.startVoiceInferenceWorkerForMachine>> = null;
+    let roleActivations: ReturnType<typeof createMachineRoleActivationRuntime> | null = null;
     try {
+      worker = await runtime.startVoiceInferenceWorkerForMachine('inference-machine', 'inference-account');
       apiMachine = await runtime.createConnectedApiMachine({
         id: 'inference-machine',
         encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
@@ -888,36 +891,38 @@ describe('createDaemonMachineBootstrapRuntime', () => {
         spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
         stopSession: async () => true, requestShutdown() {},
       }, { getServerFeaturesSnapshot: () => ({ status: 'ready', features }) });
-      roles = createMachineRoleActivationRuntime({
-        rpcHandlerManager: apiMachine.getMachineRoleRpcHandlerManager(),
-        contexts: voiceRole ? { voice: {
-          machineId: 'inference-machine', accountId: 'inference-account',
-          startVoiceInferenceWorkerForMachine: runtime.startVoiceInferenceWorkerForMachine,
-        } } : {},
-      });
-      await roles.start();
-      const worker = roles.get('voice')?.worker;
-      expect(Boolean(worker)).toBe(voiceRole && override !== 'false');
+      // The voice role registers its own RPC family when it is activated with the started worker.
+      if (worker && forwardWorker) {
+        const startedWorker = worker;
+        roleActivations = createMachineRoleActivationRuntime({
+          rpcHandlerManager: apiMachine.getMachineRoleRpcHandlerManager(),
+          roles: { activeRoles: () => new Set(['voice']), subscribe: () => () => {} },
+          contexts: { voice: { machineId: 'inference-machine', accountId: 'inference-account',
+            startVoiceInferenceWorkerForMachine: async () => startedWorker } },
+        });
+        await roleActivations.start();
+      }
+      expect(worker === null).toBe(override === 'false');
       expect(worker?.readProcessRoots() ?? []).toEqual([]);
       expect((await stat(interruptedBackup)).isDirectory()).toBe(true);
-      if (useModels) {
+      if (readCatalog) {
         const response = DaemonVoiceInferenceStatusResponseSchema.parse(
           await apiMachine.invokeLocalMachineAction(RPC_METHODS.DAEMON_VOICE_INFERENCE_STATUS, {}),
         );
         expect(response).toMatchObject({ ok: true });
         if (!response.ok) throw new Error(response.errorCode);
         expect(response.models.every(model => model.installState === 'not_installed')).toBe(true);
-        expect(worker!.readProcessRoots()).toEqual([]);
-        await expect(stat(interruptedBackup)).rejects.toMatchObject({ code: 'ENOENT' });
-      } else if (!worker) {
+        expect(worker?.readProcessRoots()).toEqual([]);
+      } else if (!worker || !forwardWorker) {
         await expect(apiMachine.invokeLocalMachineAction(RPC_METHODS.DAEMON_VOICE_INFERENCE_STATUS, {}))
           .resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
       }
-      await roles.stop();
-      if (!useModels) expect((await stat(interruptedBackup)).isDirectory()).toBe(true);
+      await roleActivations?.stop();
+      expect((await stat(interruptedBackup)).isDirectory()).toBe(true);
     } finally {
-      await roles?.stop();
       await apiMachine?.shutdown();
+      if (roleActivations) await roleActivations.stop();
+      else await worker?.stop();
       await runtime.beforeShutdown();
       homeRead.mockRestore();
       envScope.restore();
