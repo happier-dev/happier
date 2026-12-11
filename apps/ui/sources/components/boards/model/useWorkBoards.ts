@@ -148,29 +148,39 @@ function useBoardStore(bodyDemand = 'headers') {
                     // Existing Artifact socket and catch-up materialization own publication; observe their projection.
                     const unsubscribeArtifacts = storage.subscribe((state, previous) => {
                         if (!shouldContinue() || state.artifacts === previous.artifacts) return;
-                        const changed = new Set([...Object.keys(state.artifacts), ...Object.keys(previous.artifacts)]);
+                        const nextArtifacts = state.artifacts;
+                        const prevArtifacts = previous.artifacts;
                         const changedBoards: string[] = [];
                         const changedHeaders: Parameters<typeof domain.applyArtifactHeaders>[0][number][] = [];
                         const observed = new Map<string, Readonly<{ headerVersion: number; bodyVersion: number }>>();
                         let structural = false;
-                        for (const id of changed) {
-                            const next = state.artifacts[id], old = previous.artifacts[id];
-                            if (next !== old && (next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1 || old?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1)) {
-                                if (old === undefined && next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1) {
-                                    if (next.bodyVersion === undefined && domain.holdsHeaderVersion(id, next.headerVersion)) continue;
-                                    if (next.bodyVersion !== undefined && domain.holdsRevision(id, next.headerVersion, next.bodyVersion)) continue;
-                                }
-                                const membershipChanged = (next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1) !== (old?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1)
-                                    && !(old === undefined && next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1 && domain.holdsHeaderVersion(id, next.headerVersion));
-                                structural ||= membershipChanged;
-                                if (!membershipChanged && next?.headerVersion === old?.headerVersion
-                                    && (next?.bodyVersion === old?.bodyVersion || next?.bodyVersion === undefined)) continue;
-                                changedBoards.push(id);
-                                if (next && next.bodyVersion !== undefined) observed.set(id, { headerVersion: next.headerVersion, bodyVersion: next.bodyVersion });
-                                else if (next) observed.set(id, { headerVersion: next.headerVersion, bodyVersion: 0 });
-                                if (next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1) changedHeaders.push({ artifactId: id,
-                                    header: next.rawHeader ?? next.header, headerVersion: next.headerVersion });
+                        const visitArtifactDelta = (id: string, next: typeof nextArtifacts[string] | undefined, old: typeof prevArtifacts[string] | undefined) => {
+                            if (next === old) return;
+                            const nextIsBoard = next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1;
+                            const oldIsBoard = old?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1;
+                            if (!nextIsBoard && !oldIsBoard) return;
+                            if (old === undefined && next && nextIsBoard) {
+                                if (next.bodyVersion === undefined && domain.holdsHeaderVersion(id, next.headerVersion)) return;
+                                if (next.bodyVersion !== undefined && domain.holdsRevision(id, next.headerVersion, next.bodyVersion)) return;
                             }
+                            const membershipChanged = nextIsBoard !== oldIsBoard
+                                && !(old === undefined && next && nextIsBoard && domain.holdsHeaderVersion(id, next.headerVersion));
+                            structural ||= membershipChanged;
+                            if (!membershipChanged && next?.headerVersion === old?.headerVersion
+                                && (next?.bodyVersion === old?.bodyVersion || next?.bodyVersion === undefined)) return;
+                            changedBoards.push(id);
+                            if (next && next.bodyVersion !== undefined) observed.set(id, { headerVersion: next.headerVersion, bodyVersion: next.bodyVersion });
+                            else if (next) observed.set(id, { headerVersion: next.headerVersion, bodyVersion: 0 });
+                            if (next?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1) changedHeaders.push({ artifactId: id,
+                                header: next.rawHeader ?? next.header, headerVersion: next.headerVersion });
+                        };
+                        for (const id in nextArtifacts) {
+                            if (!Object.hasOwn(nextArtifacts, id)) continue;
+                            visitArtifactDelta(id, nextArtifacts[id], prevArtifacts[id]);
+                        }
+                        for (const id in prevArtifacts) {
+                            if (!Object.hasOwn(prevArtifacts, id) || Object.hasOwn(nextArtifacts, id)) continue;
+                            visitArtifactDelta(id, undefined, prevArtifacts[id]);
                         }
                         if (changedBoards.length > 0) {
                             domain.applyArtifactHeaders(changedHeaders);

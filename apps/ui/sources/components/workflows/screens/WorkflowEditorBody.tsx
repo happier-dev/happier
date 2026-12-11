@@ -15,6 +15,9 @@ import { DEFAULT_MAIN_MIN_PX, DEFAULT_SESSION_WIDTH_PX } from '@/components/ui/p
 import { Popover } from '@/components/ui/popover/Popover';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
+
+const selectWorkflowEditorRightPaneOpen = (scope: PaneScopeState | null) => scope?.right.isOpen === true;
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import type { PaneBuiltinAdapter } from '@/components/appShell/panes/types';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -1150,8 +1153,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // The page ends above the phone's floating tab bar instead of under it.
     const chromeClearance = useFloatingChromeClearance();
     const runKeyHint = useKeyboardShortcutLabel('workflow.run');
-    const pane = useAppPaneScope(WORKFLOW_EDITOR_PANE_SCOPE_ID);
-    const flowOpen = pane.scopeState?.right.isOpen === true;
+    const pane = useAppPaneScope(WORKFLOW_EDITOR_PANE_SCOPE_ID, selectWorkflowEditorRightPaneOpen);
+    const flowOpen = pane.scopeState;
     // A phone has no side slots: Flow is the Steps | Flow switch there, so a Flow pane left
     // open at a wide width closes when the page recomposes for a phone.
     const closeFlowPane = pane.closeRight;

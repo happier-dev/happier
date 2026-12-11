@@ -417,14 +417,14 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         if (!page.items.every(row => (scope.projectSourceId === undefined || row.projectSourceId === scope.projectSourceId)
             && (requestedEnvironmentIds === undefined || requestedEnvironmentIds.has(row.id))
             && areServerProfileIdentifiersEquivalent(row.serverId, lifetime.scope.serverId))) return failure('invalid_response');
-        if (page.runtimeTargetLinks?.length) {
+        if (page.runtimeTargetLinks?.length || page.dataTargetLinks?.length) {
             const environmentsById = new Map(page.items.map(row => [row.id, row]));
-            if (page.runtimeTargetLinks.some(link => environmentsById.get(link.environmentId)?.runtimeTargetLinkId !== link.id)) {
+            if (page.runtimeTargetLinks?.some(link => environmentsById.get(link.environmentId)?.runtimeTargetLinkId !== link.id)) {
                 return failure('invalid_response');
             }
-        }
-        if (page.dataTargetLinks?.some(link => link.role !== 'data' || !page.items.some(row => row.id === link.environmentId))) {
-            return failure('invalid_response');
+            if (page.dataTargetLinks?.some(link => link.role !== 'data' || !environmentsById.has(link.environmentId))) {
+                return failure('invalid_response');
+            }
         }
         return { ok: true as const, value: page };
     };

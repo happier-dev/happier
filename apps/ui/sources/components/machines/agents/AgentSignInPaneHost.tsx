@@ -9,6 +9,7 @@ import { AgentSignInTerminal } from './AgentSignInTerminal';
 import { AgentSignInTerminalHostProvider, type AgentSignInTerminalTarget } from './signInTerminalHost';
 
 const AGENT_SIGN_IN_TERMINAL_TAB_ID = 'agent-auth-terminal';
+const SELECT_NO_PANE_STATE = () => null;
 
 /**
  * A page whose agents can be signed in (the machine page, Settings → Agents detail) hosted with a
@@ -19,19 +20,21 @@ export function AgentSignInPaneHost(props: Readonly<{
     scopeId: string;
     main: React.ReactNode;
 }>) {
-    const pane = useAppPaneScope(props.scopeId);
+    const pane = useAppPaneScope(props.scopeId, SELECT_NO_PANE_STATE);
     const phone = useDeviceType() === 'phone';
     const [target, setTarget] = React.useState<AgentSignInTerminalTarget | null>(null);
+    const openBottom = pane.openBottom;
+    const closeBottom = pane.closeBottom;
     const host = React.useMemo(() => ({
         open: (next: AgentSignInTerminalTarget) => {
             setTarget(next);
-            pane.openBottom({ tabId: AGENT_SIGN_IN_TERMINAL_TAB_ID });
+            openBottom({ tabId: AGENT_SIGN_IN_TERMINAL_TAB_ID });
         },
-    }), [pane]);
+    }), [openBottom]);
     const close = React.useCallback(() => {
-        pane.closeBottom();
+        closeBottom();
         setTarget(null);
-    }, [pane]);
+    }, [closeBottom]);
     const adapter = React.useMemo(() => ({
         destinationIds: [AGENT_SIGN_IN_TERMINAL_TAB_ID],
         render: () => (target ? <AgentSignInTerminal {...target} layout="pane" onClose={close} /> : null),

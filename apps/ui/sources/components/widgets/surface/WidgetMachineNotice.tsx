@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { PluginUiSurfaceNoticeContext } from '@happier-dev/plugin-ui/advanced';
@@ -39,10 +40,19 @@ export function WidgetMachineNoticeBoundary(props: Readonly<{ testID: string; ch
     }, []);
     const router = useRouter();
     const addMachineAction = useAddMachineAction(router);
-    // Primitive selections keep each snapshot stable by value while the stores change.
-    const sentence = useStorage(() => source?.()?.sentence ?? null, MACHINE_NOTICE_INPUTS);
-    const addMachine = useStorage(() => source?.()?.addMachine === true, MACHINE_NOTICE_INPUTS);
-    const managePluginId = useStorage(() => source?.()?.managePluginId ?? null, MACHINE_NOTICE_INPUTS);
+    // Healthy widgets (source === null) hold zero machine/settings subscriptions; active notices evaluate source once per update.
+    const { sentence, addMachine, managePluginId } = useStorage(
+        useShallow(() => {
+            const current = source?.();
+            if (!current) return NO_MACHINE_NOTICE;
+            return {
+                sentence: current.sentence ?? null,
+                addMachine: current.addMachine === true,
+                managePluginId: current.managePluginId ?? null,
+            };
+        }),
+        source === null ? EMPTY_MACHINE_NOTICE_SCOPE : MACHINE_NOTICE_INPUTS,
+    );
     const suppressedAdd = addMachine && surroundingAddRecovery && props.missingMachineReason === undefined;
     const action = React.useMemo(() => suppressedAdd ? null : addMachine
         ? addMachineAction
@@ -98,4 +108,10 @@ const MACHINE_NOTICE_INPUTS = {
     machines: true, machineListByServerId: true, machineListStatusByServerId: true,
     settings: ['machineAdministrationTargetsLocalV1'], profileScope: true,
 } satisfies StorageSubscriptionScope;
+const EMPTY_MACHINE_NOTICE_SCOPE: StorageSubscriptionScope = Object.freeze({});
+const NO_MACHINE_NOTICE = Object.freeze({
+    sentence: null as string | null,
+    addMachine: false,
+    managePluginId: null as string | null,
+});
 const bodyStyle = { flexGrow: 1, minWidth: 0 } as const;

@@ -50,6 +50,7 @@ export function resolveAttachedTerminalUnavailableMessage(
 }
 
 const EMPTY_SESSION_IDS: readonly string[] = [];
+const SELECT_NO_PANE_STATE = () => null;
 
 export function useOpenAttachedSessionTerminal(sessionId: string | null, serverId?: string | null, suppliedSession?: Session | null): Readonly<{
     available: boolean;
@@ -58,7 +59,7 @@ export function useOpenAttachedSessionTerminal(sessionId: string | null, serverI
 }> {
     const normalizedSessionId = sessionId?.trim() ?? '';
     const normalizedServerId = serverId?.trim() || null;
-    const pane = useAppPaneScope(useDestinationPaneScopeId(createSessionPaneScopeId(normalizedSessionId, normalizedServerId)));
+    const pane = useAppPaneScope(useDestinationPaneScopeId(createSessionPaneScopeId(normalizedSessionId, normalizedServerId)), SELECT_NO_PANE_STATE);
     const readCockpitChrome = useReadSessionCockpitChromeRegistration();
     // Subscription width: this hook feeds `SessionHeaderRightElement`, whose
     // `onSelectExtraItem` identity gates `SessionHeaderActionMenu`'s comparator. Subscribing

@@ -181,9 +181,13 @@ export const DeploymentVariablesPanel = React.memo(
       ? providerSaveState.result : null;
     // A Saved Secret row names its secret from the Account's one catalog (no material is read).
     const catalog = useSavedSecretCatalogEntries({ scope: props.scope });
-    const secretName = React.useCallback(
-      (ref: string) => catalog.find((entry) => entry.ref === ref)?.name ?? null,
+    const catalogByRef = React.useMemo(
+      () => new Map(catalog.map((entry) => [entry.ref, entry])),
       [catalog],
+    );
+    const secretName = React.useCallback(
+      (ref: string) => catalogByRef.get(ref)?.name ?? null,
+      [catalogByRef],
     );
     const rows = React.useMemo(() => variableRows(editor.rows, providerByKey), [editor.rows, providerByKey]);
     const providerOnly = React.useMemo(() => {
@@ -199,9 +203,9 @@ export const DeploymentVariablesPanel = React.memo(
       && (row.phase === 'both' || isEnvironmentVariableBindingPhaseAllowedV1(row.binding, { railpack }))
       && (rowRotation(row, rotated) ?? 0) > row.binding.source.resourceRevision), [railpack, rotated, rows]);
     const [disclosedKey, setDisclosedKey] = React.useState<string | null>(null);
-    const disclosedRow = rows.find(row => JSON.stringify([props.environmentId, row.key]) === disclosedKey);
+    const disclosedRow = disclosedKey === null ? undefined : rows.find(row => JSON.stringify([props.environmentId, row.key]) === disclosedKey);
     const disclosedRef = disclosedRow?.binding.source.kind === 'secret' ? disclosedRow.binding.source.ref : null;
-    const disclosedEntry = catalog.find(entry => entry.ref === disclosedRef);
+    const disclosedEntry = disclosedRef === null ? undefined : catalogByRef.get(disclosedRef);
     const manageSecret = React.useCallback((ref: string) => {
       router.push({ pathname: SETTINGS_ROUTES.secrets, params: { secret: ref } });
     }, [router]);

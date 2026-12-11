@@ -1,6 +1,8 @@
 import * as React from 'react';
 
 import { useAppPaneScope, type AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
+import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import { DetailsSplitWorkspace } from '@/components/appShell/panes/details/workspace/DetailsSplitWorkspace';
 import type { DetailsTabState } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 import {
@@ -36,6 +38,15 @@ import { useRetainedPresentationSlotVisible } from '@/components/ui/presentation
  * page (rendered as the empty-group state and reachable via the strip's `+`). Splits are off by
  * default (single-group mobile); opening a target lands a `browser-view` tab in the focused group.
  */
+const EMPTY_BROWSER_PANE_TAB_STATE: Readonly<Record<string, unknown>> = Object.freeze({});
+const CLOSED_NON_DETAILS_PANE_STATE = Object.freeze({
+    isOpen: false,
+    activeTabId: null,
+    selectedDestination: null,
+    tabState: EMPTY_BROWSER_PANE_TAB_STATE,
+});
+const selectBrowserWorkspaceDetailsState = (scope: PaneScopeState | null) => scope?.details ?? null;
+
 export function BrowserScopedWorkspace(props: Readonly<{
     scopeId: string;
     scope: DetailsSurfaceScopeV1;
@@ -80,7 +91,7 @@ export function BrowserScopedWorkspace(props: Readonly<{
     renderPaneHeader?: (state: Readonly<{ pageOpen: boolean }>) => React.ReactNode;
     testID?: string;
 }>): React.ReactElement {
-    const pane = useAppPaneScope(props.scopeId);
+    const pane = useAppPaneScope(props.scopeId, selectBrowserWorkspaceDetailsState);
     const retainedSlotVisible = useRetainedPresentationSlotVisible();
     const visible = props.visible !== false && retainedSlotVisible;
     const sourceServerId = props.presentation === 'viewer' && props.scope.kind === 'session'
@@ -88,7 +99,10 @@ export function BrowserScopedWorkspace(props: Readonly<{
         : props.pluginProjection?.serverId ?? null;
 
     const viewerAccountLifetime = useSessionViewerSourceAccountLifetime();
-    const details = pane.scopeState?.details ?? null;
+    const details = React.useMemo(
+        () => (pane.scopeState ? buildDetailsWorkspaceStateView(pane.scopeState) : null),
+        [pane.scopeState],
+    );
     const selectedTab = selectBrowserWorkspaceViewerTab(details);
     const pageOpen = Boolean(selectedTab && readBrowserViewDetailsResource(selectedTab.resource));
     // A phone page (lab Qp): the Details group owns its tabs as everywhere else, and on a phone it folds its strip
@@ -101,7 +115,7 @@ export function BrowserScopedWorkspace(props: Readonly<{
     // through the canonical opener.
     const openLaunchpad = React.useCallback(() => {
         pane.openDetailsTab(createBrowserLaunchpadDetailsTab(), { intent: 'pinned' });
-    }, [pane]);
+    }, [pane.openDetailsTab]);
     const onOpenNewTab = phonePage && pageOpen ? openLaunchpad : undefined;
 
     const openBrowserViewTarget = useOpenBrowserTargetInWorkspace({
@@ -240,8 +254,14 @@ export function BrowserScopedWorkspace(props: Readonly<{
     // not surface split-drag (splits remain a desktop-only escalation).
     const singleGroupPane = React.useMemo<AppPaneScopeApi>(() => ({
         ...pane,
+        scopeState: details ? {
+            mainHidden: false,
+            right: CLOSED_NON_DETAILS_PANE_STATE,
+            details,
+            bottom: CLOSED_NON_DETAILS_PANE_STATE,
+        } : null,
         splitDetailsGroup: undefined,
-    }), [pane]);
+    }), [details, pane]);
 
     const paneHeader = props.renderPaneHeader?.({ pageOpen }) ?? null;
     if (props.presentation === 'viewer' || emptyPhonePage) {

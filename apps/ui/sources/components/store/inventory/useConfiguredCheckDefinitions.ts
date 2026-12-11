@@ -112,6 +112,8 @@ function definitionReadFailure(error: unknown): DefinitionRead {
 }
 
 /** Saved Checks consume the Account's unfiltered Automation window, including Home monitors. */
+const EMPTY_AUTOMATION_SCOPE = Object.freeze({ automations: Object.freeze([]) as readonly string[] });
+
 export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifetime | null, presented: boolean,
     selection?: ConfiguredCheckSelection, complete = false) {
     const reader = usePluginAccountAvailabilityReader(lifetime?.scope ?? null, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, { enabled: presented });
@@ -125,8 +127,12 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
     snapshotRef.current = snapshot;
     const [attempt, setAttempt] = React.useState(0);
     const listEnabled = presented && lifetime !== null && automationId === undefined;
+    const selectedAutomationScope = React.useMemo(
+        () => (presented && automationId !== undefined ? { automations: [automationId] as const } : EMPTY_AUTOMATION_SCOPE),
+        [automationId, presented],
+    );
     const catalogAutomations = useAutomations({ enabled: listEnabled });
-    const selectedCached = useStorage(state => presented && automationId !== undefined ? state.automations[automationId] : undefined);
+    const selectedCached = useStorage(state => presented && automationId !== undefined ? state.automations[automationId] : undefined, selectedAutomationScope);
     const catalogRead = useStorage(state => listEnabled ? state.automationDefinitionRead : null);
     const catalogRevision = useStorage(state => listEnabled && complete ? state.selectFocusedAccountTriggerRevision(state) : null);
     const pagination = useAutomationDefinitionPagination({ enabled: listEnabled, until: includesConfiguredCheck });

@@ -215,6 +215,14 @@ function elementChildren(
   );
 }
 
+function hasElementChild(frame: DesignFrameV1, layer: ElementLayer): boolean {
+  const { nodes } = frame.layerTree;
+  for (let i = 0; i < layer.children.length; i += 1) {
+    if (nodes[layer.children[i]!]?.kind === 'element') return true;
+  }
+  return false;
+}
+
 function nameOfElement(layer: ElementLayer, text: string | null): string {
   const named =
     layer.attributes['data-name'] ??
@@ -239,11 +247,11 @@ function glyphOfElement(
   hasText: boolean,
   stylesOf: DesignStylesOf,
 ): DesignLayerGlyph {
-  const styles = stylesOf(layerId, layer);
   if (layer.attributes['data-component']) return 'component';
   if (layer.tag === 'img') return 'image';
   if (layer.namespace === 'svg') return 'vector';
   if (hasText) return 'text';
+  const styles = stylesOf(layerId, layer);
   if (styles.display === 'flex' || styles.display === 'inline-flex') {
     return styles['flex-direction']?.startsWith('column')
       ? 'autoV'
@@ -289,17 +297,18 @@ export function designLayerRows(
     const layer = frame.layerTree.nodes[id];
     if (layer?.kind !== 'element' || definitionsHolder(frame, layer)) return;
     const text = textOf(frame, layer);
-    const children = text === null ? elementChildren(frame, layer) : [];
     const open = expanded.has(id);
+    const children = text === null && open ? elementChildren(frame, layer) : null;
+    const expandable = text === null && (children !== null ? children.length > 0 : hasElementChild(frame, layer));
     rows.push({
       id,
       depth,
       name: nameOfElement(layer, text),
       glyph: glyphOfElement(id, layer, text !== null, stylesOf),
-      expandable: children.length > 0,
+      expandable,
       expanded: open,
     });
-    if (open) for (const child of children) visit(child, depth + 1);
+    if (children !== null) for (const child of children) visit(child, depth + 1);
   };
   for (const id of frame.layerTree.roots) visit(id, 0);
   return rows;

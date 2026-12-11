@@ -6,7 +6,9 @@ import { resolveDiscussionNavigationCustomizer } from '@/components/workspaceCoc
 import { DiscussionPhonePageStrip } from '@/components/navigation/mobile/chrome/bars/DiscussionCockpitTabBar';
 
 import { AppPaneScopeHost } from '@/components/appShell/panes/AppPaneScopeHost';
-import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { useAppPaneScope, type AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
+import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
 import { sessionPanelKeyboardCommands } from '@/keyboard/commands';
@@ -56,8 +58,30 @@ const DISCUSSION_WORKFLOW_RENDERERS = createWorkflowDetailsSurfaceRenderers({
 const DISCUSSION_DETAILS_SCOPE = Object.freeze({ kind: 'global' as const });
 
 /** The same Details workspace owns Start placement, retained tabs and in-place Run replacement. */
+const EMPTY_DISCUSSION_PANE_TAB_STATE: Readonly<Record<string, unknown>> = Object.freeze({});
+const CLOSED_DISCUSSION_NON_DETAILS_PANE = Object.freeze({
+    isOpen: false,
+    activeTabId: null,
+    selectedDestination: null,
+    tabState: EMPTY_DISCUSSION_PANE_TAB_STATE,
+});
+const selectDiscussionDetailsRawState = (scope: PaneScopeState | null) => scope?.details ?? null;
+
 function DiscussionDetailsPane(props: Readonly<{ scopeId: string; serverId?: string | null }>) {
-    const pane = useAppPaneScope(props.scopeId);
+    const pane = useAppPaneScope(props.scopeId, selectDiscussionDetailsRawState);
+    const detailsView = React.useMemo(
+        () => (pane.scopeState ? buildDetailsWorkspaceStateView(pane.scopeState) : null),
+        [pane.scopeState],
+    );
+    const detailsPaneApi = React.useMemo<AppPaneScopeApi>(() => ({
+        ...pane,
+        scopeState: detailsView ? {
+            mainHidden: false,
+            right: CLOSED_DISCUSSION_NON_DETAILS_PANE,
+            details: detailsView,
+            bottom: CLOSED_DISCUSSION_NON_DETAILS_PANE,
+        } : null,
+    }), [detailsView, pane]);
     const renderers = React.useMemo(() => [
         ...DISCUSSION_WORKFLOW_RENDERERS,
         ...createExecutionRunDetailsSurfaceRenderers({ owner: 'workspace', sessionId: null, serverId: props.serverId }),
@@ -66,7 +90,7 @@ function DiscussionDetailsPane(props: Readonly<{ scopeId: string; serverId?: str
         openTab: pane.openDetailsTab, closeTab: pane.closeDetailsTab, replaceTab: pane.replaceDetailsTab,
         pinTab: pane.pinDetailsTab, unpinTab: pane.unpinDetailsTab,
     }), [pane.openDetailsTab, pane.closeDetailsTab, pane.replaceDetailsTab, pane.pinDetailsTab, pane.unpinDetailsTab]);
-    return <DetailsSplitWorkspace pane={pane} closeLastTab={pane.closeDetails}
+    return <DetailsSplitWorkspace pane={detailsPaneApi} closeLastTab={pane.closeDetails}
         renderTabContent={(tab, presentation) => <DetailsSurfaceHost paneScopeId={props.scopeId} tab={tab} active={presentation.active}
             scope={DISCUSSION_DETAILS_SCOPE} region="details" renderers={renderers} callbacks={callbacks} />} />;
 }

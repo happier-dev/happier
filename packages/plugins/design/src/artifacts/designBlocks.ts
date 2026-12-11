@@ -97,17 +97,67 @@ export function placeDesignBlock(block: DesignBlockV1, systemId: string, allocat
     });
     const rootId = tree.roots[0]!;
     const keys = new Map(block.parameters?.map(field => [field.key, designPlacementScopedKey(field.key, rootId)]));
-    const cssKeys = new Map(block.parameters?.flatMap(field => field.kind === 'color' || field.kind === 'enum' || field.kind === 'range'
-        ? [[field.token ?? `--param-${field.key}`, `--param-${keys.get(field.key)!}`] as const] : []));
-    for (const layer of Object.values(tree.nodes)) {
+    const cssKeys = new Map<string, string>();
+    const cssKeyList: Array<readonly [from: string, fromVar: string, toVar: string]> = [];
+    const unboundTokensToCheck = new Set<string>();
+    for (const field of block.parameters ?? []) {
+        if (field.kind === 'color' || field.kind === 'enum' || field.kind === 'range') {
+            const from = field.token ?? `--param-${field.key}`;
+            const to = `--param-${keys.get(field.key)!}`;
+            cssKeys.set(from, to);
+            cssKeyList.push([from, `var(${from})`, `var(${to})`]);
+            if (field.kind !== 'color' && field.token === undefined) {
+                unboundTokensToCheck.add(from);
+            }
+        }
+    }
+    const boundTokens = new Set<string>();
+    for (const nodeId in tree.nodes) {
+        if (!Object.hasOwn(tree.nodes, nodeId)) continue;
+        const layer = tree.nodes[nodeId]!;
         if (layer.kind !== 'element') continue;
         delete layer.attributes[baseAttribute];
         const key = layer.attributes[parameterAttribute];
         if (key && keys.has(key)) layer.attributes[parameterAttribute] = keys.get(key)!;
-        if (cssKeys.size) layer.styles = Object.fromEntries(Object.entries(layer.styles).map(([name, value]) => {
-            for (const [from, to] of cssKeys) value = replaceDesignCssValue(value, `var(${from})`, `var(${to})`);
-            return [cssKeys.get(name) ?? name, value];
-        }));
+        if (cssKeys.size === 0) continue;
+        const styles = layer.styles;
+        let nextStyles: Record<string, string> | null = null;
+        for (const name in styles) {
+            if (!Object.hasOwn(styles, name)) continue;
+            const rawValue = styles[name]!;
+            if (unboundTokensToCheck.size > boundTokens.size) {
+                if (unboundTokensToCheck.has(name)) boundTokens.add(name);
+                if (rawValue.includes('var(--param-')) {
+                    for (const token of unboundTokensToCheck) {
+                        if (!boundTokens.has(token) && rawValue.includes(`var(${token}`)) {
+                            boundTokens.add(token);
+                        }
+                    }
+                }
+            }
+            const nextName = cssKeys.get(name) ?? name;
+            let nextValue = rawValue;
+            if (rawValue.includes('var(')) {
+                for (let i = 0; i < cssKeyList.length; i += 1) {
+                    const [from, fromVar, toVar] = cssKeyList[i]!;
+                    if (nextValue.includes(from)) {
+                        nextValue = replaceDesignCssValue(nextValue, fromVar, toVar);
+                    }
+                }
+            }
+            if (nextStyles !== null) {
+                nextStyles[nextName] = nextValue;
+            } else if (nextName !== name || nextValue !== rawValue) {
+                nextStyles = {};
+                for (const prevName in styles) {
+                    if (!Object.hasOwn(styles, prevName)) continue;
+                    if (prevName === name) break;
+                    nextStyles[prevName] = styles[prevName]!;
+                }
+                nextStyles[nextName] = nextValue;
+            }
+        }
+        if (nextStyles !== null) layer.styles = nextStyles;
     }
     const base = JSON.stringify({ tree, sourceIds });
     const layerTree = stampDesignBlockProvenance(tree, { systemId, blockId: block.id, revision: block.revision });
@@ -117,8 +167,7 @@ export function placeDesignBlock(block: DesignBlockV1, systemId: string, allocat
         const key = keys.get(field.key)!;
         if (field.kind === 'color' || field.kind === 'enum' || field.kind === 'range') {
             const token = field.token ?? `--param-${field.key}`;
-            const hasBoundStyle = field.kind === 'color' || field.token !== undefined || Object.values(block.layerTree.nodes)
-                .some(node => node.kind === 'element' && Object.entries(node.styles).some(([name, value]) => name === token || value.includes(`var(${token}`)));
+            const hasBoundStyle = field.kind === 'color' || field.token !== undefined || boundTokens.has(token);
             return { ...field, key, ...(hasBoundStyle ? { token: `--param-${key}` } : {}) };
         }
         return { ...field, key };

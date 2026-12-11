@@ -19,6 +19,8 @@ export function DeploymentSecretRequests(props: Readonly<{ environmentId: string
         ? <Requests environmentId={props.environmentId} scope={props.scope} /> : null;
 }
 
+const EMPTY_SECRET_REQUEST_ARTIFACTS: readonly ReturnType<typeof selectArtifactInventoryRows>[string][] = Object.freeze([]);
+
 function Requests(props: Readonly<{ environmentId: string; scope: AccountSettingsScope }>) {
     const selection = React.useMemo(() => ({
         kinds: [approvalArtifactSubjectIndexedKindV1(deriveDeploymentEnvironmentApprovalSubjectKeyV1({ environmentId: props.environmentId }))],
@@ -26,19 +28,26 @@ function Requests(props: Readonly<{ environmentId: string; scope: AccountSetting
     }), [props.environmentId]);
     const { failed, retry } = useArtifactInventoryRead(true, selection);
     const candidates = useStorage(useShallow(state => {
-        if (!areServerAccountScopesEqual(state.profileScope, props.scope)) return [];
-        return Object.values(selectArtifactInventoryRows(state, selection)).filter(artifact =>
-            state.artifactInboxEntries[artifact.id]?.listedApproval
-            && artifact.sourceServerId === props.scope.serverId && artifact.ownerAccountId === props.scope.accountId
-            && readApprovalArtifactHeaderListFactsV1(artifact.header)?.environmentSecretRequest === props.environmentId)
-            .sort((a, b) => b.updatedAt - a.updatedAt);
+        if (!areServerAccountScopesEqual(state.profileScope, props.scope)) return EMPTY_SECRET_REQUEST_ARTIFACTS;
+        const rows = selectArtifactInventoryRows(state, selection);
+        const matched = [];
+        for (const id in rows) {
+            if (!Object.hasOwn(rows, id)) continue;
+            const artifact = rows[id]!;
+            if (state.artifactInboxEntries[artifact.id]?.listedApproval
+                && artifact.sourceServerId === props.scope.serverId && artifact.ownerAccountId === props.scope.accountId
+                && readApprovalArtifactHeaderListFactsV1(artifact.header)?.environmentSecretRequest === props.environmentId) {
+                matched.push(artifact);
+            }
+        }
+        return matched.length === 0 ? EMPTY_SECRET_REQUEST_ARTIFACTS : matched.sort((a, b) => b.updatedAt - a.updatedAt);
     }));
     return <>
         {failed ? <SurfaceStateCard size="line"
             testID="project-deployments.environment.secret-requests.state"
             kind="error" title={t('common.unavailable')}
             action={{ label: t('common.retry'), onPress: retry }} /> : null}
-        {candidates.map(artifact => <Request key={JSON.stringify([props.scope.serverId, props.scope.accountId, artifact.id])}
+        {candidates.map(artifact => <Request key={`${props.scope.serverId}\0${props.scope.accountId}\0${artifact.id}`}
             artifactId={artifact.id} serverId={props.scope.serverId} title={artifact.title ?? t('approvals.review')} />)}
     </>;
 }

@@ -77,7 +77,10 @@ function renderChart(children: PluginUiDeclarativeNodeV2[], label: string, chart
     let { bytesRemaining, valuesRemaining } = documentBudget(document);
     for (const point of chart.rows) {
         const values = 4;
-        const bytes = Buffer.byteLength(JSON.stringify(point)) + Number(rows.length !== 0);
+        // Exact UTF-8 byte length of JSON.stringify({ key, value, partial }):
+        // {"key": (7) + keyBytes + ,"value": (9) + valueBytes + ,"partial": (11) + (4|5) + } (1) = 28 + ...
+        const valueBytes = Number.isFinite(point.value) ? String(point.value).length : 4;
+        const bytes = 28 + jsonStringUtf8Bytes(point.key) + valueBytes + (point.partial ? 4 : 5) + Number(rows.length !== 0);
         if (values > valuesRemaining || bytes > bytesRemaining) break;
         rows.push(point);
         valuesRemaining -= values;
