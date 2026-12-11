@@ -1138,18 +1138,25 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
     for (const accountId of envelopeAccountIds) {
         const recipient = recipientAccountsById.get(accountId) ?? null;
         const readiness = recipient ? deriveAccountRecipientEnvelopeReadinessFromRow(recipient) : null;
-        materials.set(accountId, { recipient, readiness, envelopes: new Map() });
-        if (readiness?.status === 'available') readyEnvelopeAccountIds.push(accountId);
+        materials.set(accountId, { recipient, readiness, envelopes: new Map(), currentRecipient: undefined });
+        if (readiness?.status === 'available' || recipient?.encryptionMode === 'e2ee') readyEnvelopeAccountIds.push(accountId);
     }
+    const loadedEnvelopes: MachineKeyEnvelope[] = [];
     if (readyEnvelopeAccountIds.length > 0) {
         for (const ids of portableQueryChunks({ values: readyEnvelopeAccountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
             const envelopes = await tx.machineKeyEnvelope.findMany({
                 where: { machineId: row.id, recipientAccountId: { in: [...ids] } },
             });
             for (const envelope of envelopes) {
+                loadedEnvelopes.push(envelope);
                 materials.get(envelope.recipientAccountId)?.envelopes.set(envelope.machineId, envelope);
             }
         }
+    }
+    const currentRecipients = await readMachineEnvelopeRecipientBindingsInTx(tx, loadedEnvelopes);
+    for (const [accountId, currentRecipient] of currentRecipients) {
+        const material = materials.get(accountId);
+        if (material) material.currentRecipient = currentRecipient;
     }
     const access = await accessFromFactsInTx(tx, row, input.actorAccountId, materials.get(input.actorAccountId), actorRole, storedContentMatches);
     if (!access) return refusal('access_denied');

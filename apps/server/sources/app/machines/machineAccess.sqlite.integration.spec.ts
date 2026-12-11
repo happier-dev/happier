@@ -1980,6 +1980,58 @@ describe('Machine current access (real SQLite)', () => {
         }
     });
 
+    it('reports ready in listMachineAccessGrantsInTx for a Team Full/Use grant once a PQ recipient key envelope is committed', async () => {
+        const f = await fixture('e2ee');
+        const recipient = await createRotatedE2eeAccount({ seed: 59 });
+        const team = await db.team.create({ data: { name: 'PQ Team' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: f.owner.id, role: 'member' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.accountId, role: 'member' } });
+        const principal = { kind: 'team' as const, teamId: team.id };
+
+        expect(await inTx(tx => access.setMachineAccessGrantInTx(tx, {
+            actorAccountId: f.owner.id, machineId: f.machine.id, principal, level: 'view', accessClass: 'full',
+        }))).toMatchObject({ kind: 'saved', readiness: 'key_pending', canPrepareKeys: true });
+
+        const census = await inTx(tx => access.readMachineRecipientCensusInTx(tx, {
+            actorAccountId: f.owner.id, machineId: f.machine.id,
+        }));
+        if ('kind' in census) throw new Error(census.code);
+        const [offered]: readonly ResourceRecipientCensusRowV1[] = census.recipients;
+        const verified = offered && await resolveVerifiedResourceRecipientV1({
+            ...offered, accountId: recipient.accountId, homeId: await getOrCreateServerIdentityId(),
+        });
+        if (!verified) throw new Error('Expected signed current PQ recipient');
+        const tuple = await sealAccountRecipientDataKey({
+            purpose: 'machine', dataKey: f.key, recipient: { kind: 'other', recipient: verified }, randomBytes: tweetnacl.randomBytes,
+        });
+        await expect(inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, {
+            actorAccountId: f.owner.id, machineId: f.machine.id,
+            expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
+            expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
+            expectedMetadataVersion: census.content.metadataVersion,
+            expectedDaemonStateVersion: census.content.daemonStateVersion,
+            recipientKeyEnvelopes: [tuple],
+        }))).resolves.toEqual({ appliedRecipientAccountIds: [recipient.accountId], skippedRecipientAccountIds: [] });
+
+        const ownerView = await inTx(tx => access.listMachineAccessGrantsInTx(tx, {
+            actorAccountId: f.owner.id, machineId: f.machine.id, includeAccessClass: true, includeGrantAccessClass: true,
+        }));
+        expect(ownerView).toMatchObject({
+            canManage: true,
+            grants: [{
+                principal, level: 'view', accessClass: 'full', readiness: 'ready',
+                audience: [{ accountId: recipient.accountId, readiness: 'ready', reason: null, canPrepareKeys: false }],
+            }],
+        });
+
+        const recipientView = await inTx(tx => access.listMachineAccessGrantsInTx(tx, {
+            actorAccountId: recipient.accountId, machineId: f.machine.id, includeAccessClass: true, includeGrantAccessClass: true,
+        }));
+        expect(recipientView).toMatchObject({
+            access: { role: 'use', resourceMode: 'e2ee', accessState: 'ready', effectiveAccessClass: 'full' },
+        });
+    });
+
     it('E2EE refuses Plain, derives pending until current tuple and rejects stale holder, owner and recipient bindings atomically', async () => {
         const f = await fixture('e2ee'); const plain = await account(); const recipient = await account('e2ee');
         // A native job supplies access authority, never recipient encryption material.
