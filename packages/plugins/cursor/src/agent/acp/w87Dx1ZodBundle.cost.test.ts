@@ -61,4 +61,17 @@ describe('cursor ACP schemas DX-1 zero-zod contract', () => {
       }],
     }).success).toBe(false);
   });
+
+  it('counts Unicode code points for Cursor ACP opaque id and status length bounds', () => {
+    expect(cursorOpaqueIdSchema.safeParse('😀'.repeat(512)).success).toBe(true);
+    expect(cursorOpaqueIdSchema.safeParse('😀'.repeat(513)).success).toBe(false);
+    expect(cursorTodoSchema.safeParse({ content: 'ok', status: '😀'.repeat(64) }).success).toBe(true);
+    expect(cursorTodoSchema.safeParse({ content: 'ok', status: '😀'.repeat(65) }).success).toBe(false);
+    expect(cursorListAvailableModelsResponseSchema.safeParse({
+      models: [{ value: '😀'.repeat(512), name: 'Model' }],
+    }).success).toBe(true);
+    expect(cursorListAvailableModelsResponseSchema.safeParse({
+      models: [{ value: '😀'.repeat(513), name: 'Model' }],
+    }).success).toBe(false);
+  });
 });

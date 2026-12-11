@@ -1,4 +1,5 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { isFiniteNumber, isObjectRecord } from '@happier-dev/plugin-sdk/validation';
 
 export const DATAFORSEO_ORIGIN = 'https://api.dataforseo.com';
 export const DATAFORSEO_ACCOUNT = 'dataforseo';
@@ -20,20 +21,16 @@ export function checkDataForSeoStatus(status: number) {
     throw new PluginError({ code });
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function parseEnvelope(value: unknown): Readonly<{ status_code: number; tasks?: unknown[] | null }> | null {
-    if (!isPlainRecord(value)) return null;
-    if (typeof value.status_code !== 'number' || !Number.isFinite(value.status_code)) return null;
+    if (!isObjectRecord(value)) return null;
+    if (!isFiniteNumber(value.status_code)) return null;
     if (value.tasks !== undefined && value.tasks !== null && !Array.isArray(value.tasks)) return null;
     return { status_code: value.status_code, tasks: value.tasks as unknown[] | null | undefined };
 }
 
 function parseTask(value: unknown): Readonly<{ status_code: number; result: unknown[] | null }> | null {
-    if (!isPlainRecord(value)) return null;
-    if (typeof value.status_code !== 'number' || !Number.isFinite(value.status_code)) return null;
+    if (!isObjectRecord(value)) return null;
+    if (!isFiniteNumber(value.status_code)) return null;
     if (value.result !== null && !Array.isArray(value.result)) return null;
     return { status_code: value.status_code, result: value.result as unknown[] | null };
 }

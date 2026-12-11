@@ -5,6 +5,7 @@ import {
   type VoiceRealtimeJsonValue,
 } from '@happier-dev/plugin-sdk/voice/client';
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
+import { hasOnlyAllowedKeys, isObjectRecord, parseTrimmedString } from '@happier-dev/plugin-sdk/validation';
 import {
   classifyVoiceProviderHttpFailure,
   type VoiceAccountOperationService,
@@ -36,36 +37,30 @@ const SESSION_SETTINGS_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 function parseSessionSettings(value: unknown): SessionSettingsInput | null {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-  const r = value as Record<string, unknown>;
-  for (const key of Object.keys(r)) {
-    if (!SESSION_SETTINGS_KEYS.has(key)) return null;
-  }
-  if (typeof r.model !== 'string' || typeof r.voice !== 'string') return null;
-  const model = r.model.trim();
-  const voice = r.voice.trim();
-  if (model.length < 1 || model.length > 128 || voice.length < 1 || voice.length > 128) return null;
+  if (!isObjectRecord(value) || !hasOnlyAllowedKeys(value, SESSION_SETTINGS_KEYS)) return null;
+  const model = parseTrimmedString(value.model, 1, 128);
+  const voice = parseTrimmedString(value.voice, 1, 128);
+  if (model === null || voice === null) return null;
   // The host composes tool guidance and prompt-stack blocks with the user's
   // saved instructions. The declared HTTP body budget owns this payload size.
   let instructions: string | null | undefined;
-  if (r.instructions === null) {
+  if (value.instructions === null) {
     instructions = null;
-  } else if (r.instructions !== undefined) {
-    if (typeof r.instructions !== 'string') return null;
-    instructions = r.instructions.trim();
+  } else if (value.instructions !== undefined) {
+    if (typeof value.instructions !== 'string') return null;
+    instructions = value.instructions.trim();
   }
   let turnDetection: 'server_vad' | 'semantic_vad' | 'manual' | undefined;
-  if (r.turnDetection !== undefined) {
-    if (r.turnDetection !== 'server_vad' && r.turnDetection !== 'semantic_vad' && r.turnDetection !== 'manual') return null;
-    turnDetection = r.turnDetection;
+  if (value.turnDetection !== undefined) {
+    if (value.turnDetection !== 'server_vad' && value.turnDetection !== 'semantic_vad' && value.turnDetection !== 'manual') return null;
+    turnDetection = value.turnDetection;
   }
   let inputTranscriptionModel: string | null | undefined;
-  if (r.inputTranscriptionModel === null) {
+  if (value.inputTranscriptionModel === null) {
     inputTranscriptionModel = null;
-  } else if (r.inputTranscriptionModel !== undefined) {
-    if (typeof r.inputTranscriptionModel !== 'string') return null;
-    const trimmed = r.inputTranscriptionModel.trim();
-    if (trimmed.length > 128) return null;
+  } else if (value.inputTranscriptionModel !== undefined) {
+    const trimmed = parseTrimmedString(value.inputTranscriptionModel, 0, 128);
+    if (trimmed === null) return null;
     inputTranscriptionModel = trimmed;
   }
   const out: SessionSettingsInput = { model, voice };

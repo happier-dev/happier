@@ -1,56 +1,11 @@
-type SafeParseResult<T> =
-  | Readonly<{ success: true; data: T }>
-  | Readonly<{ success: false; error: Error }>;
-
-type StrictSchema<T> = Readonly<{
-  safeParse(value: unknown): SafeParseResult<T>;
-  parse(value: unknown): T;
-}>;
-
-function createStrictSchema<T>(
-  validate: (value: unknown) => T | null,
-  label: string,
-): StrictSchema<T> {
-  const safeParse = (value: unknown): SafeParseResult<T> => {
-    const parsed = validate(value);
-    if (parsed === null) {
-      return { success: false, error: new Error(`Invalid ${label}`) };
-    }
-    return { success: true, data: parsed };
-  };
-  return Object.freeze({
-    safeParse,
-    parse(value: unknown): T {
-      const result = safeParse(value);
-      if (!result.success) throw result.error;
-      return result.data;
-    },
-  });
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function hasOnlyAllowedKeys(record: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
-  for (const key of Object.keys(record)) {
-    if (!allowed.has(key)) return false;
-  }
-  return true;
-}
-
-function parseTrimmedString(value: unknown, minLen: number, maxLen: number): string | null {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (trimmed.length < minLen || trimmed.length > maxLen) return null;
-  return trimmed;
-}
-
-function parseFiniteNumberInRange(value: unknown, min: number, max: number): number | null {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
-  if (value < min || value > max) return null;
-  return value;
-}
+import {
+  createPlainValidator,
+  hasOnlyAllowedKeys,
+  isObjectRecord,
+  parseFiniteNumberInRange,
+  parseTrimmedString,
+  type PlainValidator,
+} from '@happier-dev/plugin-sdk/validation';
 
 export type GoogleGeminiSttSettingsLegacy = {
   apiKey: unknown;
@@ -91,9 +46,9 @@ const CLOUD_TTS_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /** Read-only v1 migration input. Never use this schema for canonical writes. */
-export const GoogleGeminiSttSettingsLegacySchema: StrictSchema<GoogleGeminiSttSettingsLegacy> =
-  createStrictSchema((value) => {
-    if (!isPlainRecord(value)) return null;
+export const GoogleGeminiSttSettingsLegacySchema: PlainValidator<GoogleGeminiSttSettingsLegacy> =
+  createPlainValidator((value) => {
+    if (!isObjectRecord(value)) return null;
     const apiKey = value.apiKey === undefined ? null : value.apiKey;
     let model = 'gemini-2.5-flash';
     if (value.model !== undefined) {
@@ -110,9 +65,9 @@ export const GoogleGeminiSttSettingsLegacySchema: StrictSchema<GoogleGeminiSttSe
     return { apiKey, model, language };
   }, 'GoogleGeminiSttSettingsLegacy');
 
-export const GoogleGeminiSttSettingsSchema: StrictSchema<GoogleGeminiSttSettings> =
-  createStrictSchema((value) => {
-    if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, GEMINI_STT_KEYS)) return null;
+export const GoogleGeminiSttSettingsSchema: PlainValidator<GoogleGeminiSttSettings> =
+  createPlainValidator((value) => {
+    if (!isObjectRecord(value) || !hasOnlyAllowedKeys(value, GEMINI_STT_KEYS)) return null;
     let model = 'gemini-2.5-flash';
     if (value.model !== undefined) {
       const parsed = parseTrimmedString(value.model, 1, 256);
@@ -129,9 +84,9 @@ export const GoogleGeminiSttSettingsSchema: StrictSchema<GoogleGeminiSttSettings
   }, 'GoogleGeminiSttSettings');
 
 /** Read-only v1 migration input. Never use this schema for canonical writes. */
-export const GoogleCloudTtsSettingsLegacySchema: StrictSchema<GoogleCloudTtsSettingsLegacy> =
-  createStrictSchema((value) => {
-    if (!isPlainRecord(value)) return null;
+export const GoogleCloudTtsSettingsLegacySchema: PlainValidator<GoogleCloudTtsSettingsLegacy> =
+  createPlainValidator((value) => {
+    if (!isObjectRecord(value)) return null;
     const apiKey = value.apiKey === undefined ? null : value.apiKey;
     let androidCertSha1: string | null = null;
     if (value.androidCertSha1 !== undefined && value.androidCertSha1 !== null) {
@@ -171,9 +126,9 @@ export const GoogleCloudTtsSettingsLegacySchema: StrictSchema<GoogleCloudTtsSett
     return { apiKey, androidCertSha1, voiceName, languageCode, format, speakingRate, pitch };
   }, 'GoogleCloudTtsSettingsLegacy');
 
-export const GoogleCloudTtsSettingsSchema: StrictSchema<GoogleCloudTtsSettings> =
-  createStrictSchema((value) => {
-    if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, CLOUD_TTS_KEYS)) return null;
+export const GoogleCloudTtsSettingsSchema: PlainValidator<GoogleCloudTtsSettings> =
+  createPlainValidator((value) => {
+    if (!isObjectRecord(value) || !hasOnlyAllowedKeys(value, CLOUD_TTS_KEYS)) return null;
     let voiceName = '';
     if (value.voiceName !== undefined && value.voiceName !== null) {
       const parsed = parseTrimmedString(value.voiceName, 0, 256);

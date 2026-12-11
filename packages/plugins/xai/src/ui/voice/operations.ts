@@ -7,10 +7,12 @@ import {
   type VoiceAccountOperationService,
 } from '@happier-dev/plugin-sdk/voice';
 import type { VoiceProviderCatalogItem } from '@happier-dev/plugin-sdk/voice/speech';
+import { hasOnlyAllowedKeys, isObjectRecord } from '@happier-dev/plugin-sdk/validation';
 
 const DEFAULT_API_BASE_URL = 'https://api.x.ai/v1';
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MIN_CLIENT_AUTH_FRESHNESS_MS = 1_000;
+const AUDIENCE_KEYS: ReadonlySet<string> = new Set(['platform']);
 
 function providerError(
   code: 'invalid_parameters' | 'credential_unavailable' | 'rate_limited' | 'provider_response_invalid',
@@ -56,12 +58,11 @@ function readBoundedJsonBytes(body: Uint8Array): unknown {
 function parseAudience(value: string): 'web' | 'native' {
   let rawAudience: unknown;
   try { rawAudience = JSON.parse(value); } catch { throw providerError('invalid_parameters'); }
-  if (typeof rawAudience !== 'object' || rawAudience === null || Array.isArray(rawAudience)) {
+  if (!isObjectRecord(rawAudience) || !hasOnlyAllowedKeys(rawAudience, AUDIENCE_KEYS)) {
     throw providerError('invalid_parameters');
   }
-  const keys = Object.keys(rawAudience);
-  const platform = (rawAudience as Record<string, unknown>).platform;
-  if (keys.length !== 1 || keys[0] !== 'platform' || (platform !== 'web' && platform !== 'native')) {
+  const platform = rawAudience.platform;
+  if (platform !== 'web' && platform !== 'native') {
     throw providerError('invalid_parameters');
   }
   return platform;

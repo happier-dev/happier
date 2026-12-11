@@ -1,6 +1,7 @@
 const DATAFORSEO_READS_UTF8_ENCODER = new TextEncoder();
 import { isPluginError, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
+import { createPlainValidator, isFiniteNumber, isObjectRecord, type PlainSafeParseResult, type PlainValidator } from '@happier-dev/plugin-sdk/validation';
 import { DATAFORSEO_ORIGIN, DATAFORSEO_PURPOSE, decodeDataForSeoResponse } from './provider.js';
 
 type Services = PluginInvocationContext['services'];
@@ -54,31 +55,11 @@ export type Client = ReturnType<typeof createDataForSeoClient>;
 
 export type Locale = { locationCode: number; languageCode: string };
 export const locale = (input: Locale) => ({ location_code: input.locationCode, language_code: input.languageCode });
-export type SafeParseResult<T> =
-    | Readonly<{ success: true; data: T }>
-    | Readonly<{ success: false; error: Error }>;
-
-export type RowParser<T> = Readonly<{
-    safeParse(value: unknown): SafeParseResult<T>;
-}>;
+export type SafeParseResult<T> = PlainSafeParseResult<T>;
+export type RowParser<T> = Pick<PlainValidator<T>, 'safeParse'>;
 
 function makeRowParser<T>(parse: (value: unknown) => T | null): RowParser<T> {
-    return Object.freeze({
-        safeParse(value: unknown): SafeParseResult<T> {
-            const data = parse(value);
-            return data === null
-                ? { success: false, error: new Error('invalid_provider_response') }
-                : { success: true, data };
-        },
-    });
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isFiniteNumber(value: unknown): value is number {
-    return typeof value === 'number' && Number.isFinite(value);
+    return createPlainValidator(parse, 'invalid_provider_response');
 }
 
 function isOptionalMetric(value: unknown): value is number | null | undefined {
@@ -98,18 +79,18 @@ export type KeywordRow = {
 };
 
 const items = makeRowParser<{ items?: unknown[] | null }>((value) => {
-    if (!isPlainRecord(value)) return null;
+    if (!isObjectRecord(value)) return null;
     if (value.items !== undefined && value.items !== null && !Array.isArray(value.items)) return null;
     return { items: value.items as unknown[] | null | undefined };
 });
 
 export const keywordRow: RowParser<KeywordRow> = makeRowParser<KeywordRow>((value) => {
-    if (!isPlainRecord(value) || typeof value.keyword !== 'string') return null;
+    if (!isObjectRecord(value) || typeof value.keyword !== 'string') return null;
     let keyword_info: KeywordRow['keyword_info'];
     if (value.keyword_info === null) {
         keyword_info = null;
     } else if (value.keyword_info !== undefined) {
-        if (!isPlainRecord(value.keyword_info)) return null;
+        if (!isObjectRecord(value.keyword_info)) return null;
         const info = value.keyword_info;
         if (!isOptionalMetric(info.search_volume) || !isOptionalMetric(info.cpc) || !isOptionalMetric(info.competition)) return null;
         keyword_info = {
@@ -122,7 +103,7 @@ export const keywordRow: RowParser<KeywordRow> = makeRowParser<KeywordRow>((valu
     if (value.keyword_properties === null) {
         keyword_properties = null;
     } else if (value.keyword_properties !== undefined) {
-        if (!isPlainRecord(value.keyword_properties)) return null;
+        if (!isObjectRecord(value.keyword_properties)) return null;
         if (!isOptionalMetric(value.keyword_properties.keyword_difficulty)) return null;
         keyword_properties = { keyword_difficulty: value.keyword_properties.keyword_difficulty };
     }
@@ -130,19 +111,19 @@ export const keywordRow: RowParser<KeywordRow> = makeRowParser<KeywordRow>((valu
 });
 
 const serpItem = makeRowParser<{ type: 'organic'; rank_group: number; url: string; title: string }>((value) => {
-    if (!isPlainRecord(value)) return null;
+    if (!isObjectRecord(value)) return null;
     if (value.type !== 'organic' || !isFiniteNumber(value.rank_group)
         || typeof value.url !== 'string' || typeof value.title !== 'string') return null;
     return { type: 'organic', rank_group: value.rank_group, url: value.url, title: value.title };
 });
 
 const backlinkSummary = makeRowParser<{ referring_domains: number; backlinks: number }>((value) => {
-    if (!isPlainRecord(value) || !isFiniteNumber(value.referring_domains) || !isFiniteNumber(value.backlinks)) return null;
+    if (!isObjectRecord(value) || !isFiniteNumber(value.referring_domains) || !isFiniteNumber(value.backlinks)) return null;
     return { referring_domains: value.referring_domains, backlinks: value.backlinks };
 });
 
 const backlinkRow = makeRowParser<{ url_from: string; url_to: string; rank: number }>((value) => {
-    if (!isPlainRecord(value) || typeof value.url_from !== 'string'
+    if (!isObjectRecord(value) || typeof value.url_from !== 'string'
         || typeof value.url_to !== 'string' || !isFiniteNumber(value.rank)) return null;
     return { url_from: value.url_from, url_to: value.url_to, rank: value.rank };
 });

@@ -1,6 +1,7 @@
 import { isSuccessfulProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isObjectRecord } from '@happier-dev/plugin-sdk/validation';
 import type { PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { observeMachineProvisionerNativeRead, projectMachineProvisionerActionFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
 import type {
@@ -29,8 +30,8 @@ type DirectStatus = Readonly<{
 }>;
 
 function parseDirectStatus(value: unknown): DirectStatus | null {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-  const r = value as Record<string, unknown>;
+  if (!isObjectRecord(value)) return null;
+  const r = value;
   if (typeof r.id !== 'string' || typeof r.provider !== 'string' || typeof r.target !== 'string'
     || typeof r.state !== 'string' || typeof r.serverId !== 'string'
     || typeof r.ready !== 'boolean' || typeof r.hasHost !== 'boolean') return null;

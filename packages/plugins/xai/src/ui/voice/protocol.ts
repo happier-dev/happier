@@ -17,26 +17,13 @@ import type {
   VoiceTurnControlAction,
 } from '@happier-dev/plugin-sdk/voice/client';
 
+import { parsePlainJsonValue } from '@happier-dev/plugin-sdk/validation';
 import type { XaiRealtimeSettingsV1 } from '../../protocol/voice/settings.js';
 
-function parseStrictJsonValue(value: unknown, seen = new WeakSet<object>()): VoiceRealtimeJsonValue {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) throw new Error('Invalid JSON number');
-    return value;
-  }
-  if (typeof value !== 'object' || seen.has(value)) throw new Error('Invalid JSON value');
-  seen.add(value);
-  if (Array.isArray(value)) {
-    for (const item of value) parseStrictJsonValue(item, seen);
-    seen.delete(value);
-    return value as VoiceRealtimeJsonValue;
-  }
-  const proto = Object.getPrototypeOf(value);
-  if (proto !== Object.prototype && proto !== null) { seen.delete(value); throw new Error('Invalid JSON object'); }
-  for (const entry of Object.values(value)) parseStrictJsonValue(entry, seen);
-  seen.delete(value);
-  return value as VoiceRealtimeJsonValue;
+function parseStrictJsonValue(value: unknown): VoiceRealtimeJsonValue {
+  const parsed = parsePlainJsonValue(value);
+  if (parsed === undefined) throw new Error('Invalid JSON value');
+  return parsed as VoiceRealtimeJsonValue;
 }
 
 function record(value: unknown): Record<string, unknown> | null {

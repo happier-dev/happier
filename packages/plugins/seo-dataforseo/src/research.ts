@@ -1,6 +1,7 @@
 import { redirectSuggestionResult, seoRedirectSuggestionsRef } from '@happier-dev/seo-protocol/v1';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { createPlainValidator, isFiniteNumber, isObjectRecord, parseSafeIntegerInRange } from '@happier-dev/plugin-sdk/validation';
 import { keywordRow, locale, readItems, readRow, type Client, type KeywordRow, type Locale, type RowParser } from './reads.js';
 
 function host(raw: string) {
@@ -11,17 +12,11 @@ function host(raw: string) {
     } catch { throw new PluginError({ code: 'invalid_domain' }); }
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-const keywordGapRow: RowParser<{ keyword_data: KeywordRow }> = Object.freeze({
-    safeParse(value: unknown) {
-        if (!isPlainRecord(value)) return { success: false as const, error: new Error('invalid_provider_response') };
-        const parsed = keywordRow.safeParse(value.keyword_data);
-        return parsed.success ? { success: true as const, data: { keyword_data: parsed.data } } : parsed;
-    },
-});
+const keywordGapRow: RowParser<{ keyword_data: KeywordRow }> = createPlainValidator((value) => {
+    if (!isObjectRecord(value)) return null;
+    const parsed = keywordRow.safeParse(value.keyword_data);
+    return parsed.success ? { keyword_data: parsed.data } : null;
+}, 'invalid_provider_response');
 const MAX_MENTION_QUERY_CONCURRENCY = 6;
 
 export async function keywordGap(input: Locale & { domain: string; comparisonDomain: string; limit?: number }, request: Client) {
@@ -40,15 +35,13 @@ export async function keywordGap(input: Locale & { domain: string; comparisonDom
     }) };
 }
 
-const backlink: RowParser<{ url_from: string; url_to: string; url_to_status_code: number | null }> = Object.freeze({
-    safeParse(value: unknown) {
-        if (!isPlainRecord(value) || typeof value.url_from !== 'string' || typeof value.url_to !== 'string'
-            || (value.url_to_status_code !== null && (typeof value.url_to_status_code !== 'number' || !Number.isFinite(value.url_to_status_code)))) {
-            return { success: false as const, error: new Error('invalid_provider_response') };
-        }
-        return { success: true as const, data: { url_from: value.url_from, url_to: value.url_to, url_to_status_code: value.url_to_status_code } };
-    },
-});
+const backlink: RowParser<{ url_from: string; url_to: string; url_to_status_code: number | null }> = createPlainValidator((value) => {
+    if (!isObjectRecord(value) || typeof value.url_from !== 'string' || typeof value.url_to !== 'string'
+        || (value.url_to_status_code !== null && !isFiniteNumber(value.url_to_status_code))) {
+        return null;
+    }
+    return { url_from: value.url_from, url_to: value.url_to, url_to_status_code: value.url_to_status_code };
+}, 'invalid_provider_response');
 export async function brokenBacklinks(input: { target: string; limit?: number; siteId?: string }, request: Client,
     context: Pick<PluginAccountActionContext, 'services' | 'signal'>,
 ) {
@@ -84,15 +77,11 @@ export async function brokenBacklinks(input: { target: string; limit?: number; s
     })) };
 }
 
-const mentionTotal: RowParser<{ total_count: number }> = Object.freeze({
-    safeParse(value: unknown) {
-        if (!isPlainRecord(value) || typeof value.total_count !== 'number'
-            || !Number.isSafeInteger(value.total_count) || value.total_count < 0) {
-            return { success: false as const, error: new Error('invalid_provider_response') };
-        }
-        return { success: true as const, data: { total_count: value.total_count } };
-    },
-});
+const mentionTotal: RowParser<{ total_count: number }> = createPlainValidator((value) => {
+    if (!isObjectRecord(value)) return null;
+    const total = parseSafeIntegerInRange(value.total_count, 0, Number.MAX_SAFE_INTEGER);
+    return total === null ? null : { total_count: total };
+}, 'invalid_provider_response');
 type MentionRun = { query: string; mentions: number; status: 'measured' } | { query: string; status: 'failed'; code: string };
 
 export async function measureMentions(input: Locale & { domain: string; queries: readonly string[]; platform: string },

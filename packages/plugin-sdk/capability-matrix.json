@@ -2716,6 +2716,14 @@
       "availabilityDisposition": "available"
     },
     {
+      "specifier": "./validation",
+      "sourceModule": "src/validation/index.ts",
+      "realm": "any",
+      "producer": "src/validation/index.ts",
+      "lifecycle": "published",
+      "availabilityDisposition": "available"
+    },
+    {
       "specifier": "./voice",
       "sourceModule": "src/voice/index.ts",
       "realm": "any",

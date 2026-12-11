@@ -42,4 +42,15 @@ describe('google voice settings DX-1 zero-zod contract', () => {
     expect(GoogleCloudTtsSettingsSchema.safeParse({ unknownField: 1 }).success).toBe(false);
     expect(GoogleCloudTtsSettingsLegacySchema.safeParse({ speakingRate: Number.NaN }).success).toBe(false);
   });
+
+  it('counts Unicode code points for Gemini STT and Cloud TTS length bounds', () => {
+    expect(GoogleGeminiSttSettingsSchema.safeParse({ language: '😀'.repeat(64) }).success).toBe(true);
+    expect(GoogleGeminiSttSettingsSchema.safeParse({ language: '😀'.repeat(65) }).success).toBe(false);
+    expect(GoogleGeminiSttSettingsSchema.safeParse({ model: '😀'.repeat(256) }).success).toBe(true);
+    expect(GoogleGeminiSttSettingsSchema.safeParse({ model: '😀'.repeat(257) }).success).toBe(false);
+    expect(GoogleCloudTtsSettingsSchema.safeParse({ languageCode: '😀'.repeat(64) }).success).toBe(true);
+    expect(GoogleCloudTtsSettingsSchema.safeParse({ languageCode: '😀'.repeat(65) }).success).toBe(false);
+    expect(GoogleCloudTtsSettingsSchema.safeParse({ voiceName: '😀'.repeat(256) }).success).toBe(true);
+    expect(GoogleCloudTtsSettingsSchema.safeParse({ voiceName: '😀'.repeat(257) }).success).toBe(false);
+  });
 });

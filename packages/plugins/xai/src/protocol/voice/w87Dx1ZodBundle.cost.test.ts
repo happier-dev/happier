@@ -33,4 +33,11 @@ describe('xai voice DX-1 zero-zod contract', () => {
       signal: new AbortController().signal,
     })).rejects.toThrow();
   });
+
+  it('counts Unicode code points for xAI keyterms and model id length bounds', () => {
+    expect(XaiRealtimeSettingsV1Schema.safeParse({ transcription: { keyterms: ['😀'.repeat(50)] } }).success).toBe(true);
+    expect(XaiRealtimeSettingsV1Schema.safeParse({ transcription: { keyterms: ['😀'.repeat(51)] } }).success).toBe(false);
+    expect(XaiRealtimeSettingsV1Schema.safeParse({ model: { kind: 'pinned', id: '😀'.repeat(128) } }).success).toBe(true);
+    expect(XaiRealtimeSettingsV1Schema.safeParse({ model: { kind: 'pinned', id: '😀'.repeat(129) } }).success).toBe(false);
+  });
 });

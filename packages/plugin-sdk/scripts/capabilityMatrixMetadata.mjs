@@ -214,6 +214,7 @@ export const CAPABILITY_MATRIX_DECLARATIONS_V1 = Object.freeze({
     './ui/icon-tokens': available(),
     './ui/theme-surfaces': available(),
     './usage': available(),
+    './validation': available(),
     './voice': available(),
     './voice/client': available(),
     './voice/speech': available(),

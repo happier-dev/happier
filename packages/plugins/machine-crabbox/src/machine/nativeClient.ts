@@ -1,5 +1,6 @@
 import { projectMachineProvisionerActionFailure, readMachineProvisionerCredentialRefusal } from '@happier-dev/plugin-sdk/machine-provisioners';
 import type { MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { isFiniteNumber, isObjectRecord, parseSafeIntegerInRange } from '@happier-dev/plugin-sdk/validation';
 import { CrabboxLaunchV1Schema, CrabboxResourceV1Schema, type CrabboxLaunchV1, type CrabboxResourceV1 } from './schemas.js';
 
 export type CrabboxHttp = (url: string, init: RequestInit) => Promise<Response>;
@@ -62,17 +63,13 @@ type CheckpointUseClaimResponse = Readonly<{
     }>;
 }>;
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function parseCoordinatorLease(value: unknown): CoordinatorLease | null {
-    if (!isPlainRecord(value)) return null;
+    if (!isObjectRecord(value)) return null;
     if (typeof value.id !== 'string' || typeof value.provider !== 'string'
         || typeof value.org !== 'string' || typeof value.state !== 'string') return null;
     if (value.keep !== undefined && typeof value.keep !== 'boolean') return null;
     if (value.cloudID !== undefined && typeof value.cloudID !== 'string') return null;
-    if (value.serverID !== undefined && (typeof value.serverID !== 'number' || !Number.isFinite(value.serverID))) return null;
+    if (value.serverID !== undefined && !isFiniteNumber(value.serverID)) return null;
     if (value.host !== undefined && typeof value.host !== 'string') return null;
     if (value.sshUser !== undefined && typeof value.sshUser !== 'string') return null;
     if (value.sshPort !== undefined && typeof value.sshPort !== 'string') return null;
@@ -80,8 +77,12 @@ function parseCoordinatorLease(value: unknown): CoordinatorLease | null {
     if (value.providerAccessExpiresAt !== undefined && typeof value.providerAccessExpiresAt !== 'string') return null;
     if (value.checkpointID !== undefined && typeof value.checkpointID !== 'string') return null;
     if (value.expiresAt !== undefined && typeof value.expiresAt !== 'string') return null;
-    if (value.idleTimeoutSeconds !== undefined
-        && (typeof value.idleTimeoutSeconds !== 'number' || !Number.isSafeInteger(value.idleTimeoutSeconds) || value.idleTimeoutSeconds < 0)) return null;
+    let idleTimeoutSeconds: number | undefined;
+    if (value.idleTimeoutSeconds !== undefined) {
+        const parsed = parseSafeIntegerInRange(value.idleTimeoutSeconds, 0, Number.MAX_SAFE_INTEGER);
+        if (parsed === null) return null;
+        idleTimeoutSeconds = parsed;
+    }
     if (value.cleanupStatus !== undefined && typeof value.cleanupStatus !== 'string') return null;
     if (value.cleanupCompletedAt !== undefined && typeof value.cleanupCompletedAt !== 'string') return null;
     if (value.cleanupError !== undefined && typeof value.cleanupError !== 'string') return null;
@@ -103,7 +104,7 @@ function parseCoordinatorLease(value: unknown): CoordinatorLease | null {
         ...(value.checkpointID !== undefined ? { checkpointID: value.checkpointID } : {}),
         ...(value.tailscale !== undefined ? { tailscale: value.tailscale } : {}),
         ...(value.expiresAt !== undefined ? { expiresAt: value.expiresAt } : {}),
-        ...(value.idleTimeoutSeconds !== undefined ? { idleTimeoutSeconds: value.idleTimeoutSeconds } : {}),
+        ...(idleTimeoutSeconds !== undefined ? { idleTimeoutSeconds } : {}),
         ...(value.cleanupStatus !== undefined ? { cleanupStatus: value.cleanupStatus } : {}),
         ...(value.cleanupCompletedAt !== undefined ? { cleanupCompletedAt: value.cleanupCompletedAt } : {}),
         ...(value.cleanupError !== undefined ? { cleanupError: value.cleanupError } : {}),
@@ -113,9 +114,9 @@ function parseCoordinatorLease(value: unknown): CoordinatorLease | null {
 }
 
 function parseCheckpointUseClaimResponse(value: unknown): CheckpointUseClaimResponse | null {
-    if (!isPlainRecord(value) || typeof value.claim !== 'string' || !isPlainRecord(value.checkpoint)) return null;
+    if (!isObjectRecord(value) || typeof value.claim !== 'string' || !isObjectRecord(value.checkpoint)) return null;
     const cp = value.checkpoint;
-    if (typeof cp.id !== 'string' || typeof cp.provider !== 'string' || !isPlainRecord(cp.image)) return null;
+    if (typeof cp.id !== 'string' || typeof cp.provider !== 'string' || !isObjectRecord(cp.image)) return null;
     if (typeof cp.image.id !== 'string' || typeof cp.image.kind !== 'string') return null;
     return {
         claim: value.claim,
@@ -124,12 +125,12 @@ function parseCheckpointUseClaimResponse(value: unknown): CheckpointUseClaimResp
 }
 
 function parseConflictErrorResponse(value: unknown): Readonly<{ error: string }> | null {
-    if (!isPlainRecord(value) || typeof value.error !== 'string') return null;
+    if (!isObjectRecord(value) || typeof value.error !== 'string') return null;
     return { error: value.error };
 }
 
 function parseCoordinatorLeaseEnvelope(value: unknown): Readonly<{ lease: CoordinatorLease }> | null {
-    if (!isPlainRecord(value)) return null;
+    if (!isObjectRecord(value)) return null;
     const lease = parseCoordinatorLease(value.lease);
     return lease ? { lease } : null;
 }

@@ -5,92 +5,21 @@ import {
 import { SecretStringV1Schema } from '@happier-dev/plugin-sdk/secrets';
 type SecretStringV1 = ReturnType<typeof SecretStringV1Schema.parse>;
 import {
+  createPlainValidator,
+  hasOnlyAllowedKeys,
+  isObjectRecord,
+  parseBoundedString,
+  parseFiniteNumberInRange,
+  parsePlainJsonRecord,
+  parseTrimmedString,
+  type PlainJsonValue,
+  type PlainValidator,
+} from '@happier-dev/plugin-sdk/validation';
+import {
   VoiceProviderContributionSchema,
   type VoiceProviderSettings,
 } from '@happier-dev/plugin-sdk/voice';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
-
-type SafeParseResult<T> =
-  | Readonly<{ success: true; data: T }>
-  | Readonly<{ success: false; error: Error }>;
-
-type StrictSchema<T> = Readonly<{
-  safeParse(value: unknown): SafeParseResult<T>;
-  parse(value: unknown): T;
-}>;
-
-type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
-
-function createStrictSchema<T>(
-  validate: (value: unknown) => T | null,
-  label: string,
-): StrictSchema<T> {
-  const safeParse = (value: unknown): SafeParseResult<T> => {
-    const data = validate(value);
-    return data === null
-      ? { success: false, error: new Error(`Invalid ${label}`) }
-      : { success: true, data };
-  };
-  return Object.freeze({
-    safeParse,
-    parse(value: unknown): T {
-      const result = safeParse(value);
-      if (!result.success) throw result.error;
-      return result.data;
-    },
-  });
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function hasOnlyAllowedKeys(record: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
-  for (const key of Object.keys(record)) {
-    if (!allowed.has(key)) return false;
-  }
-  return true;
-}
-
-function isJsonValue(value: unknown, seen = new WeakSet<object>()): value is JsonValue {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
-  if (typeof value === 'number') return Number.isFinite(value);
-  if (typeof value !== 'object') return false;
-  if (seen.has(value)) return false;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      if (!isJsonValue(item, seen)) return false;
-    }
-    seen.delete(value);
-    return true;
-  }
-  const proto = Object.getPrototypeOf(value);
-  if (proto !== Object.prototype && proto !== null) {
-    seen.delete(value);
-    return false;
-  }
-  for (const entry of Object.values(value)) {
-    if (!isJsonValue(entry, seen)) {
-      seen.delete(value);
-      return false;
-    }
-  }
-  seen.delete(value);
-  return true;
-}
-
-function parseTrimmedString(value: unknown, minLen: number, maxLen: number): string | null {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (trimmed.length < minLen || trimmed.length > maxLen) return null;
-  return trimmed;
-}
-
-function parseFiniteNumberInRange(value: unknown, min: number, max: number): number | null {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) return null;
-  return value;
-}
 
 export const ELEVENLABS_VOICE_CREDENTIAL_KIND = 'api_key' as const;
 const ELEVENLABS_VOICE_PROVIDER_CONTRIBUTION =
@@ -128,12 +57,12 @@ export const DEFAULT_ELEVENLABS_VOICE_ID = readDefaultElevenLabsVoiceId();
  * which encodes the path placeholder — a character rule here would only refuse ids ElevenLabs
  * itself issues and fail the whole provider response as `provider_response_invalid`.
  */
-export const ElevenLabsAgentIdSchema: StrictSchema<string> =
-  createStrictSchema((v) => parseTrimmedString(v, 1, 256), 'ElevenLabsAgentId');
-export const ElevenLabsVoiceIdSchema: StrictSchema<string> =
-  createStrictSchema((v) => parseTrimmedString(v, 1, 256), 'ElevenLabsVoiceId');
-export const ElevenLabsModelIdSchema: StrictSchema<string> =
-  createStrictSchema((v) => parseTrimmedString(v, 1, 256), 'ElevenLabsModelId');
+export const ElevenLabsAgentIdSchema: PlainValidator<string> =
+  createPlainValidator((v) => parseTrimmedString(v, 1, 256), 'ElevenLabsAgentId');
+export const ElevenLabsVoiceIdSchema: PlainValidator<string> =
+  createPlainValidator((v) => parseTrimmedString(v, 1, 256), 'ElevenLabsVoiceId');
+export const ElevenLabsModelIdSchema: PlainValidator<string> =
+  createPlainValidator((v) => parseTrimmedString(v, 1, 256), 'ElevenLabsModelId');
 
 export type ElevenLabsVoiceProviderSettingsLegacy = {
   assistantLanguage: string | null;
@@ -160,9 +89,9 @@ export type ElevenLabsVoiceProviderSettingsLegacy = {
   };
 };
 
-export const ElevenLabsVoiceProviderSettingsLegacySchema: StrictSchema<ElevenLabsVoiceProviderSettingsLegacy> =
-  createStrictSchema((value) => {
-    if (!isPlainRecord(value)) return null;
+export const ElevenLabsVoiceProviderSettingsLegacySchema: PlainValidator<ElevenLabsVoiceProviderSettingsLegacy> =
+  createPlainValidator((value) => {
+    if (!isObjectRecord(value)) return null;
     let assistantLanguage: string | null = null;
     if (value.assistantLanguage !== undefined && value.assistantLanguage !== null) {
       if (typeof value.assistantLanguage !== 'string') return null;
@@ -179,7 +108,7 @@ export const ElevenLabsVoiceProviderSettingsLegacySchema: StrictSchema<ElevenLab
       templateId: null,
     };
     if (value.welcome !== undefined) {
-      if (!isPlainRecord(value.welcome)) return null;
+      if (!isObjectRecord(value.welcome)) return null;
       const w = value.welcome;
       const enabled = w.enabled === undefined ? false : w.enabled;
       if (typeof enabled !== 'boolean') return null;
@@ -190,13 +119,13 @@ export const ElevenLabsVoiceProviderSettingsLegacySchema: StrictSchema<ElevenLab
       welcome = { enabled, mode, templateId };
     }
     const rawTts = value.tts === undefined ? {} : value.tts;
-    if (!isPlainRecord(rawTts)) return null;
+    if (!isObjectRecord(rawTts)) return null;
     const voiceId = rawTts.voiceId === undefined ? DEFAULT_ELEVENLABS_VOICE_ID : rawTts.voiceId;
     if (typeof voiceId !== 'string') return null;
     const modelId = rawTts.modelId === undefined ? null : rawTts.modelId;
     if (modelId !== null && typeof modelId !== 'string') return null;
     const rawVs = rawTts.voiceSettings === undefined ? {} : rawTts.voiceSettings;
-    if (!isPlainRecord(rawVs)) return null;
+    if (!isObjectRecord(rawVs)) return null;
     let stability: number | null = null;
     if (rawVs.stability !== undefined && rawVs.stability !== null) {
       stability = parseFiniteNumberInRange(rawVs.stability, 0, 1);
@@ -224,7 +153,7 @@ export const ElevenLabsVoiceProviderSettingsLegacySchema: StrictSchema<ElevenLab
     }
     let byo: ElevenLabsVoiceProviderSettingsLegacy['byo'] = { agentId: null, apiKey: null };
     if (value.byo !== undefined) {
-      if (!isPlainRecord(value.byo)) return null;
+      if (!isObjectRecord(value.byo)) return null;
       const agentId = value.byo.agentId === undefined ? null : value.byo.agentId;
       if (agentId !== null && typeof agentId !== 'string') return null;
       let apiKey: SecretStringV1 | null = null;
@@ -336,7 +265,7 @@ export function parseElevenLabsConversationAuthAudience(value: string): Readonly
 export type ElevenLabsProvisionTool = Readonly<{
   name: string;
   description: string;
-  parameters: Readonly<Record<string, JsonValue>>;
+  parameters: Readonly<Record<string, PlainJsonValue>>;
 }>;
 
 export type ElevenLabsTtsConfig = {
@@ -382,7 +311,7 @@ export type ElevenLabsProvisionResponse =
 const PROVISION_TOOL_KEYS: ReadonlySet<string> = new Set(['name', 'description', 'parameters']);
 const TTS_CONFIG_KEYS: ReadonlySet<string> = new Set(['voiceId', 'modelId', 'voiceSettings']);
 const VOICE_SETTINGS_KEYS: ReadonlySet<string> = new Set(['stability', 'similarityBoost', 'speed']);
-const PROVISION_LIST_KEYS: ReadonlySet<string> = new Set(['kind', 'tools']);
+const PROVISION_LIST_KEYS: ReadonlySet<string> = new Set(['kind']);
 const PROVISION_CREATE_KEYS: ReadonlySet<string> = new Set(['kind', 'prompt', 'tools', 'tts']);
 const PROVISION_UPDATE_KEYS: ReadonlySet<string> = new Set(['kind', 'agentId', 'prompt', 'tools', 'tts']);
 const RESPONSE_AGENTS_KEYS: ReadonlySet<string> = new Set(['ok', 'agents']);
@@ -400,21 +329,17 @@ const PROVISION_ERROR_CODES: ReadonlySet<string> = new Set([
 ]);
 
 function parseProvisionTool(value: unknown): ElevenLabsProvisionTool | null {
-  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, PROVISION_TOOL_KEYS)) return null;
+  if (!isObjectRecord(value) || !hasOnlyAllowedKeys(value, PROVISION_TOOL_KEYS)) return null;
   const name = parseTrimmedString(value.name, 1, 128);
   const description = parseTrimmedString(value.description, 1, 2_000);
   if (name === null || description === null) return null;
-  if (value.parameters === undefined || !isPlainRecord(value.parameters)) return null;
-  const entries: [string, JsonValue][] = [];
-  for (const [k, v] of Object.entries(value.parameters)) {
-    if (!isJsonValue(v)) return null;
-    entries.push([k, v]);
-  }
-  return Object.freeze({ name, description, parameters: Object.freeze(Object.fromEntries(entries)) });
+  const parameters = parsePlainJsonRecord(value.parameters);
+  if (parameters === null) return null;
+  return Object.freeze({ name, description, parameters });
 }
 
 function parseTtsConfig(value: unknown): ElevenLabsTtsConfig | null {
-  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, TTS_CONFIG_KEYS)) return null;
+  if (!isObjectRecord(value) || !hasOnlyAllowedKeys(value, TTS_CONFIG_KEYS)) return null;
   const voiceId = parseTrimmedString(value.voiceId, 1, 256);
   if (voiceId === null) return null;
   let modelId: string | null = null;
@@ -422,7 +347,7 @@ function parseTtsConfig(value: unknown): ElevenLabsTtsConfig | null {
     modelId = parseTrimmedString(value.modelId, 1, 256);
     if (modelId === null) return null;
   }
-  if (!isPlainRecord(value.voiceSettings) || !hasOnlyAllowedKeys(value.voiceSettings, VOICE_SETTINGS_KEYS)) return null;
+  if (!isObjectRecord(value.voiceSettings) || !hasOnlyAllowedKeys(value.voiceSettings, VOICE_SETTINGS_KEYS)) return null;
   const vs = value.voiceSettings;
   let stability: number | null = null;
   if (vs.stability !== null) {
@@ -442,24 +367,24 @@ function parseTtsConfig(value: unknown): ElevenLabsTtsConfig | null {
   return { voiceId, modelId, voiceSettings: { stability, similarityBoost, speed } };
 }
 
-export const ElevenLabsProvisionToolSchema: StrictSchema<ElevenLabsProvisionTool> =
-  createStrictSchema(parseProvisionTool, 'ElevenLabsProvisionTool');
+export const ElevenLabsProvisionToolSchema: PlainValidator<ElevenLabsProvisionTool> =
+  createPlainValidator(parseProvisionTool, 'ElevenLabsProvisionTool');
 
-export const ElevenLabsTtsConfigSchema: StrictSchema<ElevenLabsTtsConfig> =
-  createStrictSchema(parseTtsConfig, 'ElevenLabsTtsConfig');
+export const ElevenLabsTtsConfigSchema: PlainValidator<ElevenLabsTtsConfig> =
+  createPlainValidator(parseTtsConfig, 'ElevenLabsTtsConfig');
 
-export const ElevenLabsProvisionRequestSchema: StrictSchema<ElevenLabsProvisionRequest> =
-  createStrictSchema((value) => {
-    if (!isPlainRecord(value)) return null;
+export const ElevenLabsProvisionRequestSchema: PlainValidator<ElevenLabsProvisionRequest> =
+  createPlainValidator((value) => {
+    if (!isObjectRecord(value)) return null;
     if (value.kind === 'list') {
-      if (!hasOnlyAllowedKeys(value, PROVISION_LIST_KEYS)) return null;
-      if (value.tools !== undefined) return null;
+      if (!hasOnlyAllowedKeys(value, PROVISION_LIST_KEYS) || 'tools' in value) return null;
       return Object.freeze({ kind: 'list' as const });
     }
     if (value.kind === 'create' || value.kind === 'update') {
       const allowed = value.kind === 'create' ? PROVISION_CREATE_KEYS : PROVISION_UPDATE_KEYS;
       if (!hasOnlyAllowedKeys(value, allowed)) return null;
-      if (typeof value.prompt !== 'string' || value.prompt.length < 1 || value.prompt.length > 100_000) return null;
+      const prompt = parseBoundedString(value.prompt, 1, 100_000);
+      if (prompt === null) return null;
       if (!Array.isArray(value.tools) || value.tools.length > 100) return null;
       const tools: ElevenLabsProvisionTool[] = [];
       for (const rawTool of value.tools) {
@@ -470,30 +395,31 @@ export const ElevenLabsProvisionRequestSchema: StrictSchema<ElevenLabsProvisionR
       const tts = parseTtsConfig(value.tts);
       if (tts === null) return null;
       if (value.kind === 'create') {
-        return Object.freeze({ kind: 'create' as const, prompt: value.prompt, tools, tts });
+        return Object.freeze({ kind: 'create' as const, prompt, tools, tts });
       }
       const agentId = parseTrimmedString(value.agentId, 1, 256);
       if (agentId === null) return null;
-      return Object.freeze({ kind: 'update' as const, agentId, prompt: value.prompt, tools, tts });
+      return Object.freeze({ kind: 'update' as const, agentId, prompt, tools, tts });
     }
     return null;
   }, 'ElevenLabsProvisionRequest');
 
-export const ElevenLabsProvisionResponseSchema: StrictSchema<ElevenLabsProvisionResponse> =
-  createStrictSchema((value) => {
-    if (!isPlainRecord(value)) return null;
+export const ElevenLabsProvisionResponseSchema: PlainValidator<ElevenLabsProvisionResponse> =
+  createPlainValidator((value) => {
+    if (!isObjectRecord(value)) return null;
     if (value.ok === true) {
       if (hasOnlyAllowedKeys(value, RESPONSE_AGENTS_KEYS) && Array.isArray(value.agents) && value.agents.length <= 50) {
         const agents: Array<{ agentId: string; name: string }> = [];
         for (const item of value.agents) {
-          if (!isPlainRecord(item) || !hasOnlyAllowedKeys(item, RESPONSE_AGENT_ITEM_KEYS)) return null;
+          if (!isObjectRecord(item) || !hasOnlyAllowedKeys(item, RESPONSE_AGENT_ITEM_KEYS)) return null;
           const agentId = parseTrimmedString(item.agentId, 1, 256);
-          if (agentId === null || typeof item.name !== 'string' || item.name.length < 1 || item.name.length > 256) return null;
-          agents.push({ agentId, name: item.name });
+          const name = parseBoundedString(item.name, 1, 256);
+          if (agentId === null || name === null) return null;
+          agents.push({ agentId, name });
         }
         return { ok: true, agents };
       }
-      if (hasOnlyAllowedKeys(value, RESPONSE_AGENT_ID_KEYS) && Object.hasOwn(value, 'agentId')) {
+      if (hasOnlyAllowedKeys(value, RESPONSE_AGENT_ID_KEYS) && value.agentId !== undefined) {
         const agentId = parseTrimmedString(value.agentId, 1, 256);
         if (agentId === null) return null;
         return { ok: true, agentId };

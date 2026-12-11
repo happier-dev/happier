@@ -330,6 +330,11 @@
       "types": "./dist/usage/index.d.ts",
       "default": "./dist/usage/index.js"
     },
+    "./validation": {
+      "happier-source": "./src/validation/index.ts",
+      "types": "./dist/validation/index.d.ts",
+      "default": "./dist/validation/index.js"
+    },
     "./voice": {
       "happier-source": "./src/voice/index.ts",
       "types": "./dist/voice/index.d.ts",

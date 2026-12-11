@@ -1,8 +1,10 @@
 import { ProviderConnectionIdSchema } from '@happier-dev/plugin-sdk/providers';
-
-type SafeParseResult<T> =
-  | Readonly<{ success: true; data: T }>
-  | Readonly<{ success: false; error: Error }>;
+import {
+  hasOnlyAllowedKeys,
+  isObjectRecord,
+  parseTrimmedString,
+  type PlainSafeParseResult,
+} from '@happier-dev/plugin-sdk/validation';
 
 type OpenAiModelSelection =
   | { kind: 'pinned'; id: string }
@@ -52,26 +54,8 @@ const LEGACY_GROUP_KEYS: ReadonlySet<string> = new Set(['source', 'selection', '
 const LEGACY_SECRET_KEYS: ReadonlySet<string> = new Set(['source']);
 const LEGACY_CONN_KEYS: ReadonlySet<string> = new Set(['source', 'binding']);
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function hasOnlyAllowedKeys(record: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
-  for (const key of Object.keys(record)) {
-    if (!allowed.has(key)) return false;
-  }
-  return true;
-}
-
-function parseTrimmedString(value: unknown, minLen: number, maxLen: number): string | null {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (trimmed.length < minLen || trimmed.length > maxLen) return null;
-  return trimmed;
-}
-
 function isValidLegacyBinding(value: unknown): boolean {
-  if (!isPlainRecord(value) || value.source !== 'connected') return false;
+  if (!isObjectRecord(value) || value.source !== 'connected') return false;
   if (value.selection === 'profile') {
     return hasOnlyAllowedKeys(value, LEGACY_PROFILE_KEYS)
       && typeof value.profileId === 'string' && value.profileId.trim().length >= 1;
@@ -84,7 +68,7 @@ function isValidLegacyBinding(value: unknown): boolean {
 }
 
 function isValidLegacyAuthenticationSource(value: unknown): boolean {
-  if (!isPlainRecord(value)) return false;
+  if (!isObjectRecord(value)) return false;
   if (value.source === 'voice_saved_secret') {
     return hasOnlyAllowedKeys(value, LEGACY_SECRET_KEYS);
   }
@@ -96,7 +80,7 @@ function isValidLegacyAuthenticationSource(value: unknown): boolean {
 }
 
 function parseModelSelection(value: unknown): OpenAiModelSelection | null {
-  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, MODEL_KEYS)) return null;
+  if (!isObjectRecord(value) || !hasOnlyAllowedKeys(value, MODEL_KEYS)) return null;
   if (value.kind === 'pinned') {
     const id = parseTrimmedString(value.id, 1, 128);
     return id === null ? null : { kind: 'pinned', id };
@@ -113,18 +97,14 @@ function parseModelSelection(value: unknown): OpenAiModelSelection | null {
  * any predecessor-local binding are accepted only at ingress, then removed;
  * the runtime sees no provider-local credential authority.
  */
-function safeParseOpenAiRealtimeSettingsV1(value: unknown): SafeParseResult<OpenAiRealtimeSettingsV1> {
-  const fail = (): SafeParseResult<OpenAiRealtimeSettingsV1> => ({
+function safeParseOpenAiRealtimeSettingsV1(value: unknown): PlainSafeParseResult<OpenAiRealtimeSettingsV1> {
+  const fail = (): PlainSafeParseResult<OpenAiRealtimeSettingsV1> => ({
     success: false,
     error: new Error('Invalid OpenAiRealtimeSettingsV1'),
   });
-  if (!isPlainRecord(value)) return fail();
-  let current: Record<string, unknown> = value;
-  if (value.authentication !== undefined) {
-    if (!isValidLegacyAuthenticationSource(value.authentication)) return fail();
-    const { authentication: _legacyAuthentication, ...rest } = value;
-    current = rest;
-  }
+  if (!isObjectRecord(value)) return fail();
+  if (value.authentication !== undefined && !isValidLegacyAuthenticationSource(value.authentication)) return fail();
+  const { authentication: _legacyAuthentication, ...current } = value;
   if (!hasOnlyAllowedKeys(current, CANONICAL_KEYS)) return fail();
 
   let billingMode: 'byo' | 'happier' | 'custom' | undefined;
@@ -186,9 +166,8 @@ function safeParseOpenAiRealtimeSettingsV1(value: unknown): SafeParseResult<Open
 
   let endpointUrl: string | undefined;
   if (current.endpointUrl !== undefined) {
-    if (typeof current.endpointUrl !== 'string') return fail();
-    const trimmed = current.endpointUrl.trim();
-    if (trimmed.length < 1) return fail();
+    const trimmed = parseTrimmedString(current.endpointUrl, 1, Number.POSITIVE_INFINITY);
+    if (trimmed === null) return fail();
     endpointUrl = trimmed;
   }
 
