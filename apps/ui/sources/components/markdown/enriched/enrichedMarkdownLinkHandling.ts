@@ -5,6 +5,13 @@ import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/m
 import { parseMarkdownSyntax, splitMarkdownIntoBlockSources } from '../streaming/splitMarkdownIntoBlockSources';
 import { hasMarkdownPathCharacterReference, isWorkspaceFileLinkTarget, readInlineCodeWorkspaceFileReference } from '@/utils/workspaceFileReferences/resolveWorkspaceFileReference';
 import {
+    isExternallyOpenableMarkdownLink as isExternallyOpenableMarkdownLinkCore,
+    isMarkdownAppLinkUrl as isMarkdownAppLinkUrlCore,
+    normalizeMarkdownLinkUrl as normalizeMarkdownLinkUrlCore,
+    type MarkdownLinkNormalizationOptions,
+    type MarkdownLinkPolicy,
+} from '../markdownLinkPolicyCore';
+import {
     type MarkdownInlineReference,
     type MarkdownInlineReferences,
 } from '../markdownInlineReferences';
@@ -16,39 +23,26 @@ import {
 const EMPTY_INLINE_REFERENCES: ReadonlyMap<string, MarkdownInlineReference> = new Map();
 
 export { readInlineCodeWorkspaceFileReference };
+export type { MarkdownLinkNormalizationOptions } from '../markdownLinkPolicyCore';
 
-export type MarkdownLinkNormalizationOptions = Readonly<{ workspaceFileLinks?: boolean }>;
+/** UI-only policy supplied to the shared grammar without coupling portable consumers to Expo or workspace state. */
+export const markdownUiLinkPolicy: MarkdownLinkPolicy = {
+    isAcceptedAppProtocol: isAcceptedHappierUrlProtocol,
+    isWorkspaceFileLinkTarget: (value, allowUnqualifiedPath) =>
+        !hasMarkdownPathCharacterReference(value) && isWorkspaceFileLinkTarget(value, allowUnqualifiedPath),
+    readInlineCodeWorkspaceFileReference,
+};
 
 export function isExternallyOpenableMarkdownLink(value: string): boolean {
-    const lower = value.toLowerCase();
-    return lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('mailto:');
+    return isExternallyOpenableMarkdownLinkCore(value);
 }
 
 export function isMarkdownAppLinkUrl(value: string): boolean {
-    const protocol = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(value.trim())?.[1];
-    return protocol !== undefined && isAcceptedHappierUrlProtocol(protocol);
+    return isMarkdownAppLinkUrlCore(value, markdownUiLinkPolicy);
 }
 
 export function normalizeMarkdownLinkUrl(raw: string, options: MarkdownLinkNormalizationOptions = {}): string | null {
-    const trimmed = String(raw ?? '').trim();
-    if (!trimmed) return null;
-    if (isStreamingIncompleteLinkHref(trimmed)) return null;
-
-    const lowerTrimmed = trimmed.toLowerCase();
-    // Markdown unescapes punctuation in URI schemes before emitting the href.
-    const candidate = (lowerTrimmed.startsWith('www.') ? `https://${trimmed}` : trimmed)
-        .replace(/^([A-Za-z](?:[A-Za-z0-9]|\\?[+.-])*)\\?:/, (_match, scheme: string) => `${scheme.replace(/\\/g, '')}:`);
-    const lower = candidate.toLowerCase();
-
-    if (lower.startsWith(INLINE_REFERENCE_HREF_PREFIX_V1)) return null;
-    if (lower.startsWith('javascript:') || lower.startsWith('data:')) return null;
-    // Keep even malformed app targets pressable so the shared dispatcher can explain the refusal.
-    if (isMarkdownAppLinkUrl(candidate)) return candidate;
-    if (/\s|[\u0000-\u001F\u007F]/.test(candidate)) return null;
-    if (isExternallyOpenableMarkdownLink(candidate) || lower.startsWith('file://')) return candidate;
-    if (hasMarkdownPathCharacterReference(candidate)) return null;
-    if (isWorkspaceFileLinkTarget(candidate, options.workspaceFileLinks === true)) return candidate;
-    return null;
+    return normalizeMarkdownLinkUrlCore(raw, options, markdownUiLinkPolicy);
 }
 
 function indexClosingMarkdownDelimiters(value: string): ReadonlyMap<number, number> {

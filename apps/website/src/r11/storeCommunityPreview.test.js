@@ -8,6 +8,19 @@ import { renderCommunityListingMarkdown } from '../../../ui/sources/components/s
 import { mountCommunityPayloadPreview } from './storeCommunityPreview.js';
 
 describe('renderCommunityListingMarkdown', () => {
+  it('projects canonical tilde code fences without enabling listing images', () => {
+    const html = renderCommunityListingMarkdown([
+      '~~~ts',
+      'const deployment = "safe";',
+      '~~~',
+      '',
+      '![Remote preview](https://images.example.test/preview.png)',
+    ].join('\n'));
+
+    expect(html).toContain('<pre><code>const deployment = &quot;safe&quot;;</code></pre>');
+    expect(html).not.toContain('<img');
+  });
+
   it('renders rich Markdown safely while neutralizing raw HTML and unsafe URLs', () => {
     const md = [
       '## Release checklist',
@@ -18,6 +31,7 @@ describe('renderCommunityListingMarkdown', () => {
       '- Second item',
       '',
       '<script>alert(1)</script><img src=x onerror=alert(2)>',
+      '<option>Continue</option>',
       '[bad](javascript:alert(3))',
     ].join('\n');
 
@@ -30,6 +44,7 @@ describe('renderCommunityListingMarkdown', () => {
     expect(html).toContain('<ul><li>First item</li><li>Second item</li></ul>');
     expect(html).not.toContain('<script>');
     expect(html).not.toContain('<img');
+    expect(html).toContain('&lt;option&gt;Continue&lt;/option&gt;');
     expect(html).not.toContain('javascript:');
   });
 });
