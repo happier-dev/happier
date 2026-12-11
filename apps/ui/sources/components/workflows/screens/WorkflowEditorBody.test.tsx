@@ -562,6 +562,16 @@ it.each([1440, 390])('opens the debugged step automatically at %s px and lets th
     await screen.unmount();
 });
 
+it('keeps a failed child Workflow occurrence distinct from a same-id step in the editor', async () => {
+    const harness = await loadHarness();
+    const screen = await renderBody(harness, { debugRun: {
+        runId: 'failed-child-run', sourceAttemptId: 'failed-child-attempt',
+        fromOccurrencePath: { blockId: 'analyze', scope: [{ kind: 'workflow', blockId: 'child-call' }] },
+    } });
+    expect(screen.findHostByTestId('workflow-editor-step-io-close')).toBeNull();
+    await screen.unmount();
+});
+
 it('shows a Group body and its first Always insertion point in the phone List', async () => {
     viewport.window = { width: 390, height: 900 };
     paneState.detailsAvailable = false;

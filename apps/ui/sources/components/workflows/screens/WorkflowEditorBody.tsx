@@ -106,6 +106,7 @@ import type { EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import type { WorkflowProjectTargetControlHandle } from '../editor/WorkflowProjectTargetControl';
 import { WorkflowStepPlaceContext, type WorkflowStepPlace } from '../editor/WorkflowProjectTargetControl';
+import { workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
 import { WorkflowStepIoOverlay, type WorkflowStepIoTab, type WorkflowTestStepRequest } from '../editor/stepIo/WorkflowStepIoOverlay';
 import { WorkflowStepIoCodeTab } from '../editor/stepIo/WorkflowStepIoCodeTab';
 import { WorkflowStepIoStepTab } from '../editor/stepIo/WorkflowStepIoStepTab';
@@ -1382,9 +1383,9 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const canvasStepAnchorRef = React.useRef<View | null>(null);
     const openedDebugRun = React.useRef<string | null>(null);
     const debugRunId = props.debugRun?.runId;
-    const debugBlockId = props.debugRun?.fromOccurrencePath.blockId;
+    const debugBlockId = props.debugRun == null ? null : workflowEditorBlockIdForRunOccurrence(props.debugRun.fromOccurrencePath);
     React.useEffect(() => {
-        if (debugRunId === undefined || debugBlockId === undefined || openedDebugRun.current === debugRunId) return;
+        if (debugRunId === undefined || debugBlockId === null || openedDebugRun.current === debugRunId) return;
         openedDebugRun.current = debugRunId;
         openInspector(debugBlockId, canvasStepAnchorRef, 'output');
     }, [debugRunId, debugBlockId, openInspector]);

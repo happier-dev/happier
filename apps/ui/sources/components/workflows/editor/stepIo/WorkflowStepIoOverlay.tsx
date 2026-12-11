@@ -62,6 +62,7 @@ import {
 import {
   filterWorkflowTestStepMockOutputs,
   resolveWorkflowStepOccurrencePath,
+  workflowEditorBlockIdForRunOccurrence,
 } from './workflowStepOccurrence';
 
 export type WorkflowStepIoCentreTab = 'step' | 'settings';
@@ -161,8 +162,8 @@ export function WorkflowStepIoOverlay(
   const [runPickerOpen, setRunPickerOpen] = React.useState(false);
   const pickedId = picked?.runId === props.runId ? picked?.invocationId : undefined;
   const found = occurrences.find(occurrence => occurrence.fact.id === pickedId) ?? occurrences[0];
-  const cut = props.debugCut?.fromOccurrencePath.blockId === blockId
-    && !props.debugCut.fromOccurrencePath.scope.some(marker => marker.kind === 'workflow') ? props.debugCut : null;
+  const cut = props.debugCut && workflowEditorBlockIdForRunOccurrence(props.debugCut.fromOccurrencePath) === blockId
+    ? props.debugCut : null;
   const occurrence = cut?.fromOccurrencePath ?? found?.path ?? draftOccurrence;
   const invocationId = cut ? cut.sourceAttemptId : found?.fact.id;
   const seed = invocationId && props.runId && props.canSeedRun

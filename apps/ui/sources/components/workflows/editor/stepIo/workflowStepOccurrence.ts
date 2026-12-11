@@ -11,6 +11,11 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workf
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowPinnedOutput } from '@/sync/domains/workflows/workflowPinnedOutputs';
 
+/** A child Workflow has its own block identities, even when a block ID matches this draft. */
+export function workflowEditorBlockIdForRunOccurrence(path: WorkflowInvocationPathV1): string | null {
+  return path.scope.some(entry => entry.kind === 'workflow') ? null : path.blockId;
+}
+
 type WorkflowInvocationScopeEntry = WorkflowInvocationPathV1['scope'][number];
 
 /** The block that owns a list, and the scope entry an invocation inside that list carries for it, if any. */
