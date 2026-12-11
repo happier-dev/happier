@@ -57,7 +57,12 @@ function savedSecretAudienceQuery() {
             SELECT id, ${id("ownerAccountId")} AS owner_id FROM ${id("SavedSecretResource")} WHERE id IN (${join([...resourceIds])})
         ), audience AS (${audience()})
         SELECT DISTINCT recipient_id FROM audience`;
-    return { dialect, id, audience, ownedEncrypted, authorized };
+    const authorizedByResource = (resourceIds: readonly string[]) => sql`
+        WITH resources AS (
+            SELECT id, ${id("ownerAccountId")} AS owner_id FROM ${id("SavedSecretResource")} WHERE id IN (${join([...resourceIds])})
+        ), audience AS (${audience()})
+        SELECT DISTINCT resource_id, recipient_id FROM audience`;
+    return { dialect, id, audience, ownedEncrypted, authorized, authorizedByResource };
 }
 
 export async function readSavedSecretAuthorizedAccountIdsInTx(
@@ -71,6 +76,25 @@ export async function readSavedSecretAuthorizedAccountIdsInTx(
         for (const row of rows) accounts.add(row.recipient_id);
     }
     return [...accounts];
+}
+
+export async function readSavedSecretAuthorizedAccountIdsByResourceInTx(
+    tx: Tx,
+    resourceIds: readonly string[],
+): Promise<ReadonlyMap<string, readonly string[]>> {
+    const uniqueIds = [...new Set(resourceIds)];
+    const byResource = new Map<string, string[]>(uniqueIds.map((resourceId) => [resourceId, []]));
+    if (uniqueIds.length === 0) return byResource;
+    const { authorizedByResource } = savedSecretAudienceQuery();
+    for (const ids of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: TEAM_PRINCIPAL_ROLES_V1.length })) {
+        const rows = await tx.$queryRaw<{ resource_id: string; recipient_id: string }[]>(authorizedByResource(ids));
+        for (const row of rows) {
+            const list = byResource.get(row.resource_id);
+            if (list) list.push(row.recipient_id);
+            else byResource.set(row.resource_id, [row.recipient_id]);
+        }
+    }
+    return byResource;
 }
 
 /** Cursor and order share byte ordering (JS string comparison for ASCII Account IDs). */

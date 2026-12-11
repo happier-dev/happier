@@ -48,6 +48,7 @@ import { readDeploymentEnvironmentInTx, readDeploymentReceiptInTx, readDeploymen
     readDeploymentEnvironmentControllerInTx,
     listDeploymentEnvironmentsInTx, listDeploymentReceiptsInTx, readDeploymentReceiptsBatchInTx, readDeploymentMachineReferencesInTx, readDeploymentTelemetryAssignmentsInTx } from '@/app/deployments/deploymentReadService';
 import type { Fastify } from '../../types';
+import { httpEntityTagOnSend } from '@/app/api/utils/httpEntityTagOnSend';
 import { registerEnvironmentSecretLaunchAdmissionRoute } from './environmentSecretLaunchAdmissionRoute';
 import { registerDeploymentDomainRoutes } from './deploymentDomainRoutes';
 import { deploymentNewWorkFeatureGate } from './deploymentFeatureGate';
@@ -62,7 +63,7 @@ const receiptParams = z.extend(environmentParams, { deploymentId: z.string().che
 const targetParams = z.extend(environmentParams, { targetLinkId: z.string().check(z.minLength(1)) });
 const invalid = { ok: false as const, error: 'deployment_invalid' as const };
 function responses<T extends z.ZodMiniType>(schema: T) {
-    return { 200: schema, 400: schema, 403: z.union([schema, AccountRouteAuthenticationForbiddenResponseSchema]),
+    return { 200: schema, 304: z.undefined(), 400: schema, 403: z.union([schema, AccountRouteAuthenticationForbiddenResponseSchema]),
         404: schema, 409: schema, 413: schema, 503: schema };
 }
 function status(result: { ok: boolean; error?: string }) {
@@ -135,7 +136,7 @@ export function registerDeploymentRoutes(app: Fastify): void {
         }
         return reply.send(await inReadSnapshot(tx => readDeploymentTelemetryAssignmentsInTx(tx, request.params.machineId)));
     });
-    app.get('/v1/deployments/domains', {
+    app.get('/v1/deployments/domains', { onSend: httpEntityTagOnSend,
         preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
         schema: { querystring: z.pipe(z.looseObject({
             limit: z.optional(z.coerce.number().check(z.int(), z.positive())),
@@ -148,7 +149,7 @@ export function registerDeploymentRoutes(app: Fastify): void {
             readTeamOperationAuthenticationFromRequest(request)));
         return reply.code(status(result)).send(result);
     });
-    app.get('/v1/deployments/data-services', {
+    app.get('/v1/deployments/data-services', { onSend: httpEntityTagOnSend,
         preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
         schema: { querystring: z.extend(inputs['deployments.data.page'], {
             limit: z.optional(z.coerce.number().check(z.int(), z.positive())),
@@ -238,7 +239,7 @@ export function registerDeploymentRoutes(app: Fastify): void {
             readTeamOperationAuthenticationFromRequest(request)));
         return reply.code(status(result)).send(result);
     });
-    app.get('/v1/deployments/machine-references', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+    app.get('/v1/deployments/machine-references', { onSend: httpEntityTagOnSend, preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
         schema: { querystring: MachineDeploymentReferencesInputV1Schema,
             response: responses(z.union([MachineDeploymentReferencesPageV1Schema, DeploymentActionFailureV1Schema])) },
     }, async (request, reply) => {
@@ -316,7 +317,7 @@ export function registerDeploymentRoutes(app: Fastify): void {
             });
         return reply.code(status(result)).send(result);
     });
-    app.get('/v1/deployments/environments', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+    app.get('/v1/deployments/environments', { onSend: httpEntityTagOnSend, preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
         schema: { querystring: z.pipe(z.looseObject({
             limit: z.optional(z.coerce.number().check(z.int(), z.positive())),
             includeDeleted: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
@@ -336,7 +337,7 @@ export function registerDeploymentRoutes(app: Fastify): void {
             readTeamOperationAuthenticationFromRequest(request)));
         return reply.code(status(result)).send(result);
     });
-    app.get('/v1/deployments/environments/:environmentId', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+    app.get('/v1/deployments/environments/:environmentId', { onSend: httpEntityTagOnSend, preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
         schema: { params: environmentParams, querystring: z.pipe(z.looseObject({
             includeRetainedTargetLinkCleanup: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
         }), z.union([z.omit(inputs['deployments.environments.get'], { environmentId: true }),
@@ -464,7 +465,7 @@ export function registerDeploymentRoutes(app: Fastify): void {
             readTeamOperationAuthenticationFromRequest(request)));
         return reply.code(status(result)).send(result);
     });
-    app.get('/v1/deployments/environments/:environmentId/deployments', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+    app.get('/v1/deployments/environments/:environmentId/deployments', { onSend: httpEntityTagOnSend, preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
         schema: { params: environmentParams,
             querystring: z.extend(z.omit(inputs['deployments.receipts.list'], { environmentId: true, limit: true, inProgressOnly: true,
                 attemptsOnly: true, requestedAtFromMs: true, requestedAtToMs: true }), {
@@ -480,7 +481,7 @@ export function registerDeploymentRoutes(app: Fastify): void {
             readTeamOperationAuthenticationFromRequest(request), request.externalActionAcceptedDeploymentRead));
         return reply.code(status(result)).send(result);
     });
-    app.get('/v1/deployments/environments/:environmentId/deployments/:deploymentId', {
+    app.get('/v1/deployments/environments/:environmentId/deployments/:deploymentId', { onSend: httpEntityTagOnSend,
         preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
         schema: { params: receiptParams, querystring: z.omit(inputs['deployments.receipts.get'], { environmentId: true, deploymentId: true }),
             response: responses(outputs['deployments.receipts.get']) },
@@ -490,7 +491,7 @@ export function registerDeploymentRoutes(app: Fastify): void {
             readTeamOperationAuthenticationFromRequest(request), request.externalActionAcceptedDeploymentRead));
         return reply.code(status(result)).send(result);
     });
-    app.get('/v1/deployments/receipts/:deploymentId', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+    app.get('/v1/deployments/receipts/:deploymentId', { onSend: httpEntityTagOnSend, preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
         schema: { params: z.pick(receiptParams, { deploymentId: true }),
             querystring: z.extend(z.omit(inputs['deployments.receipts.get'], { environmentId: true, deploymentId: true }), {
                 environmentId: z.optional(environmentParams.shape.environmentId),

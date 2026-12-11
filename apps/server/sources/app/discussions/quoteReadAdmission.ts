@@ -11,7 +11,7 @@ import { artifactContextStorageAdapter } from '@/app/artifacts/artifactContextIn
 import { mayInjectResourceContextInTx } from '@/app/session/access/sessionContextInjection';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
-import { resolveDiscussionDocSourcesInTx, type DiscussionArtifactSource } from './docPassages';
+import { resolveDiscussionDocSourcesBatchInTx, type DiscussionArtifactSource } from './docPassages';
 import type { AdmittedDiscussionMessageRow, DiscussionRow } from './projection';
 import { discussionFailure, discussionSuccess, type DiscussionFailureCode, type DiscussionResult } from './serviceTypes';
 
@@ -55,17 +55,20 @@ export async function resolveDiscussionQuoteSourcesInTx(tx: Tx, groups: readonly
             }
         }
     }
+    const rootsByGroup = groups.map(() => new Map<string, string>());
+    const batchedDocs = await resolveDiscussionDocSourcesBatchInTx(tx, groups.map((group, index) => ({
+        discussionId: group.discussionId,
+        rootMessageIds: rootsByGroup[index]!,
+        ...(group.rows ? { admittedMessages: group.rows } : { messages: group.storedTargets }),
+    })));
+    if (!batchedDocs.ok) return batchedDocs;
     const result = new Map<string, ReadonlyMap<string, DiscussionQuoteSource | null>>();
-    const resolvedGroups = await Promise.all(groups.map(async group => {
-        const roots = new Map<string, string>();
-        const docs = await resolveDiscussionDocSourcesInTx(tx, { discussionId: group.discussionId, rootMessageIds: roots,
-            ...(group.rows ? { admittedMessages: group.rows } : { messages: group.storedTargets }) });
-        return { group, roots, docs };
-    }));
-    for (const { group, roots, docs } of resolvedGroups) {
-        if (!docs.ok) return docs;
+    for (let index = 0; index < groups.length; index += 1) {
+        const group = groups[index]!;
+        const roots = rootsByGroup[index]!;
+        const docs = batchedDocs.value.get(group.discussionId) ?? new Map<string, DiscussionArtifactSource | null>();
         const anchor = anchors.get(group.discussionId);
-        result.set(group.discussionId, new Map<string, DiscussionQuoteSource | null>([...docs.value].map(([id, doc]) => [id, doc ? { kind: 'doc', doc }
+        result.set(group.discussionId, new Map<string, DiscussionQuoteSource | null>([...docs].map(([id, doc]) => [id, doc ? { kind: 'doc', doc }
             : anchor && roots.get(id) === anchor.rootId ? anchor.source : null])));
     }
     return discussionSuccess(result);

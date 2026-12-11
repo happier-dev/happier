@@ -11,6 +11,7 @@ import {
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { PresentUserRequiredResponseSchema, requireNonMachinePresentUserSignIn } from '@/app/api/utils/requirePresentUser';
 import type { Fastify } from '../../types';
+import { httpEntityTagOnSend } from '@/app/api/utils/httpEntityTagOnSend';
 import { MachinePresenceReadResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readMachinePresenceForAccountInTx } from '@/app/presence/machinePresenceTransitions';
 
@@ -29,9 +30,10 @@ export function registerMachineAccessRoutes(app: Fastify) {
         actorAccountId: request.userId, machineId: request.params.id,
     })));
     app.get('/v1/machines/:id/access', {
+        onSend: httpEntityTagOnSend,
         preHandler: app.authenticate,
         schema: { params, querystring: z.object({ includeAccessClass: z.optional(z.literal('1')) }),
-            response: { 200: MachineAccessGrantsListResultV1Schema } },
+            response: { 200: MachineAccessGrantsListResultV1Schema, 304: z.undefined() } },
     }, async (request) => inReadSnapshot((tx) => listMachineAccessGrantsInTx(tx, {
         actorAccountId: request.userId, machineId: request.params.id,
         includeAccessClass: request.query.includeAccessClass === '1',
@@ -56,11 +58,12 @@ export function registerMachineAccessRoutes(app: Fastify) {
     })));
 
     app.get('/v1/machines/:id/data-key-envelopes', {
+        onSend: httpEntityTagOnSend,
         preHandler: app.authenticate,
         schema: {
             params,
             querystring: MachineRecipientKeyEnvelopePageQueryV1Schema,
-            response: { 200: z.union([MachineAccessRecipientCensusResponseV1Schema, MachineAccessRefusalV1Schema]) },
+            response: { 200: z.union([MachineAccessRecipientCensusResponseV1Schema, MachineAccessRefusalV1Schema]), 304: z.undefined() },
         },
     }, async (request) => inReadSnapshot((tx) => readMachineRecipientCensusInTx(tx, {
         actorAccountId: request.userId, machineId: request.params.id, query: request.query,

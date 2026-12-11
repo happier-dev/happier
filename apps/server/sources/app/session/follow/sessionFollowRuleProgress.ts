@@ -310,18 +310,16 @@ export async function admitSessionFollowRuleOccurrenceInTx(tx: Tx, input: Readon
     const { witness, authority } = input;
     if (authority.kind === 'account' && !authority.admitted && (authority.authentication.sessionRuntimePrincipal
         || authority.authentication.apiTokenGrant && isApiTokenGrantRestrictedV1(authority.authentication.apiTokenGrant))) return null;
-    const [source, destination, account, progress] = await Promise.all([
-        tx.session.findUnique({ where: { id: witness.sourceSessionId }, select: {
-            id: true, accountId: true, archivedAt: true, publisherGeneration: true, encryptionMode: true,
-            seq: true, agentStateVersion: true,
-        } }),
-        tx.session.findUnique({ where: { id: witness.destinationSessionId }, select: {
-            id: true, accountId: true, archivedAt: true, publisherGeneration: true,
-        } }),
-        tx.account.findUnique({ where: { id: input.accountId }, select: { status: true } }),
-        readSessionFollowRuleProgressInTx(tx, { accountId: input.accountId, rule: witness.rule,
-            destinationSessionId: witness.destinationSessionId, sourceSessionId: witness.sourceSessionId }),
-    ]);
+    const source = await tx.session.findUnique({ where: { id: witness.sourceSessionId }, select: {
+        id: true, accountId: true, archivedAt: true, publisherGeneration: true, encryptionMode: true,
+        seq: true, agentStateVersion: true,
+    } });
+    const destination = await tx.session.findUnique({ where: { id: witness.destinationSessionId }, select: {
+        id: true, accountId: true, archivedAt: true, publisherGeneration: true,
+    } });
+    const account = await tx.account.findUnique({ where: { id: input.accountId }, select: { status: true } });
+    const progress = await readSessionFollowRuleProgressInTx(tx, { accountId: input.accountId, rule: witness.rule,
+        destinationSessionId: witness.destinationSessionId, sourceSessionId: witness.sourceSessionId });
     if (!source || !destination || !progress || account?.status !== 'active'
         || destination.accountId !== input.accountId
         || source.archivedAt !== null || destination.archivedAt !== null) return null;
@@ -330,10 +328,9 @@ export async function admitSessionFollowRuleOccurrenceInTx(tx: Tx, input: Readon
         if (authority.kind === 'source_machine') {
             // Source production stays own-Account. Receiver-side evaluation of
             // foreign work proves current read/pair authority, not source custody.
-            const [sourceTarget, destinationTarget] = await Promise.all([
-                source.accountId === input.accountId ? readCurrentCommittedSessionInputMachineTargetInTx(tx, source.id) : null,
-                readCurrentCommittedSessionInputMachineTargetInTx(tx, destination.id),
-            ]);
+            const sourceTarget = source.accountId === input.accountId
+                ? await readCurrentCommittedSessionInputMachineTargetInTx(tx, source.id) : null;
+            const destinationTarget = await readCurrentCommittedSessionInputMachineTargetInTx(tx, destination.id);
             const sourceProducer = sourceTarget?.accountId === input.accountId && sourceTarget.machineId === authority.machineId
                 && sourceTarget.machineId === witness.machineId && sourceTarget.installationId === witness.installationId;
             const receiverEvaluator = destinationTarget?.accountId === input.accountId && destinationTarget.machineId === authority.machineId;

@@ -119,27 +119,42 @@ async function scanGithubDirectory(params: Parameters<DirectoryProjectionScan>[0
         consume: async (items) => {
             const groups = parseGroups(items);
             if (!groups || !await params.writeGroupsPage(groups)) return false;
+            const parsedTeamIds: bigint[] = [];
             for (const group of groups) {
-                let githubTeamId: bigint;
                 try {
-                    githubTeamId = BigInt(group.externalGroupId);
+                    const githubTeamId = BigInt(group.externalGroupId);
                     if (githubTeamId <= 0n) {
                         nestedFailure = { ok: false, code: "directory_snapshot_incomplete" };
                         return false;
                     }
+                    parsedTeamIds.push(githubTeamId);
                 } catch {
                     nestedFailure = { ok: false, code: "directory_snapshot_incomplete" };
                     return false;
                 }
+            }
+            const fetchedByGroup = await Promise.all(parsedTeamIds.map(async (githubTeamId) => {
+                const pages: NonNullable<ReturnType<typeof parseGroupMembers>>[] = [];
                 const members = await readGithubResourcePages({
                     context: began.context,
                     resource: { kind: "team_members", githubTeamId },
                     signal: params.signal,
                     consume: async (memberItems) => {
                         const parsed = parseGroupMembers(memberItems);
-                        return parsed !== null && await params.writeGroupMembersPage(parsed);
+                        if (parsed === null) return false;
+                        pages.push(parsed);
+                        return true;
                     },
                 });
+                return { members, pages };
+            }));
+            for (const { members, pages } of fetchedByGroup) {
+                for (const page of pages) {
+                    if (!await params.writeGroupMembersPage(page)) {
+                        nestedFailure = { ok: false, code: "stale_run" };
+                        return false;
+                    }
+                }
                 if (!members.ok) {
                     nestedFailure = members;
                     return false;

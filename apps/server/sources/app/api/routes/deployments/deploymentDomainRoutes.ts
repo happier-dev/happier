@@ -8,6 +8,7 @@ import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorCon
 import { createDeploymentDomainInTx, removeDeploymentDomainInTx, readDeploymentDomainInTx,
     listDeploymentDomainsInTx, transitionDeploymentDomainInTx, prepareDeploymentDomainContentInTx, DeploymentDomainPreparationError } from '@/app/deployments/deploymentDomainService';
 import type { Fastify } from '../../types';
+import { httpEntityTagOnSend } from '@/app/api/utils/httpEntityTagOnSend';
 import { deploymentNewWorkFeatureGate } from './deploymentFeatureGate';
 import { PresentUserRequiredResponseSchema } from '../../utils/requirePresentUser';
 import { readDeploymentExecutionBindingFromRequest, readDeploymentExecutionEffectFromRequest } from '@/app/deployments/deploymentAcceptedExecution';
@@ -17,7 +18,7 @@ const domainParams = z.extend(environmentParams, { domainId: z.string().check(z.
 const invalid = { ok: false as const, error: 'deployment_invalid' as const };
 function responses<T extends z.ZodMiniType>(schema: T) {
     // A restricted API token refused at route admission answers the shared present-user body.
-    return { 200: schema, 400: schema, 403: z.union([schema, PresentUserRequiredResponseSchema]), 404: schema, 409: schema, 413: schema, 503: schema };
+    return { 200: schema, 304: z.undefined(), 400: schema, 403: z.union([schema, PresentUserRequiredResponseSchema]), 404: schema, 409: schema, 413: schema, 503: schema };
 }
 function status(result: { ok: boolean; error?: string; errorCode?: string }) {
     const code = result.errorCode ?? result.error;
@@ -50,7 +51,7 @@ export function registerDeploymentDomainRoutes(app: Fastify): void {
             readTeamOperationAuthenticationFromRequest(request), readDeploymentExecutionBindingFromRequest(request) ?? undefined), { isolationLevel: deploymentWriteIsolationLevel() });
         return reply.code(status(value)).send(value);
     });
-    app.get('/v1/deployments/environments/:environmentId/domains/:domainId', {
+    app.get('/v1/deployments/environments/:environmentId/domains/:domainId', { onSend: httpEntityTagOnSend,
         preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
         schema: { params: domainParams, querystring: z.omit(DeploymentDomainGetInputV1Schema, { environmentId: true, domainId: true }),
             response: responses(DeploymentDomainMutationResultV1Schema) },
@@ -60,7 +61,7 @@ export function registerDeploymentDomainRoutes(app: Fastify): void {
             readTeamOperationAuthenticationFromRequest(request), request.externalActionAcceptedDeploymentRead));
         return reply.code(status(value)).send(value);
     });
-    app.get('/v1/deployments/environments/:environmentId/domains', {
+    app.get('/v1/deployments/environments/:environmentId/domains', { onSend: httpEntityTagOnSend,
         preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
         schema: { params: environmentParams, querystring: z.extend(z.omit(DeploymentDomainListInputV1Schema, { environmentId: true }), {
             limit: z.optional(z.coerce.number().check(z.int(), z.positive())),

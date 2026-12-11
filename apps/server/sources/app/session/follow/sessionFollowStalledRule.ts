@@ -32,10 +32,8 @@ export async function admitStalledSessionFollowRulesInTx(tx: Tx, input: Readonly
     fence?: ReadyAccountEncryptionTransitionFence;
 }>) {
     const selection = input.selection;
-    const [source, destination] = await Promise.all([
-        tx.session.findUnique({ where: { id: selection.sourceSessionId }, select: withSessionContentSelect(sourceSelect) }).then(decodeSessionStoredContent),
-        tx.session.findUnique({ where: { id: selection.destinationSessionId }, select: { accountId: true, archivedAt: true } }),
-    ]);
+    const source = await tx.session.findUnique({ where: { id: selection.sourceSessionId }, select: withSessionContentSelect(sourceSelect) }).then(decodeSessionStoredContent);
+    const destination = await tx.session.findUnique({ where: { id: selection.destinationSessionId }, select: { accountId: true, archivedAt: true } });
     if (!source || !hasSessionTranscriptPublicationLiveFacts(source) || destination?.accountId !== input.accountId || destination.archivedAt !== null
         || !isSessionFollowStalledOccurrenceCurrentV1(selection.presence, { ...source, activeAt: source.lastActiveAt.getTime() })
         || !(await mayInjectSessionContextInTx(tx, { authentication: input.authentication, sourceSessionId: source.id,

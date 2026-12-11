@@ -2653,7 +2653,10 @@ export async function isDeploymentPreparationHttpPurposeInTx(tx: Tx,
                 || admission.operation === 'catalog' && custody.owner.kind === 'account' && custody.owner.accountId !== binding.accountId) return false;
         }
         if ('environment' in admission && admission.environment) {
-            const environment = await tx.deploymentEnvironment.findUnique({ where: { id: admission.environment.id } });
+            const environment = await tx.deploymentEnvironment.findUnique({
+                where: { id: admission.environment.id },
+                select: { deletedAt: true, projectSourceId: true },
+            });
             if (!environment || environment.deletedAt || !admission.source || environment.projectSourceId !== admission.source.id) return false;
         }
     }

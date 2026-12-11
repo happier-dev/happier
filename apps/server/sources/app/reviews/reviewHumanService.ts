@@ -120,25 +120,23 @@ async function readHumanRowsInTx(tx: Tx, input: HumanReadInput): Promise<Readonl
             const round = knownRoundOf(access);
             return round === undefined ? [] : [{ artifactId: access.reviewId, currentRoundOrdinal: round }];
         });
-        const [fetchedMetadataRows, requestRows, verdictRows, resolvedCounts] = await Promise.all([
-            missingMetadataIds.length > 0
-                ? tx.reviewMetadata.findMany({ where: { artifactId: { in: missingMetadataIds } }, select: { artifactId: true, currentRoundOrdinal: true } })
-                : Promise.resolve([]),
-            tx.reviewRequestedReviewer.findMany({
-                where: currentRounds === undefined
-                    ? { reviewId: { in: reviewIds } }
-                    : currentRounds.length === 1 ? currentRounds[0] : { OR: currentRounds },
-                orderBy: [{ roundOrdinal: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-                select: { reviewId: true, id: true, roundOrdinal: true, principal: true, required: true,
-                    eligibleAccounts: { select: { accountId: true } } },
-            }),
-            tx.reviewVerdict.findMany({
-                where: { reviewId: { in: reviewIds } },
-                orderBy: [{ roundOrdinal: 'asc' }, { accountId: 'asc' }],
-                select: { reviewId: true, accountId: true, roundOrdinal: true, verdict: true, content: true, revision: true, submittedAt: true },
-            }),
-            counts === undefined && countsPromise !== undefined ? countsPromise : Promise.resolve(counts),
-        ]);
+        const fetchedMetadataRows = missingMetadataIds.length > 0
+            ? await tx.reviewMetadata.findMany({ where: { artifactId: { in: missingMetadataIds } }, select: { artifactId: true, currentRoundOrdinal: true } })
+            : [];
+        const requestRows = await tx.reviewRequestedReviewer.findMany({
+            where: currentRounds === undefined
+                ? { reviewId: { in: reviewIds } }
+                : currentRounds.length === 1 ? currentRounds[0] : { OR: currentRounds },
+            orderBy: [{ roundOrdinal: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+            select: { reviewId: true, id: true, roundOrdinal: true, principal: true, required: true,
+                eligibleAccounts: { select: { accountId: true } } },
+        });
+        const verdictRows = await tx.reviewVerdict.findMany({
+            where: { reviewId: { in: reviewIds } },
+            orderBy: [{ roundOrdinal: 'asc' }, { accountId: 'asc' }],
+            select: { reviewId: true, accountId: true, roundOrdinal: true, verdict: true, content: true, revision: true, submittedAt: true },
+        });
+        const resolvedCounts = counts === undefined && countsPromise !== undefined ? await countsPromise : counts;
         counts = resolvedCounts;
         const metadataById = new Map([...knownMetadataRows, ...fetchedMetadataRows].map(row => [row.artifactId, row]));
         const requestsById = groupByReview(requestRows);
@@ -326,23 +324,21 @@ export async function submitAdmittedReviewVerdictInTx(tx: Tx, input: Readonly<{
     request: ReviewVerdictSubmitInputV1;
 }>): Promise<ReviewHumanStateV1> {
     if (input.access.reviewId !== input.request.reviewId) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
-    const [metadata, requestRows, verdictRows, counts] = await Promise.all([
-        input.access.currentRoundOrdinal !== undefined
-            ? Promise.resolve({ currentRoundOrdinal: input.access.currentRoundOrdinal })
-            : tx.reviewMetadata.findUnique({ where: { artifactId: input.request.reviewId }, select: { currentRoundOrdinal: true } }),
-        tx.reviewRequestedReviewer.findMany({
-            where: { reviewId: input.request.reviewId, roundOrdinal: input.request.roundOrdinal },
-            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-            select: { reviewId: true, id: true, roundOrdinal: true, principal: true, required: true,
-                eligibleAccounts: { select: { accountId: true } } },
-        }),
-        tx.reviewVerdict.findMany({
-            where: { reviewId: input.request.reviewId },
-            orderBy: [{ roundOrdinal: 'asc' }, { accountId: 'asc' }],
-            select: { reviewId: true, accountId: true, roundOrdinal: true, verdict: true, content: true, revision: true, submittedAt: true },
-        }),
-        readAdmittedReviewCountsInTx(tx, [input.request.reviewId]),
-    ]);
+    const metadata = input.access.currentRoundOrdinal !== undefined
+        ? { currentRoundOrdinal: input.access.currentRoundOrdinal }
+        : await tx.reviewMetadata.findUnique({ where: { artifactId: input.request.reviewId }, select: { currentRoundOrdinal: true } });
+    const requestRows = await tx.reviewRequestedReviewer.findMany({
+        where: { reviewId: input.request.reviewId, roundOrdinal: input.request.roundOrdinal },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { reviewId: true, id: true, roundOrdinal: true, principal: true, required: true,
+            eligibleAccounts: { select: { accountId: true } } },
+    });
+    const verdictRows = await tx.reviewVerdict.findMany({
+        where: { reviewId: input.request.reviewId },
+        orderBy: [{ roundOrdinal: 'asc' }, { accountId: 'asc' }],
+        select: { reviewId: true, accountId: true, roundOrdinal: true, verdict: true, content: true, revision: true, submittedAt: true },
+    });
+    const counts = await readAdmittedReviewCountsInTx(tx, [input.request.reviewId]);
     if (!metadata || metadata.currentRoundOrdinal !== input.request.roundOrdinal) throw Object.assign(new Error('review_round_not_admitted'), { code: 'review_round_not_admitted' });
     const isRequested = requestRows.some(row => row.eligibleAccounts.some(account => account.accountId === input.actorAccountId));
     if (!isRequested) throw Object.assign(new Error('review_reviewer_not_requested'), { code: 'review_reviewer_not_requested' });

@@ -4,6 +4,7 @@ import { z } from 'zod/mini';
 import { readSubscriberOffersInTx } from "@/app/billing/subscriberIntake";
 import { inReadSnapshot } from "@/storage/inTx";
 import type { Fastify } from '@/app/api/types';
+import { httpEntityTagOnSend } from '@/app/api/utils/httpEntityTagOnSend';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { resolveLimitTable } from './accountLimits';
@@ -38,9 +39,10 @@ const PublicPlansResponseSchema = z.object({
 /** The Home's published prices and current limits for anonymous callers. */
 export function registerPublicPlansRoute(app: Fastify): void {
     app.get('/v1/plans', {
+        onSend: httpEntityTagOnSend,
         schema: {
             querystring: z.object({ availability: z.optional(z.literal('true')) }),
-            response: { 200: PublicPlansResponseSchema, 404: z.object({ error: z.literal('not_found') }) },
+            response: { 200: PublicPlansResponseSchema, 304: z.undefined(), 404: z.object({ error: z.literal('not_found') }) },
         },
     }, async (request, reply) => {
         const env = await readRequestHomeEnv(request);

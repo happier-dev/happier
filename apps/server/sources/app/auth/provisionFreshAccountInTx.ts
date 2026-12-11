@@ -115,8 +115,9 @@ export async function provisionFreshAccountInTx(tx: Tx, prepared: PreparedFreshA
             where: { publicKey: prepared.insertSemantics.publicKey },
             update: {},
             create: data,
+            select: { id: true },
         })
-        : await tx.account.create({ data });
+        : await tx.account.create({ data, select: { id: true } });
     if (!existing && hostedTermsRequired) {
         await recordTermsAcceptanceInTx(tx, {
             accountId: account.id,

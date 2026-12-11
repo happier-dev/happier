@@ -32,6 +32,7 @@ import {
     MEMBERSHIP_SESSION_DATA_KEY_ENVELOPE_ERROR_RESPONSES,
 } from "@/app/session/encryption/membershipSessionDataKeyEnvelopeService";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { httpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { readTeamOperationAuthenticationFromRequest } from "../actorContext";
 import { createTeamRouteApp } from "../teamRouteApp";
@@ -105,8 +106,9 @@ export function registerTeamGroupRoutes(app: Fastify) {
 
     // One recipient-only repair owner for every Team-audience private label (Groups, credentials, Pools).
     teamsApp.get('/v2/teams/label-envelopes', {
+        onSend: httpEntityTagOnSend,
         preHandler: app.authenticate,
-        schema: { response: { 200: TeamLabelEnvelopeWorkV1Schema, ...TEAM_ERROR_RESPONSES } },
+        schema: { response: { 200: TeamLabelEnvelopeWorkV1Schema, 304: z.undefined(), ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => reply.send(await inReadSnapshot(tx => readTeamLabelEnvelopeWorkInTx(tx,
         request.userId, readTeamOperationAuthenticationFromRequest(request)))));
 

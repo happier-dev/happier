@@ -314,19 +314,27 @@ export async function scanWorkosDirectorySnapshot(params: Readonly<{
         const normalizedGroups = groups as readonly DirectoryGroup[];
         if (!await params.writeGroupsPage(normalizedGroups)) return { ok: false, code: "stale_run" };
 
-        for (const group of normalizedGroups) {
+        const fetchedByGroup = await Promise.all(normalizedGroups.map(async (group) => {
+            const pages: (readonly DirectoryPerson[])[] = [];
             const members = await readUsers({
                 context: params.context,
                 signal: params.signal,
                 groupId: group.externalGroupId,
                 consume: async (groupPeople) => {
-                    if (!await params.writePeoplePage(groupPeople)) return false;
-                    return await params.writeGroupMembersPage(groupPeople.map((person) => ({
-                        externalGroupId: group.externalGroupId,
-                        externalUserId: person.externalUserId,
-                    })));
+                    pages.push(groupPeople);
+                    return true;
                 },
             });
+            return { group, members, pages };
+        }));
+        for (const { group, members, pages } of fetchedByGroup) {
+            for (const groupPeople of pages) {
+                if (!await params.writePeoplePage(groupPeople)) return { ok: false, code: "stale_run" };
+                if (!await params.writeGroupMembersPage(groupPeople.map((person) => ({
+                    externalGroupId: group.externalGroupId,
+                    externalUserId: person.externalUserId,
+                })))) return { ok: false, code: "stale_run" };
+            }
             if (!members.ok || members.sourceDeleted) return members;
         }
 

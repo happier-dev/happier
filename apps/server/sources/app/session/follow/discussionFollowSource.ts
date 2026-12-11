@@ -110,8 +110,9 @@ async function readUnacceptedDiscussionInputsInTx(tx: Tx, addresses: readonly Di
     for (const chunk of portableQueryChunks({ values: [...byLocalId.values()], bindingsPerValue: 2, fixedBindings: 1 })) {
         const where = { sessionId: { in: [...new Set(chunk.map(address => address.participantSessionId))] },
             localId: { in: chunk.map(deriveDiscussionFollowInputLocalIdV1) } };
-        const settled = await Promise.all([tx.sessionPendingMessage.findMany({ where, select }), tx.sessionMessage.findMany({ where, select })]);
-        for (const original of settled.flat()) {
+        const pendingOriginals = await tx.sessionPendingMessage.findMany({ where, select });
+        const committedOriginals = await tx.sessionMessage.findMany({ where, select });
+        for (const original of [...pendingOriginals, ...committedOriginals]) {
             const address = original.localId ? byLocalId.get(original.localId) : undefined;
             if (address && hasDiscussionInputAdmissionReceipt(original.inputAdmissionReceipt, address)) byLocalId.delete(original.localId!);
         }

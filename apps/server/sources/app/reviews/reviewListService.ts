@@ -102,24 +102,22 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
         const chunkConditions = chunk === undefined ? conditions : [...conditions, { id: { in: [...chunk] } }];
         const arms = [...(access.owned ? [access.owned] : []),
             ...artifactReceivedCandidateArms(access, actorAccountId, baseFixedBindings + (chunk?.length ?? 0))];
-        armPages.push(...await Promise.all(arms.map(arm =>
-            tx.artifact.findMany({ where: { ...artifactVisibleWhere, AND: [...chunkConditions, arm] },
+        for (const arm of arms) {
+            armPages.push(await tx.artifact.findMany({ where: { ...artifactVisibleWhere, AND: [...chunkConditions, arm] },
                 orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }], take: parsed.limit + 1,
                 select: { id: true, accountId: true, createdAt: true, updatedAt: true, reviewMetadata: true },
-            }),
-        )));
+            }));
+        }
     }
     const rows = mergeResourceGrantArmPages(armPages, (left, right) => right.updatedAt.getTime() - left.updatedAt.getTime() || right.id.localeCompare(left.id), parsed.limit + 1)
         .map(row => { const { artifactId: _artifactId, ...metadata } = row.reviewMetadata!; return { ...metadata, reviewId: row.id, ownerAccountId: row.accountId, createdAt: row.createdAt, updatedAt: row.updatedAt }; });
     const page = rows.slice(0, parsed.limit);
     if (page.length === 0) return { items: [], cursor: null };
     const sharedIds = page.filter(row => row.ownerAccountId !== actorAccountId).map(row => row.reviewId);
-    const [byId, sharedCapabilities] = await Promise.all([
-        readAdmittedReviewCountsInTx(tx, page.map(row => row.reviewId)),
-        sharedIds.length === 0
-            ? Promise.resolve(new Map<string, Awaited<ReturnType<typeof resolveArtifactAccessBatchInTx>> extends ReadonlyMap<string, infer T> ? T : never>())
-            : resolveArtifactAccessBatchInTx(tx, { actorAccountId, artifactIds: sharedIds }),
-    ]);
+    const byId = await readAdmittedReviewCountsInTx(tx, page.map(row => row.reviewId));
+    const sharedCapabilities = sharedIds.length === 0
+        ? new Map<string, Awaited<ReturnType<typeof resolveArtifactAccessBatchInTx>> extends ReadonlyMap<string, infer T> ? T : never>()
+        : await resolveArtifactAccessBatchInTx(tx, { actorAccountId, artifactIds: sharedIds });
     const needsYou = await readAdmittedReviewNeedsYouInTx(tx, { actorAccountId,
         reviews: page.flatMap(row => {
             if (row.ownerAccountId === actorAccountId) {
@@ -288,14 +286,12 @@ export async function readReviewSeenBeforeInTx(tx: Tx, input: ReviewSeenBeforeRe
     const admitted = await readAccessibleArtifactIdsInTx(tx, { actorAccountId: input.actorAccountId, artifactIds: [input.reviewId] });
     if (!admitted.has(input.reviewId)) return { matches: [] };
     const root: Prisma.ReviewCommentWhereInput = { findingIdentity: input.findingIdentity, parentCommentId: null, tombstoneJson: null };
-    const [access, selected] = await Promise.all([
-        readArtifactCandidateAccessInTx(tx, input.actorAccountId),
-        tx.artifact.findFirst({
-            where: { ...artifactVisibleWhere, id: input.reviewId, reviewMetadata: { isNot: null } },
-            select: { id: true, createdAt: true, reviewMetadata: { select: { projectSourceId: true } },
-                reviewComments: { where: root, take: 1, select: { workspaceJson: true, projectId: true } } },
-        }),
-    ]);
+    const access = await readArtifactCandidateAccessInTx(tx, input.actorAccountId);
+    const selected = await tx.artifact.findFirst({
+        where: { ...artifactVisibleWhere, id: input.reviewId, reviewMetadata: { isNot: null } },
+        select: { id: true, createdAt: true, reviewMetadata: { select: { projectSourceId: true } },
+            reviewComments: { where: root, take: 1, select: { workspaceJson: true, projectId: true } } },
+    });
     if (!selected) return { matches: [] };
     const arms = [...(access.owned ? [access.owned] : []), ...artifactReceivedCandidateArms(access, input.actorAccountId, 12)];
     const projectSourceId = selected.reviewMetadata!.projectSourceId;
@@ -305,12 +301,15 @@ export async function readReviewSeenBeforeInTx(tx: Tx, input: ReviewSeenBeforeRe
         : { ...root, ...(context?.workspaceJson ? { workspaceJson: context.workspaceJson } : { projectId: context!.projectId }) };
     const earlier: Prisma.ArtifactWhereInput = { OR: [{ createdAt: { lt: selected.createdAt } },
         { createdAt: selected.createdAt, id: { lt: selected.id } }] };
-    const rows = (await Promise.all(arms.map(arm => tx.artifact.findMany({
-        where: { ...artifactVisibleWhere, AND: [earlier, arm],
-            reviewMetadata: projectSourceId === null ? { isNot: null } : { is: { projectSourceId } },
-            reviewComments: { some: matchingRoot } },
-        select: { id: true, accountId: true, createdAt: true, reviewComments: { where: matchingRoot, select: { id: true } } },
-    })))).flat();
+    const rows: Array<{ id: string; accountId: string; createdAt: Date; reviewComments: Array<{ id: string }> }> = [];
+    for (const arm of arms) {
+        rows.push(...await tx.artifact.findMany({
+            where: { ...artifactVisibleWhere, AND: [earlier, arm],
+                reviewMetadata: projectSourceId === null ? { isNot: null } : { is: { projectSourceId } },
+                reviewComments: { some: matchingRoot } },
+            select: { id: true, accountId: true, createdAt: true, reviewComments: { where: matchingRoot, select: { id: true } } },
+        }));
+    }
     if (rows.length === 0) return { matches: [] };
     const sharedIds = rows.filter(row => row.accountId !== input.actorAccountId).map(row => row.id);
     const earlierSharedIds = sharedIds.length === 0

@@ -66,15 +66,30 @@ export async function readUsernameAvailabilityInTx(
 }
 
 /** Two presentation candidates, never reservations or an unbounded namespace search. */
+export async function usernameCheckInTx(tx: Tx, accountId: string, input: string, env: NodeJS.ProcessEnv = process.env) {
+    const username = normalizeUsername(input);
+    const current = await tx.account.findUnique({ where: { id: accountId }, select: { username: true } });
+    if (current?.username === username) return { username, availability: "available" as const, suggestions: [] as string[] };
+    if (!validateUsername(username, env).ok) return { username, availability: "invalid" as const, suggestions: [] as string[] };
+    if (isReservedUsername(username)) return { username, availability: "reserved" as const, suggestions: [] as string[] };
+    const holder = await tx.account.findUnique({ where: { username }, select: { id: true } });
+    if (!holder) return { username, availability: "available" as const, suggestions: [] as string[] };
+    const policy = resolveUsernamePolicyFromEnv(env);
+    const candidates = [...new Set(["1", "2"].map(suffix => normalizeUsername(username.slice(0, policy.maxLen - suffix.length) + suffix)))];
+    const queryable = candidates.filter(candidate =>
+        candidate !== current?.username && validateUsername(candidate, env).ok && !isReservedUsername(candidate));
+    const takenRows = queryable.length > 0
+        ? await tx.account.findMany({ where: { username: { in: queryable } }, select: { username: true } })
+        : [];
+    const taken = new Set(takenRows.map(row => row.username));
+    const suggestions = candidates.filter(candidate =>
+        candidate === current?.username || (validateUsername(candidate, env).ok && !isReservedUsername(candidate) && !taken.has(candidate)));
+    return { username, availability: "unavailable" as const, suggestions };
+}
+
+/** Two presentation candidates, never reservations or an unbounded namespace search. */
 export async function usernameCheck(accountId: string, input: string, env: NodeJS.ProcessEnv = process.env) {
-    return inReadSnapshot(async tx => {
-        const result = await readUsernameAvailabilityInTx(tx, accountId, input, env);
-        if (result.availability !== "unavailable") return { ...result, suggestions: [] as string[] };
-        const policy = resolveUsernamePolicyFromEnv(env);
-        const candidates = [...new Set(["1", "2"].map(suffix => result.username.slice(0, policy.maxLen - suffix.length) + suffix))];
-        const checked = await Promise.all(candidates.map(candidate => readUsernameAvailabilityInTx(tx, accountId, candidate, env)));
-        return { ...result, suggestions: checked.filter(candidate => candidate.availability === "available").map(candidate => candidate.username) };
-    });
+    return inReadSnapshot(tx => usernameCheckInTx(tx, accountId, input, env));
 }
 
 async function publishUsernameChangeInTx(tx: Tx, accountId: string, username: string | null): Promise<void> {

@@ -48,10 +48,8 @@ export async function assertWorkflowDiscussionAdmissionInTx(tx: Tx, input: Reado
     if (!input.authentication) throw new WorkflowRunAccessError('run_access_denied');
     const authentication = input.authentication;
     const discussionId = input.origin.discussion.discussionId;
-    const [context, row] = await Promise.all([
-        resolveDiscussionContextInTx(tx, { discussionId, accountId: input.accountId, authentication }),
-        tx.discussion.findUnique({ where: { id: discussionId }, select: { archivedAt: true, anchorV1: true } }),
-    ]);
+    const context = await resolveDiscussionContextInTx(tx, { discussionId, accountId: input.accountId, authentication });
+    const row = await tx.discussion.findUnique({ where: { id: discussionId }, select: { archivedAt: true, anchorV1: true } });
     if (!context || !row || row.archivedAt || input.publishes && context.access.level === 'view') {
         throw new WorkflowRunAccessError('run_access_denied');
     }
@@ -78,31 +76,27 @@ export async function assertWorkflowDiscussionAdmissionInTx(tx: Tx, input: Reado
             throw new WorkflowRunAccessError('run_access_denied');
         }
     }
-    const [sessionChecks, runtime] = await Promise.all([
-        Promise.all(uniqueTargetSessionIds.map(async sessionId => {
-            const [source, disclosure] = await Promise.all([
-                admitDiscussionSecondOpinionSourceInTx(tx, {
-                    actorAccountId: input.accountId,
-                    authentication,
-                    anchor: row.anchorV1,
-                    destination: { kind: 'session', sessionId },
-                }),
-                mayInjectResourceContextInTx(tx, {
-                    configuringAccountId: input.accountId,
-                    authentication,
-                    source: { kind: 'resource', resourceId: discussionId, adapter: discussionContextStorageAdapter },
-                    destination: { kind: 'session', sessionId },
-                }),
-            ]);
-            return source.ok && disclosure.ok;
-        })),
-        resolveDiscussionContextInTx(tx, {
-            discussionId,
-            accountId: input.accountId,
-            authentication: backgroundDeliveryAuthentication(),
-        }),
-    ]);
-    if (sessionChecks.some(ok => !ok)) throw new WorkflowRunAccessError('run_access_denied');
+    for (const sessionId of uniqueTargetSessionIds) {
+        const source = await admitDiscussionSecondOpinionSourceInTx(tx, {
+            actorAccountId: input.accountId,
+            authentication,
+            anchor: row.anchorV1,
+            destination: { kind: 'session', sessionId },
+        });
+        if (!source.ok) throw new WorkflowRunAccessError('run_access_denied');
+        const disclosure = await mayInjectResourceContextInTx(tx, {
+            configuringAccountId: input.accountId,
+            authentication,
+            source: { kind: 'resource', resourceId: discussionId, adapter: discussionContextStorageAdapter },
+            destination: { kind: 'session', sessionId },
+        });
+        if (!disclosure.ok) throw new WorkflowRunAccessError('run_access_denied');
+    }
+    const runtime = await resolveDiscussionContextInTx(tx, {
+        discussionId,
+        accountId: input.accountId,
+        authentication: backgroundDeliveryAuthentication(),
+    });
     if (!runtime?.keyReadiness) throw new WorkflowRunAccessError('content_unavailable');
 }
 

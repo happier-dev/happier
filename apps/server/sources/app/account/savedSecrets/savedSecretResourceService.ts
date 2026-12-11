@@ -117,6 +117,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import {
     readOwedSavedSecretCandidateAccountsInTx,
     readOwedSavedSecretRecipientsInTx,
+    readSavedSecretAuthorizedAccountIdsByResourceInTx,
     readSavedSecretAuthorizedAccountIdsInTx,
     readSavedSecretAuthorizedAccountIdPageInTx,
 } from './savedSecretRecipientAudience';
@@ -476,37 +477,42 @@ async function isSavedSecretAudienceEligibleInTx(
         actorAccountId: input.ownerAccountId,
         authentication: input.authentication,
     })) return false;
-    const [accountSubjects, teamSubjects, groupSubjects, teamActors] = await Promise.all([
-        resolveShareAccountSubjectsInTx(tx, {
-            actorAccountId: input.ownerAccountId,
-            resourceOwnerAccountId: input.ownerAccountId,
-            subjectAccountIds: input.accountIds,
-            hasExistingGrant: false,
-        }),
-        Promise.all(input.teamIds.map((teamId) => resolveShareSubjectInTx(tx, {
+    const accountSubjects = await resolveShareAccountSubjectsInTx(tx, {
+        actorAccountId: input.ownerAccountId,
+        resourceOwnerAccountId: input.ownerAccountId,
+        subjectAccountIds: input.accountIds,
+        hasExistingGrant: false,
+    });
+    if (!accountSubjects.every((result) => result.ok)) return false;
+    for (const teamId of input.teamIds) {
+        const subject = await resolveShareSubjectInTx(tx, {
             actorAccountId: input.ownerAccountId,
             resourceOwnerAccountId: input.ownerAccountId,
             subject: { kind: "team", teamId },
             hasExistingGrant: false,
-        }))),
-        Promise.all(groups.map((group) => resolveShareSubjectInTx(tx, {
+        });
+        if (!subject.ok) return false;
+    }
+    for (const group of groups) {
+        const subject = await resolveShareSubjectInTx(tx, {
             actorAccountId: input.ownerAccountId,
             resourceOwnerAccountId: input.ownerAccountId,
             subject: { kind: "group", teamId: group.teamId, groupId: group.id },
             hasExistingGrant: false,
-        }))),
-        Promise.all(teamIds.map((teamId) => resolveTeamActorContextInTx(tx, {
+        });
+        if (!subject.ok) return false;
+    }
+    for (const teamId of teamIds) {
+        const actor = await resolveTeamActorContextInTx(tx, {
             actorAccountId: input.ownerAccountId,
             teamId,
-        }))),
-    ]);
-    return accountSubjects.every((result) => result.ok)
-        && teamSubjects.every((result) => result.ok)
-        && groupSubjects.every((result) => result.ok)
-        && teamActors.every((actor) => actor !== null && resolveTeamCredentialCapabilities({
+        });
+        if (!actor || !resolveTeamCredentialCapabilities({
             ...actor,
             teamArchivedAt: actor.team.archivedAt,
-        }).offerOwnCredential);
+        }).offerOwnCredential) return false;
+    }
+    return true;
 }
 
 export async function listAuthorizedAccountIdsForResourcesInTx(
@@ -568,15 +574,28 @@ export async function acquireSavedSecretCreationAccountsInTx(tx: Tx, input: Read
     connectedAccountCredentialMutation?: PromoteSavedSecretResourceInput['connectedAccountCredentialMutation'];
 }>): Promise<() => Promise<void>> {
     return acquireSavedSecretPublicationAccountsInTx(tx, input.accountId, async () => {
-        const audiences = await Promise.all(input.resources.map(resource => resolveSavedSecretAudienceAccountIdsInTx(tx, {
-            ownerAccountId: input.accountId,
-            accountIds: [...resource.accountGrants ?? [], ...resource.keyEnvelopes?.map(envelope => envelope.recipientAccountId) ?? []],
-            teamIds: resource.teamGrants ?? [], groupIds: resource.groupGrants ?? [],
-        })));
-        if (input.connectedAccountCredentialMutation) {
-            audiences.push([...await readAccountCredentialSourceTeamAdmissionAccountIdsInTx(tx, input)]);
+        const accountIds = new Set<string>();
+        const teamIds = new Set<string>();
+        const groupIds = new Set<string>();
+        for (const resource of input.resources) {
+            for (const id of resource.accountGrants ?? []) accountIds.add(id);
+            for (const envelope of resource.keyEnvelopes ?? []) accountIds.add(envelope.recipientAccountId);
+            for (const id of resource.teamGrants ?? []) teamIds.add(id);
+            for (const id of resource.groupGrants ?? []) groupIds.add(id);
         }
-        return [...new Set([input.accountId, ...audiences.flat()])];
+        const audiences: string[] = [input.accountId];
+        if (input.resources.length > 0) {
+            audiences.push(...await resolveSavedSecretAudienceAccountIdsInTx(tx, {
+                ownerAccountId: input.accountId,
+                accountIds: [...accountIds],
+                teamIds: [...teamIds],
+                groupIds: [...groupIds],
+            }));
+        }
+        if (input.connectedAccountCredentialMutation) {
+            audiences.push(...await readAccountCredentialSourceTeamAdmissionAccountIdsInTx(tx, input));
+        }
+        return [...new Set(audiences)];
     }, input.connectedAccountCredentialMutation ? 'exclusive' : 'content');
 }
 
@@ -596,9 +615,15 @@ async function markResourceChangedForAccounts(
 
 /** Binding lifecycle changes publish only the existing resource identity to its grant audience. */
 export async function publishSavedSecretUsageChangesInTx(tx: Tx, resourceIds: readonly string[]): Promise<void> {
-    for (const resourceId of new Set(resourceIds)) {
-        await markAccountsChanged(tx, { accountIds: await listAuthorizedAccountIdsForResourceInTx(tx, resourceId),
-            kind: 'savedSecretResource', entityId: resourceId });
+    const uniqueResourceIds = [...new Set(resourceIds)];
+    if (uniqueResourceIds.length === 0) return;
+    const audiencesByResource = await readSavedSecretAuthorizedAccountIdsByResourceInTx(tx, uniqueResourceIds);
+    for (const resourceId of uniqueResourceIds) {
+        await markAccountsChanged(tx, {
+            accountIds: audiencesByResource.get(resourceId) ?? [],
+            kind: 'savedSecretResource',
+            entityId: resourceId,
+        });
     }
 }
 
@@ -1434,13 +1459,19 @@ export async function allowHostedArmedWorkflowResourcesInTx(
 ): Promise<boolean> {
     const saved = resources.filter(resource => resource.kind === 'savedSecret');
     const connected = resources.filter(resource => resource.kind === 'connectedService');
+    const rowsById = new Map<string, { id: string; ownerAccountId: string; revision: number; encryptionMode: string; storedContent: string }>();
+    const uniqueSavedIds = [...new Set(saved.map(resource => resource.resourceId))];
+    for (const ids of portableQueryChunks({ values: uniqueSavedIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const fetched = await tx.savedSecretResource.findMany({
+            where: { id: { in: [...ids] } },
+            select: { id: true, ownerAccountId: true, revision: true, encryptionMode: true, storedContent: true },
+        });
+        for (const row of fetched) rowsById.set(row.id, row);
+    }
     const links: Array<{ ownerAccountId: string; ref: QualifiedConnectedAccountRef }> = [];
     for (const resource of saved) {
-        const row = await tx.savedSecretResource.findUnique({
-            where: { id: resource.resourceId, ownerAccountId: resource.ownerAccountId, revision: resource.resourceRevision },
-            select: { id: true, encryptionMode: true, storedContent: true },
-        });
-        if (!row) return false;
+        const row = rowsById.get(resource.resourceId);
+        if (!row || row.ownerAccountId !== resource.ownerAccountId || row.revision !== resource.resourceRevision) return false;
         const admitted = readHostedWorkerConsentedContent(row, uses);
         if (!admitted.ok || (admitted.value.v === 1 && !isAutomationArmingSecretAllowedV1(admitted.value.value))) return false;
         if (admitted.value.v === 3) links.push({ ownerAccountId: resource.ownerAccountId, ref: admitted.value.source.ref });
@@ -2036,19 +2067,15 @@ export async function setSavedSecretResourceGrantsInTx(
     });
     if (updated.count !== 1) return { ok: false, error: "resource_changed" };
     await recheckAudience();
-    const [existingAccounts, existingTeams, existingGroups] = await Promise.all([
-        tx.savedSecretAccountGrant.findMany({ where: { resourceId: input.resourceId }, select: { accountId: true } }),
-        tx.savedSecretTeamGrant.findMany({ where: { resourceId: input.resourceId }, select: { teamId: true } }),
-        tx.savedSecretGroupGrant.findMany({ where: { resourceId: input.resourceId }, select: { teamGroupId: true } }),
-    ]);
-    await Promise.all([
-        tx.savedSecretAccountGrant.deleteMany({ where: { resourceId: input.resourceId, accountId: { notIn: accountIds } } }),
-        tx.savedSecretTeamGrant.deleteMany({ where: { resourceId: input.resourceId, teamId: { notIn: teamIds } } }),
-        tx.savedSecretGroupGrant.deleteMany({ where: { resourceId: input.resourceId, teamGroupId: { notIn: groupIds } } }),
-        tx.savedSecretResourceKeyEnvelope.deleteMany({
-            where: { resourceId: input.resourceId, recipientAccountId: { notIn: [...after] } },
-        }),
-    ]);
+    const existingAccounts = await tx.savedSecretAccountGrant.findMany({ where: { resourceId: input.resourceId }, select: { accountId: true } });
+    const existingTeams = await tx.savedSecretTeamGrant.findMany({ where: { resourceId: input.resourceId }, select: { teamId: true } });
+    const existingGroups = await tx.savedSecretGroupGrant.findMany({ where: { resourceId: input.resourceId }, select: { teamGroupId: true } });
+    await tx.savedSecretAccountGrant.deleteMany({ where: { resourceId: input.resourceId, accountId: { notIn: accountIds } } });
+    await tx.savedSecretTeamGrant.deleteMany({ where: { resourceId: input.resourceId, teamId: { notIn: teamIds } } });
+    await tx.savedSecretGroupGrant.deleteMany({ where: { resourceId: input.resourceId, teamGroupId: { notIn: groupIds } } });
+    await tx.savedSecretResourceKeyEnvelope.deleteMany({
+        where: { resourceId: input.resourceId, recipientAccountId: { notIn: [...after] } },
+    });
     const retainedAccountIds = new Set(existingAccounts.map(row => row.accountId));
     const retainedTeamIds = new Set(existingTeams.map(row => row.teamId));
     const retainedGroupIds = new Set(existingGroups.map(row => row.teamGroupId));
@@ -2968,15 +2995,13 @@ async function rewritePromotedOpaquePresetReferencesInTx(tx: Tx, input: PromoteS
 async function provePromotedOpaquePresetReferencesInTx(tx: Tx, input: PromoteSavedSecretResourceInput): Promise<SavedSecretResourceServiceResult<null>> {
     const rewrites = input.opaquePresetRewrites;
     if (!rewrites) return { ok: true, value: null };
-    const [sourceRows, snapshotRows] = await Promise.all([
-        rewrites.presets.length === 0 ? [] : tx.managedMachinePreset.findMany({ where: {
-            id: { in: rewrites.presets.map((rewrite) => rewrite.presetId) },
-        } }),
-        rewrites.snapshots.length === 0 ? [] : tx.managedMachine.findMany({ where: {
-            id: { in: rewrites.snapshots.map((rewrite) => rewrite.managedId) },
-            custodianAccountId: input.accountId,
-        } }),
-    ]);
+    const sourceRows = rewrites.presets.length === 0 ? [] : await tx.managedMachinePreset.findMany({ where: {
+        id: { in: rewrites.presets.map((rewrite) => rewrite.presetId) },
+    } });
+    const snapshotRows = rewrites.snapshots.length === 0 ? [] : await tx.managedMachine.findMany({ where: {
+        id: { in: rewrites.snapshots.map((rewrite) => rewrite.managedId) },
+        custodianAccountId: input.accountId,
+    } });
     if (sourceRows.length !== rewrites.presets.length || snapshotRows.length !== rewrites.snapshots.length) {
         return { ok: false, error: 'references_conflict' };
     }
