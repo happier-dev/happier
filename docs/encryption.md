@@ -4627,8 +4627,15 @@ when the Account has a retained arm. Enabling it allows controllerless arming
 and start admission. Happier Cloud uses `hosted_secret_delegation` Terms
 acceptance. A self-hosted Home skips that legal confirmation. Both check the
 selected resources' `hostedWorkerConsents`. Account opt-out and retirement
-withdraw the arm through the queued-start owner. On the arming device, managed preset custody opens the
-exact selected revision with the current Account key. The source preset data
+withdraw the arm through the queued-start owner.
+
+Scheduled hosted Data View delivery (`hostedDelivery`) is exempt from the
+Account's hosted escrow setting and uses the View's delivery consent. Opting
+out also withdraws existing scheduled delivery arms. Current View consent can
+authorize a new scheduled delivery arm while the setting stays off.
+
+On the arming device, managed preset custody opens the exact selected revision
+with the current Account key. The source preset data
 key stays on the device. Trigger add and update accept the custody choice and
 any applicable Terms acceptance. After resolving the final Workflow definition
 and next template version, the Action requests a scoped arm before sealing the
