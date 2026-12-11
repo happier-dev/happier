@@ -19,6 +19,7 @@ import { BareSectionLineEdge } from '@/components/ui/lists/listPresentation';
 import { useSectionLeadingColumn } from '@/components/ui/lists/sectionLeadingColumn';
 import { t } from '@/text';
 
+import { readDemoUnavailableSurfaceCopy } from './demoUnavailablePresentation';
 import { useSurfaceStateCardSize, useSurfaceStateQuietActions } from './surfaceStateSize';
 import { useSurfaceStateElapsedSeconds } from './useSurfaceStateElapsedSeconds';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -136,7 +137,7 @@ const stylesheet = StyleSheet.create((theme) => ({
 /** The empty leading column a glyphless line keeps among rows that reserve one. */
 const EMPTY_LINE_GLYPH = <></>;
 
-export function SurfaceStateCard(props: Readonly<{
+type SurfaceStateCardProps = Readonly<{
     testID?: string;
     kind: SurfaceStateKind;
     /** This state replaces the body; an empty state can use compact room inside a widget group. */
@@ -203,7 +204,16 @@ export function SurfaceStateCard(props: Readonly<{
     animationEnabled?: boolean;
     /** Opts this dynamic state into one live-region owner; static cards stay silent by default. */
     accessibilitySemantics?: SurfaceStateAccessibilitySemantics;
-}>): React.ReactElement {
+}>;
+
+export function SurfaceStateCard(input: SurfaceStateCardProps): React.ReactElement {
+    // The demo's typed cause has one presentation wherever it lands: "Not in the demo" with Get Happier,
+    // in the caller's container and size, without its domain copy or diagnostics.
+    const demo = readDemoUnavailableSurfaceCopy(input.diagnosticCode);
+    const props: SurfaceStateCardProps = demo ? {
+        testID: input.testID, replacesContent: input.replacesContent, size: input.size, layout: input.layout,
+        lineDensity: input.lineDensity, accessibilitySemantics: input.accessibilitySemantics, ...demo,
+    } : input;
     const { theme } = useUnistyles();
     const containerSize = useSurfaceStateCardSize();
     const size = props.size ?? containerSize;
@@ -291,7 +301,8 @@ export function SurfaceStateCard(props: Readonly<{
     const metrics = size ? HAPPIER_STATE_SIZE_METRICS[size] : null;
     const emptyScene = quietActions && reportedEmpty && props.kind === 'empty' && props.replacesContent
         ? 'firstRun' : undefined;
-    const scene = props.scene ?? emptyScene ?? (metrics && props.layout !== 'inline' && (props.kind === 'error' || props.kind === 'unavailable')
+    // The demo's boundary keeps its calm glyph: it is not a failure, so it never draws the failed scene.
+    const scene = props.scene ?? emptyScene ?? (!demo && metrics && props.layout !== 'inline' && (props.kind === 'error' || props.kind === 'unavailable')
         ? HAPPIER_SURFACE_FAILURE_SCENE : undefined);
     const glyphSize = props.layout === 'inline' ? HAPPIER_STATE_LINE_METRICS.glyphPx : metrics?.glyphPx ?? 32;
     // Every kind shares the empty-state anatomy. The glyph stays calm in the secondary colour; the
