@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resetHttpConditionalCacheForTests } from '@/sync/api/httpConditionalCache';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 const serverFetchMock = vi.hoisted(() => vi.fn());
+const releaseCarrierMock = vi.hoisted(() => vi.fn());
 const activeServerState = vi.hoisted(() => ({
   snapshot: {
     serverId: 'server-w88',
@@ -46,8 +48,25 @@ vi.mock('@/sync/api/capabilities/serverFeaturesClient', () => ({
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope', () => ({
   runWithServerRequestAuthorityForServerAccountScope: async (
     params: { activeRequest: (path: string, init?: RequestInit) => Promise<Response> },
-    run: (authority: { request: (path: string, init?: RequestInit) => Promise<Response> }) => Promise<unknown>,
-  ) => await run({ request: params.activeRequest }),
+    run: (authority: {
+      request: (path: string, init?: RequestInit) => Promise<Response>;
+      transferCarrierCustody: () => () => Promise<void>;
+    }) => Promise<unknown>,
+  ) => {
+    let transferred = false;
+    const release = async () => { releaseCarrierMock(); };
+    try {
+      return await run({
+        request: params.activeRequest,
+        transferCarrierCustody: () => {
+          transferred = true;
+          return release;
+        },
+      });
+    } finally {
+      if (!transferred) await release();
+    }
+  },
 }));
 
 const credentials: AuthCredentials = { token: 'w88-bearer-token-1', secret: 'secret-1' };
@@ -136,7 +155,8 @@ function makeRetentionPolicyPayload() {
 
 describe('W88 Pass 6 UI Semantic Wire ETag/304 & In-Flight Coalescing Cost Contracts', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    serverFetchMock.mockReset();
+    releaseCarrierMock.mockClear();
     resetHttpConditionalCacheForTests();
     activeServerState.snapshot = {
       serverId: 'server-w88',
@@ -148,6 +168,77 @@ describe('W88 Pass 6 UI Semantic Wire ETag/304 & In-Flight Coalescing Cost Contr
 
   afterEach(() => {
     resetHttpConditionalCacheForTests();
+  });
+
+  it('starts a new qualified-group request when the last borrower cancels during body consumption', async () => {
+    const enteredBody = createDeferred<void>();
+    const releaseBody = createDeferred<void>();
+    let firstSignal: AbortSignal | null | undefined;
+    serverFetchMock.mockImplementationOnce(async (_path: string, init?: RequestInit) => {
+      firstSignal = init?.signal;
+      const response = Response.json({ groups: [makeGroup(0)] });
+      const readBody = response.json.bind(response);
+      vi.spyOn(response, 'json').mockImplementation(async () => {
+        enteredBody.resolve();
+        await releaseBody.promise;
+        firstSignal?.throwIfAborted();
+        return readBody();
+      });
+      return response;
+    }).mockImplementationOnce(async () => Response.json({ groups: [makeGroup(1)] }));
+    const { listQualifiedConnectedAccountGroupsV4 } = await import('@/sync/api/account/apiQualifiedConnectedAccountsV4');
+    const controller = new AbortController();
+    const reason = new DOMException('Retry requested', 'AbortError');
+    const options = { service, retry: 'none' } as const;
+    const first = listQualifiedConnectedAccountGroupsV4(credentials, { ...options, signal: controller.signal });
+    const stopped = expect(first).rejects.toBe(reason);
+    await enteredBody.promise;
+    controller.abort(reason);
+    const retry = listQualifiedConnectedAccountGroupsV4(credentials, options);
+    try {
+      expect(firstSignal?.aborted).toBe(true);
+      expect(serverFetchMock).toHaveBeenCalledTimes(2);
+      await expect(retry).resolves.toMatchObject({ groups: [{ ref: { groupId: 'group-1' } }] });
+      await stopped;
+    } finally {
+      releaseBody.resolve();
+      await Promise.allSettled([first, retry, stopped]);
+    }
+  });
+
+  it('keeps a shared Home Plans body read alive for the borrower that did not cancel', async () => {
+    const enteredBody = createDeferred<void>();
+    const releaseBody = createDeferred<void>();
+    let sharedSignal: AbortSignal | null | undefined;
+    serverFetchMock.mockImplementation(async (_path: string, init?: RequestInit) => {
+      sharedSignal = init?.signal;
+      const response = Response.json(makeHomePlansPayload());
+      const readBody = response.json.bind(response);
+      vi.spyOn(response, 'json').mockImplementation(async () => {
+        enteredBody.resolve();
+        await releaseBody.promise;
+        return readBody();
+      });
+      return response;
+    });
+    const { fetchHomePlans } = await import('@/sync/api/home/apiHomePlans');
+    const scope = { serverId: 'server-w88', accountId: 'acct-1' };
+    const controller = new AbortController();
+    const first = fetchHomePlans({ scope, signal: controller.signal });
+    await enteredBody.promise;
+    const second = fetchHomePlans({ scope });
+    try {
+      controller.abort();
+      await expect(first).resolves.toEqual({ kind: 'unreachable' });
+      expect(sharedSignal?.aborted).toBe(false);
+      expect(releaseCarrierMock).not.toHaveBeenCalled();
+    } finally {
+      releaseBody.resolve();
+      await Promise.allSettled([first, second]);
+    }
+    await expect(second).resolves.toMatchObject({ kind: 'ready' });
+    expect(releaseCarrierMock).toHaveBeenCalledTimes(2);
+    expect(serverFetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('W88-WIRE-01: apiQualifiedConnectedAccountsV4 sends If-None-Match (0-byte 304), coalesces 8 concurrent GETs to 1, and invalidates on mutation', async () => {
@@ -196,6 +287,7 @@ describe('W88 Pass 6 UI Semantic Wire ETag/304 & In-Flight Coalescing Cost Contr
     releaseFirst();
     const concurrentResults = await concurrentPromise;
     expect(networkCalls).toBe(1);
+    expect(serverFetchMock.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
     expect(concurrentResults[0]!.groups).toHaveLength(15);
 
     const bytesAfterCold = totalResponseBodyBytes;

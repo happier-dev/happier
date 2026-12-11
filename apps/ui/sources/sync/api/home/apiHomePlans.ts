@@ -15,6 +15,7 @@ import {
 } from '@/sync/api/httpConditionalCache';
 import { serverFetch } from '@/sync/http/client';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 /**
  * What this client reads of a Home's public `GET /v1/plans`: the limits everyone has there without a plan, and the
@@ -44,6 +45,7 @@ export async function fetchHomePlans(
     return await runWithServerRequestAuthorityForServerAccountScope(
       {
         scope: params.scope,
+        ...(params.signal ? { signal: params.signal } : {}),
         activeRequest: async (path, init) => await serverFetch(path, init),
       },
       async (authority) => {
@@ -57,30 +59,41 @@ export async function fetchHomePlans(
         return await runCoalescedConditionalHttpRequest<HomePlansRead>(
           cacheKey,
           async (sharedSignal) => {
-            const cached = readConditionalHttpCache<HomePlans>(cacheKey);
-            const response = await authority.request('/v1/plans', {
-              method: 'GET',
-              ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
-              ...(params.signal ? { signal: sharedSignal } : {}),
-            });
-            if (response.status === 304 && cached) {
-              return { kind: 'ready' as const, plans: cached.value };
-            }
-            if (response.status === 404) {
-              deleteConditionalHttpCacheEntry(cacheKey);
-              return { kind: 'unavailable' as const };
-            }
-            if (!response.ok) {
-              if (response.status === 401 || response.status === 403) {
-                deleteConditionalHttpCacheEntry(cacheKey);
+            // The shared read can outlive the borrower that acquired this carrier.
+            const releaseCarrier = authority.transferCarrierCustody?.();
+            try {
+              const cached = readConditionalHttpCache<HomePlans>(cacheKey);
+              const response = await authority.request('/v1/plans', {
+                method: 'GET',
+                ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
+                signal: sharedSignal,
+              });
+              throwIfAborted(sharedSignal);
+              if (response.status === 304 && cached) {
+                return { kind: 'ready', plans: cached.value };
               }
-              return { kind: 'failed' as const };
+              if (response.status === 404) {
+                deleteConditionalHttpCacheEntry(cacheKey);
+                return { kind: 'unavailable' };
+              }
+              if (!response.ok) {
+                if (response.status === 401 || response.status === 403) {
+                  deleteConditionalHttpCacheEntry(cacheKey);
+                }
+                return { kind: 'failed' };
+              }
+              const body = await response.json();
+              throwIfAborted(sharedSignal);
+              const parsed = HomePlansSchema.safeParse(body);
+              if (!parsed.success) return { kind: 'failed' };
+              const etag = response.headers?.get?.('etag')?.trim();
+              writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed.data } : null);
+              return { kind: 'ready', plans: parsed.data };
+            } finally {
+              await releaseCarrier?.().catch(() => {
+                console.warn('Failed to release the Home Plans request carrier');
+              });
             }
-            const parsed = HomePlansSchema.safeParse(await response.json());
-            if (!parsed.success) return { kind: 'failed' as const };
-            const etag = response.headers?.get?.('etag')?.trim();
-            writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed.data } : null);
-            return { kind: 'ready' as const, plans: parsed.data };
           },
           params.signal,
         );

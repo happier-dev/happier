@@ -23,6 +23,7 @@ import {
   writeConditionalHttpCache,
 } from '@/sync/api/httpConditionalCache';
 import { HappyError } from '@/utils/errors/errors';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { backoff } from '@/utils/timing/time';
 import { throwConnectedServiceApiError } from './connectedServiceApiError';
 
@@ -61,15 +62,15 @@ async function readQualifiedSnapshot<T>(params: Readonly<{
     scope,
     `${params.requestPurpose ?? ''}\u0000${params.path}`,
   );
-  const executeRead = async (effectiveSignal?: AbortSignal): Promise<T> => {
+  const executeRead = async (effectiveSignal: AbortSignal): Promise<T> => {
     const read = async () => {
-      effectiveSignal?.throwIfAborted();
+      throwIfAborted(effectiveSignal);
       const cached = readConditionalHttpCache<T>(cacheKey);
       const response = await request(
         params.path,
         {
           method: 'GET',
-          ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+          signal: effectiveSignal,
           headers: {
             ...headers(params.credentials),
             ...(params.requestPurpose ? { 'X-Happier-Request-Purpose': params.requestPurpose } : {}),
@@ -84,6 +85,7 @@ async function readQualifiedSnapshot<T>(params: Readonly<{
             : {}),
         },
       );
+      throwIfAborted(effectiveSignal);
       if (response.status === 304 && cached) {
         return cached.value;
       }
@@ -94,6 +96,7 @@ async function readQualifiedSnapshot<T>(params: Readonly<{
         await throwConnectedServiceApiError(response);
       }
       const json: unknown = await response.json().catch(() => null);
+      throwIfAborted(effectiveSignal);
       let parsed: T;
       try {
         parsed = params.parse(json);
@@ -115,11 +118,7 @@ async function readQualifiedSnapshot<T>(params: Readonly<{
   if (params.request && params.signal) {
     return executeRead(params.signal);
   }
-  return runCoalescedConditionalHttpRequest(
-    cacheKey,
-    (sharedSignal) => executeRead(params.signal ? sharedSignal : undefined),
-    params.signal,
-  );
+  return runCoalescedConditionalHttpRequest(cacheKey, executeRead, params.signal);
 }
 
 async function mutateQualifiedSnapshot<T>(params: Readonly<{

@@ -19,6 +19,7 @@ import {
 } from '@/sync/api/httpConditionalCache';
 import { serverFetch } from '@/sync/http/client';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAccountSettings';
 import { useActivityPersonalSessionMembership } from '@/activity/source/activityPersonalSessionMembership';
@@ -45,7 +46,7 @@ async function fetchServerBadgeCount(scopeParams: Readonly<{
     endpointUrl: string;
     generation: number;
     accountId?: string;
-}>): Promise<number | null> {
+}>, signal: AbortSignal): Promise<number | null> {
     const scope = resolveHttpConditionalScope({
         namespace: 'activity-badge-snapshot',
         serverId: scopeParams.serverId,
@@ -55,39 +56,37 @@ async function fetchServerBadgeCount(scopeParams: Readonly<{
     });
     const cacheKey = buildHttpConditionalCacheKey(scope, '/v1/account/activity/badge-snapshot');
 
-    return runCoalescedConditionalHttpRequest(cacheKey, async () => {
-        try {
-            const cached = readConditionalHttpCache<number>(cacheKey);
-            const requestInit: RequestInit = cached
-                ? { method: 'GET', headers: { 'If-None-Match': cached.etag } }
-                : { method: 'GET' };
-            const response = await serverFetch('/v1/account/activity/badge-snapshot', requestInit, { retry: 'none' });
-            if (response.status === 304 && cached) {
-                const refreshedEtag = response.headers?.get?.('etag');
-                if (refreshedEtag && refreshedEtag !== cached.etag) {
-                    writeConditionalHttpCache(scope, cacheKey, { etag: refreshedEtag, value: cached.value });
-                }
-                return cached.value;
+    return runCoalescedConditionalHttpRequest(cacheKey, async (sharedSignal) => {
+        const cached = readConditionalHttpCache<number>(cacheKey);
+        const requestInit: RequestInit = cached
+            ? { method: 'GET', signal: sharedSignal, headers: { 'If-None-Match': cached.etag } }
+            : { method: 'GET', signal: sharedSignal };
+        const response = await serverFetch('/v1/account/activity/badge-snapshot', requestInit, { retry: 'none' });
+        throwIfAborted(sharedSignal);
+        if (response.status === 304 && cached) {
+            const refreshedEtag = response.headers?.get?.('etag');
+            if (refreshedEtag && refreshedEtag !== cached.etag) {
+                writeConditionalHttpCache(scope, cacheKey, { etag: refreshedEtag, value: cached.value });
             }
-            if (response.status === 401 || response.status === 403 || response.status === 404) {
-                deleteConditionalHttpCacheEntry(cacheKey);
-                return null;
-            }
-            if (!response.ok) return null;
-            const json = await response.json();
-            const badgeCount = (json as { badgeCount?: unknown } | null | undefined)?.badgeCount;
-            const parsed = typeof badgeCount === 'number' && Number.isInteger(badgeCount) && badgeCount >= 0 ? badgeCount : null;
-            if (parsed !== null) {
-                const etag = response.headers?.get?.('etag');
-                if (etag) {
-                    writeConditionalHttpCache(scope, cacheKey, { etag, value: parsed });
-                }
-            }
-            return parsed;
-        } catch {
+            return cached.value;
+        }
+        if (response.status === 401 || response.status === 403 || response.status === 404) {
+            deleteConditionalHttpCacheEntry(cacheKey);
             return null;
         }
-    });
+        if (!response.ok) return null;
+        const json = await response.json();
+        throwIfAborted(sharedSignal);
+        const badgeCount = (json as { badgeCount?: unknown } | null | undefined)?.badgeCount;
+        const parsed = typeof badgeCount === 'number' && Number.isInteger(badgeCount) && badgeCount >= 0 ? badgeCount : null;
+        if (parsed !== null) {
+            const etag = response.headers?.get?.('etag');
+            if (etag) {
+                writeConditionalHttpCache(scope, cacheKey, { etag, value: parsed });
+            }
+        }
+        return parsed;
+    }, signal).catch(() => null);
 }
 
 function canUseServerBadgeSnapshot(options: LocalActivityBadgeSnapshot['sessionOptions']): boolean {
@@ -241,15 +240,15 @@ function SupportedActivityBadgeRuntime({ changelogHasUnread }: Readonly<{ change
             return;
         }
 
-        let cancelled = false;
+        const controller = new AbortController();
         setServerBadgeSnapshot(null);
         void fetchServerBadgeCount({
             serverId: activeServer.serverId,
             endpointUrl: activeServer.serverUrl,
             generation: activeServer.generation,
             accountId: activeAccountId,
-        }).then((count) => {
-            if (cancelled || count === null) return;
+        }, controller.signal).then((count) => {
+            if (controller.signal.aborted || count === null) return;
             setServerBadgeSnapshot({
                 count,
                 serverGeneration: activeServer.generation,
@@ -257,9 +256,7 @@ function SupportedActivityBadgeRuntime({ changelogHasUnread }: Readonly<{ change
             });
         });
 
-        return () => {
-            cancelled = true;
-        };
+        return () => controller.abort();
     }, [
         activeAccountId,
         activeServer.generation,

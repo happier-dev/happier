@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
 import { resetHttpConditionalCacheForTests } from '@/sync/api/httpConditionalCache';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -110,6 +111,7 @@ async function flushMicrotasks(): Promise<void> {
 describe('W88-WIRE-04C: ActivityBadgeRuntime conditional ETag/304 + coalescing', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    serverFetch.mockReset();
     resetHttpConditionalCacheForTests();
     activeServerSnapshot.value = {
       serverId: 'server-1',
@@ -120,6 +122,37 @@ describe('W88-WIRE-04C: ActivityBadgeRuntime conditional ETag/304 + coalescing',
 
   afterEach(() => {
     resetHttpConditionalCacheForTests();
+  });
+
+  it('starts a new badge snapshot on remount while the retired response body is still open', async () => {
+    const enteredBody = createDeferred<void>();
+    const releaseBody = createDeferred<void>();
+    let firstSignal: AbortSignal | null | undefined;
+    serverFetch.mockImplementationOnce(async (_path: string, init?: RequestInit) => {
+      firstSignal = init?.signal;
+      const response = Response.json({ badgeCount: 1 });
+      const readBody = response.json.bind(response);
+      vi.spyOn(response, 'json').mockImplementation(async () => {
+        enteredBody.resolve();
+        await releaseBody.promise;
+        return readBody();
+      });
+      return response;
+    }).mockImplementationOnce(async () => Response.json({ badgeCount: 7 }));
+    const { ActivityBadgeRuntime } = await import('./ActivityBadgeRuntime');
+    let tree!: renderer.ReactTestRenderer;
+    await act(async () => { tree = renderer.create(<ActivityBadgeRuntime />); });
+    await enteredBody.promise;
+    await act(async () => { tree.unmount(); });
+    await act(async () => { tree = renderer.create(<ActivityBadgeRuntime />); });
+    try {
+      expect(serverFetch).toHaveBeenCalledTimes(2);
+      expect(firstSignal?.aborted).toBe(true);
+      expect(applyExpoNativeBadgeState).toHaveBeenLastCalledWith({ count: 7, showNonNumericDot: false });
+    } finally {
+      releaseBody.resolve();
+      await act(async () => { tree.unmount(); });
+    }
   });
 
   it('sends If-None-Match (0-byte 304) across repeat mounts, coalesces concurrent badge fetches, and evicts on 401', async () => {
@@ -142,7 +175,7 @@ describe('W88-WIRE-04C: ActivityBadgeRuntime conditional ETag/304 + coalescing',
 
     const { ActivityBadgeRuntime } = await import('./ActivityBadgeRuntime');
 
-    // Cold mount: must send plain { method: 'GET' } without If-None-Match
+    // Cold mount sends no If-None-Match.
     let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<ActivityBadgeRuntime />);
@@ -151,7 +184,7 @@ describe('W88-WIRE-04C: ActivityBadgeRuntime conditional ETag/304 + coalescing',
     expect(serverFetch).toHaveBeenNthCalledWith(
       1,
       '/v1/account/activity/badge-snapshot',
-      { method: 'GET' },
+      expect.objectContaining({ method: 'GET' }),
       { retry: 'none' },
     );
     expect(applyExpoNativeBadgeState).toHaveBeenLastCalledWith({ count: 7, showNonNumericDot: false });

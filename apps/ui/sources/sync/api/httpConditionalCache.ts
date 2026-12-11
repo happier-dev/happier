@@ -313,7 +313,7 @@ export function invalidateConditionalHttpCacheForScope(
 /**
  * Coalesce concurrent in-flight GETs sharing the exact same stable (Account + Home/transport + route/query) key.
  * When callers pass per-caller AbortSignals, aborting one borrower rejects only that borrower; the underlying
- * shared transport is aborted only when every coalesced borrower has left.
+ * shared transport is retired as soon as every borrower has left.
  */
 export async function runCoalescedConditionalHttpRequest<T>(
     cacheKey: string,
@@ -371,8 +371,10 @@ export async function runCoalescedConditionalHttpRequest<T>(
             if (
                 abortReason !== undefined
                 && currentEntry.activeWaiters === 0
-                && !currentEntry.controller.signal.aborted
             ) {
+                if (inFlightRequests.get(cacheKey) === currentEntry) {
+                    inFlightRequests.delete(cacheKey);
+                }
                 currentEntry.controller.abort(abortReason);
             }
         };
