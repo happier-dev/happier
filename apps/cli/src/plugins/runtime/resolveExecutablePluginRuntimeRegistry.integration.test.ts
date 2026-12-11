@@ -192,11 +192,11 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                 // The person's approval decision is the external boundary. The
                 // production admission producer must project its exact operands
                 // into the invocation; a fixture must not manufacture that seed.
-                requestCurrentIntent: async request => {
+                ...(scenario === 'proposedOnly' ? {} : { requestCurrentIntent: async request => {
                     expect(request.action.input).toEqual(reviewedInput);
                     reviewed = true;
                     return { status: 'approved', fingerprint: request.fingerprint };
-                },
+                } }),
             }));
             expect(reviewed).toBe(scenario !== 'proposedOnly');
             expect(JSON.stringify({ result, records })).not.toContain(sentinel);
@@ -209,7 +209,8 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                     createdByPlugin: { pluginId, secretId: 'database' } });
             } else {
                 expect(result, JSON.stringify(result)).toMatchObject({ matched: true,
-                    result: { ok: false, errorCode: 'plugin_secret_save_not_admitted' } });
+                    result: { ok: false, errorCode: scenario === 'proposedOnly'
+                        ? 'plugin_action_current_intent_unavailable' : 'plugin_secret_save_not_admitted' } });
                 expect(home.writes).toEqual([]);
             }
         } finally {
