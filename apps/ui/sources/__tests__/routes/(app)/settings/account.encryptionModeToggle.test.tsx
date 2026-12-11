@@ -628,6 +628,116 @@ describe('Settings → Account (encryption mode toggle)', () => {
         }
     });
 
+    it('keeps the settled recovery CTA and reports a failed same-scope refetch instead of treating it as an answer', async () => {
+        useFeatureEnabledMock.mockReturnValue(true);
+        const authState: { credentials: { token: string } } = {
+            credentials: { token: 'account-a-token' },
+        };
+        const TestAuthContext = React.createContext({
+            isAuthenticated: true,
+            credentials: authState.credentials,
+            logout: vi.fn(),
+            login: vi.fn(),
+        });
+        useAuthMock.mockImplementation(() => React.useContext(TestAuthContext));
+        storage.getState().applyProfile({
+            ...profileDefaults,
+            id: 'account-a',
+            linkedProviders: [],
+            username: null,
+        });
+
+        let resolveSameScopeMode!: (response: Response) => void;
+        const sameScopeMode = new Promise<Response>((resolve) => {
+            resolveSameScopeMode = resolve;
+        });
+        let modeRequests = 0;
+        const { AccountEncryptionSettingsSection: AccountScreen } = await import('@/components/settings/account/AccountEncryptionSettingsSection');
+        const TestableAccountScreen = AccountScreen as React.ComponentType<{
+            testScopeRevision: number;
+        }>;
+        const renderAccountScreen = (testScopeRevision: number) => (
+            <TestAuthContext.Provider value={{
+                isAuthenticated: true,
+                credentials: authState.credentials,
+                logout: vi.fn(),
+                login: vi.fn(),
+            }}>
+                <TestableAccountScreen testScopeRevision={testScopeRevision} />
+            </TestAuthContext.Provider>
+        );
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = getRequestUrl(input);
+            const method = (init?.method ?? 'GET').toUpperCase();
+            if (url.endsWith('/health') && method === 'GET') {
+                return createReachabilityProbeResponse();
+            }
+            if (url.endsWith('/v1/auth/ping') && method === 'GET') {
+                return createReachabilityProbeResponse();
+            }
+            if (isFeaturesRequest(url)) {
+                return Response.json(createAccountFeaturesResponse({
+                    encryptionAccountOptOutEnabled: true,
+                }));
+            }
+            if (url.endsWith('/v2/account/settings/history') && method === 'GET') {
+                return new Response(JSON.stringify({ snapshots: [] }), {
+                    status: 200,
+                });
+            }
+            if (url.endsWith('/v1/account/encryption') && method === 'GET') {
+                modeRequests += 1;
+                return await (
+                    modeRequests === 1
+                        ? new Response(JSON.stringify({
+                            error: 'account-encryption-recovery-required',
+                        }), { status: 400 })
+                        : sameScopeMode
+                );
+            }
+            throw new Error(`Unexpected fetch: ${url} (${method})`);
+        }) as unknown as typeof fetch);
+
+        const { Modal } = await import('@/modal');
+        const alertSpy = vi.spyOn(Modal, 'alertAsync').mockResolvedValue();
+
+        let screen: Awaited<ReturnType<typeof renderSettingsView>> | undefined;
+        try {
+            screen = await renderSettingsView(renderAccountScreen(0));
+            await flushHookEffects();
+            await vi.waitFor(() => {
+                expect(
+                    screen!.findByTestId('settings-account-encryption-recovery'),
+                ).toBeTruthy();
+            });
+
+            authState.credentials = { token: 'account-a-token' };
+            await screen.update(renderAccountScreen(1));
+            await vi.waitFor(() => {
+                expect(modeRequests).toBe(2);
+            });
+
+            await act(async () => {
+                resolveSameScopeMode(new Response(JSON.stringify({
+                    error: 'migration-required',
+                }), { status: 400 }));
+                await Promise.resolve();
+            });
+            await vi.waitFor(() => {
+                expect(alertSpy).toHaveBeenCalledWith(
+                    'common.error',
+                    'Failed to load encryption setting',
+                );
+            });
+            // A failed read is not a settled answer: the last settled recovery state stays.
+            expect(
+                screen.findByTestId('settings-account-encryption-recovery'),
+            ).toBeTruthy();
+        } finally {
+            await screen?.unmount();
+        }
+    });
+
 });
 
 // Preserve the incumbent family only for unchanged cases. Changed admission,
