@@ -2001,6 +2001,7 @@ Declaration: `dist/index.d.ts`
 - value `useDetailPageLead` from `dist/index.d.ts`
 - value `useExecutePluginAction` from `dist/index.d.ts`
 - value `useFindSurfaceRegistration` from `dist/index.d.ts`
+- value `useFloatingWindowPointerGesture` from `dist/index.d.ts`
 - value `useHappierCodeBlockBehavior` from `dist/index.d.ts`
 - value `useHappierCollection` from `dist/index.d.ts`
 - value `useHappierCollectionDraftRowTitle` from `dist/index.d.ts`
