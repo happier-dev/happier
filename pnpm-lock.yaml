@@ -1193,6 +1193,15 @@ importers:
       '@happier-dev/plugins-review-deepsec':
         specifier: 0.0.0
         version: link:../../packages/plugins/review-deepsec
+      '@happier-dev/plugins-seo':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/seo
+      '@happier-dev/plugins-social':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/social
+      '@happier-dev/plugins-telemetry':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/telemetry
       '@happier-dev/protocol':
         specifier: 0.0.0
         version: link:../../packages/protocol
@@ -1238,6 +1247,9 @@ importers:
       '@workos-inc/node':
         specifier: ^10.13.0
         version: 10.13.0
+      '@zip.js/zip.js':
+        specifier: 2.7.73
+        version: 2.7.73
       axios:
         specifier: ^1.22.0
         version: 1.22.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
