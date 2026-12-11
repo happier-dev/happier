@@ -220,6 +220,23 @@ function StaticSeriesBar(props: SeriesBarProps) {
 function AnimatedSeriesBar(props: SeriesBarProps & Readonly<{ change: BarChange; initialHeight: number; animateOnMount: boolean }>) {
   const [animatedHeight] = useState(() => new Animated.Value(props.initialHeight));
   const mounted = useRef(false);
+  const webBar = useRef<View>(null);
+  const paintedHeight = useRef(props.initialHeight);
+  const bottomEdge = props.top + props.height;
+  useLayoutEffect(() => {
+    if (Platform.OS !== 'web') return;
+    // Like StepDots, the browser paints the same JS driver values on the host without rendering React per frame.
+    const node = webBar.current as unknown as HTMLElement | null;
+    if (!node) return;
+    const paint = (height: number) => {
+      paintedHeight.current = height;
+      node.style.height = `${height}px`;
+      node.style.top = `${bottomEdge - height}px`;
+    };
+    paint(paintedHeight.current);
+    const listener = animatedHeight.addListener(({ value }) => paint(value));
+    return () => animatedHeight.removeListener(listener);
+  }, [animatedHeight, bottomEdge]);
   useEffect(() => {
     const first = !mounted.current;
     mounted.current = true;
@@ -231,7 +248,10 @@ function AnimatedSeriesBar(props: SeriesBarProps & Readonly<{ change: BarChange;
   }, [animatedHeight, props.animateOnMount, props.change, props.height]);
   const base = { position: 'absolute' as const, width: '100%' as const, backgroundColor: props.color, opacity: props.opacity };
   const pattern = props.fillPattern === 'hatch' ? <HatchSwatch ink={props.patternInk} /> : null;
-  return <Animated.View testID={props.testID} style={{ ...base, top: Animated.subtract(props.top + props.height, animatedHeight), height: animatedHeight }}>{pattern}</Animated.View>;
+  if (Platform.OS === 'web') {
+    return <View ref={webBar} testID={props.testID} style={{ ...base, top: bottomEdge - paintedHeight.current, height: paintedHeight.current }}>{pattern}</View>;
+  }
+  return <Animated.View testID={props.testID} style={{ ...base, top: Animated.subtract(bottomEdge, animatedHeight), height: animatedHeight }}>{pattern}</Animated.View>;
 }
 
 type WebRiseStyle = ViewStyle & {

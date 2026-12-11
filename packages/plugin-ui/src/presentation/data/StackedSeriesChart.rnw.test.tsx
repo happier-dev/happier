@@ -1004,6 +1004,33 @@ describe('neutral series dataset', () => {
       publishHeight.mockRestore();
     }
   });
+  it('paints the retained bar spring without committing React animation frames on web', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+    const commits = vi.fn();
+    const motion = { change: { stiffness: 180, damping: 22, mass: 1 } };
+    const render = (value: number) => <Profiler id="retained-bars" onRender={commits}>
+      <StackedSeriesChart theme={theme} label="Orders" width={200} viewportHeight={100}
+        series={[{ id: 'orders', label: 'Orders', points: [{ id: 'a', x: 'A', y: value }, { id: 'b', x: 'B', y: 20 }] }]}
+        variant="bar" size="full" barMotion={motion} reducedMotion={false} testID="orders" />
+    </Profiler>;
+    const mounted = mountThroughReactNativeWeb(render(10));
+    try {
+      const bar = find(mounted.container, 'orders-bar-0-0');
+      expect(bar.style.height).toBe('50px');
+      await mounted.render(render(15));
+      expect(find(mounted.container, 'orders-bar-0-0')).toBe(bar);
+      commits.mockClear();
+      await act(async () => { await vi.advanceTimersByTimeAsync(80); });
+      const movingHeight = Number.parseFloat(bar.style.height);
+      expect(movingHeight).toBeGreaterThan(50);
+      expect(movingHeight).toBeLessThan(75);
+      expect(Number.parseFloat(bar.style.top) + movingHeight).toBeCloseTo(100);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
+      expect(bar.style.height).toBe('75px');
+      expect(bar.style.top).toBe('25px');
+      expect(commits).not.toHaveBeenCalled();
+    } finally { mounted.unmount(); vi.useRealTimers(); }
+  });
   it('raises a column as one unit on entrance, never drawing a segment short, and is static with reduced motion', async () => {
     const input = [{ id: 'orders', label: 'Orders', points: [{ id: 'one', x: 1, y: 10 }] }, { id: 'refunds', label: 'Refunds', points: [{ id: 'one', x: 1, y: 5 }] }];
     const motion = { entrance: { durationMs: 30 }, change: { stiffness: 180, damping: 22, mass: 1 } };
