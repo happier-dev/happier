@@ -1409,9 +1409,6 @@ describe('Studio editing commands', () => {
             } } } } as unknown as PluginAccountActionContext;
         const executeAction = vi.fn(async (id: string, value: JsonValue) => {
             if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
-            if (id === DESIGN_ACTION_IDS.assetsAdd) {
-                return designMediaActions[DESIGN_ACTION_IDS.assetsAdd].run(value, artifactBoundary);
-            }
             if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
             if (rejectEdit) throw new Error('The Design work changed.');
             expect(value).toMatchObject({ expectedRevision: head.revision, expectedFrameRevision: head.work.frames[frameId]!.frameRevision });
@@ -1590,7 +1587,7 @@ describe('Studio editing commands', () => {
         expect(Object.values(f.nodes()).some(node => node.kind === 'element' && node.namespace === 'svg' && node.tag === 'circle')).toBe(true);
         expect(f.writes()).toHaveLength(1);
     });
-    it('H-R4-1 saves raster bytes through the own-Account Design Action, then inserts the img layer, with no host Artifact write', async () => {
+    it('H-R4-1 saves raster bytes and the img layer in one own-Account Design edit', async () => {
         const f = await studio();
         vi.stubGlobal('URL', Object.assign(class extends URL {}, {
             createObjectURL: () => 'blob:design-test-image',
@@ -1603,8 +1600,7 @@ describe('Studio editing commands', () => {
         expect(Object.values(f.nodes())).toContainEqual(expect.objectContaining({ tag: 'img', assetId: asset.assetId }));
         // The guest never writes the Artifact itself: that host write is the one that asked for approval.
         expect(f.called().filter(id => id.startsWith('artifact.'))).toEqual([]);
-        expect(f.called().filter(id => id === DESIGN_ACTION_IDS.assetsAdd || id === DESIGN_ACTION_IDS.edit))
-            .toEqual([DESIGN_ACTION_IDS.assetsAdd, DESIGN_ACTION_IDS.edit]);
+        expect(f.writes()).toHaveLength(1);
         await act(async () => { f.clipboard('paste', new Map(), [imageFile(Uint8Array.of(1, 2, 3))]); });
         expect(f.writes()).toHaveLength(1);
         expect(f.status).toHaveBeenLastCalledWith('The image does not match its file type.');

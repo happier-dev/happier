@@ -36,13 +36,12 @@ import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js'
 import { DESIGN_CODE_EXPORT_FORMATS } from '../artifacts/designExport.js';
 import { DesignLintResultV1Schema } from '../artifacts/designLint.js';
 import {
-  createDesignPackageAssetV1, decodeDesignPackageV1, includeDesignWorkAssetIds, type DesignPackageAssetV1,
+  decodeDesignPackageV1, includeDesignWorkAssetIds, type DesignPackageAssetV1,
 } from '../artifacts/designPackageV1.js';
 import { importDesignSvg } from '../artifacts/designMarkup.js';
 import {
   createDesignMediaSourceAsset,
   DESIGN_IMAGE_MIME_TYPES,
-  validateKeepOriginalSvgBytes,
   type DesignMediaSourceIntakeItem,
   type DesignSvgImportMode,
 } from '../artifacts/designMediaImport.js';
@@ -1642,7 +1641,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         ...mutationBasis(), frameId, expectedFrameRevision,
         mutationId: globalThis.crypto.randomUUID(), operations: operations as unknown as JsonValue,
         ...(allowLocked ? { allowLocked: true } : {}),
-        ...(asset ? { image: { mime: asset.mime, data: encodeBase64(asset.bytes) } } : {}),
+        ...(asset ? { image: {
+          mime: asset.mime,
+          data: encodeBase64(asset.bytes),
+          ...(asset.mime === 'image/svg+xml' ? { svgMode: 'keep-original' } : {}),
+        } } : {}),
       }, options);
       if (!root || input.signal.aborted) return false;
       if (awaitingApproval(result, 'layer edit')) {
@@ -1933,73 +1936,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     importOptions?: Readonly<{ svgMode?: DesignSvgImportMode }>,
   ): Promise<readonly string[] | undefined> {
     if (!editable()) return;
-    const frameId = target?.frameId ?? Object.keys(work.frames)[0];
-    if (!frameId) {
-      input.onStatus('Open a frame to insert an image.');
-      return;
-    }
-    let inserted: readonly string[] | undefined;
     try {
-      const mime = file.type;
-      if (!DESIGN_IMAGE_MIME_TYPES.some(type => type === mime)) {
-        throw new Error('Choose a PNG, JPEG, WebP, GIF, or SVG image.');
-      }
+      const mime = DESIGN_IMAGE_MIME_TYPES.find(type => type === file.type);
+      if (!mime) throw new Error('Choose a PNG, JPEG, WebP, GIF, or SVG image.');
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (!root || input.signal.aborted) return;
-      const replace = target?.replace;
-      const keepOriginalSvg = mime === 'image/svg+xml' && importOptions?.svgMode === 'keep-original';
-      const asset = mime === 'image/svg+xml'
-        ? (keepOriginalSvg ? createDesignPackageAssetV1(mime, validateKeepOriginalSvgBytes(bytes)) : undefined)
-        : createDesignPackageAssetV1(mime, bytes);
-      let operation: DesignLayerEditV1;
-      let selection: readonly string[];
-      if (replace) {
-        if (!asset) throw new Error('Choose a PNG, JPEG, WebP, GIF, or Keep-original SVG image to replace this one.');
-        operation = { op: 'set_asset', nodeId: replace, assetId: asset.assetId };
-        selection = [replace];
-      } else {
-        let layerTree: DesignLayerTreeV1;
-        if (asset) {
-          const id = globalThis.crypto.randomUUID();
-          layerTree = { roots: [id], nodes: { [id]: {
-            kind: 'element', namespace: 'html', tag: 'img', children: [],
-            attributes: {
-              alt: file.name,
-              ...(keepOriginalSvg ? { 'data-design-svg-mode': 'keep-original' } : {}),
-            },
-            styles: {}, assetId: asset.assetId,
-          } } };
-        } else {
-          layerTree = importDesignSvg(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-        }
-        operation = { op: 'insert_layers', parentId: target?.parentId ?? null, layerTree };
-        selection = layerTree.roots;
-      }
-      const operations = [operation];
-      await enqueue(async snapshot => {
-        if (!editable()) return;
-        const frame = snapshot.frames[frameId];
-        if (!frame) throw new Error('The selected frame is missing.');
-        const alreadyOpened = asset && (repo ? media?.assets.has(asset.assetId) : snapshot.assets.includes(asset.assetId));
-        const suppliedAsset = alreadyOpened ? undefined : asset;
-        if (replace || (repo && suppliedAsset)) {
-          if (await writeLayers(snapshot, frameId, frame.frameRevision, operations, { asset: suppliedAsset })) {
-            inserted = selection;
-          }
-          return;
-        }
-        // Verify the tree insertion before retaining binary media in an Artifact Work.
-        editDesignWorkLayers(snapshot, frameId, operations, (artifact?.revision.bodyVersion ?? frame.frameRevision) + 1);
-        const withAsset = suppliedAsset ? await storeImageAsset(snapshot, suppliedAsset) : snapshot;
-        if (withAsset && await writeLayers(withAsset, frameId, frame.frameRevision, operations)) inserted = selection;
-      });
+      return await insertMediaSourceItem({ mime, bytes, label: file.name, svgMode: importOptions?.svgMode ?? 'editable' }, target);
     } catch (error) {
       if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The image could not be inserted.');
     }
-    return inserted;
   }
 
-  /** Single Design intake path for Plan B mediaSource / Store asset-pack items. */
+  /** Place local files, media-source items and Store assets through one Work edit. */
   async function insertMediaSourceItem(
     item: DesignMediaSourceIntakeItem,
     target?: DesignLayerInsertTarget,
@@ -2012,46 +1960,30 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     let inserted: readonly string[] | undefined;
     try {
-      const { asset, layerTree } = createDesignMediaSourceAsset(item);
-      const operation: DesignLayerEditV1 = { op: 'insert_layers', parentId: target?.parentId ?? null, layerTree };
+      const replace = target?.replace;
+      const editableSvg = item.mime === 'image/svg+xml' && item.svgMode === 'editable';
+      if (replace && editableSvg) throw new Error('Choose a PNG, JPEG, WebP, GIF, or Keep-original SVG image to replace this one.');
+      const { asset, layerTree } = editableSvg
+        ? { asset: undefined, layerTree: importDesignSvg(new TextDecoder('utf-8', { fatal: true }).decode(item.bytes)) }
+        : createDesignMediaSourceAsset(item);
+      const operation: DesignLayerEditV1 = replace && asset
+        ? { op: 'set_asset', nodeId: replace, assetId: asset.assetId }
+        : { op: 'insert_layers', parentId: target?.parentId ?? null, layerTree };
       const operations = [operation];
       await enqueue(async snapshot => {
         if (!editable()) return;
         const frame = snapshot.frames[frameId];
         if (!frame) throw new Error('The selected frame is missing.');
-        const alreadyOpened = repo ? media?.assets.has(asset.assetId) : snapshot.assets.includes(asset.assetId);
+        const alreadyOpened = asset && (repo ? media?.assets.has(asset.assetId) : snapshot.assets.includes(asset.assetId));
         const suppliedAsset = alreadyOpened ? undefined : asset;
-        if (repo && suppliedAsset) {
-          if (await writeLayers(snapshot, frameId, frame.frameRevision, operations, { asset: suppliedAsset })) {
-            inserted = layerTree.roots;
-          }
-          return;
+        if (await writeLayers(snapshot, frameId, frame.frameRevision, operations, { asset: suppliedAsset })) {
+          inserted = replace ? [replace] : layerTree.roots;
         }
-        editDesignWorkLayers(snapshot, frameId, operations, (artifact?.revision.bodyVersion ?? frame.frameRevision) + 1);
-        const withAsset = suppliedAsset ? await storeImageAsset(snapshot, suppliedAsset) : snapshot;
-        if (withAsset && await writeLayers(withAsset, frameId, frame.frameRevision, operations)) inserted = layerTree.roots;
       });
     } catch (error) {
       if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The asset could not be inserted.');
     }
     return inserted;
-  }
-
-  /** Images are saved by the own-Account Design write, the path every other Studio edit takes: a press asks nothing. */
-  async function storeImageAsset(snapshot: DesignWorkV1, asset: DesignPackageAssetV1) {
-    const active = artifactBasis();
-    const result = await input.executeAction(DESIGN_ACTION_IDS.assetsAdd, {
-      ref: active.ref,
-      expectedRevision: active.revision,
-      mime: asset.mime,
-      data: encodeBase64(asset.bytes),
-      ...(asset.mime === 'image/svg+xml' ? { svgMode: 'keep-original' } : {}),
-    }, options);
-    if (awaitingApproval(result, 'image')) return undefined;
-    active.revision = readRevision(result);
-    rememberImage(asset);
-    committed = includeDesignWorkAssetIds(snapshot, [asset.assetId]);
-    return committed;
   }
 
   render();
