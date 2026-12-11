@@ -1193,6 +1193,21 @@ export async function readPendingQueueV2DeliveryStatusByLocalIdFromServer(params
     return entries.find(row => row.localId === params.localId)?.deliveryStatus ?? null;
 }
 
+async function settleAllOrThrowFirst<T>(promises: ReadonlyArray<Promise<T>>): Promise<T[]> {
+    const settled = await Promise.allSettled(promises);
+    const values: T[] = [];
+    let firstRejection: { reason: unknown } | undefined;
+    for (const result of settled) {
+        if (result.status === 'rejected') {
+            if (!firstRejection) firstRejection = { reason: result.reason };
+        } else if (!firstRejection) {
+            values.push(result.value);
+        }
+    }
+    if (firstRejection) throw firstRejection.reason;
+    return values;
+}
+
 export async function discardPendingQueueV2Messages(params: {
     token: string;
     sessionId: string;
@@ -1202,20 +1217,28 @@ export async function discardPendingQueueV2Messages(params: {
     signal?: AbortSignal;
     resolveAuthorizationHeaders?: ResolvePendingQueueAuthorizationHeaders;
 }): Promise<number> {
-    let discarded = 0;
+    if (params.localIds.length === 0) return 0;
     const serverUrl = resolveServerHttpBaseUrl();
-    for (const localId of params.localIds) {
+    const compatHeaders = buildCurrentAccountStoredContentCompatibilityHttpHeaders();
+    const body = { reason: params.reason, ...(params.errorDetail ? { errorDetail: params.errorDetail } : {}) };
+    const requests = params.localIds.map((localId) => {
+        const path = `/v2/sessions/${params.sessionId}/pending/${encodeURIComponent(localId)}/discard`;
+        const authorization = params.resolveAuthorizationHeaders?.({ method: 'POST', path, body });
+        if (params.resolveAuthorizationHeaders && !authorization) {
+            throw new Error('Session input settlement authorization unavailable');
+        }
+        return {
+            url: `${serverUrl}${path}`,
+            headers: { ...compatHeaders, ...(authorization ?? { Authorization: `Bearer ${params.token}` }) },
+        };
+    });
+    await settleAllOrThrowFirst(requests.map(async ({ url, headers }) => {
         try {
-            const path = `/v2/sessions/${params.sessionId}/pending/${encodeURIComponent(localId)}/discard`;
-            const body = { reason: params.reason, ...(params.errorDetail ? { errorDetail: params.errorDetail } : {}) };
-            const authorization = params.resolveAuthorizationHeaders?.({ method: 'POST', path, body });
-            if (params.resolveAuthorizationHeaders && !authorization) throw new Error('Session input settlement authorization unavailable');
             await axios.post(
-                `${serverUrl}${path}`, body,
-                { headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...(authorization ?? { Authorization: `Bearer ${params.token}` }) }, timeout: 10_000,
-                    ...(params.signal ? { signal: params.signal } : {}) },
+                url,
+                body,
+                { headers, timeout: 10_000, ...(params.signal ? { signal: params.signal } : {}) },
             );
-            discarded += 1;
         } catch (error) {
             const responseError = error && typeof error === 'object'
                 ? (error as { response?: { data?: { error?: unknown } } }).response?.data?.error
@@ -1229,8 +1252,8 @@ export async function discardPendingQueueV2Messages(params: {
             }
             throw error;
         }
-    }
-    return discarded;
+    }));
+    return requests.length;
 }
 
 type PendingQueueEnqueueHttpResult = Readonly<{

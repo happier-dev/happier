@@ -187,31 +187,74 @@ export async function hasLocalConnectedServiceResumeState(homeRoot: string): Pro
     : [];
   const entries = new Set(['xdg/state', ...historicalEntries,
     ...manifest.stateEntries, ...(manifest.resumeStateEntries ?? [])]);
-  const hasLocalFile = async (path: string): Promise<boolean> => {
-    const entry = await lstat(path).catch((error: unknown) => {
+  let found = false;
+  const hasLocalFileInDirectory = async (dirPath: string): Promise<boolean> => {
+    if (found) return true;
+    const dirents = await readdir(dirPath, { withFileTypes: true }).catch((error: unknown) => {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
       throw error;
     });
-    if (!entry || entry.isSymbolicLink()) return false;
-    if (entry.isFile()) return true;
-    if (!entry.isDirectory()) return false;
-    const childMatches = await Promise.all((await readdir(path)).map((child) => hasLocalFile(join(path, child))));
-    return childMatches.some(Boolean);
+    if (!dirents || found) return found;
+    const subdirs: string[] = [];
+    const unknownPaths: string[] = [];
+    for (let i = 0; i < dirents.length; i += 1) {
+      const dirent = dirents[i]!;
+      if (dirent.isSymbolicLink()) continue;
+      if (dirent.isFile()) {
+        found = true;
+        return true;
+      }
+      if (dirent.isDirectory()) {
+        subdirs.push(join(dirPath, dirent.name));
+      } else {
+        unknownPaths.push(join(dirPath, dirent.name));
+      }
+    }
+    for (let i = 0; i < unknownPaths.length; i += 1) {
+      if (found) return true;
+      const st = await lstat(unknownPaths[i]!).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (!st || st.isSymbolicLink()) continue;
+      if (st.isFile()) {
+        found = true;
+        return true;
+      }
+      if (st.isDirectory()) subdirs.push(unknownPaths[i]!);
+    }
+    for (let i = 0; i < subdirs.length; i += 1) {
+      if (found) return true;
+      if (await hasLocalFileInDirectory(subdirs[i]!)) {
+        found = true;
+        return true;
+      }
+    }
+    return found;
   };
   const safeEntries = [...entries].filter(isSafeConnectedServiceStateSharingEntry);
-  const entryMatches = await Promise.all(safeEntries.map(async (entry) => {
+  for (let i = 0; i < safeEntries.length; i += 1) {
+    if (found) return true;
+    const entry = safeEntries[i]!;
     let path = homeRoot;
+    let leafStat: Awaited<ReturnType<typeof lstat>> | null = null;
     for (const segment of entry.split(/[\\/]+/).filter(segment => segment && segment !== '.')) {
       path = join(path, segment);
       const entryStat = await lstat(path).catch((error: unknown) => {
         if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
         throw error;
       });
-      if (!entryStat || entryStat.isSymbolicLink()) return false;
+      if (!entryStat || entryStat.isSymbolicLink()) {
+        leafStat = null;
+        break;
+      }
+      leafStat = entryStat;
     }
-    return await hasLocalFile(path);
-  }));
-  return entryMatches.some(Boolean);
+    if (!leafStat) continue;
+    if (leafStat.isFile()) return true;
+    if (leafStat.isDirectory() && await hasLocalFileInDirectory(path)) return true;
+  }
+  return found;
 }
 
 export async function removeLegacyConnectedServiceStateSharingManifest(destinationHome: string): Promise<void> {

@@ -13,12 +13,13 @@ export function resolvePluginCommandProjection(params: Readonly<{
   reservedRoots: ReadonlySet<string>;
   facts?: ContributionPolicyFacts;
 }>): PluginCommandProjection {
+  const resolvedFacts = resolveInvocationContributionPolicyFacts({ facts: params.facts });
   return resolvePluginCommandMetadata({
     registry: params.registry,
     reservedRoots: params.reservedRoots,
     resolveAvailability: (command) => evaluateContributionAvailability({
       availability: command.definition.availability,
-      facts: resolveInvocationContributionPolicyFacts({ facts: params.facts }),
+      facts: resolvedFacts,
     }),
   });
 }

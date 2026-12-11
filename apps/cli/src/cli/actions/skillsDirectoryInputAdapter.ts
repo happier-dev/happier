@@ -7,15 +7,35 @@ import type { SkillFileInputV1 } from '@happier-dev/protocol/prompts/library/ski
 /** File preparation only; validation, naming and mutation stay with the compiled Action. */
 export async function readSkillDirectoryInputV1(directory: string): Promise<SkillFileInputV1[]> {
   const root = resolve(expandHomeDirPath(directory));
-  const files: SkillFileInputV1[] = [];
-  async function walk(path: string, prefix: string): Promise<void> {
-    for (const entry of (await readdir(path, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
-      const absolute = join(path, entry.name), relative = prefix ? `${prefix}/${entry.name}` : entry.name;
-      const stat = await lstat(absolute);
-      if (stat.isSymbolicLink()) throw Object.assign(new Error(`Cannot import symbolic link: ${relative}`), { code: 'unsupported_entry' });
-      if (stat.isDirectory()) await walk(absolute, relative);
-      else if (stat.isFile()) files.push(skillFileFromBytesV1(relative, await readFile(absolute), stat.mode & 0o7777));
+  async function walk(path: string, prefix: string): Promise<SkillFileInputV1[]> {
+    const entries = (await readdir(path, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) {
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        throw Object.assign(new Error(`Cannot import symbolic link: ${rel}`), { code: 'unsupported_entry' });
+      }
     }
+    const groups = await Promise.all(entries.map(async (entry): Promise<SkillFileInputV1[]> => {
+      const absolute = join(path, entry.name);
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        return await walk(absolute, relative);
+      }
+      const stat = await lstat(absolute);
+      if (stat.isSymbolicLink()) {
+        throw Object.assign(new Error(`Cannot import symbolic link: ${relative}`), { code: 'unsupported_entry' });
+      }
+      if (stat.isDirectory()) return await walk(absolute, relative);
+      if (stat.isFile()) {
+        return [skillFileFromBytesV1(relative, await readFile(absolute), stat.mode & 0o7777)];
+      }
+      return [];
+    }));
+    const files: SkillFileInputV1[] = [];
+    for (const group of groups) {
+      for (const file of group) files.push(file);
+    }
+    return files;
   }
-  await walk(root, ''); return files;
+  return await walk(root, '');
 }

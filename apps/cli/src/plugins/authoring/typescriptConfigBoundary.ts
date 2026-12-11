@@ -29,32 +29,86 @@ async function assertAliasTreeContained(params: Readonly<{
   target: string;
   targetRootPath: string;
 }>): Promise<void> {
-  const pendingPaths = [params.targetRootPath];
+  let rootStats: Awaited<ReturnType<typeof lstat>>;
+  try {
+    rootStats = await lstat(params.targetRootPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return;
+    throw error;
+  }
+
+  const rootPhysicalPath = await realpath(params.targetRootPath);
+  if (!isCanonicalAbsolutePathInsideRoot(params.packageRoot, rootPhysicalPath)) {
+    throw new Error(
+      `Plugin author TypeScript config paths['${params.pattern}'] target '${params.target}' resolves outside the physical package root`,
+    );
+  }
+  const rootPhysicalStats = rootStats.isSymbolicLink() ? await stat(rootPhysicalPath) : rootStats;
+  if (!rootPhysicalStats.isDirectory()) return;
+
   const visitedDirectories = new Set<string>();
 
-  while (pendingPaths.length > 0) {
-    const currentPath = pendingPaths.pop()!;
-    let currentStats: Awaited<ReturnType<typeof lstat>>;
+  // Walking from a verified physical directory via `readdir(..., { withFileTypes: true })`
+  // guarantees regular files and non-symlink subdirectories stay inside `packageRoot`
+  // without O(files) lstat/realpath syscalls; symlinks and unknown dirents are still resolved.
+  const scanPhysicalDirectory = async (physicalDir: string): Promise<void> => {
+    if (visitedDirectories.has(physicalDir)) return;
+    visitedDirectories.add(physicalDir);
+    let entries;
     try {
-      currentStats = await lstat(currentPath);
+      entries = await readdir(physicalDir, { withFileTypes: true });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') continue;
+      if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return;
       throw error;
     }
-
-    const physicalPath = await realpath(currentPath);
-    if (!isCanonicalAbsolutePathInsideRoot(params.packageRoot, physicalPath)) {
-      throw new Error(
-        `Plugin author TypeScript config paths['${params.pattern}'] target '${params.target}' resolves outside the physical package root`,
-      );
+    const childWork: Promise<void>[] = [];
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i]!;
+      if (entry.isFile()) continue;
+      const childPath = join(physicalDir, entry.name);
+      if (entry.isDirectory()) {
+        childWork.push(scanPhysicalDirectory(childPath));
+        continue;
+      }
+      if (entry.isSymbolicLink()) {
+        childWork.push((async () => {
+          const physicalChild = await realpath(childPath);
+          if (!isCanonicalAbsolutePathInsideRoot(params.packageRoot, physicalChild)) {
+            throw new Error(
+              `Plugin author TypeScript config paths['${params.pattern}'] target '${params.target}' resolves outside the physical package root`,
+            );
+          }
+          const physicalStats = await stat(physicalChild);
+          if (physicalStats.isDirectory()) {
+            await scanPhysicalDirectory(physicalChild);
+          }
+        })());
+        continue;
+      }
+      childWork.push((async () => {
+        let childStats: Awaited<ReturnType<typeof lstat>>;
+        try {
+          childStats = await lstat(childPath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return;
+          throw error;
+        }
+        const physicalChild = await realpath(childPath);
+        if (!isCanonicalAbsolutePathInsideRoot(params.packageRoot, physicalChild)) {
+          throw new Error(
+            `Plugin author TypeScript config paths['${params.pattern}'] target '${params.target}' resolves outside the physical package root`,
+          );
+        }
+        const physicalStats = childStats.isSymbolicLink() ? await stat(physicalChild) : childStats;
+        if (physicalStats.isDirectory()) {
+          await scanPhysicalDirectory(physicalChild);
+        }
+      })());
     }
+    if (childWork.length > 0) await Promise.all(childWork);
+  };
 
-    const physicalStats = currentStats.isSymbolicLink() ? await stat(physicalPath) : currentStats;
-    if (!physicalStats.isDirectory() || visitedDirectories.has(physicalPath)) continue;
-    visitedDirectories.add(physicalPath);
-    const children = await readdir(physicalPath);
-    for (const child of children) pendingPaths.push(join(physicalPath, child));
-  }
+  await scanPhysicalDirectory(rootPhysicalPath);
 }
 
 export type PluginAuthorTypeScriptConfigBoundary = Readonly<{
@@ -192,11 +246,13 @@ export async function resolvePluginAuthorTypeScriptConfigBoundary(params: Readon
   if (rootDeclaresExtends && !extendedSourceFiles) {
     throw new Error('Plugin author TypeScript config extends chain could not be verified');
   }
-  for (const extendedSourceFile of extendedSourceFiles ?? []) {
-    const physicalExtendedSourceFile = await realpath(resolve(extendedSourceFile));
-    if (!isCanonicalAbsolutePathInsideRoot(packageRoot, physicalExtendedSourceFile)) {
-      throw new Error('Plugin author TypeScript config extends chain resolves outside the physical package root');
-    }
+  if (extendedSourceFiles && extendedSourceFiles.length > 0) {
+    await Promise.all(extendedSourceFiles.map(async (extendedSourceFile) => {
+      const physicalExtendedSourceFile = await realpath(resolve(extendedSourceFile));
+      if (!isCanonicalAbsolutePathInsideRoot(packageRoot, physicalExtendedSourceFile)) {
+        throw new Error('Plugin author TypeScript config extends chain resolves outside the physical package root');
+      }
+    }));
   }
 
   if (parsed.options.baseUrl) {
@@ -213,6 +269,7 @@ export async function resolvePluginAuthorTypeScriptConfigBoundary(params: Readon
       : dirname(physicalConfigPath));
   const aliases: Record<string, string> = {};
   const bundlerPaths: Record<string, string[]> = {};
+  const checkedAliasRoots = new Set<string>();
   for (const [pattern, targets] of Object.entries(parsed.options.paths ?? {})) {
     if (targets.length !== 1) {
       throw new Error(
@@ -236,17 +293,20 @@ export async function resolvePluginAuthorTypeScriptConfigBoundary(params: Readon
       );
     }
     const targetRootPath = resolve(pathsBasePath, staticPrefix || '.');
-    await assertConfigPathContained({
-      packageRoot,
-      label: `paths['${pattern}'] target '${target}'`,
-      targetPath: targetRootPath,
-    });
-    await assertAliasTreeContained({
-      packageRoot,
-      pattern,
-      target,
-      targetRootPath,
-    });
+    if (!checkedAliasRoots.has(targetRootPath)) {
+      await assertConfigPathContained({
+        packageRoot,
+        label: `paths['${pattern}'] target '${target}'`,
+        targetPath: targetRootPath,
+      });
+      await assertAliasTreeContained({
+        packageRoot,
+        pattern,
+        target,
+        targetRootPath,
+      });
+      checkedAliasRoots.add(targetRootPath);
+    }
     const absoluteTarget = resolve(pathsBasePath, target);
     aliases[pattern.slice(0, -1)] = absoluteTarget.slice(0, -1);
     bundlerPaths[pattern] = [absoluteTarget];

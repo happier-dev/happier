@@ -45,23 +45,23 @@ export function registerMachineUsageSourceRpcHandlers(params: NativeUsageSourceR
         switch (actionId) {
           case USAGE_SOURCE_DISCOVER_ACTION_ID: result = { sources: await params.service.discover(context.signal) }; break;
           case USAGE_SOURCE_GET_ACTION_ID: {
-            const request = USAGE_SOURCE_ACTION_INPUT_SCHEMAS[actionId].parse(input);
+            const request = input as unknown as Readonly<{ sourceId?: string }>;
             result = { sources: await params.service.get(request.sourceId, context.signal) }; break;
           }
           case USAGE_SOURCE_CONSENT_SET_ACTION_ID: {
-            const request = USAGE_SOURCE_ACTION_INPUT_SCHEMAS[actionId].parse(input);
+            const request = input as unknown as Readonly<{ sourceId: string; enabled: boolean }>;
             result = { source: await params.service.setConsent(request.sourceId, request.enabled, context.signal) }; break;
           }
           case USAGE_SOURCE_STOP_ACTION_ID: {
-            const request = USAGE_SOURCE_ACTION_INPUT_SCHEMAS[actionId].parse(input);
+            const request = input as unknown as Readonly<{ sourceId: string }>;
             result = { source: await params.service.stop(request.sourceId, context.signal) }; break;
           }
           case USAGE_SOURCE_ROOT_SET_ACTION_ID: {
-            const request = USAGE_SOURCE_ACTION_INPUT_SCHEMAS[actionId].parse(input);
+            const request = input as unknown as Readonly<{ sourceId: string; root: string | null }>;
             result = { source: await params.service.setRoot(request.sourceId, request.root, context.signal) }; break;
           }
           case USAGE_SOURCE_HISTORY_DELETE_ACTION_ID: {
-            const request = USAGE_SOURCE_ACTION_INPUT_SCHEMAS[actionId].parse(input);
+            const request = input as unknown as Readonly<{ sourceId: string; dateRange?: UsageSourceDateRangeV1 }>;
             const deletion = await params.service.deleteHistory(request.sourceId, request.dateRange, context.signal);
             if ('ok' in deletion) return await current(context) ? deletion : failure(deletion.errorCode);
             result = deletion;

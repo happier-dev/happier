@@ -374,9 +374,17 @@ export async function resolveCommandCompletionCandidates(
   const committed = words.length > 0 ? words.slice(0, -1) : [];
   const candidates = new Set<string>();
   const { BUNDLED_ACTION_CLI_COMMAND_PATHS } = await import('@/plugins/projection/registry/sources/generatedBundledActionCliCommandPaths');
-  const actionPaths = options.declarations ? BUNDLED_ACTION_CLI_COMMAND_PATHS : BUNDLED_ACTION_CLI_COMMAND_PATHS.filter((command) => (
-    !dynamicAgentCommandKeys.has(command.path[0]!) && !dynamicPluginCommandKeys.has(command.path[0]!)
-  ));
+  const actionPaths = options.declarations
+    ? BUNDLED_ACTION_CLI_COMMAND_PATHS
+    : committed.length > 0
+      ? (dynamicAgentCommandKeys.has(committed[0]!) || dynamicPluginCommandKeys.has(committed[0]!)
+        ? Object.freeze([])
+        : BUNDLED_ACTION_CLI_COMMAND_PATHS)
+      : (dynamicAgentCommandKeys.size === 0 && dynamicPluginCommandKeys.size === 0
+        ? BUNDLED_ACTION_CLI_COMMAND_PATHS
+        : BUNDLED_ACTION_CLI_COMMAND_PATHS.filter((command) => (
+          !dynamicAgentCommandKeys.has(command.path[0]!) && !dynamicPluginCommandKeys.has(command.path[0]!)
+        )));
   for (const candidate of resolveActionCliCommandPathCompletionCandidates({ commands: actionPaths, committed, prefix })) candidates.add(candidate);
   const matchedAction = findActionCliCommandPattern(committed, actionPaths);
   let actionCommands: readonly CompiledActionCliCommand[] = [];

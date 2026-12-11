@@ -1,4 +1,4 @@
-import { redactProcessArgv } from '@/processes/redaction/redactProcessCommand';
+import { redactProcessArgvAsync } from '@/processes/redaction/redactProcessArgvCore';
 import type { TerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFlags';
 import {
   commandRegistry,
@@ -17,19 +17,13 @@ import {
 } from '@/cli/commandSurfaceManifest';
 import { readStartedByArg } from '@/cli/readStartedByArg';
 import { HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
-import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { applyDaemonAutostartEnvForInvocation, shouldEnsureDaemonForInvocation } from '@/daemon/daemonAutostartPolicy';
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import { errorFrame } from '@happier-dev/cli-common/output';
 import { isTopLevelVersionRequest, printCliVersion } from '@/cli/version';
 import { resolveExplicitSpawnScopedEnvironmentFromProcessEnv } from '@/daemon/spawn/spawnExplicitEnvKeysMarker';
-import {
-  CliApiTokenChildContinuationError,
-  takeCliApiTokenEnvironment,
-  takePrefixCliApiTokenFlag,
-  validateCliApiTokenEnvironment,
-  withCliApiToken,
-} from '@/auth/cliApiToken';
+import { takeCliApiTokenEnvironment } from '@/auth/cliApiTokenEnvironment';
 import type { EphemeralResolvedServerSelection } from '@/server/serverSelection';
 import { argvBeforeOptionTerminator, isHomeSelectionFlag, readFlagValue } from '@/cli/commands/shared/argvFlags';
 import { isFamilyHelpRequest, isTopLevelHelpRequest } from './processArgs';
@@ -183,7 +177,10 @@ async function applyGlobalInvocationOptions(
   let explicitServerSelection: EphemeralResolvedServerSelection | null = null;
 
   while (true) {
-    const tokenFlag = takePrefixCliApiTokenFlag(args);
+    const firstArg = args[0] ?? '';
+    const tokenFlag = firstArg === '--api-token' || firstArg.startsWith('--api-token=')
+      ? (await import('@/auth/cliApiToken')).takePrefixCliApiTokenFlag(args)
+      : null;
     if (tokenFlag) {
       if (apiToken !== null) {
         throw new Error('--api-token may be supplied only once.');
@@ -210,7 +207,7 @@ async function applyGlobalInvocationOptions(
     && ambientApiToken !== null
     && !isCredentialFreeInvocation(args)
   ) {
-    apiToken = validateCliApiTokenEnvironment(ambientApiToken);
+    apiToken = (await import('@/auth/cliApiToken')).validateCliApiTokenEnvironment(ambientApiToken);
   }
 
   return { args: hoistLeadingCommandFlags(args), apiToken, explicitServerSelection };
@@ -291,6 +288,7 @@ async function launchCommandInTmux(
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error';
     if (json) {
+      const { CliApiTokenChildContinuationError } = await import('@/auth/cliApiToken');
       const code = error instanceof CliApiTokenChildContinuationError
         ? error.code
         : 'tmux_launch_failed';
@@ -343,13 +341,14 @@ export async function dispatchCli(params: Readonly<{
     const dispatchWithGlobalOptions = async () => await dispatchCli({
       ...params,
       args: globalOptions.args,
-      rawArgv: redactProcessArgv(params.rawArgv),
+      rawArgv: await redactProcessArgvAsync(params.rawArgv),
       globalOptionsApplied: true,
       ...(globalOptions.explicitServerSelection
         ? { explicitServerSelection: globalOptions.explicitServerSelection }
         : {}),
     });
     if (globalOptions.apiToken !== null) {
+      const { withCliApiToken } = await import('@/auth/cliApiToken');
       await withCliApiToken(globalOptions.apiToken, dispatchWithGlobalOptions);
       return;
     }

@@ -45,15 +45,35 @@ export function resolveSessionCapabilitiesForDirectory(params: DirectoryCapabili
 
 function needsProjectAssociation(params: DirectoryCapabilityParams): boolean {
   const matchesAgent = (agentId: string | undefined) => agentId === undefined || agentId === params.agentId;
-  const mcp = SessionMcpSelectionV1Schema.parse(params.selection?.mcp ?? {});
-  if ((params.agentAcceptsUserMcp ?? params.agentId == null) && mcp.managedServersEnabled) {
-    const receivableIds = new Set([...params.settings.servers.map(server => server.id), ...(params.mcpPluginItems ?? []).map(item => item.itemId)]
-      .filter(id => !mcp.forceExcludeServerIds.includes(id)));
-    if (params.settings.bindings.some(rule => rule.target.t === 'project' && matchesAgent(rule.agentId) && receivableIds.has(rule.serverId))) return true;
+  if (
+    (params.agentAcceptsUserMcp ?? params.agentId == null)
+    && params.settings.bindings.some(rule => rule.target.t === 'project' && matchesAgent(rule.agentId))
+  ) {
+    const mcp = SessionMcpSelectionV1Schema.parse(params.selection?.mcp ?? {});
+    if (mcp.managedServersEnabled) {
+      const excludedServerIds = mcp.forceExcludeServerIds.length > 0 ? new Set(mcp.forceExcludeServerIds) : null;
+      const receivableIds = new Set<string>();
+      for (const server of params.settings.servers) {
+        if (!excludedServerIds?.has(server.id)) receivableIds.add(server.id);
+      }
+      for (const item of params.mcpPluginItems ?? []) {
+        if (!excludedServerIds?.has(item.itemId)) receivableIds.add(item.itemId);
+      }
+      if (params.settings.bindings.some(rule => rule.target.t === 'project' && matchesAgent(rule.agentId) && receivableIds.has(rule.serverId))) {
+        return true;
+      }
+    }
   }
-  const skills = SessionSkillSelectionV1Schema.parse(params.selection?.skills ?? {});
-  const receivableIds = new Set(params.skills?.items.filter(item => !skills.forceExcludeSkillIds.includes(item.skillId)).map(item => item.skillId));
-  return params.skills?.rules.some(rule => rule.target.t === 'project' && matchesAgent(rule.agentId) && receivableIds.has(rule.skillId)) ?? false;
+  if (params.skills?.rules.some(rule => rule.target.t === 'project' && matchesAgent(rule.agentId))) {
+    const skills = SessionSkillSelectionV1Schema.parse(params.selection?.skills ?? {});
+    const excludedSkillIds = skills.forceExcludeSkillIds.length > 0 ? new Set(skills.forceExcludeSkillIds) : null;
+    const receivableIds = new Set<string>();
+    for (const item of params.skills.items) {
+      if (!excludedSkillIds?.has(item.skillId)) receivableIds.add(item.skillId);
+    }
+    return params.skills.rules.some(rule => rule.target.t === 'project' && matchesAgent(rule.agentId) && receivableIds.has(rule.skillId));
+  }
+  return false;
 }
 
 async function resolveForSession(params: DirectoryCapabilityParams, sessionProject: DirectoryCapabilitySessionProject): Promise<DirectoryCapabilityResult> {

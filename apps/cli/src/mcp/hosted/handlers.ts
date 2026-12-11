@@ -25,13 +25,13 @@ import type {
 type HostedInputSchemaResolution = Readonly<{
     schema: SdkToolSchema;
     native: boolean;
-    validateJsonSchema?: PluginJsonSchemaValidator;
+    getCompilation?: () => JsonSchemaCompilation;
     invalidJsonSchema?: boolean;
 }>;
 type HostedOutputSchemaResolution = Readonly<{
     schema?: SdkToolSchema;
     native: boolean;
-    validateJsonSchema?: PluginJsonSchemaValidator;
+    getCompilation?: () => JsonSchemaCompilation;
     invalidJsonSchema?: boolean;
 }>;
 type JsonSchemaCompilation = Readonly<{
@@ -131,6 +131,16 @@ function compileJsonSchema(schema: Record<string, unknown>): JsonSchemaCompilati
     }
 }
 
+function createLazyJsonSchemaCompilation(schema: Record<string, unknown>): () => JsonSchemaCompilation {
+    let cached: JsonSchemaCompilation | undefined;
+    return () => {
+        if (cached === undefined) {
+            cached = compileJsonSchema(schema);
+        }
+        return cached;
+    };
+}
+
 function readJsonObjectSchemaCandidate(schema: unknown): JsonObjectSchemaCandidate {
     if (!isRecord(schema)) {
         return { kind: 'not-json' };
@@ -163,7 +173,7 @@ function resolveInputSchema(schema: unknown): HostedInputSchemaResolution {
         return {
             schema: createSdkCompatibleObjectSchema(jsonSchema.schema, true),
             native: false,
-            ...compileJsonSchema(jsonSchema.schema),
+            getCompilation: createLazyJsonSchemaCompilation(jsonSchema.schema),
         };
     }
     if (isSdkToolSchema(schema)) {
@@ -184,7 +194,7 @@ function resolveOutputSchema(schema: unknown): HostedOutputSchemaResolution {
         return {
             schema: createSdkCompatibleObjectSchema(jsonSchema.schema),
             native: false,
-            ...compileJsonSchema(jsonSchema.schema),
+            getCompilation: createLazyJsonSchemaCompilation(jsonSchema.schema),
         };
     }
     if (isSdkToolSchema(schema)) {
@@ -351,10 +361,16 @@ export function registerPreparedHostedMcpHandlers(params: Readonly<{
                 args: unknown,
                 extra: RequestHandlerExtra<ServerRequest, ServerNotification>,
             ) => {
-                if (input.invalidJsonSchema || (input.validateJsonSchema && !isValidPluginJsonSchemaValue(input.validateJsonSchema, args ?? {}))) {
+                const inputCompiled = input.getCompilation?.();
+                if (
+                    input.invalidJsonSchema
+                    || inputCompiled?.invalidJsonSchema
+                    || (inputCompiled?.validateJsonSchema && !isValidPluginJsonSchemaValue(inputCompiled.validateJsonSchema, args ?? {}))
+                ) {
                     return toSdkToolResult(invalidHostedToolInput());
                 }
-                if (output.invalidJsonSchema) {
+                const outputCompiled = output.getCompilation?.();
+                if (output.invalidJsonSchema || outputCompiled?.invalidJsonSchema) {
                     return toSdkToolResult(invalidHostedToolOutput());
                 }
                 try {
@@ -369,8 +385,8 @@ export function registerPreparedHostedMcpHandlers(params: Readonly<{
                     });
                     if (
                         !result.isError
-                        && output.validateJsonSchema
-                        && !isValidPluginJsonSchemaValue(output.validateJsonSchema, result.structuredContent ?? {})
+                        && outputCompiled?.validateJsonSchema
+                        && !isValidPluginJsonSchemaValue(outputCompiled.validateJsonSchema, result.structuredContent ?? {})
                     ) {
                         return toSdkToolResult(invalidHostedToolOutput());
                     }

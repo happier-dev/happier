@@ -617,27 +617,46 @@ async function bindMachineActionExecutionOptions(
 
 function createActions(execute: RawActionExecute): HappierActions {
   const generated = createGeneratedActions(execute);
-  return Object.freeze({
-    ...generated,
-    execute,
-    get: (input: PublicActionInputById['action.spec.get'], options?: ActionExecutionOptions) => (
-      execute('action.spec.get', input, options)
-    ),
-    search: (input: PublicActionInputById['action.spec.search'], options?: ActionExecutionOptions) => (
-      execute('action.spec.search', input, options)
-    ),
-    invoke: async (action: ContributedActionId, input: PublicActionInputById['action.invoke']['input'], options?: ActionExecutionOptions) => {
-      const identity = typeof action === 'string'
-        ? (await loadQualifiedActionIdModule()).parseQualifiedPluginActionId(action)
-        : action;
-      if (identity === null) {
-        throw new TypeError(
-          'Contributed Action id must use the canonical <pluginId>/actions/<localId> spelling.',
-        );
-      }
-      return execute('action.invoke', { action: identity, input }, options);
+  const actions = Object.defineProperties(
+    {},
+    {
+      ...Object.getOwnPropertyDescriptors(generated),
+      execute: { value: execute, enumerable: true, writable: false, configurable: false },
+      get: {
+        value: (input: PublicActionInputById['action.spec.get'], options?: ActionExecutionOptions) => (
+          execute('action.spec.get', input, options)
+        ),
+        enumerable: true,
+        writable: false,
+        configurable: false,
+      },
+      search: {
+        value: (input: PublicActionInputById['action.spec.search'], options?: ActionExecutionOptions) => (
+          execute('action.spec.search', input, options)
+        ),
+        enumerable: true,
+        writable: false,
+        configurable: false,
+      },
+      invoke: {
+        value: async (action: ContributedActionId, input: PublicActionInputById['action.invoke']['input'], options?: ActionExecutionOptions) => {
+          const identity = typeof action === 'string'
+            ? (await loadQualifiedActionIdModule()).parseQualifiedPluginActionId(action)
+            : action;
+          if (identity === null) {
+            throw new TypeError(
+              'Contributed Action id must use the canonical <pluginId>/actions/<localId> spelling.',
+            );
+          }
+          return execute('action.invoke', { action: identity, input }, options);
+        },
+        enumerable: true,
+        writable: false,
+        configurable: false,
+      },
     },
-  });
+  ) as HappierActions;
+  return Object.freeze(actions);
 }
 
 function createMachineActions(execute: RawActionExecute): HappierMachineActions {

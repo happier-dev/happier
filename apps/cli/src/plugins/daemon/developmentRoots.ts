@@ -158,8 +158,11 @@ async function isPluginCandidate(path: string, isDirectory: boolean): Promise<bo
   if (!isDirectory) {
     return isSupportedPluginAuthorSourceExtension(path);
   }
-  return await pathExists(join(path, 'package.json'))
-    || await pathExists(join(path, '.happier-plugin', 'plugin.json'));
+  const [hasPackageJson, hasPluginManifest] = await Promise.all([
+    pathExists(join(path, 'package.json')),
+    pathExists(join(path, '.happier-plugin', 'plugin.json')),
+  ]);
+  return hasPackageJson || hasPluginManifest;
 }
 
 async function listCollectionCandidates(rootPath: string): Promise<readonly string[]> {
@@ -167,8 +170,14 @@ async function listCollectionCandidates(rootPath: string): Promise<readonly stri
     const canonicalRoot = await realpath(rootPath);
     const entries = await readdir(canonicalRoot, { withFileTypes: true });
     const candidates = await Promise.all(entries.map(async (entry) => {
-      if (!entry.isFile() && !entry.isDirectory() && !entry.isSymbolicLink()) return null;
       const path = join(canonicalRoot, entry.name);
+      if (entry.isFile()) {
+        return isSupportedPluginAuthorSourceExtension(path) ? path : null;
+      }
+      if (entry.isDirectory()) {
+        return await isPluginCandidate(path, true) ? path : null;
+      }
+      if (!entry.isSymbolicLink()) return null;
       const canonicalPath = await realpath(path);
       if (!isCanonicalAbsolutePathInsideRoot(canonicalRoot, canonicalPath)) return null;
       const candidateStat = await stat(canonicalPath);

@@ -1,4 +1,4 @@
-import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import {
   CLI_API_TOKEN_ENV,
   takeCliApiTokenEnvironmentFrom,

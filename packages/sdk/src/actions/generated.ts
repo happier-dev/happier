@@ -75,7 +75,6 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "automation.run.reply_handoff.retry",
   "automation.run.result.redeliver",
   "billing.alwaysOn.addOns.set",
-  "billing.checkout.open",
   "billing.manage.open",
   "billing.restore",
   "boards.apply",
@@ -1369,9 +1368,6 @@ export type GeneratedActions = Readonly<{
       readonly addOns: Readonly<{
         readonly set: (input: PublicActionInputById["billing.alwaysOn.addOns.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"billing.alwaysOn.addOns.set">>;
       }> ;
-    }> ;
-    readonly checkout: Readonly<{
-      readonly open: (input: PublicActionInputById["billing.checkout.open"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"billing.checkout.open">>;
     }> ;
     readonly manage: Readonly<{
       readonly open: (input: PublicActionInputById["billing.manage.open"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"billing.manage.open">>;
@@ -4527,3370 +4523,3558 @@ export type GeneratedActions = Readonly<{
 }>;
 
 export function createGeneratedActions(execute: RawActionExecute): GeneratedActions {
+  const namespaces: Partial<Record<keyof GeneratedActions, unknown>> = {};
   return {
-    account: {
-      avatar: {
-        remove: (input: PublicActionInputById["account.avatar.remove"], options?: ActionExecutionOptions) => execute("account.avatar.remove", input, options),
-        set: (input: PublicActionInputById["account.avatar.set"], options?: ActionExecutionOptions) => execute("account.avatar.set", input, options),
-      },
-      credentials: {
-        forgetAll: (input: PublicActionInputById["account.credentials.forgetAll"], options?: ActionExecutionOptions) => execute("account.credentials.forgetAll", input, options),
-      },
-      delete: (input: PublicActionInputById["account.delete"], options?: ActionExecutionOptions) => execute("account.delete", input, options),
-      machineDriveReach: {
-        get: (input: PublicActionInputById["account.machineDriveReach.get"], options?: ActionExecutionOptions) => execute("account.machineDriveReach.get", input, options),
-        set: (input: PublicActionInputById["account.machineDriveReach.set"], options?: ActionExecutionOptions) => execute("account.machineDriveReach.set", input, options),
-      },
-      name: {
-        set: (input: PublicActionInputById["account.name.set"], options?: ActionExecutionOptions) => execute("account.name.set", input, options),
-      },
-      plan: {
-        get: (input: PublicActionInputById["account.plan.get"], options?: ActionExecutionOptions) => execute("account.plan.get", input, options),
-      },
-      plugins: {
-        availability: {
-          intent: {
-            read: (input: PublicActionInputById["account.plugins.availability.intent.read"], options?: ActionExecutionOptions) => execute("account.plugins.availability.intent.read", input, options),
-            set: (input: PublicActionInputById["account.plugins.availability.intent.set"], options?: ActionExecutionOptions) => execute("account.plugins.availability.intent.set", input, options),
-          },
+    get account() {
+      return (namespaces["account"] ??= {
+        avatar: {
+          remove: (input: PublicActionInputById["account.avatar.remove"], options?: ActionExecutionOptions) => execute("account.avatar.remove", input, options),
+          set: (input: PublicActionInputById["account.avatar.set"], options?: ActionExecutionOptions) => execute("account.avatar.set", input, options),
         },
-      },
-      profile: {
-        get: (input: PublicActionInputById["account.profile.get"], options?: ActionExecutionOptions) => execute("account.profile.get", input, options),
-      },
-      publicProfile: {
-        embed: {
-          get: (input: PublicActionInputById["account.public_profile.embed.get"], options?: ActionExecutionOptions) => execute("account.public_profile.embed.get", input, options),
-        },
-        get: (input: PublicActionInputById["account.public_profile.get"], options?: ActionExecutionOptions) => execute("account.public_profile.get", input, options),
-        pause: (input: PublicActionInputById["account.public_profile.pause"], options?: ActionExecutionOptions) => execute("account.public_profile.pause", input, options),
-        preview: (input: PublicActionInputById["account.public_profile.preview"], options?: ActionExecutionOptions) => execute("account.public_profile.preview", input, options),
-        publish: (input: PublicActionInputById["account.public_profile.publish"], options?: ActionExecutionOptions) => execute("account.public_profile.publish", input, options),
-        refresh: (input: PublicActionInputById["account.public_profile.refresh"], options?: ActionExecutionOptions) => execute("account.public_profile.refresh", input, options),
-        report: {
-          get: (input: PublicActionInputById["account.public_profile.report.get"], options?: ActionExecutionOptions) => execute("account.public_profile.report.get", input, options),
-        },
-        resume: (input: PublicActionInputById["account.public_profile.resume"], options?: ActionExecutionOptions) => execute("account.public_profile.resume", input, options),
-        unpublish: (input: PublicActionInputById["account.public_profile.unpublish"], options?: ActionExecutionOptions) => execute("account.public_profile.unpublish", input, options),
-        update: (input: PublicActionInputById["account.public_profile.update"], options?: ActionExecutionOptions) => execute("account.public_profile.update", input, options),
-      },
-      recoveryKey: {
-        rotate: (input: PublicActionInputById["account.recoveryKey.rotate"], options?: ActionExecutionOptions) => execute("account.recoveryKey.rotate", input, options),
-      },
-      security: {
-        get: (input: PublicActionInputById["account.security.get"], options?: ActionExecutionOptions) => execute("account.security.get", input, options),
-      },
-      signOut: (input: PublicActionInputById["account.signOut"], options?: ActionExecutionOptions) => execute("account.signOut", input, options),
-      username: {
-        check: (input: PublicActionInputById["account.username.check"], options?: ActionExecutionOptions) => execute("account.username.check", input, options),
-        release: (input: PublicActionInputById["account.username.release"], options?: ActionExecutionOptions) => execute("account.username.release", input, options),
-        set: (input: PublicActionInputById["account.username.set"], options?: ActionExecutionOptions) => execute("account.username.set", input, options),
-      },
-    },
-    action: {
-      invoke: (input: PublicActionInputById["action.invoke"], options?: ActionExecutionOptions) => execute("action.invoke", input, options),
-      operations: {
-        cancel: (input: PublicActionInputById["action.operations.cancel"], options?: ActionExecutionOptions) => execute("action.operations.cancel", input, options),
-        get: (input: PublicActionInputById["action.operations.get"], options?: ActionExecutionOptions) => execute("action.operations.get", input, options),
-        list: (input: PublicActionInputById["action.operations.list"], options?: ActionExecutionOptions) => execute("action.operations.list", input, options),
-        task: {
-          respond: (input: PublicActionInputById["action.operations.task.respond"], options?: ActionExecutionOptions) => execute("action.operations.task.respond", input, options),
-        },
-      },
-      options: {
-        resolve: (input: PublicActionInputById["action.options.resolve"], options?: ActionExecutionOptions) => execute("action.options.resolve", input, options),
-      },
-      spec: {
-        get: (input: PublicActionInputById["action.spec.get"], options?: ActionExecutionOptions) => execute("action.spec.get", input, options),
-        search: (input: PublicActionInputById["action.spec.search"], options?: ActionExecutionOptions) => execute("action.spec.search", input, options),
-      },
-    },
-    actions: {
-      policy: {
-        get: (input: PublicActionInputById["actions.policy.get"], options?: ActionExecutionOptions) => execute("actions.policy.get", input, options),
-      },
-    },
-    agents: {
-      acp: {
-        backends: {
-          delete: (input: PublicActionInputById["agents.acp.backends.delete"], options?: ActionExecutionOptions) => execute("agents.acp.backends.delete", input, options),
-          get: (input: PublicActionInputById["agents.acp.backends.get"], options?: ActionExecutionOptions) => execute("agents.acp.backends.get", input, options),
-          installFromRegistry: (input: PublicActionInputById["agents.acp.backends.installFromRegistry"], options?: ActionExecutionOptions) => execute("agents.acp.backends.installFromRegistry", input, options),
-          upsert: (input: PublicActionInputById["agents.acp.backends.upsert"], options?: ActionExecutionOptions) => execute("agents.acp.backends.upsert", input, options),
-        },
-      },
-      backends: {
-        list: (input: PublicActionInputById["agents.backends.list"], options?: ActionExecutionOptions) => execute("agents.backends.list", input, options),
-      },
-      configOptions: {
-        list: (input: PublicActionInputById["agents.config_options.list"], options?: ActionExecutionOptions) => execute("agents.config_options.list", input, options),
-      },
-      models: {
-        list: (input: PublicActionInputById["agents.models.list"], options?: ActionExecutionOptions) => execute("agents.models.list", input, options),
-      },
-      sessionModes: {
-        list: (input: PublicActionInputById["agents.session_modes.list"], options?: ActionExecutionOptions) => execute("agents.session_modes.list", input, options),
-      },
-    },
-    app: {
-      updates: {
-        check: (input: PublicActionInputById["app.updates.check"], options?: ActionExecutionOptions) => execute("app.updates.check", input, options),
-        get: (input: PublicActionInputById["app.updates.get"], options?: ActionExecutionOptions) => execute("app.updates.get", input, options),
-        restart: (input: PublicActionInputById["app.updates.restart"], options?: ActionExecutionOptions) => execute("app.updates.restart", input, options),
-        retry: (input: PublicActionInputById["app.updates.retry"], options?: ActionExecutionOptions) => execute("app.updates.retry", input, options),
-        skip: (input: PublicActionInputById["app.updates.skip"], options?: ActionExecutionOptions) => execute("app.updates.skip", input, options),
-        update: (input: PublicActionInputById["app.updates.update"], options?: ActionExecutionOptions) => execute("app.updates.update", input, options),
-      },
-    },
-    appearance: {
-      themes: {
-        apply: (input: PublicActionInputById["appearance.themes.apply"], options?: ActionExecutionOptions) => execute("appearance.themes.apply", input, options),
-        customCss: {
-          get: (input: PublicActionInputById["appearance.themes.customCss.get"], options?: ActionExecutionOptions) => execute("appearance.themes.customCss.get", input, options),
-          set: (input: PublicActionInputById["appearance.themes.customCss.set"], options?: ActionExecutionOptions) => execute("appearance.themes.customCss.set", input, options),
-        },
-        delete: (input: PublicActionInputById["appearance.themes.delete"], options?: ActionExecutionOptions) => execute("appearance.themes.delete", input, options),
-        duplicate: (input: PublicActionInputById["appearance.themes.duplicate"], options?: ActionExecutionOptions) => execute("appearance.themes.duplicate", input, options),
-        export: (input: PublicActionInputById["appearance.themes.export"], options?: ActionExecutionOptions) => execute("appearance.themes.export", input, options),
-        get: (input: PublicActionInputById["appearance.themes.get"], options?: ActionExecutionOptions) => execute("appearance.themes.get", input, options),
-        import: (input: PublicActionInputById["appearance.themes.import"], options?: ActionExecutionOptions) => execute("appearance.themes.import", input, options),
-        install: (input: PublicActionInputById["appearance.themes.install"], options?: ActionExecutionOptions) => execute("appearance.themes.install", input, options),
-        keep: (input: PublicActionInputById["appearance.themes.keep"], options?: ActionExecutionOptions) => execute("appearance.themes.keep", input, options),
-        list: (input: PublicActionInputById["appearance.themes.list"], options?: ActionExecutionOptions) => execute("appearance.themes.list", input, options),
-        revert: (input: PublicActionInputById["appearance.themes.revert"], options?: ActionExecutionOptions) => execute("appearance.themes.revert", input, options),
-        save: (input: PublicActionInputById["appearance.themes.save"], options?: ActionExecutionOptions) => execute("appearance.themes.save", input, options),
-        sharePlugin: (input: PublicActionInputById["appearance.themes.sharePlugin"], options?: ActionExecutionOptions) => execute("appearance.themes.sharePlugin", input, options),
-        store: {
-          get: (input: PublicActionInputById["appearance.themes.store.get"], options?: ActionExecutionOptions) => execute("appearance.themes.store.get", input, options),
-        },
-        tryOn: (input: PublicActionInputById["appearance.themes.tryOn"], options?: ActionExecutionOptions) => execute("appearance.themes.tryOn", input, options),
-        undo: (input: PublicActionInputById["appearance.themes.undo"], options?: ActionExecutionOptions) => execute("appearance.themes.undo", input, options),
-        uninstall: (input: PublicActionInputById["appearance.themes.uninstall"], options?: ActionExecutionOptions) => execute("appearance.themes.uninstall", input, options),
-      },
-    },
-    approval: {
-      request: {
-        create: (input: PublicActionInputById["approval.request.create"], options?: ActionExecutionOptions) => execute("approval.request.create", input, options),
-        decide: (input: PublicActionInputById["approval.request.decide"], options?: ActionExecutionOptions) => execute("approval.request.decide", input, options),
-        get: (input: PublicActionInputById["approval.request.get"], options?: ActionExecutionOptions) => execute("approval.request.get", input, options),
-        list: (input: PublicActionInputById["approval.request.list"], options?: ActionExecutionOptions) => execute("approval.request.list", input, options),
-      },
-    },
-    artifact: {
-      access: {
-        grants: {
-          list: (input: PublicActionInputById["artifact.access.grants.list"], options?: ActionExecutionOptions) => execute("artifact.access.grants.list", input, options),
-          remove: (input: PublicActionInputById["artifact.access.grants.remove"], options?: ActionExecutionOptions) => execute("artifact.access.grants.remove", input, options),
-          set: (input: PublicActionInputById["artifact.access.grants.set"], options?: ActionExecutionOptions) => execute("artifact.access.grants.set", input, options),
-        },
-      },
-      create: (input: PublicActionInputById["artifact.create"], options?: ActionExecutionOptions) => execute("artifact.create", input, options),
-      delete: (input: PublicActionInputById["artifact.delete"], options?: ActionExecutionOptions) => execute("artifact.delete", input, options),
-      export: (input: PublicActionInputById["artifact.export"], options?: ActionExecutionOptions) => execute("artifact.export", input, options),
-      folder: {
-        set: (input: PublicActionInputById["artifact.folder.set"], options?: ActionExecutionOptions) => execute("artifact.folder.set", input, options),
-      },
-      folders: {
-        create: (input: PublicActionInputById["artifact.folders.create"], options?: ActionExecutionOptions) => execute("artifact.folders.create", input, options),
-        delete: (input: PublicActionInputById["artifact.folders.delete"], options?: ActionExecutionOptions) => execute("artifact.folders.delete", input, options),
-        list: (input: PublicActionInputById["artifact.folders.list"], options?: ActionExecutionOptions) => execute("artifact.folders.list", input, options),
-        move: (input: PublicActionInputById["artifact.folders.move"], options?: ActionExecutionOptions) => execute("artifact.folders.move", input, options),
-        read: (input: PublicActionInputById["artifact.folders.read"], options?: ActionExecutionOptions) => execute("artifact.folders.read", input, options),
-        rename: (input: PublicActionInputById["artifact.folders.rename"], options?: ActionExecutionOptions) => execute("artifact.folders.rename", input, options),
-      },
-      get: (input: PublicActionInputById["artifact.get"], options?: ActionExecutionOptions) => execute("artifact.get", input, options),
-      list: (input: PublicActionInputById["artifact.list"], options?: ActionExecutionOptions) => execute("artifact.list", input, options),
-      publicLink: {
-        audit: (input: PublicActionInputById["artifact.public_link.audit"], options?: ActionExecutionOptions) => execute("artifact.public_link.audit", input, options),
-        comments: {
-          delete: (input: PublicActionInputById["artifact.public_link.comments.delete"], options?: ActionExecutionOptions) => execute("artifact.public_link.comments.delete", input, options),
-          list: (input: PublicActionInputById["artifact.public_link.comments.list"], options?: ActionExecutionOptions) => execute("artifact.public_link.comments.list", input, options),
-          reply: (input: PublicActionInputById["artifact.public_link.comments.reply"], options?: ActionExecutionOptions) => execute("artifact.public_link.comments.reply", input, options),
-          setHidden: (input: PublicActionInputById["artifact.public_link.comments.set_hidden"], options?: ActionExecutionOptions) => execute("artifact.public_link.comments.set_hidden", input, options),
-        },
-        create: (input: PublicActionInputById["artifact.public_link.create"], options?: ActionExecutionOptions) => execute("artifact.public_link.create", input, options),
-        join: (input: PublicActionInputById["artifact.public_link.join"], options?: ActionExecutionOptions) => execute("artifact.public_link.join", input, options),
-        list: (input: PublicActionInputById["artifact.public_link.list"], options?: ActionExecutionOptions) => execute("artifact.public_link.list", input, options),
-        revoke: (input: PublicActionInputById["artifact.public_link.revoke"], options?: ActionExecutionOptions) => execute("artifact.public_link.revoke", input, options),
-        update: (input: PublicActionInputById["artifact.public_link.update"], options?: ActionExecutionOptions) => execute("artifact.public_link.update", input, options),
-      },
-      publishFromFile: (input: PublicActionInputById["artifact.publish_from_file"], options?: ActionExecutionOptions) => execute("artifact.publish_from_file", input, options),
-      revisions: {
-        list: (input: PublicActionInputById["artifact.revisions.list"], options?: ActionExecutionOptions) => execute("artifact.revisions.list", input, options),
-        restore: (input: PublicActionInputById["artifact.revisions.restore"], options?: ActionExecutionOptions) => execute("artifact.revisions.restore", input, options),
-        trim: (input: PublicActionInputById["artifact.revisions.trim"], options?: ActionExecutionOptions) => execute("artifact.revisions.trim", input, options),
-      },
-      update: (input: PublicActionInputById["artifact.update"], options?: ActionExecutionOptions) => execute("artifact.update", input, options),
-    },
-    automation: {
-      run: {
-        replyHandoff: {
-          retry: (input: PublicActionInputById["automation.run.reply_handoff.retry"], options?: ActionExecutionOptions) => execute("automation.run.reply_handoff.retry", input, options),
-        },
-        result: {
-          redeliver: (input: PublicActionInputById["automation.run.result.redeliver"], options?: ActionExecutionOptions) => execute("automation.run.result.redeliver", input, options),
-        },
-      },
-    },
-    billing: {
-      alwaysOn: {
-        addOns: {
-          set: (input: PublicActionInputById["billing.alwaysOn.addOns.set"], options?: ActionExecutionOptions) => execute("billing.alwaysOn.addOns.set", input, options),
-        },
-      },
-      checkout: {
-        open: (input: PublicActionInputById["billing.checkout.open"], options?: ActionExecutionOptions) => execute("billing.checkout.open", input, options),
-      },
-      manage: {
-        open: (input: PublicActionInputById["billing.manage.open"], options?: ActionExecutionOptions) => execute("billing.manage.open", input, options),
-      },
-      restore: (input: PublicActionInputById["billing.restore"], options?: ActionExecutionOptions) => execute("billing.restore", input, options),
-    },
-    boards: {
-      apply: (input: PublicActionInputById["boards.apply"], options?: ActionExecutionOptions) => execute("boards.apply", input, options),
-      list: (input: PublicActionInputById["boards.list"], options?: ActionExecutionOptions) => execute("boards.list", input, options),
-    },
-    browser: {
-      automation: {
-        answerDialog: (input: PublicActionInputById["browser.automation.answerDialog"], options?: ActionExecutionOptions) => execute("browser.automation.answerDialog", input, options),
-        cancelActive: (input: PublicActionInputById["browser.automation.cancelActive"], options?: ActionExecutionOptions) => execute("browser.automation.cancelActive", input, options),
-        click: (input: PublicActionInputById["browser.automation.click"], options?: ActionExecutionOptions) => execute("browser.automation.click", input, options),
-        clipboardRead: (input: PublicActionInputById["browser.automation.clipboardRead"], options?: ActionExecutionOptions) => execute("browser.automation.clipboardRead", input, options),
-        clipboardWrite: (input: PublicActionInputById["browser.automation.clipboardWrite"], options?: ActionExecutionOptions) => execute("browser.automation.clipboardWrite", input, options),
-        download: (input: PublicActionInputById["browser.automation.download"], options?: ActionExecutionOptions) => execute("browser.automation.download", input, options),
-        drag: (input: PublicActionInputById["browser.automation.drag"], options?: ActionExecutionOptions) => execute("browser.automation.drag", input, options),
-        focus: (input: PublicActionInputById["browser.automation.focus"], options?: ActionExecutionOptions) => execute("browser.automation.focus", input, options),
-        getInteractionState: (input: PublicActionInputById["browser.automation.getInteractionState"], options?: ActionExecutionOptions) => execute("browser.automation.getInteractionState", input, options),
-        goBack: (input: PublicActionInputById["browser.automation.goBack"], options?: ActionExecutionOptions) => execute("browser.automation.goBack", input, options),
-        goForward: (input: PublicActionInputById["browser.automation.goForward"], options?: ActionExecutionOptions) => execute("browser.automation.goForward", input, options),
-        hover: (input: PublicActionInputById["browser.automation.hover"], options?: ActionExecutionOptions) => execute("browser.automation.hover", input, options),
-        navigate: (input: PublicActionInputById["browser.automation.navigate"], options?: ActionExecutionOptions) => execute("browser.automation.navigate", input, options),
-        press: (input: PublicActionInputById["browser.automation.press"], options?: ActionExecutionOptions) => execute("browser.automation.press", input, options),
-        queryElements: (input: PublicActionInputById["browser.automation.queryElements"], options?: ActionExecutionOptions) => execute("browser.automation.queryElements", input, options),
-        reload: (input: PublicActionInputById["browser.automation.reload"], options?: ActionExecutionOptions) => execute("browser.automation.reload", input, options),
-        scroll: (input: PublicActionInputById["browser.automation.scroll"], options?: ActionExecutionOptions) => execute("browser.automation.scroll", input, options),
-        secret: {
-          fill: (input: PublicActionInputById["browser.automation.secret.fill"], options?: ActionExecutionOptions) => execute("browser.automation.secret.fill", input, options),
-        },
-        select: (input: PublicActionInputById["browser.automation.select"], options?: ActionExecutionOptions) => execute("browser.automation.select", input, options),
-        semanticSnapshot: (input: PublicActionInputById["browser.automation.semanticSnapshot"], options?: ActionExecutionOptions) => execute("browser.automation.semanticSnapshot", input, options),
-        setValue: (input: PublicActionInputById["browser.automation.setValue"], options?: ActionExecutionOptions) => execute("browser.automation.setValue", input, options),
-        snapshot: (input: PublicActionInputById["browser.automation.snapshot"], options?: ActionExecutionOptions) => execute("browser.automation.snapshot", input, options),
-        status: (input: PublicActionInputById["browser.automation.status"], options?: ActionExecutionOptions) => execute("browser.automation.status", input, options),
-        tap: (input: PublicActionInputById["browser.automation.tap"], options?: ActionExecutionOptions) => execute("browser.automation.tap", input, options),
-        timeline: {
-          get: (input: PublicActionInputById["browser.automation.timeline.get"], options?: ActionExecutionOptions) => execute("browser.automation.timeline.get", input, options),
-        },
-        type: (input: PublicActionInputById["browser.automation.type"], options?: ActionExecutionOptions) => execute("browser.automation.type", input, options),
-        upload: (input: PublicActionInputById["browser.automation.upload"], options?: ActionExecutionOptions) => execute("browser.automation.upload", input, options),
-        waitFor: (input: PublicActionInputById["browser.automation.waitFor"], options?: ActionExecutionOptions) => execute("browser.automation.waitFor", input, options),
-      },
-      bridge: {
-        attachTab: (input: PublicActionInputById["browser.bridge.attachTab"], options?: ActionExecutionOptions) => execute("browser.bridge.attachTab", input, options),
-        captureToTarget: (input: PublicActionInputById["browser.bridge.captureToTarget"], options?: ActionExecutionOptions) => execute("browser.bridge.captureToTarget", input, options),
-        detachAll: (input: PublicActionInputById["browser.bridge.detachAll"], options?: ActionExecutionOptions) => execute("browser.bridge.detachAll", input, options),
-        installHost: (input: PublicActionInputById["browser.bridge.installHost"], options?: ActionExecutionOptions) => execute("browser.bridge.installHost", input, options),
-        status: (input: PublicActionInputById["browser.bridge.status"], options?: ActionExecutionOptions) => execute("browser.bridge.status", input, options),
-      },
-      context: {
-        annotation: {
-          attachDraft: (input: PublicActionInputById["browser.context.annotation.attachDraft"], options?: ActionExecutionOptions) => execute("browser.context.annotation.attachDraft", input, options),
-          cancel: (input: PublicActionInputById["browser.context.annotation.cancel"], options?: ActionExecutionOptions) => execute("browser.context.annotation.cancel", input, options),
-          setDraftComment: (input: PublicActionInputById["browser.context.annotation.setDraftComment"], options?: ActionExecutionOptions) => execute("browser.context.annotation.setDraftComment", input, options),
-          start: (input: PublicActionInputById["browser.context.annotation.start"], options?: ActionExecutionOptions) => execute("browser.context.annotation.start", input, options),
-        },
-        attachToAgentTurn: (input: PublicActionInputById["browser.context.attachToAgentTurn"], options?: ActionExecutionOptions) => execute("browser.context.attachToAgentTurn", input, options),
-        attachToComposer: (input: PublicActionInputById["browser.context.attachToComposer"], options?: ActionExecutionOptions) => execute("browser.context.attachToComposer", input, options),
-        captureConsoleSummary: (input: PublicActionInputById["browser.context.captureConsoleSummary"], options?: ActionExecutionOptions) => execute("browser.context.captureConsoleSummary", input, options),
-        captureNetworkSummary: (input: PublicActionInputById["browser.context.captureNetworkSummary"], options?: ActionExecutionOptions) => execute("browser.context.captureNetworkSummary", input, options),
-        capturePage: (input: PublicActionInputById["browser.context.capturePage"], options?: ActionExecutionOptions) => execute("browser.context.capturePage", input, options),
-        captureScreenshot: (input: PublicActionInputById["browser.context.captureScreenshot"], options?: ActionExecutionOptions) => execute("browser.context.captureScreenshot", input, options),
-        captureSelectedElement: (input: PublicActionInputById["browser.context.captureSelectedElement"], options?: ActionExecutionOptions) => execute("browser.context.captureSelectedElement", input, options),
-        clear: (input: PublicActionInputById["browser.context.clear"], options?: ActionExecutionOptions) => execute("browser.context.clear", input, options),
-      },
-      control: {
-        handBack: (input: PublicActionInputById["browser.control.handBack"], options?: ActionExecutionOptions) => execute("browser.control.handBack", input, options),
-        takeControl: (input: PublicActionInputById["browser.control.takeControl"], options?: ActionExecutionOptions) => execute("browser.control.takeControl", input, options),
-      },
-      diagnostics: {
-        clear: (input: PublicActionInputById["browser.diagnostics.clear"], options?: ActionExecutionOptions) => execute("browser.diagnostics.clear", input, options),
-        elementPicker: {
-          cancel: (input: PublicActionInputById["browser.diagnostics.elementPicker.cancel"], options?: ActionExecutionOptions) => execute("browser.diagnostics.elementPicker.cancel", input, options),
-          start: (input: PublicActionInputById["browser.diagnostics.elementPicker.start"], options?: ActionExecutionOptions) => execute("browser.diagnostics.elementPicker.start", input, options),
-        },
-        eval: (input: PublicActionInputById["browser.diagnostics.eval"], options?: ActionExecutionOptions) => execute("browser.diagnostics.eval", input, options),
-        getProperties: (input: PublicActionInputById["browser.diagnostics.getProperties"], options?: ActionExecutionOptions) => execute("browser.diagnostics.getProperties", input, options),
-        pause: (input: PublicActionInputById["browser.diagnostics.pause"], options?: ActionExecutionOptions) => execute("browser.diagnostics.pause", input, options),
-        releaseObjectGroup: (input: PublicActionInputById["browser.diagnostics.releaseObjectGroup"], options?: ActionExecutionOptions) => execute("browser.diagnostics.releaseObjectGroup", input, options),
-        resume: (input: PublicActionInputById["browser.diagnostics.resume"], options?: ActionExecutionOptions) => execute("browser.diagnostics.resume", input, options),
-        snapshot: (input: PublicActionInputById["browser.diagnostics.snapshot"], options?: ActionExecutionOptions) => execute("browser.diagnostics.snapshot", input, options),
-      },
-      extensions: {
-        disable: (input: PublicActionInputById["browser.extensions.disable"], options?: ActionExecutionOptions) => execute("browser.extensions.disable", input, options),
-        enable: (input: PublicActionInputById["browser.extensions.enable"], options?: ActionExecutionOptions) => execute("browser.extensions.enable", input, options),
-        install: (input: PublicActionInputById["browser.extensions.install"], options?: ActionExecutionOptions) => execute("browser.extensions.install", input, options),
-        list: (input: PublicActionInputById["browser.extensions.list"], options?: ActionExecutionOptions) => execute("browser.extensions.list", input, options),
-        openActionPopup: (input: PublicActionInputById["browser.extensions.openActionPopup"], options?: ActionExecutionOptions) => execute("browser.extensions.openActionPopup", input, options),
-        openOptions: (input: PublicActionInputById["browser.extensions.openOptions"], options?: ActionExecutionOptions) => execute("browser.extensions.openOptions", input, options),
-        remove: (input: PublicActionInputById["browser.extensions.remove"], options?: ActionExecutionOptions) => execute("browser.extensions.remove", input, options),
-        update: (input: PublicActionInputById["browser.extensions.update"], options?: ActionExecutionOptions) => execute("browser.extensions.update", input, options),
-      },
-      goBack: (input: PublicActionInputById["browser.goBack"], options?: ActionExecutionOptions) => execute("browser.goBack", input, options),
-      goForward: (input: PublicActionInputById["browser.goForward"], options?: ActionExecutionOptions) => execute("browser.goForward", input, options),
-      navigate: (input: PublicActionInputById["browser.navigate"], options?: ActionExecutionOptions) => execute("browser.navigate", input, options),
-      profile: {
-        create: (input: PublicActionInputById["browser.profile.create"], options?: ActionExecutionOptions) => execute("browser.profile.create", input, options),
-        delete: (input: PublicActionInputById["browser.profile.delete"], options?: ActionExecutionOptions) => execute("browser.profile.delete", input, options),
-        list: (input: PublicActionInputById["browser.profile.list"], options?: ActionExecutionOptions) => execute("browser.profile.list", input, options),
-        logins: {
-          import: (input: PublicActionInputById["browser.profile.logins.import"], options?: ActionExecutionOptions) => execute("browser.profile.logins.import", input, options),
-        },
-        select: (input: PublicActionInputById["browser.profile.select"], options?: ActionExecutionOptions) => execute("browser.profile.select", input, options),
-      },
-      recording: {
-        attachToComposer: (input: PublicActionInputById["browser.recording.attachToComposer"], options?: ActionExecutionOptions) => execute("browser.recording.attachToComposer", input, options),
-        cancel: (input: PublicActionInputById["browser.recording.cancel"], options?: ActionExecutionOptions) => execute("browser.recording.cancel", input, options),
-        cleanupExpired: (input: PublicActionInputById["browser.recording.cleanupExpired"], options?: ActionExecutionOptions) => execute("browser.recording.cleanupExpired", input, options),
-        discard: (input: PublicActionInputById["browser.recording.discard"], options?: ActionExecutionOptions) => execute("browser.recording.discard", input, options),
-        listForView: (input: PublicActionInputById["browser.recording.listForView"], options?: ActionExecutionOptions) => execute("browser.recording.listForView", input, options),
-        start: (input: PublicActionInputById["browser.recording.start"], options?: ActionExecutionOptions) => execute("browser.recording.start", input, options),
-        status: (input: PublicActionInputById["browser.recording.status"], options?: ActionExecutionOptions) => execute("browser.recording.status", input, options),
-        stop: (input: PublicActionInputById["browser.recording.stop"], options?: ActionExecutionOptions) => execute("browser.recording.stop", input, options),
-      },
-      reload: (input: PublicActionInputById["browser.reload"], options?: ActionExecutionOptions) => execute("browser.reload", input, options),
-      sandbox: {
-        install: (input: PublicActionInputById["browser.sandbox.install"], options?: ActionExecutionOptions) => execute("browser.sandbox.install", input, options),
-      },
-      stop: (input: PublicActionInputById["browser.stop"], options?: ActionExecutionOptions) => execute("browser.stop", input, options),
-      target: {
-        set: (input: PublicActionInputById["browser.target.set"], options?: ActionExecutionOptions) => execute("browser.target.set", input, options),
-      },
-      view: {
-        close: (input: PublicActionInputById["browser.view.close"], options?: ActionExecutionOptions) => execute("browser.view.close", input, options),
-        focus: (input: PublicActionInputById["browser.view.focus"], options?: ActionExecutionOptions) => execute("browser.view.focus", input, options),
-        list: (input: PublicActionInputById["browser.view.list"], options?: ActionExecutionOptions) => execute("browser.view.list", input, options),
-        open: (input: PublicActionInputById["browser.view.open"], options?: ActionExecutionOptions) => execute("browser.view.open", input, options),
-        openDevtools: (input: PublicActionInputById["browser.view.openDevtools"], options?: ActionExecutionOptions) => execute("browser.view.openDevtools", input, options),
-        openExternal: (input: PublicActionInputById["browser.view.openExternal"], options?: ActionExecutionOptions) => execute("browser.view.openExternal", input, options),
-        setViewport: (input: PublicActionInputById["browser.view.setViewport"], options?: ActionExecutionOptions) => execute("browser.view.setViewport", input, options),
-      },
-      workspace: {
-        open: (input: PublicActionInputById["browser.workspace.open"], options?: ActionExecutionOptions) => execute("browser.workspace.open", input, options),
-      },
-    },
-    bugreport: {
-      collectDiagnostics: (input: PublicActionInputById["bugreport.collectDiagnostics"], options?: ActionExecutionOptions) => execute("bugreport.collectDiagnostics", input, options),
-      getLogTail: (input: PublicActionInputById["bugreport.getLogTail"], options?: ActionExecutionOptions) => execute("bugreport.getLogTail", input, options),
-      submit: (input: PublicActionInputById["bugreport.submit"], options?: ActionExecutionOptions) => execute("bugreport.submit", input, options),
-      uploadArtifact: (input: PublicActionInputById["bugreport.uploadArtifact"], options?: ActionExecutionOptions) => execute("bugreport.uploadArtifact", input, options),
-    },
-    clipboard: {
-      write: (input: PublicActionInputById["clipboard.write"], options?: ActionExecutionOptions) => execute("clipboard.write", input, options),
-    },
-    code: {
-      callHierarchy: {
-        get: (input: PublicActionInputById["code.callHierarchy.get"], options?: ActionExecutionOptions) => execute("code.callHierarchy.get", input, options),
-      },
-      codeAction: {
-        apply: (input: PublicActionInputById["code.codeAction.apply"], options?: ActionExecutionOptions) => execute("code.codeAction.apply", input, options),
-      },
-      codeActions: {
-        list: (input: PublicActionInputById["code.codeActions.list"], options?: ActionExecutionOptions) => execute("code.codeActions.list", input, options),
-      },
-      completion: {
-        list: (input: PublicActionInputById["code.completion.list"], options?: ActionExecutionOptions) => execute("code.completion.list", input, options),
-      },
-      definition: {
-        get: (input: PublicActionInputById["code.definition.get"], options?: ActionExecutionOptions) => execute("code.definition.get", input, options),
-      },
-      diagnostics: {
-        list: (input: PublicActionInputById["code.diagnostics.list"], options?: ActionExecutionOptions) => execute("code.diagnostics.list", input, options),
-      },
-      file: {
-        rename: {
-          apply: (input: PublicActionInputById["code.file.rename.apply"], options?: ActionExecutionOptions) => execute("code.file.rename.apply", input, options),
-          preview: (input: PublicActionInputById["code.file.rename.preview"], options?: ActionExecutionOptions) => execute("code.file.rename.preview", input, options),
-        },
-      },
-      format: {
-        apply: (input: PublicActionInputById["code.format.apply"], options?: ActionExecutionOptions) => execute("code.format.apply", input, options),
-      },
-      hover: {
-        get: (input: PublicActionInputById["code.hover.get"], options?: ActionExecutionOptions) => execute("code.hover.get", input, options),
-      },
-      implementation: {
-        get: (input: PublicActionInputById["code.implementation.get"], options?: ActionExecutionOptions) => execute("code.implementation.get", input, options),
-      },
-      imports: {
-        organize: (input: PublicActionInputById["code.imports.organize"], options?: ActionExecutionOptions) => execute("code.imports.organize", input, options),
-      },
-      references: {
-        list: (input: PublicActionInputById["code.references.list"], options?: ActionExecutionOptions) => execute("code.references.list", input, options),
-      },
-      rename: {
-        apply: (input: PublicActionInputById["code.rename.apply"], options?: ActionExecutionOptions) => execute("code.rename.apply", input, options),
-        preview: (input: PublicActionInputById["code.rename.preview"], options?: ActionExecutionOptions) => execute("code.rename.preview", input, options),
-      },
-      restart: (input: PublicActionInputById["code.restart"], options?: ActionExecutionOptions) => execute("code.restart", input, options),
-      signature: {
-        get: (input: PublicActionInputById["code.signature.get"], options?: ActionExecutionOptions) => execute("code.signature.get", input, options),
-      },
-      symbols: {
-        list: (input: PublicActionInputById["code.symbols.list"], options?: ActionExecutionOptions) => execute("code.symbols.list", input, options),
-        workspace: (input: PublicActionInputById["code.symbols.workspace"], options?: ActionExecutionOptions) => execute("code.symbols.workspace", input, options),
-      },
-      typeDefinition: {
-        get: (input: PublicActionInputById["code.typeDefinition.get"], options?: ActionExecutionOptions) => execute("code.typeDefinition.get", input, options),
-      },
-    },
-    collection: {
-      space: {
-        membership: {
-          set: (input: PublicActionInputById["collection.space.membership.set"], options?: ActionExecutionOptions) => execute("collection.space.membership.set", input, options),
-        },
-      },
-    },
-    community: {
-      following: {
-        list: (input: PublicActionInputById["community.following.list"], options?: ActionExecutionOptions) => execute("community.following.list", input, options),
-      },
-    },
-    composer: {
-      attachments: {
-        pick: (input: PublicActionInputById["composer.attachments.pick"], options?: ActionExecutionOptions) => execute("composer.attachments.pick", input, options),
-      },
-      transaction: {
-        apply: (input: PublicActionInputById["composer.transaction.apply"], options?: ActionExecutionOptions) => execute("composer.transaction.apply", input, options),
-      },
-    },
-    computer: {
-      capture: (input: PublicActionInputById["computer.capture"], options?: ActionExecutionOptions) => execute("computer.capture", input, options),
-      clipboard: {
-        read: (input: PublicActionInputById["computer.clipboard.read"], options?: ActionExecutionOptions) => execute("computer.clipboard.read", input, options),
-        write: (input: PublicActionInputById["computer.clipboard.write"], options?: ActionExecutionOptions) => execute("computer.clipboard.write", input, options),
-      },
-      control: {
-        handBack: (input: PublicActionInputById["computer.control.handBack"], options?: ActionExecutionOptions) => execute("computer.control.handBack", input, options),
-        interrupt: (input: PublicActionInputById["computer.control.interrupt"], options?: ActionExecutionOptions) => execute("computer.control.interrupt", input, options),
-        status: (input: PublicActionInputById["computer.control.status"], options?: ActionExecutionOptions) => execute("computer.control.status", input, options),
-      },
-      input: (input: PublicActionInputById["computer.input"], options?: ActionExecutionOptions) => execute("computer.input", input, options),
-      permissions: {
-        openSettings: (input: PublicActionInputById["computer.permissions.openSettings"], options?: ActionExecutionOptions) => execute("computer.permissions.openSettings", input, options),
-      },
-      query: (input: PublicActionInputById["computer.query"], options?: ActionExecutionOptions) => execute("computer.query", input, options),
-      recording: {
-        attachToComposer: (input: PublicActionInputById["computer.recording.attachToComposer"], options?: ActionExecutionOptions) => execute("computer.recording.attachToComposer", input, options),
-        cancel: (input: PublicActionInputById["computer.recording.cancel"], options?: ActionExecutionOptions) => execute("computer.recording.cancel", input, options),
-        cleanupExpired: (input: PublicActionInputById["computer.recording.cleanupExpired"], options?: ActionExecutionOptions) => execute("computer.recording.cleanupExpired", input, options),
-        discard: (input: PublicActionInputById["computer.recording.discard"], options?: ActionExecutionOptions) => execute("computer.recording.discard", input, options),
-        listForTarget: (input: PublicActionInputById["computer.recording.listForTarget"], options?: ActionExecutionOptions) => execute("computer.recording.listForTarget", input, options),
-        start: (input: PublicActionInputById["computer.recording.start"], options?: ActionExecutionOptions) => execute("computer.recording.start", input, options),
-        status: (input: PublicActionInputById["computer.recording.status"], options?: ActionExecutionOptions) => execute("computer.recording.status", input, options),
-        stop: (input: PublicActionInputById["computer.recording.stop"], options?: ActionExecutionOptions) => execute("computer.recording.stop", input, options),
-      },
-      target: {
-        close: (input: PublicActionInputById["computer.target.close"], options?: ActionExecutionOptions) => execute("computer.target.close", input, options),
-        get: (input: PublicActionInputById["computer.target.get"], options?: ActionExecutionOptions) => execute("computer.target.get", input, options),
-        select: (input: PublicActionInputById["computer.target.select"], options?: ActionExecutionOptions) => execute("computer.target.select", input, options),
-      },
-      targets: {
-        list: (input: PublicActionInputById["computer.targets.list"], options?: ActionExecutionOptions) => execute("computer.targets.list", input, options),
-      },
-    },
-    connectedServices: {
-      accounts: {
         credentials: {
-          save: (input: PublicActionInputById["connectedServices.accounts.credentials.save"], options?: ActionExecutionOptions) => execute("connectedServices.accounts.credentials.save", input, options),
+          forgetAll: (input: PublicActionInputById["account.credentials.forgetAll"], options?: ActionExecutionOptions) => execute("account.credentials.forgetAll", input, options),
         },
-        default: {
-          set: (input: PublicActionInputById["connectedServices.accounts.default.set"], options?: ActionExecutionOptions) => execute("connectedServices.accounts.default.set", input, options),
+        delete: (input: PublicActionInputById["account.delete"], options?: ActionExecutionOptions) => execute("account.delete", input, options),
+        machineDriveReach: {
+          get: (input: PublicActionInputById["account.machineDriveReach.get"], options?: ActionExecutionOptions) => execute("account.machineDriveReach.get", input, options),
+          set: (input: PublicActionInputById["account.machineDriveReach.set"], options?: ActionExecutionOptions) => execute("account.machineDriveReach.set", input, options),
         },
-        list: (input: PublicActionInputById["connectedServices.accounts.list"], options?: ActionExecutionOptions) => execute("connectedServices.accounts.list", input, options),
-        purposeDefault: {
-          set: (input: PublicActionInputById["connectedServices.accounts.purposeDefault.set"], options?: ActionExecutionOptions) => execute("connectedServices.accounts.purposeDefault.set", input, options),
-        },
-        rename: (input: PublicActionInputById["connectedServices.accounts.rename"], options?: ActionExecutionOptions) => execute("connectedServices.accounts.rename", input, options),
-        revoke: (input: PublicActionInputById["connectedServices.accounts.revoke"], options?: ActionExecutionOptions) => execute("connectedServices.accounts.revoke", input, options),
-        testConnection: (input: PublicActionInputById["connectedServices.accounts.testConnection"], options?: ActionExecutionOptions) => execute("connectedServices.accounts.testConnection", input, options),
-      },
-      acknowledgements: {
-        reset: (input: PublicActionInputById["connectedServices.acknowledgements.reset"], options?: ActionExecutionOptions) => execute("connectedServices.acknowledgements.reset", input, options),
-        set: (input: PublicActionInputById["connectedServices.acknowledgements.set"], options?: ActionExecutionOptions) => execute("connectedServices.acknowledgements.set", input, options),
-      },
-      authentication: {
-        beginConnect: (input: PublicActionInputById["connectedServices.authentication.beginConnect"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.beginConnect", input, options),
-        beginReconnect: (input: PublicActionInputById["connectedServices.authentication.beginReconnect"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.beginReconnect", input, options),
-        cancel: (input: PublicActionInputById["connectedServices.authentication.cancel"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.cancel", input, options),
-        completeOAuth: (input: PublicActionInputById["connectedServices.authentication.completeOAuth"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.completeOAuth", input, options),
-        continueConnect: (input: PublicActionInputById["connectedServices.authentication.continueConnect"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.continueConnect", input, options),
-        pending: {
-          list: (input: PublicActionInputById["connectedServices.authentication.pending.list"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.pending.list", input, options),
-        },
-        pollDevice: (input: PublicActionInputById["connectedServices.authentication.pollDevice"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.pollDevice", input, options),
-        read: (input: PublicActionInputById["connectedServices.authentication.read"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.read", input, options),
-        reconcile: (input: PublicActionInputById["connectedServices.authentication.reconcile"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.reconcile", input, options),
-        resumeDevice: (input: PublicActionInputById["connectedServices.authentication.resumeDevice"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.resumeDevice", input, options),
-        submitManual: (input: PublicActionInputById["connectedServices.authentication.submitManual"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.submitManual", input, options),
-      },
-      billing: {
-        open: (input: PublicActionInputById["connectedServices.billing.open"], options?: ActionExecutionOptions) => execute("connectedServices.billing.open", input, options),
-      },
-      catalog: {
-        list: (input: PublicActionInputById["connectedServices.catalog.list"], options?: ActionExecutionOptions) => execute("connectedServices.catalog.list", input, options),
-      },
-      configuration: {
-        get: (input: PublicActionInputById["connectedServices.configuration.get"], options?: ActionExecutionOptions) => execute("connectedServices.configuration.get", input, options),
-        replace: (input: PublicActionInputById["connectedServices.configuration.replace"], options?: ActionExecutionOptions) => execute("connectedServices.configuration.replace", input, options),
-      },
-      identityPrivacy: {
-        set: (input: PublicActionInputById["connectedServices.identityPrivacy.set"], options?: ActionExecutionOptions) => execute("connectedServices.identityPrivacy.set", input, options),
-      },
-      labels: {
-        reset: (input: PublicActionInputById["connectedServices.labels.reset"], options?: ActionExecutionOptions) => execute("connectedServices.labels.reset", input, options),
-        set: (input: PublicActionInputById["connectedServices.labels.set"], options?: ActionExecutionOptions) => execute("connectedServices.labels.set", input, options),
-      },
-      pools: {
-        create: (input: PublicActionInputById["connectedServices.pools.create"], options?: ActionExecutionOptions) => execute("connectedServices.pools.create", input, options),
-        default: {
-          set: (input: PublicActionInputById["connectedServices.pools.default.set"], options?: ActionExecutionOptions) => execute("connectedServices.pools.default.set", input, options),
-        },
-        delete: (input: PublicActionInputById["connectedServices.pools.delete"], options?: ActionExecutionOptions) => execute("connectedServices.pools.delete", input, options),
-        get: (input: PublicActionInputById["connectedServices.pools.get"], options?: ActionExecutionOptions) => execute("connectedServices.pools.get", input, options),
-        members: {
-          add: (input: PublicActionInputById["connectedServices.pools.members.add"], options?: ActionExecutionOptions) => execute("connectedServices.pools.members.add", input, options),
-          patch: (input: PublicActionInputById["connectedServices.pools.members.patch"], options?: ActionExecutionOptions) => execute("connectedServices.pools.members.patch", input, options),
-          remove: (input: PublicActionInputById["connectedServices.pools.members.remove"], options?: ActionExecutionOptions) => execute("connectedServices.pools.members.remove", input, options),
-        },
-        patch: (input: PublicActionInputById["connectedServices.pools.patch"], options?: ActionExecutionOptions) => execute("connectedServices.pools.patch", input, options),
-        reorder: (input: PublicActionInputById["connectedServices.pools.reorder"], options?: ActionExecutionOptions) => execute("connectedServices.pools.reorder", input, options),
-        selection: {
-          get: (input: PublicActionInputById["connectedServices.pools.selection.get"], options?: ActionExecutionOptions) => execute("connectedServices.pools.selection.get", input, options),
-        },
-        switchNow: (input: PublicActionInputById["connectedServices.pools.switchNow"], options?: ActionExecutionOptions) => execute("connectedServices.pools.switchNow", input, options),
-      },
-      purposes: {
-        default: {
-          set: (input: PublicActionInputById["connectedServices.purposes.default.set"], options?: ActionExecutionOptions) => execute("connectedServices.purposes.default.set", input, options),
-        },
-      },
-      quota: {
-        get: (input: PublicActionInputById["connectedServices.quota.get"], options?: ActionExecutionOptions) => execute("connectedServices.quota.get", input, options),
-        refresh: (input: PublicActionInputById["connectedServices.quota.refresh"], options?: ActionExecutionOptions) => execute("connectedServices.quota.refresh", input, options),
-        reset: (input: PublicActionInputById["connectedServices.quota.reset"], options?: ActionExecutionOptions) => execute("connectedServices.quota.reset", input, options),
-      },
-      subscription: {
-        price: {
-          set: (input: PublicActionInputById["connectedServices.subscription.price.set"], options?: ActionExecutionOptions) => execute("connectedServices.subscription.price.set", input, options),
-        },
-      },
-    },
-    conversationSearch: {
-      search: (input: PublicActionInputById["search.conversations"], options?: ActionExecutionOptions) => execute("search.conversations", input, options),
-      settings: {
-        get: (input: PublicActionInputById["search.settings.get"], options?: ActionExecutionOptions) => execute("search.settings.get", input, options),
-        set: (input: PublicActionInputById["search.settings.set"], options?: ActionExecutionOptions) => execute("search.settings.set", input, options),
-      },
-    },
-    daemon: {
-      filesystem: {
-        browseDirectory: (input: PublicActionInputById["daemon.filesystem.browseDirectory"], options?: ActionExecutionOptions) => execute("daemon.filesystem.browseDirectory", input, options),
-        copy: (input: PublicActionInputById["daemon.filesystem.copy"], options?: ActionExecutionOptions) => execute("daemon.filesystem.copy", input, options),
-        createDirectory: (input: PublicActionInputById["daemon.filesystem.createDirectory"], options?: ActionExecutionOptions) => execute("daemon.filesystem.createDirectory", input, options),
-        delete: (input: PublicActionInputById["daemon.filesystem.delete"], options?: ActionExecutionOptions) => execute("daemon.filesystem.delete", input, options),
-        download: (input: PublicActionInputById["daemon.filesystem.download"], options?: ActionExecutionOptions) => execute("daemon.filesystem.download", input, options),
-        getDirectoryTree: (input: PublicActionInputById["daemon.filesystem.getDirectoryTree"], options?: ActionExecutionOptions) => execute("daemon.filesystem.getDirectoryTree", input, options),
-        listDirectory: (input: PublicActionInputById["daemon.filesystem.listDirectory"], options?: ActionExecutionOptions) => execute("daemon.filesystem.listDirectory", input, options),
-        listFiles: (input: PublicActionInputById["daemon.filesystem.listFiles"], options?: ActionExecutionOptions) => execute("daemon.filesystem.listFiles", input, options),
-        listRoots: (input: PublicActionInputById["daemon.filesystem.listRoots"], options?: ActionExecutionOptions) => execute("daemon.filesystem.listRoots", input, options),
-        readFile: (input: PublicActionInputById["daemon.filesystem.readFile"], options?: ActionExecutionOptions) => execute("daemon.filesystem.readFile", input, options),
-        rename: (input: PublicActionInputById["daemon.filesystem.rename"], options?: ActionExecutionOptions) => execute("daemon.filesystem.rename", input, options),
-        transfer: {
-          cancel: (input: PublicActionInputById["daemon.filesystem.transfer.cancel"], options?: ActionExecutionOptions) => execute("daemon.filesystem.transfer.cancel", input, options),
-        },
-        upload: (input: PublicActionInputById["daemon.filesystem.upload"], options?: ActionExecutionOptions) => execute("daemon.filesystem.upload", input, options),
-        writeFile: (input: PublicActionInputById["daemon.filesystem.writeFile"], options?: ActionExecutionOptions) => execute("daemon.filesystem.writeFile", input, options),
-      },
-    },
-    dataViews: {
-      hosted: {
-        remove: (input: PublicActionInputById["dataViews.hosted.remove"], options?: ActionExecutionOptions) => execute("dataViews.hosted.remove", input, options),
-        result: {
-          read: (input: PublicActionInputById["dataViews.hosted.result.read"], options?: ActionExecutionOptions) => execute("dataViews.hosted.result.read", input, options),
-        },
-      },
-    },
-    deployments: {
-      backups: {
-        configure: (input: PublicActionInputById["deployments.backups.configure"], options?: ActionExecutionOptions) => execute("deployments.backups.configure", input, options),
-        history: (input: PublicActionInputById["deployments.backups.history"], options?: ActionExecutionOptions) => execute("deployments.backups.history", input, options),
-        inventory: (input: PublicActionInputById["deployments.backups.inventory"], options?: ActionExecutionOptions) => execute("deployments.backups.inventory", input, options),
-        prune: (input: PublicActionInputById["deployments.backups.prune"], options?: ActionExecutionOptions) => execute("deployments.backups.prune", input, options),
-        restore: (input: PublicActionInputById["deployments.backups.restore"], options?: ActionExecutionOptions) => execute("deployments.backups.restore", input, options),
-        run: (input: PublicActionInputById["deployments.backups.run"], options?: ActionExecutionOptions) => execute("deployments.backups.run", input, options),
-        test: (input: PublicActionInputById["deployments.backups.test"], options?: ActionExecutionOptions) => execute("deployments.backups.test", input, options),
-        verify: (input: PublicActionInputById["deployments.backups.verify"], options?: ActionExecutionOptions) => execute("deployments.backups.verify", input, options),
-      },
-      bindings: {
-        set: (input: PublicActionInputById["deployments.bindings.set"], options?: ActionExecutionOptions) => execute("deployments.bindings.set", input, options),
-      },
-      cancel: (input: PublicActionInputById["deployments.cancel"], options?: ActionExecutionOptions) => execute("deployments.cancel", input, options),
-      data: {
-        page: (input: PublicActionInputById["deployments.data.page"], options?: ActionExecutionOptions) => execute("deployments.data.page", input, options),
-        size: (input: PublicActionInputById["deployments.data.size"], options?: ActionExecutionOptions) => execute("deployments.data.size", input, options),
-      },
-      deploy: (input: PublicActionInputById["deployments.deploy"], options?: ActionExecutionOptions) => execute("deployments.deploy", input, options),
-      domains: {
-        add: (input: PublicActionInputById["deployments.domains.add"], options?: ActionExecutionOptions) => execute("deployments.domains.add", input, options),
-        dns: {
-          create: (input: PublicActionInputById["deployments.domains.dns.create"], options?: ActionExecutionOptions) => execute("deployments.domains.dns.create", input, options),
-          verify: (input: PublicActionInputById["deployments.domains.dns.verify"], options?: ActionExecutionOptions) => execute("deployments.domains.dns.verify", input, options),
-        },
-        get: (input: PublicActionInputById["deployments.domains.get"], options?: ActionExecutionOptions) => execute("deployments.domains.get", input, options),
-        list: (input: PublicActionInputById["deployments.domains.list"], options?: ActionExecutionOptions) => execute("deployments.domains.list", input, options),
-        page: (input: PublicActionInputById["deployments.domains.page"], options?: ActionExecutionOptions) => execute("deployments.domains.page", input, options),
-        remove: (input: PublicActionInputById["deployments.domains.remove"], options?: ActionExecutionOptions) => execute("deployments.domains.remove", input, options),
-        verify: (input: PublicActionInputById["deployments.domains.verify"], options?: ActionExecutionOptions) => execute("deployments.domains.verify", input, options),
-      },
-      drift: {
-        read: (input: PublicActionInputById["deployments.drift.read"], options?: ActionExecutionOptions) => execute("deployments.drift.read", input, options),
-      },
-      environments: {
-        analytics: {
-          query: (input: PublicActionInputById["deployments.environments.analytics.query"], options?: ActionExecutionOptions) => execute("deployments.environments.analytics.query", input, options),
-        },
-        controller: {
-          set: (input: PublicActionInputById["deployments.environments.controller.set"], options?: ActionExecutionOptions) => execute("deployments.environments.controller.set", input, options),
-        },
-        create: (input: PublicActionInputById["deployments.environments.create"], options?: ActionExecutionOptions) => execute("deployments.environments.create", input, options),
-        delete: (input: PublicActionInputById["deployments.environments.delete"], options?: ActionExecutionOptions) => execute("deployments.environments.delete", input, options),
-        get: (input: PublicActionInputById["deployments.environments.get"], options?: ActionExecutionOptions) => execute("deployments.environments.get", input, options),
-        list: (input: PublicActionInputById["deployments.environments.list"], options?: ActionExecutionOptions) => execute("deployments.environments.list", input, options),
-        maintenance: {
-          set: (input: PublicActionInputById["deployments.environments.maintenance.set"], options?: ActionExecutionOptions) => execute("deployments.environments.maintenance.set", input, options),
-        },
-        moveToRepository: (input: PublicActionInputById["deployments.environments.moveToRepository"], options?: ActionExecutionOptions) => execute("deployments.environments.moveToRepository", input, options),
-        telemetry: {
-          set: (input: PublicActionInputById["deployments.environments.telemetry.set"], options?: ActionExecutionOptions) => execute("deployments.environments.telemetry.set", input, options),
-        },
-        update: (input: PublicActionInputById["deployments.environments.update"], options?: ActionExecutionOptions) => execute("deployments.environments.update", input, options),
-      },
-      health: {
-        current: (input: PublicActionInputById["deployments.health.current"], options?: ActionExecutionOptions) => execute("deployments.health.current", input, options),
-        monitorPlacement: {
-          set: (input: PublicActionInputById["deployments.health.monitorPlacement.set"], options?: ActionExecutionOptions) => execute("deployments.health.monitorPlacement.set", input, options),
-        },
-        read: (input: PublicActionInputById["deployments.health.read"], options?: ActionExecutionOptions) => execute("deployments.health.read", input, options),
-      },
-      logs: {
-        read: (input: PublicActionInputById["deployments.logs.read"], options?: ActionExecutionOptions) => execute("deployments.logs.read", input, options),
-      },
-      observation: {
-        get: (input: PublicActionInputById["deployments.observation.get"], options?: ActionExecutionOptions) => execute("deployments.observation.get", input, options),
-      },
-      prepare: (input: PublicActionInputById["deployments.prepare"], options?: ActionExecutionOptions) => execute("deployments.prepare", input, options),
-      preparePublishCatalog: (input: PublicActionInputById["deployments.publish.prepare"], options?: ActionExecutionOptions) => execute("deployments.publish.prepare", input, options),
-      promote: (input: PublicActionInputById["deployments.promote"], options?: ActionExecutionOptions) => execute("deployments.promote", input, options),
-      receipts: {
-        get: (input: PublicActionInputById["deployments.receipts.get"], options?: ActionExecutionOptions) => execute("deployments.receipts.get", input, options),
-        list: (input: PublicActionInputById["deployments.receipts.list"], options?: ActionExecutionOptions) => execute("deployments.receipts.list", input, options),
-        observe: (input: PublicActionInputById["deployments.receipts.observe"], options?: ActionExecutionOptions) => execute("deployments.receipts.observe", input, options),
-      },
-      restart: (input: PublicActionInputById["deployments.restart"], options?: ActionExecutionOptions) => execute("deployments.restart", input, options),
-      rollback: (input: PublicActionInputById["deployments.rollback"], options?: ActionExecutionOptions) => execute("deployments.rollback", input, options),
-      suggestions: {
-        catalog: (input: PublicActionInputById["deployments.suggestions.catalog"], options?: ActionExecutionOptions) => execute("deployments.suggestions.catalog", input, options),
-        check: (input: PublicActionInputById["deployments.suggestions.check"], options?: ActionExecutionOptions) => execute("deployments.suggestions.check", input, options),
-      },
-      targets: {
-        check: (input: PublicActionInputById["deployments.targets.check"], options?: ActionExecutionOptions) => execute("deployments.targets.check", input, options),
-        link: (input: PublicActionInputById["deployments.targets.link"], options?: ActionExecutionOptions) => execute("deployments.targets.link", input, options),
-        unlink: (input: PublicActionInputById["deployments.targets.unlink"], options?: ActionExecutionOptions) => execute("deployments.targets.unlink", input, options),
-      },
-      teardown: (input: PublicActionInputById["deployments.teardown"], options?: ActionExecutionOptions) => execute("deployments.teardown", input, options),
-      templates: {
-        instantiate: (input: PublicActionInputById["deployments.templates.instantiate"], options?: ActionExecutionOptions) => execute("deployments.templates.instantiate", input, options),
-      },
-    },
-    desktop: {
-      displays: {
-        list: (input: PublicActionInputById["desktop.displays.list"], options?: ActionExecutionOptions) => execute("desktop.displays.list", input, options),
-      },
-      notch: {
-        set: (input: PublicActionInputById["desktop.notch.set"], options?: ActionExecutionOptions) => execute("desktop.notch.set", input, options),
-      },
-      windows: {
-        open: (input: PublicActionInputById["desktop.windows.open"], options?: ActionExecutionOptions) => execute("desktop.windows.open", input, options),
-      },
-    },
-    devices: {
-      simulator: {
-        accessibility: {
-          press: (input: PublicActionInputById["devices.simulator.accessibility.press"], options?: ActionExecutionOptions) => execute("devices.simulator.accessibility.press", input, options),
-          snapshot: (input: PublicActionInputById["devices.simulator.accessibility.snapshot"], options?: ActionExecutionOptions) => execute("devices.simulator.accessibility.snapshot", input, options),
-        },
-        app: {
-          launch: (input: PublicActionInputById["devices.simulator.app.launch"], options?: ActionExecutionOptions) => execute("devices.simulator.app.launch", input, options),
-          terminate: (input: PublicActionInputById["devices.simulator.app.terminate"], options?: ActionExecutionOptions) => execute("devices.simulator.app.terminate", input, options),
-        },
-        appearance: {
-          set: (input: PublicActionInputById["devices.simulator.appearance.set"], options?: ActionExecutionOptions) => execute("devices.simulator.appearance.set", input, options),
-        },
-        device: {
-          boot: (input: PublicActionInputById["devices.simulator.device.boot"], options?: ActionExecutionOptions) => execute("devices.simulator.device.boot", input, options),
-          powerOff: (input: PublicActionInputById["devices.simulator.device.powerOff"], options?: ActionExecutionOptions) => execute("devices.simulator.device.powerOff", input, options),
-        },
-        hardware: {
-          button: (input: PublicActionInputById["devices.simulator.hardware.button"], options?: ActionExecutionOptions) => execute("devices.simulator.hardware.button", input, options),
-        },
-        input: {
-          button: (input: PublicActionInputById["devices.simulator.input.button"], options?: ActionExecutionOptions) => execute("devices.simulator.input.button", input, options),
-          key: (input: PublicActionInputById["devices.simulator.input.key"], options?: ActionExecutionOptions) => execute("devices.simulator.input.key", input, options),
-          pinch: (input: PublicActionInputById["devices.simulator.input.pinch"], options?: ActionExecutionOptions) => execute("devices.simulator.input.pinch", input, options),
-          rotate: (input: PublicActionInputById["devices.simulator.input.rotate"], options?: ActionExecutionOptions) => execute("devices.simulator.input.rotate", input, options),
-          swipe: (input: PublicActionInputById["devices.simulator.input.swipe"], options?: ActionExecutionOptions) => execute("devices.simulator.input.swipe", input, options),
-          tap: (input: PublicActionInputById["devices.simulator.input.tap"], options?: ActionExecutionOptions) => execute("devices.simulator.input.tap", input, options),
-          text: (input: PublicActionInputById["devices.simulator.input.text"], options?: ActionExecutionOptions) => execute("devices.simulator.input.text", input, options),
-        },
-        lease: {
-          acquire: (input: PublicActionInputById["devices.simulator.lease.acquire"], options?: ActionExecutionOptions) => execute("devices.simulator.lease.acquire", input, options),
-          release: (input: PublicActionInputById["devices.simulator.lease.release"], options?: ActionExecutionOptions) => execute("devices.simulator.lease.release", input, options),
-          renew: (input: PublicActionInputById["devices.simulator.lease.renew"], options?: ActionExecutionOptions) => execute("devices.simulator.lease.renew", input, options),
-        },
-        list: (input: PublicActionInputById["devices.simulator.list"], options?: ActionExecutionOptions) => execute("devices.simulator.list", input, options),
-        location: {
-          clear: (input: PublicActionInputById["devices.simulator.location.clear"], options?: ActionExecutionOptions) => execute("devices.simulator.location.clear", input, options),
-          set: (input: PublicActionInputById["devices.simulator.location.set"], options?: ActionExecutionOptions) => execute("devices.simulator.location.set", input, options),
-        },
-        permission: {
-          set: (input: PublicActionInputById["devices.simulator.permission.set"], options?: ActionExecutionOptions) => execute("devices.simulator.permission.set", input, options),
-        },
-        push: {
-          send: (input: PublicActionInputById["devices.simulator.push.send"], options?: ActionExecutionOptions) => execute("devices.simulator.push.send", input, options),
-        },
-        rotation: {
-          set: (input: PublicActionInputById["devices.simulator.rotation.set"], options?: ActionExecutionOptions) => execute("devices.simulator.rotation.set", input, options),
-        },
-        screenshot: {
-          capture: (input: PublicActionInputById["devices.simulator.screenshot.capture"], options?: ActionExecutionOptions) => execute("devices.simulator.screenshot.capture", input, options),
-        },
-        sideband: {
-          request: (input: PublicActionInputById["devices.simulator.sideband.request"], options?: ActionExecutionOptions) => execute("devices.simulator.sideband.request", input, options),
-        },
-        stream: {
-          fps: {
-            set: (input: PublicActionInputById["devices.simulator.stream.fps.set"], options?: ActionExecutionOptions) => execute("devices.simulator.stream.fps.set", input, options),
-          },
-          keyframe: (input: PublicActionInputById["devices.simulator.stream.keyframe"], options?: ActionExecutionOptions) => execute("devices.simulator.stream.keyframe", input, options),
-          quality: {
-            set: (input: PublicActionInputById["devices.simulator.stream.quality.set"], options?: ActionExecutionOptions) => execute("devices.simulator.stream.quality.set", input, options),
-          },
-          scale: {
-            set: (input: PublicActionInputById["devices.simulator.stream.scale.set"], options?: ActionExecutionOptions) => execute("devices.simulator.stream.scale.set", input, options),
-          },
-          snapshot: (input: PublicActionInputById["devices.simulator.stream.snapshot"], options?: ActionExecutionOptions) => execute("devices.simulator.stream.snapshot", input, options),
-        },
-        textSize: {
-          set: (input: PublicActionInputById["devices.simulator.textSize.set"], options?: ActionExecutionOptions) => execute("devices.simulator.textSize.set", input, options),
-        },
-        url: {
-          open: (input: PublicActionInputById["devices.simulator.url.open"], options?: ActionExecutionOptions) => execute("devices.simulator.url.open", input, options),
-        },
-      },
-    },
-    diagnostics: {
-      daemons: {
-        check: (input: PublicActionInputById["diagnostics.daemons.check"], options?: ActionExecutionOptions) => execute("diagnostics.daemons.check", input, options),
-      },
-      diagnosis: {
-        run: (input: PublicActionInputById["diagnostics.diagnosis.run"], options?: ActionExecutionOptions) => execute("diagnostics.diagnosis.run", input, options),
-      },
-      status: {
-        get: (input: PublicActionInputById["diagnostics.status.get"], options?: ActionExecutionOptions) => execute("diagnostics.status.get", input, options),
-      },
-    },
-    discussion: {
-      access: {
-        grants: {
-          list: (input: PublicActionInputById["discussion.access.grants.list"], options?: ActionExecutionOptions) => execute("discussion.access.grants.list", input, options),
-          remove: (input: PublicActionInputById["discussion.access.grants.remove"], options?: ActionExecutionOptions) => execute("discussion.access.grants.remove", input, options),
-          set: (input: PublicActionInputById["discussion.access.grants.set"], options?: ActionExecutionOptions) => execute("discussion.access.grants.set", input, options),
-        },
-      },
-      attachment: {
-        read: (input: PublicActionInputById["discussion.attachment.read"], options?: ActionExecutionOptions) => execute("discussion.attachment.read", input, options),
-      },
-      candidates: {
-        list: (input: PublicActionInputById["discussion.candidates.list"], options?: ActionExecutionOptions) => execute("discussion.candidates.list", input, options),
-      },
-      get: (input: PublicActionInputById["discussion.get"], options?: ActionExecutionOptions) => execute("discussion.get", input, options),
-      invite: (input: PublicActionInputById["discussion.invite"], options?: ActionExecutionOptions) => execute("discussion.invite", input, options),
-      list: (input: PublicActionInputById["discussion.list"], options?: ActionExecutionOptions) => execute("discussion.list", input, options),
-      listView: {
-        get: (input: PublicActionInputById["discussion.list.view.get"], options?: ActionExecutionOptions) => execute("discussion.list.view.get", input, options),
-        reset: (input: PublicActionInputById["discussion.list.view.reset"], options?: ActionExecutionOptions) => execute("discussion.list.view.reset", input, options),
-        set: (input: PublicActionInputById["discussion.list.view.set"], options?: ActionExecutionOptions) => execute("discussion.list.view.set", input, options),
-      },
-      participant: {
-        policy: {
-          set: (input: PublicActionInputById["discussion.participant.policy.set"], options?: ActionExecutionOptions) => execute("discussion.participant.policy.set", input, options),
-        },
-        remove: (input: PublicActionInputById["discussion.participant.remove"], options?: ActionExecutionOptions) => execute("discussion.participant.remove", input, options),
-      },
-      participants: {
-        list: (input: PublicActionInputById["discussion.participants.list"], options?: ActionExecutionOptions) => execute("discussion.participants.list", input, options),
-      },
-      pass: (input: PublicActionInputById["discussion.pass"], options?: ActionExecutionOptions) => execute("discussion.pass", input, options),
-      post: (input: PublicActionInputById["discussion.post"], options?: ActionExecutionOptions) => execute("discussion.post", input, options),
-      read: (input: PublicActionInputById["discussion.read"], options?: ActionExecutionOptions) => execute("discussion.read", input, options),
-      reply: (input: PublicActionInputById["discussion.reply"], options?: ActionExecutionOptions) => execute("discussion.reply", input, options),
-      settings: {
-        get: (input: PublicActionInputById["discussion.settings.get"], options?: ActionExecutionOptions) => execute("discussion.settings.get", input, options),
-        set: (input: PublicActionInputById["discussion.settings.set"], options?: ActionExecutionOptions) => execute("discussion.settings.set", input, options),
-      },
-    },
-    doc: {
-      comment: {
-        reply: (input: PublicActionInputById["doc.comment.reply"], options?: ActionExecutionOptions) => execute("doc.comment.reply", input, options),
-      },
-      edit: {
-        propose: (input: PublicActionInputById["doc.edit.propose"], options?: ActionExecutionOptions) => execute("doc.edit.propose", input, options),
-      },
-      read: (input: PublicActionInputById["doc.read"], options?: ActionExecutionOptions) => execute("doc.read", input, options),
-    },
-    execution: {
-      run: {
-        action: (input: PublicActionInputById["execution.run.action"], options?: ActionExecutionOptions) => execute("execution.run.action", input, options),
-        cancelTurn: (input: PublicActionInputById["execution.run.cancel_turn"], options?: ActionExecutionOptions) => execute("execution.run.cancel_turn", input, options),
-        ensure: (input: PublicActionInputById["execution.run.ensure"], options?: ActionExecutionOptions) => execute("execution.run.ensure", input, options),
-        ensureOrStart: (input: PublicActionInputById["execution.run.ensure_or_start"], options?: ActionExecutionOptions) => execute("execution.run.ensure_or_start", input, options),
-        get: (input: PublicActionInputById["execution.run.get"], options?: ActionExecutionOptions) => execute("execution.run.get", input, options),
-        list: (input: PublicActionInputById["execution.run.list"], options?: ActionExecutionOptions) => execute("execution.run.list", input, options),
-        send: (input: PublicActionInputById["execution.run.send"], options?: ActionExecutionOptions) => execute("execution.run.send", input, options),
-        start: (input: PublicActionInputById["execution.run.start"], options?: ActionExecutionOptions) => execute("execution.run.start", input, options),
-        stop: (input: PublicActionInputById["execution.run.stop"], options?: ActionExecutionOptions) => execute("execution.run.stop", input, options),
-        stream: {
-          cancel: (input: PublicActionInputById["execution.run.stream.cancel"], options?: ActionExecutionOptions) => execute("execution.run.stream.cancel", input, options),
-          read: (input: PublicActionInputById["execution.run.stream.read"], options?: ActionExecutionOptions) => execute("execution.run.stream.read", input, options),
-          start: (input: PublicActionInputById["execution.run.stream.start"], options?: ActionExecutionOptions) => execute("execution.run.stream.start", input, options),
-        },
-        wait: (input: PublicActionInputById["execution.run.wait"], options?: ActionExecutionOptions) => execute("execution.run.wait", input, options),
-      },
-    },
-    file: {
-      editor: {
-        resolve: (input: PublicActionInputById["file.editor.resolve"], options?: ActionExecutionOptions) => execute("file.editor.resolve", input, options),
-        save: (input: PublicActionInputById["file.editor.save"], options?: ActionExecutionOptions) => execute("file.editor.save", input, options),
-      },
-      view: {
-        get: (input: PublicActionInputById["file.view.get"], options?: ActionExecutionOptions) => execute("file.view.get", input, options),
-        preference: {
-          set: (input: PublicActionInputById["file.view.preference.set"], options?: ActionExecutionOptions) => execute("file.view.preference.set", input, options),
-        },
-        set: (input: PublicActionInputById["file.view.set"], options?: ActionExecutionOptions) => execute("file.view.set", input, options),
-      },
-    },
-    files: {
-      save: (input: PublicActionInputById["files.save"], options?: ActionExecutionOptions) => execute("files.save", input, options),
-    },
-    follow: {
-      get: (input: PublicActionInputById["follow.get"], options?: ActionExecutionOptions) => execute("follow.get", input, options),
-      list: (input: PublicActionInputById["follow.list"], options?: ActionExecutionOptions) => execute("follow.list", input, options),
-      preferences: {
-        get: (input: PublicActionInputById["follow.preferences.get"], options?: ActionExecutionOptions) => execute("follow.preferences.get", input, options),
-        set: (input: PublicActionInputById["follow.preferences.set"], options?: ActionExecutionOptions) => execute("follow.preferences.set", input, options),
-      },
-      preview: (input: PublicActionInputById["follow.preview"], options?: ActionExecutionOptions) => execute("follow.preview", input, options),
-      remove: (input: PublicActionInputById["follow.remove"], options?: ActionExecutionOptions) => execute("follow.remove", input, options),
-      set: (input: PublicActionInputById["follow.set"], options?: ActionExecutionOptions) => execute("follow.set", input, options),
-    },
-    friends: {
-      add: (input: PublicActionInputById["friends.add"], options?: ActionExecutionOptions) => execute("friends.add", input, options),
-      remove: (input: PublicActionInputById["friends.remove"], options?: ActionExecutionOptions) => execute("friends.remove", input, options),
-    },
-    growth: {
-      social: {
-        post: {
-          create: (input: PublicActionInputById["growth.social.post.create"], options?: ActionExecutionOptions) => execute("growth.social.post.create", input, options),
-          delete: (input: PublicActionInputById["growth.social.post.delete"], options?: ActionExecutionOptions) => execute("growth.social.post.delete", input, options),
-          get: (input: PublicActionInputById["growth.social.post.get"], options?: ActionExecutionOptions) => execute("growth.social.post.get", input, options),
-          list: (input: PublicActionInputById["growth.social.post.list"], options?: ActionExecutionOptions) => execute("growth.social.post.list", input, options),
-          put: (input: PublicActionInputById["growth.social.post.put"], options?: ActionExecutionOptions) => execute("growth.social.post.put", input, options),
-        },
-      },
-    },
-    home: {
-      accounts: {
-        delete: (input: PublicActionInputById["home.accounts.delete"], options?: ActionExecutionOptions) => execute("home.accounts.delete", input, options),
-        disable: (input: PublicActionInputById["home.accounts.disable"], options?: ActionExecutionOptions) => execute("home.accounts.disable", input, options),
-        enable: (input: PublicActionInputById["home.accounts.enable"], options?: ActionExecutionOptions) => execute("home.accounts.enable", input, options),
-        get: (input: PublicActionInputById["home.accounts.get"], options?: ActionExecutionOptions) => execute("home.accounts.get", input, options),
-        list: (input: PublicActionInputById["home.accounts.list"], options?: ActionExecutionOptions) => execute("home.accounts.list", input, options),
-        role: {
-          set: (input: PublicActionInputById["home.accounts.role.set"], options?: ActionExecutionOptions) => execute("home.accounts.role.set", input, options),
-        },
-        search: (input: PublicActionInputById["home.accounts.search"], options?: ActionExecutionOptions) => execute("home.accounts.search", input, options),
-        signOutEverywhere: (input: PublicActionInputById["home.accounts.signOutEverywhere"], options?: ActionExecutionOptions) => execute("home.accounts.signOutEverywhere", input, options),
-      },
-      audit: {
-        list: (input: PublicActionInputById["home.audit.list"], options?: ActionExecutionOptions) => execute("home.audit.list", input, options),
-      },
-      billing: {
-        bulk: {
-          apply: (input: PublicActionInputById["home.billing.bulk.apply"], options?: ActionExecutionOptions) => execute("home.billing.bulk.apply", input, options),
-          preview: (input: PublicActionInputById["home.billing.bulk.preview"], options?: ActionExecutionOptions) => execute("home.billing.bulk.preview", input, options),
-        },
-        credits: {
-          adjust: (input: PublicActionInputById["home.billing.credits.adjust"], options?: ActionExecutionOptions) => execute("home.billing.credits.adjust", input, options),
-        },
-        people: {
-          get: (input: PublicActionInputById["home.billing.people.get"], options?: ActionExecutionOptions) => execute("home.billing.people.get", input, options),
-          list: (input: PublicActionInputById["home.billing.people.list"], options?: ActionExecutionOptions) => execute("home.billing.people.list", input, options),
+        name: {
+          set: (input: PublicActionInputById["account.name.set"], options?: ActionExecutionOptions) => execute("account.name.set", input, options),
         },
         plan: {
-          cancel: (input: PublicActionInputById["home.billing.plan.cancel"], options?: ActionExecutionOptions) => execute("home.billing.plan.cancel", input, options),
-          set: (input: PublicActionInputById["home.billing.plan.set"], options?: ActionExecutionOptions) => execute("home.billing.plan.set", input, options),
-        },
-        queue: {
-          list: (input: PublicActionInputById["home.billing.queue.list"], options?: ActionExecutionOptions) => execute("home.billing.queue.list", input, options),
-        },
-        reset: {
-          grant: (input: PublicActionInputById["home.billing.reset.grant"], options?: ActionExecutionOptions) => execute("home.billing.reset.grant", input, options),
-          token: {
-            issue: (input: PublicActionInputById["home.billing.reset.token.issue"], options?: ActionExecutionOptions) => execute("home.billing.reset.token.issue", input, options),
-          },
-        },
-        resync: (input: PublicActionInputById["home.billing.resync"], options?: ActionExecutionOptions) => execute("home.billing.resync", input, options),
-      },
-      economics: {
-        csv: {
-          export: (input: PublicActionInputById["home.economics.csv.export"], options?: ActionExecutionOptions) => execute("home.economics.csv.export", input, options),
-        },
-        fixedCosts: {
-          apply: (input: PublicActionInputById["home.economics.fixedCosts.apply"], options?: ActionExecutionOptions) => execute("home.economics.fixedCosts.apply", input, options),
-          read: (input: PublicActionInputById["home.economics.fixedCosts.read"], options?: ActionExecutionOptions) => execute("home.economics.fixedCosts.read", input, options),
-        },
-        overview: {
-          read: (input: PublicActionInputById["home.economics.overview.read"], options?: ActionExecutionOptions) => execute("home.economics.overview.read", input, options),
-        },
-        period: {
-          read: (input: PublicActionInputById["home.economics.period.read"], options?: ActionExecutionOptions) => execute("home.economics.period.read", input, options),
-        },
-        rates: {
-          apply: (input: PublicActionInputById["home.economics.rates.apply"], options?: ActionExecutionOptions) => execute("home.economics.rates.apply", input, options),
-          read: (input: PublicActionInputById["home.economics.rates.read"], options?: ActionExecutionOptions) => execute("home.economics.rates.read", input, options),
-        },
-      },
-      emptiness: {
-        get: (input: PublicActionInputById["home.emptiness.get"], options?: ActionExecutionOptions) => execute("home.emptiness.get", input, options),
-      },
-      governance: {
-        claim: (input: PublicActionInputById["home.governance.claim"], options?: ActionExecutionOptions) => execute("home.governance.claim", input, options),
-        eligibility: {
-          get: (input: PublicActionInputById["home.governance.eligibility.get"], options?: ActionExecutionOptions) => execute("home.governance.eligibility.get", input, options),
-        },
-        get: (input: PublicActionInputById["home.governance.get"], options?: ActionExecutionOptions) => execute("home.governance.get", input, options),
-      },
-      hub: {
-        layout: {
-          get: (input: PublicActionInputById["home.hub.layout.get"], options?: ActionExecutionOptions) => execute("home.hub.layout.get", input, options),
-          update: (input: PublicActionInputById["home.hub.layout.update"], options?: ActionExecutionOptions) => execute("home.hub.layout.update", input, options),
-        },
-      },
-      identity: {
-        connections: {
-          list: (input: PublicActionInputById["home.identity.connections.list"], options?: ActionExecutionOptions) => execute("home.identity.connections.list", input, options),
-          remove: {
-            preview: (input: PublicActionInputById["home.identity.connections.remove.preview"], options?: ActionExecutionOptions) => execute("home.identity.connections.remove.preview", input, options),
-          },
-          test: {
-            consume: (input: PublicActionInputById["home.identity.connections.test.consume"], options?: ActionExecutionOptions) => execute("home.identity.connections.test.consume", input, options),
-            start: (input: PublicActionInputById["home.identity.connections.test.start"], options?: ActionExecutionOptions) => execute("home.identity.connections.test.start", input, options),
-          },
-        },
-        workos: {
-          adminPortalLink: {
-            create: (input: PublicActionInputById["home.identity.workos.adminPortalLink.create"], options?: ActionExecutionOptions) => execute("home.identity.workos.adminPortalLink.create", input, options),
-          },
-        },
-      },
-      mailDelivery: {
-        get: (input: PublicActionInputById["home.mailDelivery.get"], options?: ActionExecutionOptions) => execute("home.mailDelivery.get", input, options),
-        test: (input: PublicActionInputById["home.mailDelivery.test"], options?: ActionExecutionOptions) => execute("home.mailDelivery.test", input, options),
-      },
-      plans: {
-        editor: {
-          apply: (input: PublicActionInputById["home.plans.editor.apply"], options?: ActionExecutionOptions) => execute("home.plans.editor.apply", input, options),
-          preview: (input: PublicActionInputById["home.plans.editor.preview"], options?: ActionExecutionOptions) => execute("home.plans.editor.preview", input, options),
-          read: (input: PublicActionInputById["home.plans.editor.read"], options?: ActionExecutionOptions) => execute("home.plans.editor.read", input, options),
-        },
-      },
-      policy: {
-        set: (input: PublicActionInputById["home.policy.set"], options?: ActionExecutionOptions) => execute("home.policy.set", input, options),
-      },
-      publicProfiles: {
-        handleReclaim: (input: PublicActionInputById["home.public_profiles.handle_reclaim"], options?: ActionExecutionOptions) => execute("home.public_profiles.handle_reclaim", input, options),
-        restore: (input: PublicActionInputById["home.public_profiles.restore"], options?: ActionExecutionOptions) => execute("home.public_profiles.restore", input, options),
-        restrict: (input: PublicActionInputById["home.public_profiles.restrict"], options?: ActionExecutionOptions) => execute("home.public_profiles.restrict", input, options),
-      },
-      reachability: {
-        get: (input: PublicActionInputById["home.reachability.get"], options?: ActionExecutionOptions) => execute("home.reachability.get", input, options),
-        iroh: {
-          set: (input: PublicActionInputById["home.reachability.iroh.set"], options?: ActionExecutionOptions) => execute("home.reachability.iroh.set", input, options),
-        },
-      },
-      reachNudge: {
-        dismiss: (input: PublicActionInputById["home.reachNudge.dismiss"], options?: ActionExecutionOptions) => execute("home.reachNudge.dismiss", input, options),
-      },
-      retention: {
-        dryRun: (input: PublicActionInputById["home.retention.dryRun"], options?: ActionExecutionOptions) => execute("home.retention.dryRun", input, options),
-      },
-      runtime: {
-        get: (input: PublicActionInputById["home.runtime.get"], options?: ActionExecutionOptions) => execute("home.runtime.get", input, options),
-        restart: (input: PublicActionInputById["home.runtime.restart"], options?: ActionExecutionOptions) => execute("home.runtime.restart", input, options),
-      },
-      settings: {
-        get: (input: PublicActionInputById["home.settings.get"], options?: ActionExecutionOptions) => execute("home.settings.get", input, options),
-        set: (input: PublicActionInputById["home.settings.set"], options?: ActionExecutionOptions) => execute("home.settings.set", input, options),
-      },
-    },
-    homes: {
-      connect: (input: PublicActionInputById["homes.connect"], options?: ActionExecutionOptions) => execute("homes.connect", input, options),
-      connectAndFocus: (input: PublicActionInputById["homes.connect_and_focus"], options?: ActionExecutionOptions) => execute("homes.connect_and_focus", input, options),
-      forget: (input: PublicActionInputById["homes.forget"], options?: ActionExecutionOptions) => execute("homes.forget", input, options),
-      personal: {
-        create: (input: PublicActionInputById["homes.personal.create"], options?: ActionExecutionOptions) => execute("homes.personal.create", input, options),
-      },
-      reconnect: (input: PublicActionInputById["homes.reconnect"], options?: ActionExecutionOptions) => execute("homes.reconnect", input, options),
-      switch: (input: PublicActionInputById["homes.switch"], options?: ActionExecutionOptions) => execute("homes.switch", input, options),
-    },
-    identity: {
-      githubApps: {
-        cloneSources: {
-          list: (input: PublicActionInputById["identity.githubApps.cloneSources.list"], options?: ActionExecutionOptions) => execute("identity.githubApps.cloneSources.list", input, options),
-        },
-        list: (input: PublicActionInputById["identity.githubApps.list"], options?: ActionExecutionOptions) => execute("identity.githubApps.list", input, options),
-      },
-      providers: {
-        list: (input: PublicActionInputById["identity.providers.list"], options?: ActionExecutionOptions) => execute("identity.providers.list", input, options),
-        remove: {
-          preview: (input: PublicActionInputById["identity.providers.remove.preview"], options?: ActionExecutionOptions) => execute("identity.providers.remove.preview", input, options),
-        },
-        test: {
-          consume: (input: PublicActionInputById["identity.providers.test.consume"], options?: ActionExecutionOptions) => execute("identity.providers.test.consume", input, options),
-          start: (input: PublicActionInputById["identity.providers.test.start"], options?: ActionExecutionOptions) => execute("identity.providers.test.start", input, options),
-        },
-      },
-    },
-    inbox: {
-      get: (input: PublicActionInputById["inbox.get"], options?: ActionExecutionOptions) => execute("inbox.get", input, options),
-      markAllRead: (input: PublicActionInputById["inbox.mark_all_read"], options?: ActionExecutionOptions) => execute("inbox.mark_all_read", input, options),
-      notice: {
-        dismiss: (input: PublicActionInputById["inbox.notice.dismiss"], options?: ActionExecutionOptions) => execute("inbox.notice.dismiss", input, options),
-        reminder: {
-          set: (input: PublicActionInputById["inbox.notice.reminder.set"], options?: ActionExecutionOptions) => execute("inbox.notice.reminder.set", input, options),
-        },
-      },
-    },
-    launchProfiles: {
-      create: (input: PublicActionInputById["launch_profiles.create"], options?: ActionExecutionOptions) => execute("launch_profiles.create", input, options),
-      delete: (input: PublicActionInputById["launch_profiles.delete"], options?: ActionExecutionOptions) => execute("launch_profiles.delete", input, options),
-      draft: {
-        discard: (input: PublicActionInputById["launch_profiles.draft.discard"], options?: ActionExecutionOptions) => execute("launch_profiles.draft.discard", input, options),
-      },
-      duplicate: (input: PublicActionInputById["launch_profiles.duplicate"], options?: ActionExecutionOptions) => execute("launch_profiles.duplicate", input, options),
-      edit: (input: PublicActionInputById["launch_profiles.edit"], options?: ActionExecutionOptions) => execute("launch_profiles.edit", input, options),
-      enabled: {
-        set: (input: PublicActionInputById["launch_profiles.enabled.set"], options?: ActionExecutionOptions) => execute("launch_profiles.enabled.set", input, options),
-      },
-      favorite: {
-        set: (input: PublicActionInputById["launch_profiles.favorite.set"], options?: ActionExecutionOptions) => execute("launch_profiles.favorite.set", input, options),
-      },
-      legacy: {
-        convert: (input: PublicActionInputById["launch_profiles.legacy.convert"], options?: ActionExecutionOptions) => execute("launch_profiles.legacy.convert", input, options),
-        preview: (input: PublicActionInputById["launch_profiles.legacy.preview"], options?: ActionExecutionOptions) => execute("launch_profiles.legacy.preview", input, options),
-        resolveConflict: (input: PublicActionInputById["launch_profiles.legacy.resolve_conflict"], options?: ActionExecutionOptions) => execute("launch_profiles.legacy.resolve_conflict", input, options),
-      },
-      promptStack: {
-        update: (input: PublicActionInputById["launch_profiles.prompt_stack.update"], options?: ActionExecutionOptions) => execute("launch_profiles.prompt_stack.update", input, options),
-      },
-      publish: (input: PublicActionInputById["launch_profiles.publish"], options?: ActionExecutionOptions) => execute("launch_profiles.publish", input, options),
-      read: (input: PublicActionInputById["launch_profiles.read"], options?: ActionExecutionOptions) => execute("launch_profiles.read", input, options),
-      save: (input: PublicActionInputById["launch_profiles.save"], options?: ActionExecutionOptions) => execute("launch_profiles.save", input, options),
-      search: (input: PublicActionInputById["launch_profiles.search"], options?: ActionExecutionOptions) => execute("launch_profiles.search", input, options),
-      secrets: {
-        select: (input: PublicActionInputById["launch_profiles.secrets.select"], options?: ActionExecutionOptions) => execute("launch_profiles.secrets.select", input, options),
-      },
-      select: (input: PublicActionInputById["launch_profiles.select"], options?: ActionExecutionOptions) => execute("launch_profiles.select", input, options),
-    },
-    links: {
-      openExternal: (input: PublicActionInputById["links.openExternal"], options?: ActionExecutionOptions) => execute("links.openExternal", input, options),
-    },
-    localServices: {
-      actions: {
-        copyUrl: (input: PublicActionInputById["localServices.actions.copyUrl"], options?: ActionExecutionOptions) => execute("localServices.actions.copyUrl", input, options),
-        forget: (input: PublicActionInputById["localServices.actions.forget"], options?: ActionExecutionOptions) => execute("localServices.actions.forget", input, options),
-        openPreview: (input: PublicActionInputById["localServices.actions.openPreview"], options?: ActionExecutionOptions) => execute("localServices.actions.openPreview", input, options),
-        restartManaged: (input: PublicActionInputById["localServices.actions.restartManaged"], options?: ActionExecutionOptions) => execute("localServices.actions.restartManaged", input, options),
-        stopManaged: (input: PublicActionInputById["localServices.actions.stopManaged"], options?: ActionExecutionOptions) => execute("localServices.actions.stopManaged", input, options),
-        terminateDetected: (input: PublicActionInputById["localServices.actions.terminateDetected"], options?: ActionExecutionOptions) => execute("localServices.actions.terminateDetected", input, options),
-      },
-      inventory: {
-        list: (input: PublicActionInputById["localServices.inventory.list"], options?: ActionExecutionOptions) => execute("localServices.inventory.list", input, options),
-        refresh: (input: PublicActionInputById["localServices.inventory.refresh"], options?: ActionExecutionOptions) => execute("localServices.inventory.refresh", input, options),
-      },
-      launcher: {
-        history: {
-          clear: (input: PublicActionInputById["localServices.launcher.history.clear"], options?: ActionExecutionOptions) => execute("localServices.launcher.history.clear", input, options),
-        },
-        openPreview: (input: PublicActionInputById["localServices.launcher.openPreview"], options?: ActionExecutionOptions) => execute("localServices.launcher.openPreview", input, options),
-        registerPreview: (input: PublicActionInputById["localServices.launcher.registerPreview"], options?: ActionExecutionOptions) => execute("localServices.launcher.registerPreview", input, options),
-        snapshot: (input: PublicActionInputById["localServices.launcher.snapshot"], options?: ActionExecutionOptions) => execute("localServices.launcher.snapshot", input, options),
-        start: (input: PublicActionInputById["localServices.launcher.start"], options?: ActionExecutionOptions) => execute("localServices.launcher.start", input, options),
-      },
-      preview: {
-        openOrCreate: (input: PublicActionInputById["localServices.preview.openOrCreate"], options?: ActionExecutionOptions) => execute("localServices.preview.openOrCreate", input, options),
-        revoke: (input: PublicActionInputById["localServices.preview.revoke"], options?: ActionExecutionOptions) => execute("localServices.preview.revoke", input, options),
-        status: (input: PublicActionInputById["localServices.preview.status"], options?: ActionExecutionOptions) => execute("localServices.preview.status", input, options),
-      },
-      publicPreview: {
-        copyUrl: (input: PublicActionInputById["localServices.publicPreview.copyUrl"], options?: ActionExecutionOptions) => execute("localServices.publicPreview.copyUrl", input, options),
-        create: (input: PublicActionInputById["localServices.publicPreview.create"], options?: ActionExecutionOptions) => execute("localServices.publicPreview.create", input, options),
-        revoke: (input: PublicActionInputById["localServices.publicPreview.revoke"], options?: ActionExecutionOptions) => execute("localServices.publicPreview.revoke", input, options),
-        status: (input: PublicActionInputById["localServices.publicPreview.status"], options?: ActionExecutionOptions) => execute("localServices.publicPreview.status", input, options),
-      },
-    },
-    machines: {
-      access: {
-        grant: {
-          remove: (input: PublicActionInputById["machines.access.grant.remove"], options?: ActionExecutionOptions) => execute("machines.access.grant.remove", input, options),
-          set: (input: PublicActionInputById["machines.access.grant.set"], options?: ActionExecutionOptions) => execute("machines.access.grant.set", input, options),
-        },
-        grants: {
-          list: (input: PublicActionInputById["machines.access.grants.list"], options?: ActionExecutionOptions) => execute("machines.access.grants.list", input, options),
-        },
-        leave: (input: PublicActionInputById["machines.access.leave"], options?: ActionExecutionOptions) => execute("machines.access.leave", input, options),
-        prepareKeys: (input: PublicActionInputById["machines.access.prepareKeys"], options?: ActionExecutionOptions) => execute("machines.access.prepareKeys", input, options),
-      },
-      activity: {
-        list: (input: PublicActionInputById["machines.activity.list"], options?: ActionExecutionOptions) => execute("machines.activity.list", input, options),
-      },
-      add: {
-        command: (input: PublicActionInputById["machines.add.command"], options?: ActionExecutionOptions) => execute("machines.add.command", input, options),
-        local: {
-          cancel: (input: PublicActionInputById["machines.add.local.cancel"], options?: ActionExecutionOptions) => execute("machines.add.local.cancel", input, options),
-          start: (input: PublicActionInputById["machines.add.local.start"], options?: ActionExecutionOptions) => execute("machines.add.local.start", input, options),
-        },
-        ssh: {
-          cancel: (input: PublicActionInputById["machines.add.ssh.cancel"], options?: ActionExecutionOptions) => execute("machines.add.ssh.cancel", input, options),
-          respond: (input: PublicActionInputById["machines.add.ssh.respond"], options?: ActionExecutionOptions) => execute("machines.add.ssh.respond", input, options),
-          start: (input: PublicActionInputById["machines.add.ssh.start"], options?: ActionExecutionOptions) => execute("machines.add.ssh.start", input, options),
-          status: (input: PublicActionInputById["machines.add.ssh.status"], options?: ActionExecutionOptions) => execute("machines.add.ssh.status", input, options),
-        },
-      },
-      agentIsolation: {
-        preview: (input: PublicActionInputById["machines.agentIsolation.preview"], options?: ActionExecutionOptions) => execute("machines.agentIsolation.preview", input, options),
-        set: (input: PublicActionInputById["machines.agentIsolation.set"], options?: ActionExecutionOptions) => execute("machines.agentIsolation.set", input, options),
-        status: (input: PublicActionInputById["machines.agentIsolation.status"], options?: ActionExecutionOptions) => execute("machines.agentIsolation.status", input, options),
-      },
-      agents: {
-        install: {
-          cancel: (input: PublicActionInputById["machines.agents.install.cancel"], options?: ActionExecutionOptions) => execute("machines.agents.install.cancel", input, options),
-          list: (input: PublicActionInputById["machines.agents.install.list"], options?: ActionExecutionOptions) => execute("machines.agents.install.list", input, options),
-          start: (input: PublicActionInputById["machines.agents.install"], options?: ActionExecutionOptions) => execute("machines.agents.install", input, options),
-          status: (input: PublicActionInputById["machines.agents.install.status"], options?: ActionExecutionOptions) => execute("machines.agents.install.status", input, options),
-        },
-        list: (input: PublicActionInputById["machines.agents.list"], options?: ActionExecutionOptions) => execute("machines.agents.list", input, options),
-        signIn: {
-          cancel: (input: PublicActionInputById["machines.agents.signIn.cancel"], options?: ActionExecutionOptions) => execute("machines.agents.signIn.cancel", input, options),
-          restart: (input: PublicActionInputById["machines.agents.signIn.restart"], options?: ActionExecutionOptions) => execute("machines.agents.signIn.restart", input, options),
-          start: (input: PublicActionInputById["machines.agents.signIn.start"], options?: ActionExecutionOptions) => execute("machines.agents.signIn.start", input, options),
-          status: (input: PublicActionInputById["machines.agents.signIn.status"], options?: ActionExecutionOptions) => execute("machines.agents.signIn.status", input, options),
-        },
-        uninstall: (input: PublicActionInputById["machines.agents.uninstall"], options?: ActionExecutionOptions) => execute("machines.agents.uninstall", input, options),
-      },
-      alwaysOn: {
-        enrollment: {
-          set: (input: PublicActionInputById["machines.alwaysOn.enrollment.set"], options?: ActionExecutionOptions) => execute("machines.alwaysOn.enrollment.set", input, options),
-        },
-      },
-      capabilities: {
-        detect: (input: PublicActionInputById["machines.capabilities.detect"], options?: ActionExecutionOptions) => execute("machines.capabilities.detect", input, options),
-        install: (input: PublicActionInputById["machines.capabilities.install"], options?: ActionExecutionOptions) => execute("machines.capabilities.install", input, options),
-      },
-      cli: {
-        update: (input: PublicActionInputById["machines.cli.update"], options?: ActionExecutionOptions) => execute("machines.cli.update", input, options),
-        updateRemote: (input: PublicActionInputById["machines.cli.updateRemote"], options?: ActionExecutionOptions) => execute("machines.cli.updateRemote", input, options),
-      },
-      command: {
-        run: (input: PublicActionInputById["machines.command.run"], options?: ActionExecutionOptions) => execute("machines.command.run", input, options),
-      },
-      daemon: {
-        stop: (input: PublicActionInputById["machines.daemon.stop"], options?: ActionExecutionOptions) => execute("machines.daemon.stop", input, options),
-      },
-      detail: (input: PublicActionInputById["machines.detail"], options?: ActionExecutionOptions) => execute("machines.detail", input, options),
-      doctor: {
-        snapshot: (input: PublicActionInputById["machines.doctor.snapshot"], options?: ActionExecutionOptions) => execute("machines.doctor.snapshot", input, options),
-      },
-      driveReach: {
-        get: (input: PublicActionInputById["machines.driveReach.get"], options?: ActionExecutionOptions) => execute("machines.driveReach.get", input, options),
-        set: (input: PublicActionInputById["machines.driveReach.set"], options?: ActionExecutionOptions) => execute("machines.driveReach.set", input, options),
-      },
-      guard: {
-        activity: {
-          list: (input: PublicActionInputById["machines.guard.activity.list"], options?: ActionExecutionOptions) => execute("machines.guard.activity.list", input, options),
-          undo: (input: PublicActionInputById["machines.guard.activity.undo"], options?: ActionExecutionOptions) => execute("machines.guard.activity.undo", input, options),
-        },
-        get: (input: PublicActionInputById["machines.guard.get"], options?: ActionExecutionOptions) => execute("machines.guard.get", input, options),
-        idleStop: {
-          keepRunning: (input: PublicActionInputById["machines.guard.idleStop.keepRunning"], options?: ActionExecutionOptions) => execute("machines.guard.idleStop.keepRunning", input, options),
-        },
-        sessionCeiling: {
-          set: (input: PublicActionInputById["machines.guard.sessionCeiling.set"], options?: ActionExecutionOptions) => execute("machines.guard.sessionCeiling.set", input, options),
-        },
-      },
-      isolation: {
-        get: (input: PublicActionInputById["machines.isolation.get"], options?: ActionExecutionOptions) => execute("machines.isolation.get", input, options),
-        set: (input: PublicActionInputById["machines.isolation.set"], options?: ActionExecutionOptions) => execute("machines.isolation.set", input, options),
-      },
-      list: (input: PublicActionInputById["machines.list"], options?: ActionExecutionOptions) => execute("machines.list", input, options),
-      local: {
-        service: {
-          autostart: {
-            set: (input: PublicActionInputById["machines.local.service.autostart.set"], options?: ActionExecutionOptions) => execute("machines.local.service.autostart.set", input, options),
-          },
-          cancel: (input: PublicActionInputById["machines.local.service.cancel"], options?: ActionExecutionOptions) => execute("machines.local.service.cancel", input, options),
-          disconnect: (input: PublicActionInputById["machines.local.service.disconnect"], options?: ActionExecutionOptions) => execute("machines.local.service.disconnect", input, options),
-          pathExposure: {
-            set: (input: PublicActionInputById["machines.local.service.pathExposure.set"], options?: ActionExecutionOptions) => execute("machines.local.service.pathExposure.set", input, options),
-          },
-          restart: (input: PublicActionInputById["machines.local.service.restart"], options?: ActionExecutionOptions) => execute("machines.local.service.restart", input, options),
-          start: (input: PublicActionInputById["machines.local.service.start"], options?: ActionExecutionOptions) => execute("machines.local.service.start", input, options),
-          status: (input: PublicActionInputById["machines.local.service.status"], options?: ActionExecutionOptions) => execute("machines.local.service.status", input, options),
-          stop: (input: PublicActionInputById["machines.local.service.stop"], options?: ActionExecutionOptions) => execute("machines.local.service.stop", input, options),
-          update: (input: PublicActionInputById["machines.local.service.update"], options?: ActionExecutionOptions) => execute("machines.local.service.update", input, options),
-        },
-      },
-      localHistory: {
-        cleanup: {
-          preview: (input: PublicActionInputById["machines.localHistory.cleanup.preview"], options?: ActionExecutionOptions) => execute("machines.localHistory.cleanup.preview", input, options),
-          set: (input: PublicActionInputById["machines.localHistory.cleanup.set"], options?: ActionExecutionOptions) => execute("machines.localHistory.cleanup.set", input, options),
-        },
-        due: {
-          list: (input: PublicActionInputById["machines.localHistory.due.list"], options?: ActionExecutionOptions) => execute("machines.localHistory.due.list", input, options),
-        },
-        keep: (input: PublicActionInputById["machines.localHistory.keep"], options?: ActionExecutionOptions) => execute("machines.localHistory.keep", input, options),
-        letGo: (input: PublicActionInputById["machines.localHistory.letGo"], options?: ActionExecutionOptions) => execute("machines.localHistory.letGo", input, options),
-        retention: {
-          set: (input: PublicActionInputById["machines.localHistory.retention.set"], options?: ActionExecutionOptions) => execute("machines.localHistory.retention.set", input, options),
-        },
-        sessions: {
-          list: (input: PublicActionInputById["machines.localHistory.sessions.list"], options?: ActionExecutionOptions) => execute("machines.localHistory.sessions.list", input, options),
-        },
-        status: {
-          get: (input: PublicActionInputById["machines.localHistory.status.get"], options?: ActionExecutionOptions) => execute("machines.localHistory.status.get", input, options),
-        },
-      },
-      maintenance: {
-        get: (input: PublicActionInputById["machines.maintenance.get"], options?: ActionExecutionOptions) => execute("machines.maintenance.get", input, options),
-        set: (input: PublicActionInputById["machines.maintenance.set"], options?: ActionExecutionOptions) => execute("machines.maintenance.set", input, options),
-      },
-      managed: {
-        acquire: (input: PublicActionInputById["machines.managed.acquire"], options?: ActionExecutionOptions) => execute("machines.managed.acquire", input, options),
-        birth: {
-          get: (input: PublicActionInputById["machines.managed.birth.get"], options?: ActionExecutionOptions) => execute("machines.managed.birth.get", input, options),
-        },
-        bootstrap: {
-          respond: (input: PublicActionInputById["machines.managed.bootstrap.respond"], options?: ActionExecutionOptions) => execute("machines.managed.bootstrap.respond", input, options),
-          retry: (input: PublicActionInputById["machines.managed.bootstrap.retry"], options?: ActionExecutionOptions) => execute("machines.managed.bootstrap.retry", input, options),
-        },
-        cancel: (input: PublicActionInputById["machines.managed.cancel"], options?: ActionExecutionOptions) => execute("machines.managed.cancel", input, options),
-        controller: {
-          update: (input: PublicActionInputById["machines.managed.controller.update"], options?: ActionExecutionOptions) => execute("machines.managed.controller.update", input, options),
-        },
-        credentials: {
-          install: (input: PublicActionInputById["machines.managed.credentials.install"], options?: ActionExecutionOptions) => execute("machines.managed.credentials.install", input, options),
-        },
-        delete: (input: PublicActionInputById["machines.managed.delete"], options?: ActionExecutionOptions) => execute("machines.managed.delete", input, options),
-        exec: (input: PublicActionInputById["machines.managed.exec"], options?: ActionExecutionOptions) => execute("machines.managed.exec", input, options),
-        get: (input: PublicActionInputById["machines.managed.get"], options?: ActionExecutionOptions) => execute("machines.managed.get", input, options),
-        inspect: (input: PublicActionInputById["machines.managed.inspect"], options?: ActionExecutionOptions) => execute("machines.managed.inspect", input, options),
-        list: (input: PublicActionInputById["machines.managed.list"], options?: ActionExecutionOptions) => execute("machines.managed.list", input, options),
-        power: {
-          set: (input: PublicActionInputById["machines.managed.power.set"], options?: ActionExecutionOptions) => execute("machines.managed.power.set", input, options),
-        },
-        rebuild: (input: PublicActionInputById["machines.managed.rebuild"], options?: ActionExecutionOptions) => execute("machines.managed.rebuild", input, options),
-        references: {
-          get: (input: PublicActionInputById["machines.managed.references.get"], options?: ActionExecutionOptions) => execute("machines.managed.references.get", input, options),
-        },
-        resize: (input: PublicActionInputById["machines.managed.resize"], options?: ActionExecutionOptions) => execute("machines.managed.resize", input, options),
-        retention: {
-          update: (input: PublicActionInputById["machines.managed.retention.update"], options?: ActionExecutionOptions) => execute("machines.managed.retention.update", input, options),
-        },
-        retire: (input: PublicActionInputById["machines.managed.retire"], options?: ActionExecutionOptions) => execute("machines.managed.retire", input, options),
-        setup: {
-          skip: (input: PublicActionInputById["machines.managed.setup.skip"], options?: ActionExecutionOptions) => execute("machines.managed.setup.skip", input, options),
-        },
-      },
-      metadata: {
-        update: (input: PublicActionInputById["machines.metadata.update"], options?: ActionExecutionOptions) => execute("machines.metadata.update", input, options),
-      },
-      pairing: {
-        cancel: (input: PublicActionInputById["machines.pairing.cancel"], options?: ActionExecutionOptions) => execute("machines.pairing.cancel", input, options),
-        create: (input: PublicActionInputById["machines.pairing.create"], options?: ActionExecutionOptions) => execute("machines.pairing.create", input, options),
-      },
-      pools: {
-        create: (input: PublicActionInputById["machines.pools.create"], options?: ActionExecutionOptions) => execute("machines.pools.create", input, options),
-        delete: (input: PublicActionInputById["machines.pools.delete"], options?: ActionExecutionOptions) => execute("machines.pools.delete", input, options),
-        get: (input: PublicActionInputById["machines.pools.get"], options?: ActionExecutionOptions) => execute("machines.pools.get", input, options),
-        list: (input: PublicActionInputById["machines.pools.list"], options?: ActionExecutionOptions) => execute("machines.pools.list", input, options),
-        resolve: (input: PublicActionInputById["machines.pools.resolve"], options?: ActionExecutionOptions) => execute("machines.pools.resolve", input, options),
-        update: (input: PublicActionInputById["machines.pools.update"], options?: ActionExecutionOptions) => execute("machines.pools.update", input, options),
-      },
-      presence: {
-        read: (input: PublicActionInputById["machines.presence.read"], options?: ActionExecutionOptions) => execute("machines.presence.read", input, options),
-      },
-      presets: {
-        archive: (input: PublicActionInputById["machines.presets.archive"], options?: ActionExecutionOptions) => execute("machines.presets.archive", input, options),
-        create: (input: PublicActionInputById["machines.presets.create"], options?: ActionExecutionOptions) => execute("machines.presets.create", input, options),
-        get: (input: PublicActionInputById["machines.presets.get"], options?: ActionExecutionOptions) => execute("machines.presets.get", input, options),
-        list: (input: PublicActionInputById["machines.presets.list"], options?: ActionExecutionOptions) => execute("machines.presets.list", input, options),
-        prepare: (input: PublicActionInputById["machines.presets.prepare"], options?: ActionExecutionOptions) => execute("machines.presets.prepare", input, options),
-        restore: (input: PublicActionInputById["machines.presets.restore"], options?: ActionExecutionOptions) => execute("machines.presets.restore", input, options),
-        update: (input: PublicActionInputById["machines.presets.update"], options?: ActionExecutionOptions) => execute("machines.presets.update", input, options),
-      },
-      processes: {
-        check: (input: PublicActionInputById["machines.processes.check"], options?: ActionExecutionOptions) => execute("machines.processes.check", input, options),
-        get: (input: PublicActionInputById["machines.processes.get"], options?: ActionExecutionOptions) => execute("machines.processes.get", input, options),
-        kill: (input: PublicActionInputById["machines.processes.kill"], options?: ActionExecutionOptions) => execute("machines.processes.kill", input, options),
-        leftBehind: {
-          cleanUp: (input: PublicActionInputById["machines.processes.leftBehind.cleanUp"], options?: ActionExecutionOptions) => execute("machines.processes.leftBehind.cleanUp", input, options),
-        },
-        list: (input: PublicActionInputById["machines.processes.list"], options?: ActionExecutionOptions) => execute("machines.processes.list", input, options),
-        startAgain: (input: PublicActionInputById["machines.processes.startAgain"], options?: ActionExecutionOptions) => execute("machines.processes.startAgain", input, options),
-        stop: (input: PublicActionInputById["machines.processes.stop"], options?: ActionExecutionOptions) => execute("machines.processes.stop", input, options),
-      },
-      provisioners: {
-        check: (input: PublicActionInputById["machines.provisioners.check"], options?: ActionExecutionOptions) => execute("machines.provisioners.check", input, options),
-        list: (input: PublicActionInputById["machines.provisioners.list"], options?: ActionExecutionOptions) => execute("machines.provisioners.list", input, options),
-        options: (input: PublicActionInputById["machines.provisioners.options"], options?: ActionExecutionOptions) => execute("machines.provisioners.options", input, options),
-      },
-      reachability: {
-        configure: (input: PublicActionInputById["machines.reachability.configure"], options?: ActionExecutionOptions) => execute("machines.reachability.configure", input, options),
-        inspect: (input: PublicActionInputById["machines.reachability.inspect"], options?: ActionExecutionOptions) => execute("machines.reachability.inspect", input, options),
-      },
-      reboot: (input: PublicActionInputById["machines.reboot"], options?: ActionExecutionOptions) => execute("machines.reboot", input, options),
-      remove: (input: PublicActionInputById["machines.remove"], options?: ActionExecutionOptions) => execute("machines.remove", input, options),
-      replacement: {
-        clear: (input: PublicActionInputById["machines.replacement.clear"], options?: ActionExecutionOptions) => execute("machines.replacement.clear", input, options),
-        set: (input: PublicActionInputById["machines.replacement.set"], options?: ActionExecutionOptions) => execute("machines.replacement.set", input, options),
-      },
-      resources: {
-        outcomes: {
-          read: (input: PublicActionInputById["machines.resources.outcomes.read"], options?: ActionExecutionOptions) => execute("machines.resources.outcomes.read", input, options),
-        },
-        policy: {
-          get: (input: PublicActionInputById["machines.resources.policy.get"], options?: ActionExecutionOptions) => execute("machines.resources.policy.get", input, options),
-          set: (input: PublicActionInputById["machines.resources.policy.set"], options?: ActionExecutionOptions) => execute("machines.resources.policy.set", input, options),
-        },
-      },
-      roles: {
-        get: (input: PublicActionInputById["machines.roles.get"], options?: ActionExecutionOptions) => execute("machines.roles.get", input, options),
-        list: (input: PublicActionInputById["machines.roles.list"], options?: ActionExecutionOptions) => execute("machines.roles.list", input, options),
-        set: (input: PublicActionInputById["machines.roles.set"], options?: ActionExecutionOptions) => execute("machines.roles.set", input, options),
-      },
-      runs: {
-        list: (input: PublicActionInputById["machines.runs.list"], options?: ActionExecutionOptions) => execute("machines.runs.list", input, options),
-      },
-      scheduled: {
-        list: (input: PublicActionInputById["machines.scheduled.list"], options?: ActionExecutionOptions) => execute("machines.scheduled.list", input, options),
-        watch: (input: PublicActionInputById["machines.scheduled.watch"], options?: ActionExecutionOptions) => execute("machines.scheduled.watch", input, options),
-      },
-      security: {
-        inspect: (input: PublicActionInputById["machines.security.inspect"], options?: ActionExecutionOptions) => execute("machines.security.inspect", input, options),
-      },
-      services: {
-        adopt: (input: PublicActionInputById["machines.services.adopt"], options?: ActionExecutionOptions) => execute("machines.services.adopt", input, options),
-        control: (input: PublicActionInputById["machines.services.control"], options?: ActionExecutionOptions) => execute("machines.services.control", input, options),
-        detail: (input: PublicActionInputById["machines.services.detail"], options?: ActionExecutionOptions) => execute("machines.services.detail", input, options),
-        discovery: (input: PublicActionInputById["machines.services.discovery"], options?: ActionExecutionOptions) => execute("machines.services.discovery", input, options),
-        exec: (input: PublicActionInputById["machines.services.exec"], options?: ActionExecutionOptions) => execute("machines.services.exec", input, options),
-        list: (input: PublicActionInputById["machines.services.list"], options?: ActionExecutionOptions) => execute("machines.services.list", input, options),
-        logs: {
-          read: (input: PublicActionInputById["machines.services.logs.read"], options?: ActionExecutionOptions) => execute("machines.services.logs.read", input, options),
-        },
-        unwatch: (input: PublicActionInputById["machines.services.unwatch"], options?: ActionExecutionOptions) => execute("machines.services.unwatch", input, options),
-        watch: (input: PublicActionInputById["machines.services.watch"], options?: ActionExecutionOptions) => execute("machines.services.watch", input, options),
-      },
-      setup: {
-        adminAccess: {
-          inspect: (input: PublicActionInputById["machines.setup.adminAccess.inspect"], options?: ActionExecutionOptions) => execute("machines.setup.adminAccess.inspect", input, options),
-          set: (input: PublicActionInputById["machines.setup.adminAccess.set"], options?: ActionExecutionOptions) => execute("machines.setup.adminAccess.set", input, options),
-        },
-        apply: (input: PublicActionInputById["machines.setup.apply"], options?: ActionExecutionOptions) => execute("machines.setup.apply", input, options),
-        plan: (input: PublicActionInputById["machines.setup.plan"], options?: ActionExecutionOptions) => execute("machines.setup.plan", input, options),
-        remove: (input: PublicActionInputById["machines.setup.remove"], options?: ActionExecutionOptions) => execute("machines.setup.remove", input, options),
-        updates: {
-          apply: (input: PublicActionInputById["machines.setup.updates.apply"], options?: ActionExecutionOptions) => execute("machines.setup.updates.apply", input, options),
-          rollout: (input: PublicActionInputById["machines.setup.updates.rollout"], options?: ActionExecutionOptions) => execute("machines.setup.updates.rollout", input, options),
-        },
-      },
-      storage: {
-        category: {
-          list: (input: PublicActionInputById["machines.storage.category.list"], options?: ActionExecutionOptions) => execute("machines.storage.category.list", input, options),
-        },
-        deleteNow: (input: PublicActionInputById["machines.storage.deleteNow"], options?: ActionExecutionOptions) => execute("machines.storage.deleteNow", input, options),
-        docker: {
-          prune: (input: PublicActionInputById["machines.storage.docker.prune"], options?: ActionExecutionOptions) => execute("machines.storage.docker.prune", input, options),
-        },
-        items: {
-          check: (input: PublicActionInputById["machines.storage.items.check"], options?: ActionExecutionOptions) => execute("machines.storage.items.check", input, options),
-        },
-        path: {
-          capacity: {
-            get: (input: PublicActionInputById["machines.storage.path.capacity.get"], options?: ActionExecutionOptions) => execute("machines.storage.path.capacity.get", input, options),
-          },
-        },
-        pile: {
-          get: (input: PublicActionInputById["machines.storage.pile.get"], options?: ActionExecutionOptions) => execute("machines.storage.pile.get", input, options),
-          set: (input: PublicActionInputById["machines.storage.pile.set"], options?: ActionExecutionOptions) => execute("machines.storage.pile.set", input, options),
-        },
-        protected: {
-          add: (input: PublicActionInputById["machines.storage.protected.add"], options?: ActionExecutionOptions) => execute("machines.storage.protected.add", input, options),
-          remove: (input: PublicActionInputById["machines.storage.protected.remove"], options?: ActionExecutionOptions) => execute("machines.storage.protected.remove", input, options),
-        },
-        scan: {
-          cancel: (input: PublicActionInputById["machines.storage.scan.cancel"], options?: ActionExecutionOptions) => execute("machines.storage.scan.cancel", input, options),
-          get: (input: PublicActionInputById["machines.storage.scan.get"], options?: ActionExecutionOptions) => execute("machines.storage.scan.get", input, options),
-          skip: (input: PublicActionInputById["machines.storage.scan.skip"], options?: ActionExecutionOptions) => execute("machines.storage.scan.skip", input, options),
-          start: (input: PublicActionInputById["machines.storage.scan.start"], options?: ActionExecutionOptions) => execute("machines.storage.scan.start", input, options),
-        },
-        size: {
-          refresh: (input: PublicActionInputById["machines.storage.size.refresh"], options?: ActionExecutionOptions) => execute("machines.storage.size.refresh", input, options),
-        },
-        suggestions: {
-          decline: (input: PublicActionInputById["machines.storage.suggestions.decline"], options?: ActionExecutionOptions) => execute("machines.storage.suggestions.decline", input, options),
-          list: (input: PublicActionInputById["machines.storage.suggestions.list"], options?: ActionExecutionOptions) => execute("machines.storage.suggestions.list", input, options),
-        },
-        summary: {
-          get: (input: PublicActionInputById["machines.storage.summary.get"], options?: ActionExecutionOptions) => execute("machines.storage.summary.get", input, options),
-        },
-        trash: {
-          empty: (input: PublicActionInputById["machines.storage.trash.empty"], options?: ActionExecutionOptions) => execute("machines.storage.trash.empty", input, options),
-          move: (input: PublicActionInputById["machines.storage.trash.move"], options?: ActionExecutionOptions) => execute("machines.storage.trash.move", input, options),
-          restore: (input: PublicActionInputById["machines.storage.trash.restore"], options?: ActionExecutionOptions) => execute("machines.storage.trash.restore", input, options),
-        },
-        worktrees: {
-          list: (input: PublicActionInputById["machines.storage.worktrees.list"], options?: ActionExecutionOptions) => execute("machines.storage.worktrees.list", input, options),
-        },
-      },
-      terminal: {
-        open: (input: PublicActionInputById["machines.terminal.open"], options?: ActionExecutionOptions) => execute("machines.terminal.open", input, options),
-        restart: (input: PublicActionInputById["machines.terminal.restart"], options?: ActionExecutionOptions) => execute("machines.terminal.restart", input, options),
-      },
-      vitals: {
-        get: (input: PublicActionInputById["machines.vitals.get"], options?: ActionExecutionOptions) => execute("machines.vitals.get", input, options),
-        history: {
-          get: (input: PublicActionInputById["machines.vitals.history.get"], options?: ActionExecutionOptions) => execute("machines.vitals.history.get", input, options),
-        },
-        summaries: {
-          list: (input: PublicActionInputById["machines.vitals.summaries.list"], options?: ActionExecutionOptions) => execute("machines.vitals.summaries.list", input, options),
-        },
-      },
-      work: {
-        summary: {
-          get: (input: PublicActionInputById["machines.work.summary.get"], options?: ActionExecutionOptions) => execute("machines.work.summary.get", input, options),
-        },
-      },
-      worker: {
-        policy: {
-          get: (input: PublicActionInputById["machines.worker.policy.get"], options?: ActionExecutionOptions) => execute("machines.worker.policy.get", input, options),
-          set: (input: PublicActionInputById["machines.worker.policy.set"], options?: ActionExecutionOptions) => execute("machines.worker.policy.set", input, options),
-        },
-      },
-    },
-    mcp: {
-      found: {
-        adopt: (input: PublicActionInputById["mcp.found.adopt"], options?: ActionExecutionOptions) => execute("mcp.found.adopt", input, options),
-        list: (input: PublicActionInputById["mcp.found.list"], options?: ActionExecutionOptions) => execute("mcp.found.list", input, options),
-      },
-      rules: {
-        set: (input: PublicActionInputById["mcp.rules.set"], options?: ActionExecutionOptions) => execute("mcp.rules.set", input, options),
-      },
-      servers: {
-        create: (input: PublicActionInputById["mcp.servers.create"], options?: ActionExecutionOptions) => execute("mcp.servers.create", input, options),
-        delete: (input: PublicActionInputById["mcp.servers.delete"], options?: ActionExecutionOptions) => execute("mcp.servers.delete", input, options),
-        duplicate: (input: PublicActionInputById["mcp.servers.duplicate"], options?: ActionExecutionOptions) => execute("mcp.servers.duplicate", input, options),
-        import: (input: PublicActionInputById["mcp.servers.import"], options?: ActionExecutionOptions) => execute("mcp.servers.import", input, options),
-        list: (input: PublicActionInputById["mcp.servers.list"], options?: ActionExecutionOptions) => execute("mcp.servers.list", input, options),
-        read: (input: PublicActionInputById["mcp.servers.read"], options?: ActionExecutionOptions) => execute("mcp.servers.read", input, options),
-        signIn: {
-          start: (input: PublicActionInputById["mcp.servers.signIn.start"], options?: ActionExecutionOptions) => execute("mcp.servers.signIn.start", input, options),
-        },
-        test: (input: PublicActionInputById["mcp.servers.test"], options?: ActionExecutionOptions) => execute("mcp.servers.test", input, options),
-        tools: {
-          list: (input: PublicActionInputById["mcp.servers.tools.list"], options?: ActionExecutionOptions) => execute("mcp.servers.tools.list", input, options),
-          set: (input: PublicActionInputById["mcp.servers.tools.set"], options?: ActionExecutionOptions) => execute("mcp.servers.tools.set", input, options),
-        },
-        update: (input: PublicActionInputById["mcp.servers.update"], options?: ActionExecutionOptions) => execute("mcp.servers.update", input, options),
-      },
-    },
-    media: {
-      annotation: {
-        apply: (input: PublicActionInputById["media.annotation.apply"], options?: ActionExecutionOptions) => execute("media.annotation.apply", input, options),
-        read: (input: PublicActionInputById["media.annotation.read"], options?: ActionExecutionOptions) => execute("media.annotation.read", input, options),
-      },
-    },
-    memory: {
-      clearIndex: (input: PublicActionInputById["memory.clear_index"], options?: ActionExecutionOptions) => execute("memory.clear_index", input, options),
-      decision: {
-        save: (input: PublicActionInputById["memory.decision.save"], options?: ActionExecutionOptions) => execute("memory.decision.save", input, options),
-      },
-      ensureUpToDate: (input: PublicActionInputById["memory.ensure_up_to_date"], options?: ActionExecutionOptions) => execute("memory.ensure_up_to_date", input, options),
-      forget: (input: PublicActionInputById["memory.forget"], options?: ActionExecutionOptions) => execute("memory.forget", input, options),
-      getWindow: (input: PublicActionInputById["memory.get_window"], options?: ActionExecutionOptions) => execute("memory.get_window", input, options),
-      list: (input: PublicActionInputById["memory.list"], options?: ActionExecutionOptions) => execute("memory.list", input, options),
-      read: (input: PublicActionInputById["memory.read"], options?: ActionExecutionOptions) => execute("memory.read", input, options),
-      remember: (input: PublicActionInputById["memory.remember"], options?: ActionExecutionOptions) => execute("memory.remember", input, options),
-      search: (input: PublicActionInputById["memory.search"], options?: ActionExecutionOptions) => execute("memory.search", input, options),
-      status: (input: PublicActionInputById["memory.status"], options?: ActionExecutionOptions) => execute("memory.status", input, options),
-      update: (input: PublicActionInputById["memory.update"], options?: ActionExecutionOptions) => execute("memory.update", input, options),
-    },
-    models: {
-      favorite: {
-        set: (input: PublicActionInputById["models.favorite.set"], options?: ActionExecutionOptions) => execute("models.favorite.set", input, options),
-      },
-    },
-    notifications: {
-      desktop: {
-        permission: {
-          read: (input: PublicActionInputById["notifications.desktop.permission.read"], options?: ActionExecutionOptions) => execute("notifications.desktop.permission.read", input, options),
-          request: (input: PublicActionInputById["notifications.desktop.permission.request"], options?: ActionExecutionOptions) => execute("notifications.desktop.permission.request", input, options),
-        },
-      },
-      expoPush: {
-        update: (input: PublicActionInputById["notifications.expoPush.update"], options?: ActionExecutionOptions) => execute("notifications.expoPush.update", input, options),
-      },
-      notifyMe: (input: PublicActionInputById["notifications.notify_me"], options?: ActionExecutionOptions) => execute("notifications.notify_me", input, options),
-      push: {
-        permission: {
-          read: (input: PublicActionInputById["notifications.push.permission.read"], options?: ActionExecutionOptions) => execute("notifications.push.permission.read", input, options),
-          request: (input: PublicActionInputById["notifications.push.permission.request"], options?: ActionExecutionOptions) => execute("notifications.push.permission.request", input, options),
-        },
-        register: (input: PublicActionInputById["notifications.push.register"], options?: ActionExecutionOptions) => execute("notifications.push.register", input, options),
-        test: (input: PublicActionInputById["notifications.push.test"], options?: ActionExecutionOptions) => execute("notifications.push.test", input, options),
-        tokens: {
-          list: (input: PublicActionInputById["notifications.push.tokens.list"], options?: ActionExecutionOptions) => execute("notifications.push.tokens.list", input, options),
-          remove: (input: PublicActionInputById["notifications.push.tokens.remove"], options?: ActionExecutionOptions) => execute("notifications.push.tokens.remove", input, options),
-        },
-      },
-      sounds: {
-        preview: (input: PublicActionInputById["notifications.sounds.preview"], options?: ActionExecutionOptions) => execute("notifications.sounds.preview", input, options),
-      },
-      test: (input: PublicActionInputById["notifications.test"], options?: ActionExecutionOptions) => execute("notifications.test", input, options),
-      webhooks: {
-        add: (input: PublicActionInputById["notifications.webhooks.add"], options?: ActionExecutionOptions) => execute("notifications.webhooks.add", input, options),
-        list: (input: PublicActionInputById["notifications.webhooks.list"], options?: ActionExecutionOptions) => execute("notifications.webhooks.list", input, options),
-        remove: (input: PublicActionInputById["notifications.webhooks.remove"], options?: ActionExecutionOptions) => execute("notifications.webhooks.remove", input, options),
-        signingSecret: {
-          clear: (input: PublicActionInputById["notifications.webhooks.signingSecret.clear"], options?: ActionExecutionOptions) => execute("notifications.webhooks.signingSecret.clear", input, options),
-          set: (input: PublicActionInputById["notifications.webhooks.signingSecret.set"], options?: ActionExecutionOptions) => execute("notifications.webhooks.signingSecret.set", input, options),
-        },
-        test: (input: PublicActionInputById["notifications.webhooks.test"], options?: ActionExecutionOptions) => execute("notifications.webhooks.test", input, options),
-        update: (input: PublicActionInputById["notifications.webhooks.update"], options?: ActionExecutionOptions) => execute("notifications.webhooks.update", input, options),
-      },
-    },
-    operator: {
-      communityIndex: {
-        listing: {
-          restore: (input: PublicActionInputById["operator.community_index.listing.restore"], options?: ActionExecutionOptions) => execute("operator.community_index.listing.restore", input, options),
-          restrict: (input: PublicActionInputById["operator.community_index.listing.restrict"], options?: ActionExecutionOptions) => execute("operator.community_index.listing.restrict", input, options),
-        },
-        report: {
-          dismiss: (input: PublicActionInputById["operator.community_index.report.dismiss"], options?: ActionExecutionOptions) => execute("operator.community_index.report.dismiss", input, options),
-        },
-        reports: {
-          list: (input: PublicActionInputById["operator.community_index.reports.list"], options?: ActionExecutionOptions) => execute("operator.community_index.reports.list", input, options),
-        },
-      },
-    },
-    paths: {
-      listRecent: (input: PublicActionInputById["paths.list_recent"], options?: ActionExecutionOptions) => execute("paths.list_recent", input, options),
-    },
-    peerMediation: {
-      observability: {
-        snapshot: (input: PublicActionInputById["peerMediation.observability.snapshot"], options?: ActionExecutionOptions) => execute("peerMediation.observability.snapshot", input, options),
-        subscribe: (input: PublicActionInputById["peerMediation.observability.subscribe"], options?: ActionExecutionOptions) => execute("peerMediation.observability.subscribe", input, options),
-        unsubscribe: (input: PublicActionInputById["peerMediation.observability.unsubscribe"], options?: ActionExecutionOptions) => execute("peerMediation.observability.unsubscribe", input, options),
-      },
-    },
-    pet: {
-      delete: (input: PublicActionInputById["pet.delete"], options?: ActionExecutionOptions) => execute("pet.delete", input, options),
-      import: (input: PublicActionInputById["pet.import"], options?: ActionExecutionOptions) => execute("pet.import", input, options),
-    },
-    plans: {
-      reset: {
-        redeem: (input: PublicActionInputById["plans.reset.redeem"], options?: ActionExecutionOptions) => execute("plans.reset.redeem", input, options),
-      },
-    },
-    plugin: {
-      webhook: {
-        delivery: {
-          discard: (input: PublicActionInputById["plugin.webhook.delivery.discard"], options?: ActionExecutionOptions) => execute("plugin.webhook.delivery.discard", input, options),
-          replay: (input: PublicActionInputById["plugin.webhook.delivery.replay"], options?: ActionExecutionOptions) => execute("plugin.webhook.delivery.replay", input, options),
-        },
-        status: {
-          read: (input: PublicActionInputById["plugin.webhook.status.read"], options?: ActionExecutionOptions) => execute("plugin.webhook.status.read", input, options),
-        },
-      },
-    },
-    plugins: {
-      account: {
-        cache: {
-          clear: (input: PublicActionInputById["plugins.account.cache.clear"], options?: ActionExecutionOptions) => execute("plugins.account.cache.clear", input, options),
-        },
-        hosting: {
-          remove: (input: PublicActionInputById["plugins.account.hosting.remove"], options?: ActionExecutionOptions) => execute("plugins.account.hosting.remove", input, options),
-          set: (input: PublicActionInputById["plugins.account.hosting.set"], options?: ActionExecutionOptions) => execute("plugins.account.hosting.set", input, options),
-        },
-        release: {
-          select: (input: PublicActionInputById["plugins.account.release.select"], options?: ActionExecutionOptions) => execute("plugins.account.release.select", input, options),
-        },
-      },
-      change: {
-        status: (input: PublicActionInputById["plugins.change.status"], options?: ActionExecutionOptions) => execute("plugins.change.status", input, options),
-      },
-      collections: {
-        shared: {
-          get: (input: PublicActionInputById["plugins.collections.shared.get"], options?: ActionExecutionOptions) => execute("plugins.collections.shared.get", input, options),
-          grants: {
-            list: (input: PublicActionInputById["plugins.collections.shared.grants.list"], options?: ActionExecutionOptions) => execute("plugins.collections.shared.grants.list", input, options),
-            revoke: (input: PublicActionInputById["plugins.collections.shared.grants.revoke"], options?: ActionExecutionOptions) => execute("plugins.collections.shared.grants.revoke", input, options),
-            set: (input: PublicActionInputById["plugins.collections.shared.grants.set"], options?: ActionExecutionOptions) => execute("plugins.collections.shared.grants.set", input, options),
-          },
-          list: (input: PublicActionInputById["plugins.collections.shared.list"], options?: ActionExecutionOptions) => execute("plugins.collections.shared.list", input, options),
-          put: (input: PublicActionInputById["plugins.collections.shared.put"], options?: ActionExecutionOptions) => execute("plugins.collections.shared.put", input, options),
-        },
-      },
-      dev: {
-        build: (input: PublicActionInputById["plugins.dev.build"], options?: ActionExecutionOptions) => execute("plugins.dev.build", input, options),
-        publication: {
-          inspect: (input: PublicActionInputById["plugins.dev.publication.inspect"], options?: ActionExecutionOptions) => execute("plugins.dev.publication.inspect", input, options),
-          prepare: (input: PublicActionInputById["plugins.dev.publication.prepare"], options?: ActionExecutionOptions) => execute("plugins.dev.publication.prepare", input, options),
-          status: (input: PublicActionInputById["plugins.dev.publication.status"], options?: ActionExecutionOptions) => execute("plugins.dev.publication.status", input, options),
-        },
-        publish: (input: PublicActionInputById["plugins.dev.publish"], options?: ActionExecutionOptions) => execute("plugins.dev.publish", input, options),
-        test: (input: PublicActionInputById["plugins.dev.test"], options?: ActionExecutionOptions) => execute("plugins.dev.test", input, options),
-        typecheck: (input: PublicActionInputById["plugins.dev.typecheck"], options?: ActionExecutionOptions) => execute("plugins.dev.typecheck", input, options),
-      },
-      disable: (input: PublicActionInputById["plugins.disable"], options?: ActionExecutionOptions) => execute("plugins.disable", input, options),
-      doctor: (input: PublicActionInputById["plugins.doctor"], options?: ActionExecutionOptions) => execute("plugins.doctor", input, options),
-      enable: (input: PublicActionInputById["plugins.enable"], options?: ActionExecutionOptions) => execute("plugins.enable", input, options),
-      executionOrigin: {
-        clear: (input: PublicActionInputById["plugins.execution_origin.clear"], options?: ActionExecutionOptions) => execute("plugins.execution_origin.clear", input, options),
-        list: (input: PublicActionInputById["plugins.execution_origin.list"], options?: ActionExecutionOptions) => execute("plugins.execution_origin.list", input, options),
-        set: (input: PublicActionInputById["plugins.execution_origin.set"], options?: ActionExecutionOptions) => execute("plugins.execution_origin.set", input, options),
-      },
-      git: {
-        preview: (input: PublicActionInputById["plugins.git.preview"], options?: ActionExecutionOptions) => execute("plugins.git.preview", input, options),
-      },
-      install: (input: PublicActionInputById["plugins.install"], options?: ActionExecutionOptions) => execute("plugins.install", input, options),
-      list: (input: PublicActionInputById["plugins.list"], options?: ActionExecutionOptions) => execute("plugins.list", input, options),
-      logs: {
-        read: (input: PublicActionInputById["plugins.logs.read"], options?: ActionExecutionOptions) => execute("plugins.logs.read", input, options),
-      },
-      npmRegistryProfiles: {
-        add: (input: PublicActionInputById["plugins.npm_registry_profiles.add"], options?: ActionExecutionOptions) => execute("plugins.npm_registry_profiles.add", input, options),
-        list: (input: PublicActionInputById["plugins.npm_registry_profiles.list"], options?: ActionExecutionOptions) => execute("plugins.npm_registry_profiles.list", input, options),
-        login: (input: PublicActionInputById["plugins.npm_registry_profiles.login"], options?: ActionExecutionOptions) => execute("plugins.npm_registry_profiles.login", input, options),
-        logout: (input: PublicActionInputById["plugins.npm_registry_profiles.logout"], options?: ActionExecutionOptions) => execute("plugins.npm_registry_profiles.logout", input, options),
-        remove: (input: PublicActionInputById["plugins.npm_registry_profiles.remove"], options?: ActionExecutionOptions) => execute("plugins.npm_registry_profiles.remove", input, options),
-        test: (input: PublicActionInputById["plugins.npm_registry_profiles.test"], options?: ActionExecutionOptions) => execute("plugins.npm_registry_profiles.test", input, options),
-        update: (input: PublicActionInputById["plugins.npm_registry_profiles.update"], options?: ActionExecutionOptions) => execute("plugins.npm_registry_profiles.update", input, options),
-      },
-      pack: (input: PublicActionInputById["plugins.pack"], options?: ActionExecutionOptions) => execute("plugins.pack", input, options),
-      permissions: {
-        grants: {
-          list: (input: PublicActionInputById["plugins.permissions.grants.list"], options?: ActionExecutionOptions) => execute("plugins.permissions.grants.list", input, options),
-          request: (input: PublicActionInputById["plugins.permissions.grants.request"], options?: ActionExecutionOptions) => execute("plugins.permissions.grants.request", input, options),
-        },
-      },
-      reload: (input: PublicActionInputById["plugins.reload"], options?: ActionExecutionOptions) => execute("plugins.reload", input, options),
-      rollback: (input: PublicActionInputById["plugins.rollback"], options?: ActionExecutionOptions) => execute("plugins.rollback", input, options),
-      scaffold: (input: PublicActionInputById["plugins.scaffold"], options?: ActionExecutionOptions) => execute("plugins.scaffold", input, options),
-      sessionHooks: {
-        status: {
-          get: (input: PublicActionInputById["plugins.sessionHooks.status.get"], options?: ActionExecutionOptions) => execute("plugins.sessionHooks.status.get", input, options),
-        },
-      },
-      settings: {
-        get: (input: PublicActionInputById["plugins.settings.get"], options?: ActionExecutionOptions) => execute("plugins.settings.get", input, options),
-        list: (input: PublicActionInputById["plugins.settings.list"], options?: ActionExecutionOptions) => execute("plugins.settings.list", input, options),
-        reset: (input: PublicActionInputById["plugins.settings.reset"], options?: ActionExecutionOptions) => execute("plugins.settings.reset", input, options),
-        secret: {
-          status: (input: PublicActionInputById["plugins.settings.secret.status"], options?: ActionExecutionOptions) => execute("plugins.settings.secret.status", input, options),
-        },
-        set: (input: PublicActionInputById["plugins.settings.set"], options?: ActionExecutionOptions) => execute("plugins.settings.set", input, options),
-      },
-      trust: {
-        forget: (input: PublicActionInputById["plugins.trust.forget"], options?: ActionExecutionOptions) => execute("plugins.trust.forget", input, options),
-      },
-      updatePolicy: {
-        set: (input: PublicActionInputById["plugins.update_policy.set"], options?: ActionExecutionOptions) => execute("plugins.update_policy.set", input, options),
-      },
-    },
-    policy: {
-      check: (input: PublicActionInputById["policy.check"], options?: ActionExecutionOptions) => execute("policy.check", input, options),
-      show: (input: PublicActionInputById["policy.show"], options?: ActionExecutionOptions) => execute("policy.show", input, options),
-      templates: (input: PublicActionInputById["policy.templates"], options?: ActionExecutionOptions) => execute("policy.templates", input, options),
-    },
-    projects: {
-      compute: {
-        exec: (input: PublicActionInputById["projects.compute.exec"], options?: ActionExecutionOptions) => execute("projects.compute.exec", input, options),
-      },
-      context: {
-        update: (input: PublicActionInputById["projects.context.update"], options?: ActionExecutionOptions) => execute("projects.context.update", input, options),
-      },
-      deploymentDefaults: {
-        read: (input: PublicActionInputById["projects.deploymentDefaults.read"], options?: ActionExecutionOptions) => execute("projects.deploymentDefaults.read", input, options),
-        set: (input: PublicActionInputById["projects.deploymentDefaults.set"], options?: ActionExecutionOptions) => execute("projects.deploymentDefaults.set", input, options),
-      },
-      execution: {
-        output: {
-          copy: (input: PublicActionInputById["projects.execution.output.copy"], options?: ActionExecutionOptions) => execute("projects.execution.output.copy", input, options),
-          open: (input: PublicActionInputById["projects.execution.output.open"], options?: ActionExecutionOptions) => execute("projects.execution.output.open", input, options),
-          read: (input: PublicActionInputById["projects.execution.output.read"], options?: ActionExecutionOptions) => execute("projects.execution.output.read", input, options),
-        },
-      },
-      inspect: (input: PublicActionInputById["projects.inspect"], options?: ActionExecutionOptions) => execute("projects.inspect", input, options),
-      list: (input: PublicActionInputById["projects.list"], options?: ActionExecutionOptions) => execute("projects.list", input, options),
-      manifest: {
-        update: (input: PublicActionInputById["projects.manifest.update"], options?: ActionExecutionOptions) => execute("projects.manifest.update", input, options),
-      },
-      open: (input: PublicActionInputById["projects.open"], options?: ActionExecutionOptions) => execute("projects.open", input, options),
-      organization: {
-        color: {
-          set: (input: PublicActionInputById["projects.organization.color.set"], options?: ActionExecutionOptions) => execute("projects.organization.color.set", input, options),
-        },
-        update: (input: PublicActionInputById["projects.organization.update"], options?: ActionExecutionOptions) => execute("projects.organization.update", input, options),
-      },
-      pages: {
-        list: (input: PublicActionInputById["projects.pages.list"], options?: ActionExecutionOptions) => execute("projects.pages.list", input, options),
-      },
-      prepare: (input: PublicActionInputById["projects.prepare"], options?: ActionExecutionOptions) => execute("projects.prepare", input, options),
-      readiness: {
-        read: (input: PublicActionInputById["projects.readiness.read"], options?: ActionExecutionOptions) => execute("projects.readiness.read", input, options),
-      },
-      script: {
-        run: (input: PublicActionInputById["projects.script.run"], options?: ActionExecutionOptions) => execute("projects.script.run", input, options),
-      },
-      service: {
-        placement: {
-          get: (input: PublicActionInputById["projects.service.placement.get"], options?: ActionExecutionOptions) => execute("projects.service.placement.get", input, options),
-          set: (input: PublicActionInputById["projects.service.placement.set"], options?: ActionExecutionOptions) => execute("projects.service.placement.set", input, options),
-        },
-        relocate: (input: PublicActionInputById["projects.service.relocate"], options?: ActionExecutionOptions) => execute("projects.service.relocate", input, options),
-      },
-      services: {
-        pin: (input: PublicActionInputById["projects.services.pin"], options?: ActionExecutionOptions) => execute("projects.services.pin", input, options),
-      },
-      sessionDefaults: {
-        get: (input: PublicActionInputById["projects.sessionDefaults.get"], options?: ActionExecutionOptions) => execute("projects.sessionDefaults.get", input, options),
-      },
-      setup: {
-        set: (input: PublicActionInputById["projects.setup.set"], options?: ActionExecutionOptions) => execute("projects.setup.set", input, options),
-      },
-      sources: {
-        create: (input: PublicActionInputById["projects.sources.create"], options?: ActionExecutionOptions) => execute("projects.sources.create", input, options),
-        delete: (input: PublicActionInputById["projects.sources.delete"], options?: ActionExecutionOptions) => execute("projects.sources.delete", input, options),
-        list: (input: PublicActionInputById["projects.sources.list"], options?: ActionExecutionOptions) => execute("projects.sources.list", input, options),
-        moveToTeam: (input: PublicActionInputById["projects.sources.moveToTeam"], options?: ActionExecutionOptions) => execute("projects.sources.moveToTeam", input, options),
-        read: (input: PublicActionInputById["projects.sources.read"], options?: ActionExecutionOptions) => execute("projects.sources.read", input, options),
-        setupRequirements: (input: PublicActionInputById["projects.sources.setupRequirements"], options?: ActionExecutionOptions) => execute("projects.sources.setupRequirements", input, options),
-        update: (input: PublicActionInputById["projects.sources.update"], options?: ActionExecutionOptions) => execute("projects.sources.update", input, options),
-      },
-      starters: {
-        create: (input: PublicActionInputById["projects.starters.create"], options?: ActionExecutionOptions) => execute("projects.starters.create", input, options),
-      },
-      trust: {
-        list: (input: PublicActionInputById["projects.trust.list"], options?: ActionExecutionOptions) => execute("projects.trust.list", input, options),
-        revoke: (input: PublicActionInputById["projects.trust.revoke"], options?: ActionExecutionOptions) => execute("projects.trust.revoke", input, options),
-      },
-      visibility: {
-        set: (input: PublicActionInputById["projects.visibility.set"], options?: ActionExecutionOptions) => execute("projects.visibility.set", input, options),
-      },
-      worker: {
-        copy: {
-          inspect: (input: PublicActionInputById["projects.worker.copy.inspect"], options?: ActionExecutionOptions) => execute("projects.worker.copy.inspect", input, options),
-          retire: (input: PublicActionInputById["projects.worker.copy.retire"], options?: ActionExecutionOptions) => execute("projects.worker.copy.retire", input, options),
-        },
-        preferences: {
-          get: (input: PublicActionInputById["projects.worker.preferences.get"], options?: ActionExecutionOptions) => execute("projects.worker.preferences.get", input, options),
-          reset: (input: PublicActionInputById["projects.worker.preferences.reset"], options?: ActionExecutionOptions) => execute("projects.worker.preferences.reset", input, options),
-          set: (input: PublicActionInputById["projects.worker.preferences.set"], options?: ActionExecutionOptions) => execute("projects.worker.preferences.set", input, options),
-        },
-        status: (input: PublicActionInputById["projects.worker.status"], options?: ActionExecutionOptions) => execute("projects.worker.status", input, options),
-      },
-      workspace: {
-        forget: (input: PublicActionInputById["projects.workspace.forget"], options?: ActionExecutionOptions) => execute("projects.workspace.forget", input, options),
-        update: (input: PublicActionInputById["projects.workspace.update"], options?: ActionExecutionOptions) => execute("projects.workspace.update", input, options),
-      },
-      worktree: {
-        ports: {
-          reassign: (input: PublicActionInputById["projects.worktree.ports.reassign"], options?: ActionExecutionOptions) => execute("projects.worktree.ports.reassign", input, options),
-        },
-      },
-    },
-    promptBundle: {
-      update: (input: PublicActionInputById["prompt_bundle.update"], options?: ActionExecutionOptions) => execute("prompt_bundle.update", input, options),
-    },
-    promptDoc: {
-      create: (input: PublicActionInputById["prompt_doc.create"], options?: ActionExecutionOptions) => execute("prompt_doc.create", input, options),
-      favorite: {
-        set: (input: PublicActionInputById["prompt_doc.favorite.set"], options?: ActionExecutionOptions) => execute("prompt_doc.favorite.set", input, options),
-      },
-      get: (input: PublicActionInputById["prompt_doc.get"], options?: ActionExecutionOptions) => execute("prompt_doc.get", input, options),
-      update: (input: PublicActionInputById["prompt_doc.update"], options?: ActionExecutionOptions) => execute("prompt_doc.update", input, options),
-    },
-    promptRegistry: {
-      install: (input: PublicActionInputById["prompt_registry.install"], options?: ActionExecutionOptions) => execute("prompt_registry.install", input, options),
-    },
-    prompts: {
-      invocation: {
-        create: (input: PublicActionInputById["prompts.invocation.create"], options?: ActionExecutionOptions) => execute("prompts.invocation.create", input, options),
-        delete: (input: PublicActionInputById["prompts.invocation.delete"], options?: ActionExecutionOptions) => execute("prompts.invocation.delete", input, options),
-        resolve: (input: PublicActionInputById["prompts.invocation.resolve"], options?: ActionExecutionOptions) => execute("prompts.invocation.resolve", input, options),
-        update: (input: PublicActionInputById["prompts.invocation.update"], options?: ActionExecutionOptions) => execute("prompts.invocation.update", input, options),
-      },
-      invocations: {
-        list: (input: PublicActionInputById["prompts.invocations.list"], options?: ActionExecutionOptions) => execute("prompts.invocations.list", input, options),
-      },
-      library: {
-        list: (input: PublicActionInputById["prompts.library.list"], options?: ActionExecutionOptions) => execute("prompts.library.list", input, options),
-      },
-      stack: {
-        update: (input: PublicActionInputById["prompts.stack.update"], options?: ActionExecutionOptions) => execute("prompts.stack.update", input, options),
-      },
-    },
-    providers: {
-      batch: {
-        cancel: (input: PublicActionInputById["providers.batch.cancel"], options?: ActionExecutionOptions) => execute("providers.batch.cancel", input, options),
-        results: (input: PublicActionInputById["providers.batch.results"], options?: ActionExecutionOptions) => execute("providers.batch.results", input, options),
-        status: (input: PublicActionInputById["providers.batch.status"], options?: ActionExecutionOptions) => execute("providers.batch.status", input, options),
-        submit: (input: PublicActionInputById["providers.batch.submit"], options?: ActionExecutionOptions) => execute("providers.batch.submit", input, options),
-      },
-      binding: {
-        status: (input: PublicActionInputById["providers.binding.status"], options?: ActionExecutionOptions) => execute("providers.binding.status", input, options),
-      },
-      connections: {
-        createContribution: (input: PublicActionInputById["providers.connections.create_contribution"], options?: ActionExecutionOptions) => execute("providers.connections.create_contribution", input, options),
-        createCustom: (input: PublicActionInputById["providers.connections.create_custom"], options?: ActionExecutionOptions) => execute("providers.connections.create_custom", input, options),
-        delete: (input: PublicActionInputById["providers.connections.delete"], options?: ActionExecutionOptions) => execute("providers.connections.delete", input, options),
-        describe: (input: PublicActionInputById["providers.connections.describe"], options?: ActionExecutionOptions) => execute("providers.connections.describe", input, options),
-        duplicate: (input: PublicActionInputById["providers.connections.duplicate"], options?: ActionExecutionOptions) => execute("providers.connections.duplicate", input, options),
-        enabled: {
-          set: (input: PublicActionInputById["providers.connections.enabled.set"], options?: ActionExecutionOptions) => execute("providers.connections.enabled.set", input, options),
-        },
-        enableDetected: (input: PublicActionInputById["providers.connections.enable_detected"], options?: ActionExecutionOptions) => execute("providers.connections.enable_detected", input, options),
-        endpoint: {
-          set: (input: PublicActionInputById["providers.connections.endpoint.set"], options?: ActionExecutionOptions) => execute("providers.connections.endpoint.set", input, options),
-        },
-        secrets: {
-          bind: (input: PublicActionInputById["providers.connections.secrets.bind"], options?: ActionExecutionOptions) => execute("providers.connections.secrets.bind", input, options),
-        },
-        startLocal: (input: PublicActionInputById["providers.connections.start_local"], options?: ActionExecutionOptions) => execute("providers.connections.start_local", input, options),
-        update: (input: PublicActionInputById["providers.connections.update"], options?: ActionExecutionOptions) => execute("providers.connections.update", input, options),
-      },
-      defaults: {
-        set: (input: PublicActionInputById["providers.defaults.set"], options?: ActionExecutionOptions) => execute("providers.defaults.set", input, options),
-      },
-      gateways: {
-        choose: (input: PublicActionInputById["providers.gateways.choose"], options?: ActionExecutionOptions) => execute("providers.gateways.choose", input, options),
-      },
-      legacy: {
-        prepare: (input: PublicActionInputById["providers.legacy.prepare"], options?: ActionExecutionOptions) => execute("providers.legacy.prepare", input, options),
-      },
-      models: {
-        cancelLoad: (input: PublicActionInputById["providers.models.cancel_load"], options?: ActionExecutionOptions) => execute("providers.models.cancel_load", input, options),
-        experimental: {
-          confirm: (input: PublicActionInputById["providers.models.experimental.confirm"], options?: ActionExecutionOptions) => execute("providers.models.experimental.confirm", input, options),
-        },
-        list: (input: PublicActionInputById["providers.models.list"], options?: ActionExecutionOptions) => execute("providers.models.list", input, options),
-        load: (input: PublicActionInputById["providers.models.load"], options?: ActionExecutionOptions) => execute("providers.models.load", input, options),
-        manual: {
-          add: (input: PublicActionInputById["providers.models.manual.add"], options?: ActionExecutionOptions) => execute("providers.models.manual.add", input, options),
-          remove: (input: PublicActionInputById["providers.models.manual.remove"], options?: ActionExecutionOptions) => execute("providers.models.manual.remove", input, options),
-        },
-        projection: (input: PublicActionInputById["providers.models.projection"], options?: ActionExecutionOptions) => execute("providers.models.projection", input, options),
-        refresh: (input: PublicActionInputById["providers.models.refresh"], options?: ActionExecutionOptions) => execute("providers.models.refresh", input, options),
-        sourceVisibility: {
-          set: (input: PublicActionInputById["providers.models.source_visibility.set"], options?: ActionExecutionOptions) => execute("providers.models.source_visibility.set", input, options),
-        },
-        visibility: {
-          bulk: (input: PublicActionInputById["providers.models.visibility.bulk"], options?: ActionExecutionOptions) => execute("providers.models.visibility.bulk", input, options),
-          reset: (input: PublicActionInputById["providers.models.visibility.reset"], options?: ActionExecutionOptions) => execute("providers.models.visibility.reset", input, options),
-          set: (input: PublicActionInputById["providers.models.visibility.set"], options?: ActionExecutionOptions) => execute("providers.models.visibility.set", input, options),
-        },
-      },
-      probe: (input: PublicActionInputById["providers.probe"], options?: ActionExecutionOptions) => execute("providers.probe", input, options),
-      usage: {
-        refresh: (input: PublicActionInputById["providers.usage.refresh"], options?: ActionExecutionOptions) => execute("providers.usage.refresh", input, options),
-      },
-    },
-    registries: {
-      items: {
-        list: (input: PublicActionInputById["registries.items.list"], options?: ActionExecutionOptions) => execute("registries.items.list", input, options),
-        read: (input: PublicActionInputById["registries.items.read"], options?: ActionExecutionOptions) => execute("registries.items.read", input, options),
-      },
-      sources: {
-        create: (input: PublicActionInputById["registries.sources.create"], options?: ActionExecutionOptions) => execute("registries.sources.create", input, options),
-        delete: (input: PublicActionInputById["registries.sources.delete"], options?: ActionExecutionOptions) => execute("registries.sources.delete", input, options),
-        detect: (input: PublicActionInputById["registries.sources.detect"], options?: ActionExecutionOptions) => execute("registries.sources.detect", input, options),
-        list: (input: PublicActionInputById["registries.sources.list"], options?: ActionExecutionOptions) => execute("registries.sources.list", input, options),
-        token: {
-          set: (input: PublicActionInputById["registries.sources.token.set"], options?: ActionExecutionOptions) => execute("registries.sources.token.set", input, options),
-        },
-        update: (input: PublicActionInputById["registries.sources.update"], options?: ActionExecutionOptions) => execute("registries.sources.update", input, options),
-      },
-      updates: {
-        check: (input: PublicActionInputById["registries.updates.check"], options?: ActionExecutionOptions) => execute("registries.updates.check", input, options),
-      },
-    },
-    relay: {
-      access: {
-        configure: (input: PublicActionInputById["relay.access.configure"], options?: ActionExecutionOptions) => execute("relay.access.configure", input, options),
-        disable: (input: PublicActionInputById["relay.access.disable"], options?: ActionExecutionOptions) => execute("relay.access.disable", input, options),
-        status: (input: PublicActionInputById["relay.access.status"], options?: ActionExecutionOptions) => execute("relay.access.status", input, options),
-      },
-      runtime: {
-        installOrUpdate: (input: PublicActionInputById["relay.runtime.install_or_update"], options?: ActionExecutionOptions) => execute("relay.runtime.install_or_update", input, options),
-        openPath: (input: PublicActionInputById["relay.runtime.open_path"], options?: ActionExecutionOptions) => execute("relay.runtime.open_path", input, options),
-        personalHome: {
-          backup: (input: PublicActionInputById["relay.runtime.personal_home.backup"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.backup", input, options),
-          chooseArchive: (input: PublicActionInputById["relay.runtime.personal_home.choose_archive"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.choose_archive", input, options),
-          chooseBackupDestination: (input: PublicActionInputById["relay.runtime.personal_home.choose_backup_destination"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.choose_backup_destination", input, options),
-          claim: (input: PublicActionInputById["relay.runtime.personal_home.claim"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.claim", input, options),
-          erase: (input: PublicActionInputById["relay.runtime.personal_home.erase"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.erase", input, options),
-          inspect: (input: PublicActionInputById["relay.runtime.personal_home.inspect"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.inspect", input, options),
-          recoverRestore: (input: PublicActionInputById["relay.runtime.personal_home.recover_restore"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.recover_restore", input, options),
-          relocate: (input: PublicActionInputById["relay.runtime.personal_home.relocate"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.relocate", input, options),
-          restore: (input: PublicActionInputById["relay.runtime.personal_home.restore"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.restore", input, options),
-          verifyBackup: (input: PublicActionInputById["relay.runtime.personal_home.verify_backup"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.verify_backup", input, options),
-        },
-        restart: (input: PublicActionInputById["relay.runtime.restart"], options?: ActionExecutionOptions) => execute("relay.runtime.restart", input, options),
-        revealOutput: (input: PublicActionInputById["relay.runtime.reveal_output"], options?: ActionExecutionOptions) => execute("relay.runtime.reveal_output", input, options),
-        start: (input: PublicActionInputById["relay.runtime.start"], options?: ActionExecutionOptions) => execute("relay.runtime.start", input, options),
-        status: (input: PublicActionInputById["relay.runtime.status"], options?: ActionExecutionOptions) => execute("relay.runtime.status", input, options),
-        stop: (input: PublicActionInputById["relay.runtime.stop"], options?: ActionExecutionOptions) => execute("relay.runtime.stop", input, options),
-        task: {
-          cancel: (input: PublicActionInputById["relay.runtime.task.cancel"], options?: ActionExecutionOptions) => execute("relay.runtime.task.cancel", input, options),
-        },
-        uninstall: (input: PublicActionInputById["relay.runtime.uninstall"], options?: ActionExecutionOptions) => execute("relay.runtime.uninstall", input, options),
-      },
-    },
-    remoteHosts: {
-      add: (input: PublicActionInputById["remote_hosts.add"], options?: ActionExecutionOptions) => execute("remote_hosts.add", input, options),
-      cli: {
-        installOrUpdate: (input: PublicActionInputById["remote_hosts.cli.install_or_update"], options?: ActionExecutionOptions) => execute("remote_hosts.cli.install_or_update", input, options),
-      },
-      connect: (input: PublicActionInputById["remote_hosts.connect"], options?: ActionExecutionOptions) => execute("remote_hosts.connect", input, options),
-      credential: {
-        change: (input: PublicActionInputById["remote_hosts.credential.change"], options?: ActionExecutionOptions) => execute("remote_hosts.credential.change", input, options),
-      },
-      daemon: {
-        installOrUpdate: (input: PublicActionInputById["remote_hosts.daemon.install_or_update"], options?: ActionExecutionOptions) => execute("remote_hosts.daemon.install_or_update", input, options),
-        restart: (input: PublicActionInputById["remote_hosts.daemon.restart"], options?: ActionExecutionOptions) => execute("remote_hosts.daemon.restart", input, options),
-        start: (input: PublicActionInputById["remote_hosts.daemon.start"], options?: ActionExecutionOptions) => execute("remote_hosts.daemon.start", input, options),
-        stop: (input: PublicActionInputById["remote_hosts.daemon.stop"], options?: ActionExecutionOptions) => execute("remote_hosts.daemon.stop", input, options),
-      },
-      delete: (input: PublicActionInputById["remote_hosts.delete"], options?: ActionExecutionOptions) => execute("remote_hosts.delete", input, options),
-      duplicate: (input: PublicActionInputById["remote_hosts.duplicate"], options?: ActionExecutionOptions) => execute("remote_hosts.duplicate", input, options),
-      edit: (input: PublicActionInputById["remote_hosts.edit"], options?: ActionExecutionOptions) => execute("remote_hosts.edit", input, options),
-      list: (input: PublicActionInputById["remote_hosts.list"], options?: ActionExecutionOptions) => execute("remote_hosts.list", input, options),
-      personalHome: {
-        erase: (input: PublicActionInputById["remote_hosts.personal_home.erase"], options?: ActionExecutionOptions) => execute("remote_hosts.personal_home.erase", input, options),
-      },
-      read: (input: PublicActionInputById["remote_hosts.read"], options?: ActionExecutionOptions) => execute("remote_hosts.read", input, options),
-      relay: {
-        access: {
-          status: (input: PublicActionInputById["remote_hosts.relay.access.status"], options?: ActionExecutionOptions) => execute("remote_hosts.relay.access.status", input, options),
-        },
-        configure: (input: PublicActionInputById["remote_hosts.relay.configure"], options?: ActionExecutionOptions) => execute("remote_hosts.relay.configure", input, options),
-        installOrUpdate: (input: PublicActionInputById["remote_hosts.relay.install_or_update"], options?: ActionExecutionOptions) => execute("remote_hosts.relay.install_or_update", input, options),
-        restart: (input: PublicActionInputById["remote_hosts.relay.restart"], options?: ActionExecutionOptions) => execute("remote_hosts.relay.restart", input, options),
-        start: (input: PublicActionInputById["remote_hosts.relay.start"], options?: ActionExecutionOptions) => execute("remote_hosts.relay.start", input, options),
-        status: (input: PublicActionInputById["remote_hosts.relay.status"], options?: ActionExecutionOptions) => execute("remote_hosts.relay.status", input, options),
-        stop: (input: PublicActionInputById["remote_hosts.relay.stop"], options?: ActionExecutionOptions) => execute("remote_hosts.relay.stop", input, options),
-        test: (input: PublicActionInputById["remote_hosts.relay.test"], options?: ActionExecutionOptions) => execute("remote_hosts.relay.test", input, options),
-        use: (input: PublicActionInputById["remote_hosts.relay.use"], options?: ActionExecutionOptions) => execute("remote_hosts.relay.use", input, options),
-      },
-      save: (input: PublicActionInputById["remote_hosts.save"], options?: ActionExecutionOptions) => execute("remote_hosts.save", input, options),
-      setupAsMachine: (input: PublicActionInputById["remote_hosts.setup_as_machine"], options?: ActionExecutionOptions) => execute("remote_hosts.setup_as_machine", input, options),
-      ssh: {
-        discover: (input: PublicActionInputById["remote_hosts.ssh.discover"], options?: ActionExecutionOptions) => execute("remote_hosts.ssh.discover", input, options),
-      },
-      trustedKeys: {
-        clear: (input: PublicActionInputById["remote_hosts.trusted_keys.clear"], options?: ActionExecutionOptions) => execute("remote_hosts.trusted_keys.clear", input, options),
-        list: (input: PublicActionInputById["remote_hosts.trusted_keys.list"], options?: ActionExecutionOptions) => execute("remote_hosts.trusted_keys.list", input, options),
-        remove: (input: PublicActionInputById["remote_hosts.trusted_keys.remove"], options?: ActionExecutionOptions) => execute("remote_hosts.trusted_keys.remove", input, options),
-      },
-      tunnel: {
-        list: (input: PublicActionInputById["remote_hosts.tunnel.list"], options?: ActionExecutionOptions) => execute("remote_hosts.tunnel.list", input, options),
-        stop: (input: PublicActionInputById["remote_hosts.tunnel.stop"], options?: ActionExecutionOptions) => execute("remote_hosts.tunnel.stop", input, options),
-      },
-    },
-    reports: {
-      board: {
-        digest: (input: PublicActionInputById["reports.board.digest"], options?: ActionExecutionOptions) => execute("reports.board.digest", input, options),
-      },
-    },
-    repository: {
-      upload: {
-        pick: (input: PublicActionInputById["repository.upload.pick"], options?: ActionExecutionOptions) => execute("repository.upload.pick", input, options),
-      },
-    },
-    review: {
-      apply: (input: PublicActionInputById["review.apply"], options?: ActionExecutionOptions) => execute("review.apply", input, options),
-      engines: {
-        list: (input: PublicActionInputById["review.engines.list"], options?: ActionExecutionOptions) => execute("review.engines.list", input, options),
-      },
-      explainFindings: (input: PublicActionInputById["review.explain_findings"], options?: ActionExecutionOptions) => execute("review.explain_findings", input, options),
-      get: (input: PublicActionInputById["review.get"], options?: ActionExecutionOptions) => execute("review.get", input, options),
-      history: {
-        list: (input: PublicActionInputById["review.history.list"], options?: ActionExecutionOptions) => execute("review.history.list", input, options),
-      },
-      human: {
-        get: (input: PublicActionInputById["review.human.get"], options?: ActionExecutionOptions) => execute("review.human.get", input, options),
-      },
-      import: (input: PublicActionInputById["review.import"], options?: ActionExecutionOptions) => execute("review.import", input, options),
-      newRound: (input: PublicActionInputById["review.new_round"], options?: ActionExecutionOptions) => execute("review.new_round", input, options),
-      prepareRound: (input: PublicActionInputById["review.prepare_round"], options?: ActionExecutionOptions) => execute("review.prepare_round", input, options),
-      reviewers: {
-        set: (input: PublicActionInputById["review.reviewers.set"], options?: ActionExecutionOptions) => execute("review.reviewers.set", input, options),
-      },
-      settleRound: (input: PublicActionInputById["review.settle_round"], options?: ActionExecutionOptions) => execute("review.settle_round", input, options),
-      start: (input: PublicActionInputById["review.start"], options?: ActionExecutionOptions) => execute("review.start", input, options),
-      walkthrough: (input: PublicActionInputById["review.walkthrough"], options?: ActionExecutionOptions) => execute("review.walkthrough", input, options),
-    },
-    reviews: {
-      comments: {
-        attachEvidence: (input: PublicActionInputById["reviews.comments.attachEvidence"], options?: ActionExecutionOptions) => execute("reviews.comments.attachEvidence", input, options),
-        bulkTransition: (input: PublicActionInputById["reviews.comments.bulkTransition"], options?: ActionExecutionOptions) => execute("reviews.comments.bulkTransition", input, options),
-        claimPublicationDispatch: (input: PublicActionInputById["reviews.comments.claimPublicationDispatch"], options?: ActionExecutionOptions) => execute("reviews.comments.claimPublicationDispatch", input, options),
-        create: (input: PublicActionInputById["reviews.comments.create"], options?: ActionExecutionOptions) => execute("reviews.comments.create", input, options),
-        edit: (input: PublicActionInputById["reviews.comments.edit"], options?: ActionExecutionOptions) => execute("reviews.comments.edit", input, options),
-        get: (input: PublicActionInputById["reviews.comments.get"], options?: ActionExecutionOptions) => execute("reviews.comments.get", input, options),
-        list: (input: PublicActionInputById["reviews.comments.list"], options?: ActionExecutionOptions) => execute("reviews.comments.list", input, options),
-        redact: (input: PublicActionInputById["reviews.comments.redact"], options?: ActionExecutionOptions) => execute("reviews.comments.redact", input, options),
-        reply: (input: PublicActionInputById["reviews.comments.reply"], options?: ActionExecutionOptions) => execute("reviews.comments.reply", input, options),
-        setDisposition: (input: PublicActionInputById["reviews.comments.setDisposition"], options?: ActionExecutionOptions) => execute("reviews.comments.setDisposition", input, options),
-        transition: (input: PublicActionInputById["reviews.comments.transition"], options?: ActionExecutionOptions) => execute("reviews.comments.transition", input, options),
-      },
-      list: (input: PublicActionInputById["reviews.list"], options?: ActionExecutionOptions) => execute("reviews.list", input, options),
-    },
-    roles: {
-      create: (input: PublicActionInputById["roles.create"], options?: ActionExecutionOptions) => execute("roles.create", input, options),
-      delete: (input: PublicActionInputById["roles.delete"], options?: ActionExecutionOptions) => execute("roles.delete", input, options),
-      get: (input: PublicActionInputById["roles.get"], options?: ActionExecutionOptions) => execute("roles.get", input, options),
-      list: (input: PublicActionInputById["roles.list"], options?: ActionExecutionOptions) => execute("roles.list", input, options),
-      override: {
-        reset: (input: PublicActionInputById["roles.override.reset"], options?: ActionExecutionOptions) => execute("roles.override.reset", input, options),
-        set: (input: PublicActionInputById["roles.override.set"], options?: ActionExecutionOptions) => execute("roles.override.set", input, options),
-      },
-      update: (input: PublicActionInputById["roles.update"], options?: ActionExecutionOptions) => execute("roles.update", input, options),
-    },
-    scm: {
-      backend: {
-        describe: (input: PublicActionInputById["scm.backend.describe"], options?: ActionExecutionOptions) => execute("scm.backend.describe", input, options),
-      },
-      blame: {
-        get: (input: PublicActionInputById["scm.blame.get"], options?: ActionExecutionOptions) => execute("scm.blame.get", input, options),
-      },
-      branch: {
-        checkout: (input: PublicActionInputById["scm.branch.checkout"], options?: ActionExecutionOptions) => execute("scm.branch.checkout", input, options),
-        create: (input: PublicActionInputById["scm.branch.create"], options?: ActionExecutionOptions) => execute("scm.branch.create", input, options),
-        list: (input: PublicActionInputById["scm.branch.list"], options?: ActionExecutionOptions) => execute("scm.branch.list", input, options),
-        merge: (input: PublicActionInputById["scm.branch.merge"], options?: ActionExecutionOptions) => execute("scm.branch.merge", input, options),
-        operation: {
-          abort: (input: PublicActionInputById["scm.branch.operation.abort"], options?: ActionExecutionOptions) => execute("scm.branch.operation.abort", input, options),
-          continue: (input: PublicActionInputById["scm.branch.operation.continue"], options?: ActionExecutionOptions) => execute("scm.branch.operation.continue", input, options),
-          skip: (input: PublicActionInputById["scm.branch.operation.skip"], options?: ActionExecutionOptions) => execute("scm.branch.operation.skip", input, options),
-        },
-        rebase: (input: PublicActionInputById["scm.branch.rebase"], options?: ActionExecutionOptions) => execute("scm.branch.rebase", input, options),
-      },
-      change: {
-        discard: (input: PublicActionInputById["scm.change.discard"], options?: ActionExecutionOptions) => execute("scm.change.discard", input, options),
-        exclude: (input: PublicActionInputById["scm.change.exclude"], options?: ActionExecutionOptions) => execute("scm.change.exclude", input, options),
-        include: (input: PublicActionInputById["scm.change.include"], options?: ActionExecutionOptions) => execute("scm.change.include", input, options),
-      },
-      commit: {
-        backout: (input: PublicActionInputById["scm.commit.backout"], options?: ActionExecutionOptions) => execute("scm.commit.backout", input, options),
-        create: (input: PublicActionInputById["scm.commit.create"], options?: ActionExecutionOptions) => execute("scm.commit.create", input, options),
-        resolveOutcome: (input: PublicActionInputById["scm.commit.resolveOutcome"], options?: ActionExecutionOptions) => execute("scm.commit.resolveOutcome", input, options),
-        undoLast: (input: PublicActionInputById["scm.commit.undoLast"], options?: ActionExecutionOptions) => execute("scm.commit.undoLast", input, options),
-      },
-      conflict: {
-        acceptSide: (input: PublicActionInputById["scm.conflict.acceptSide"], options?: ActionExecutionOptions) => execute("scm.conflict.acceptSide", input, options),
-        markResolved: (input: PublicActionInputById["scm.conflict.markResolved"], options?: ActionExecutionOptions) => execute("scm.conflict.markResolved", input, options),
-      },
-      diff: {
-        commit: (input: PublicActionInputById["scm.diff.commit"], options?: ActionExecutionOptions) => execute("scm.diff.commit", input, options),
-        file: (input: PublicActionInputById["scm.diff.file"], options?: ActionExecutionOptions) => execute("scm.diff.file", input, options),
-      },
-      diffSummary: {
-        addOutputs: (input: PublicActionInputById["scm.diffSummary.addOutputs"], options?: ActionExecutionOptions) => execute("scm.diffSummary.addOutputs", input, options),
-        capture: (input: PublicActionInputById["scm.diffSummary.capture"], options?: ActionExecutionOptions) => execute("scm.diffSummary.capture", input, options),
-        commitPlan: {
-          accept: (input: PublicActionInputById["scm.diffSummary.commitPlan.accept"], options?: ActionExecutionOptions) => execute("scm.diffSummary.commitPlan.accept", input, options),
-          cancel: (input: PublicActionInputById["scm.diffSummary.commitPlan.cancel"], options?: ActionExecutionOptions) => execute("scm.diffSummary.commitPlan.cancel", input, options),
-          includeHookChanges: (input: PublicActionInputById["scm.diffSummary.commitPlan.includeHookChanges"], options?: ActionExecutionOptions) => execute("scm.diffSummary.commitPlan.includeHookChanges", input, options),
-          recover: (input: PublicActionInputById["scm.diffSummary.commitPlan.recover"], options?: ActionExecutionOptions) => execute("scm.diffSummary.commitPlan.recover", input, options),
-          stop: (input: PublicActionInputById["scm.diffSummary.commitPlan.stop"], options?: ActionExecutionOptions) => execute("scm.diffSummary.commitPlan.stop", input, options),
-        },
-        discuss: (input: PublicActionInputById["scm.diffSummary.discuss"], options?: ActionExecutionOptions) => execute("scm.diffSummary.discuss", input, options),
-        draftPullRequest: (input: PublicActionInputById["scm.diffSummary.draftPullRequest"], options?: ActionExecutionOptions) => execute("scm.diffSummary.draftPullRequest", input, options),
-        generate: (input: PublicActionInputById["scm.diffSummary.generate"], options?: ActionExecutionOptions) => execute("scm.diffSummary.generate", input, options),
-        refine: (input: PublicActionInputById["scm.diffSummary.refine"], options?: ActionExecutionOptions) => execute("scm.diffSummary.refine", input, options),
-        result: {
-          clear: (input: PublicActionInputById["scm.diffSummary.result.clear"], options?: ActionExecutionOptions) => execute("scm.diffSummary.result.clear", input, options),
-          delete: (input: PublicActionInputById["scm.diffSummary.result.delete"], options?: ActionExecutionOptions) => execute("scm.diffSummary.result.delete", input, options),
-          edit: (input: PublicActionInputById["scm.diffSummary.result.edit"], options?: ActionExecutionOptions) => execute("scm.diffSummary.result.edit", input, options),
-          list: (input: PublicActionInputById["scm.diffSummary.result.list"], options?: ActionExecutionOptions) => execute("scm.diffSummary.result.list", input, options),
-          read: (input: PublicActionInputById["scm.diffSummary.result.read"], options?: ActionExecutionOptions) => execute("scm.diffSummary.result.read", input, options),
-          undo: (input: PublicActionInputById["scm.diffSummary.result.undo"], options?: ActionExecutionOptions) => execute("scm.diffSummary.result.undo", input, options),
-        },
-        reviewed: {
-          mark: (input: PublicActionInputById["scm.diffSummary.reviewed.mark"], options?: ActionExecutionOptions) => execute("scm.diffSummary.reviewed.mark", input, options),
-          unmark: (input: PublicActionInputById["scm.diffSummary.reviewed.unmark"], options?: ActionExecutionOptions) => execute("scm.diffSummary.reviewed.unmark", input, options),
-        },
-      },
-      file: {
-        read: (input: PublicActionInputById["scm.file.read"], options?: ActionExecutionOptions) => execute("scm.file.read", input, options),
-      },
-      history: {
-        entries: (input: PublicActionInputById["scm.history.entries"], options?: ActionExecutionOptions) => execute("scm.history.entries", input, options),
-      },
-      hostingRepository: {
-        describePublishTargets: (input: PublicActionInputById["scm.hostingRepository.describePublishTargets"], options?: ActionExecutionOptions) => execute("scm.hostingRepository.describePublishTargets", input, options),
-        get: (input: PublicActionInputById["scm.hostingRepository.get"], options?: ActionExecutionOptions) => execute("scm.hostingRepository.get", input, options),
-        publish: (input: PublicActionInputById["scm.hostingRepository.publish"], options?: ActionExecutionOptions) => execute("scm.hostingRepository.publish", input, options),
-        resolveAddress: (input: PublicActionInputById["scm.hostingRepository.resolveAddress"], options?: ActionExecutionOptions) => execute("scm.hostingRepository.resolveAddress", input, options),
-      },
-      log: {
-        list: (input: PublicActionInputById["scm.log.list"], options?: ActionExecutionOptions) => execute("scm.log.list", input, options),
-      },
-      pullRequest: {
-        checkout: (input: PublicActionInputById["scm.pullRequest.checkout"], options?: ActionExecutionOptions) => execute("scm.pullRequest.checkout", input, options),
-        get: (input: PublicActionInputById["scm.pullRequest.get"], options?: ActionExecutionOptions) => execute("scm.pullRequest.get", input, options),
-        list: (input: PublicActionInputById["scm.pullRequest.list"], options?: ActionExecutionOptions) => execute("scm.pullRequest.list", input, options),
-        openCompose: (input: PublicActionInputById["scm.pullRequest.openCompose"], options?: ActionExecutionOptions) => execute("scm.pullRequest.openCompose", input, options),
-        openOrReuse: (input: PublicActionInputById["scm.pullRequest.openOrReuse"], options?: ActionExecutionOptions) => execute("scm.pullRequest.openOrReuse", input, options),
-        prepareWorktree: (input: PublicActionInputById["scm.pullRequest.prepareWorktree"], options?: ActionExecutionOptions) => execute("scm.pullRequest.prepareWorktree", input, options),
-        runStacked: (input: PublicActionInputById["scm.pullRequest.runStacked"], options?: ActionExecutionOptions) => execute("scm.pullRequest.runStacked", input, options),
-      },
-      remote: {
-        add: (input: PublicActionInputById["scm.remote.add"], options?: ActionExecutionOptions) => execute("scm.remote.add", input, options),
-        fetch: (input: PublicActionInputById["scm.remote.fetch"], options?: ActionExecutionOptions) => execute("scm.remote.fetch", input, options),
-        publish: (input: PublicActionInputById["scm.remote.publish"], options?: ActionExecutionOptions) => execute("scm.remote.publish", input, options),
-        pull: (input: PublicActionInputById["scm.remote.pull"], options?: ActionExecutionOptions) => execute("scm.remote.pull", input, options),
-        push: (input: PublicActionInputById["scm.remote.push"], options?: ActionExecutionOptions) => execute("scm.remote.push", input, options),
-        remove: (input: PublicActionInputById["scm.remote.remove"], options?: ActionExecutionOptions) => execute("scm.remote.remove", input, options),
-        setUrl: (input: PublicActionInputById["scm.remote.setUrl"], options?: ActionExecutionOptions) => execute("scm.remote.setUrl", input, options),
-      },
-      repository: {
-        clone: (input: PublicActionInputById["scm.repository.clone"], options?: ActionExecutionOptions) => execute("scm.repository.clone", input, options),
-        discover: (input: PublicActionInputById["scm.repository.discover"], options?: ActionExecutionOptions) => execute("scm.repository.discover", input, options),
-        init: (input: PublicActionInputById["scm.repository.init"], options?: ActionExecutionOptions) => execute("scm.repository.init", input, options),
-        removeIndexLock: (input: PublicActionInputById["scm.repository.removeIndexLock"], options?: ActionExecutionOptions) => execute("scm.repository.removeIndexLock", input, options),
-      },
-      stash: {
-        apply: (input: PublicActionInputById["scm.stash.apply"], options?: ActionExecutionOptions) => execute("scm.stash.apply", input, options),
-        create: (input: PublicActionInputById["scm.stash.create"], options?: ActionExecutionOptions) => execute("scm.stash.create", input, options),
-        drop: (input: PublicActionInputById["scm.stash.drop"], options?: ActionExecutionOptions) => execute("scm.stash.drop", input, options),
-        list: (input: PublicActionInputById["scm.stash.list"], options?: ActionExecutionOptions) => execute("scm.stash.list", input, options),
-        pop: (input: PublicActionInputById["scm.stash.pop"], options?: ActionExecutionOptions) => execute("scm.stash.pop", input, options),
-        show: (input: PublicActionInputById["scm.stash.show"], options?: ActionExecutionOptions) => execute("scm.stash.show", input, options),
-      },
-      status: {
-        snapshot: (input: PublicActionInputById["scm.status.snapshot"], options?: ActionExecutionOptions) => execute("scm.status.snapshot", input, options),
-      },
-      suggestion: {
-        apply: (input: PublicActionInputById["scm.suggestion.apply"], options?: ActionExecutionOptions) => execute("scm.suggestion.apply", input, options),
-      },
-      worktree: {
-        create: (input: PublicActionInputById["scm.worktree.create"], options?: ActionExecutionOptions) => execute("scm.worktree.create", input, options),
-        prune: (input: PublicActionInputById["scm.worktree.prune"], options?: ActionExecutionOptions) => execute("scm.worktree.prune", input, options),
-        remove: (input: PublicActionInputById["scm.worktree.remove"], options?: ActionExecutionOptions) => execute("scm.worktree.remove", input, options),
-      },
-      worktrees: {
-        enrichment: (input: PublicActionInputById["scm.worktrees.enrichment"], options?: ActionExecutionOptions) => execute("scm.worktrees.enrichment", input, options),
-      },
-    },
-    screenCapture: {
-      addToDraft: (input: PublicActionInputById["screenCapture.addToDraft"], options?: ActionExecutionOptions) => execute("screenCapture.addToDraft", input, options),
-      copy: (input: PublicActionInputById["screenCapture.copy"], options?: ActionExecutionOptions) => execute("screenCapture.copy", input, options),
-      discard: (input: PublicActionInputById["screenCapture.discard"], options?: ActionExecutionOptions) => execute("screenCapture.discard", input, options),
-      open: (input: PublicActionInputById["screenCapture.open"], options?: ActionExecutionOptions) => execute("screenCapture.open", input, options),
-      permissions: {
-        read: (input: PublicActionInputById["screenCapture.permissions.read"], options?: ActionExecutionOptions) => execute("screenCapture.permissions.read", input, options),
-        request: (input: PublicActionInputById["screenCapture.permissions.request"], options?: ActionExecutionOptions) => execute("screenCapture.permissions.request", input, options),
-      },
-      privacy: {
-        set: (input: PublicActionInputById["screenCapture.privacy.set"], options?: ActionExecutionOptions) => execute("screenCapture.privacy.set", input, options),
-      },
-      recent: {
-        list: (input: PublicActionInputById["screenCapture.recent.list"], options?: ActionExecutionOptions) => execute("screenCapture.recent.list", input, options),
-      },
-      recording: {
-        edit: (input: PublicActionInputById["screenCapture.recording.edit"], options?: ActionExecutionOptions) => execute("screenCapture.recording.edit", input, options),
-        pause: (input: PublicActionInputById["screenCapture.recording.pause"], options?: ActionExecutionOptions) => execute("screenCapture.recording.pause", input, options),
-        read: (input: PublicActionInputById["screenCapture.recording.read"], options?: ActionExecutionOptions) => execute("screenCapture.recording.read", input, options),
-        resume: (input: PublicActionInputById["screenCapture.recording.resume"], options?: ActionExecutionOptions) => execute("screenCapture.recording.resume", input, options),
-        status: (input: PublicActionInputById["screenCapture.recording.status"], options?: ActionExecutionOptions) => execute("screenCapture.recording.status", input, options),
-        stop: (input: PublicActionInputById["screenCapture.recording.stop"], options?: ActionExecutionOptions) => execute("screenCapture.recording.stop", input, options),
-      },
-      send: (input: PublicActionInputById["screenCapture.send"], options?: ActionExecutionOptions) => execute("screenCapture.send", input, options),
-      showInFolder: (input: PublicActionInputById["screenCapture.showInFolder"], options?: ActionExecutionOptions) => execute("screenCapture.showInFolder", input, options),
-      start: (input: PublicActionInputById["screenCapture.start"], options?: ActionExecutionOptions) => execute("screenCapture.start", input, options),
-      targets: {
-        list: (input: PublicActionInputById["screenCapture.targets.list"], options?: ActionExecutionOptions) => execute("screenCapture.targets.list", input, options),
-      },
-      windowText: {
-        read: (input: PublicActionInputById["screenCapture.windowText.read"], options?: ActionExecutionOptions) => execute("screenCapture.windowText.read", input, options),
-      },
-    },
-    secrets: {
-      create: (input: PublicActionInputById["secrets.create"], options?: ActionExecutionOptions) => execute("secrets.create", input, options),
-      delete: (input: PublicActionInputById["secrets.delete"], options?: ActionExecutionOptions) => execute("secrets.delete", input, options),
-      export: (input: PublicActionInputById["secrets.export"], options?: ActionExecutionOptions) => execute("secrets.export", input, options),
-      link: (input: PublicActionInputById["secrets.link"], options?: ActionExecutionOptions) => execute("secrets.link", input, options),
-      list: (input: PublicActionInputById["secrets.list"], options?: ActionExecutionOptions) => execute("secrets.list", input, options),
-      request: (input: PublicActionInputById["secrets.request"], options?: ActionExecutionOptions) => execute("secrets.request", input, options),
-      shared: {
-        create: (input: PublicActionInputById["secrets.shared.create"], options?: ActionExecutionOptions) => execute("secrets.shared.create", input, options),
-        delete: (input: PublicActionInputById["secrets.shared.delete"], options?: ActionExecutionOptions) => execute("secrets.shared.delete", input, options),
-        disclosures: {
-          list: (input: PublicActionInputById["secrets.shared.disclosures.list"], options?: ActionExecutionOptions) => execute("secrets.shared.disclosures.list", input, options),
-        },
-        grants: {
-          set: (input: PublicActionInputById["secrets.shared.grants.set"], options?: ActionExecutionOptions) => execute("secrets.shared.grants.set", input, options),
-        },
-        hostedCredentials: {
-          list: (input: PublicActionInputById["secrets.shared.hostedCredentials.list"], options?: ActionExecutionOptions) => execute("secrets.shared.hostedCredentials.list", input, options),
-        },
-        list: (input: PublicActionInputById["secrets.shared.list"], options?: ActionExecutionOptions) => execute("secrets.shared.list", input, options),
-        promote: (input: PublicActionInputById["secrets.shared.promote"], options?: ActionExecutionOptions) => execute("secrets.shared.promote", input, options),
-        recipients: {
-          list: (input: PublicActionInputById["secrets.shared.recipients.list"], options?: ActionExecutionOptions) => execute("secrets.shared.recipients.list", input, options),
-        },
-        update: (input: PublicActionInputById["secrets.shared.update"], options?: ActionExecutionOptions) => execute("secrets.shared.update", input, options),
-      },
-      sources: {
-        verify: (input: PublicActionInputById["secrets.sources.verify"], options?: ActionExecutionOptions) => execute("secrets.sources.verify", input, options),
-      },
-      update: (input: PublicActionInputById["secrets.update"], options?: ActionExecutionOptions) => execute("secrets.update", input, options),
-      usedBy: (input: PublicActionInputById["secrets.usedBy"], options?: ActionExecutionOptions) => execute("secrets.usedBy", input, options),
-    },
-    servers: {
-      list: (input: PublicActionInputById["servers.list"], options?: ActionExecutionOptions) => execute("servers.list", input, options),
-    },
-    session: {
-      access: {
-        accounts: {
-          search: (input: PublicActionInputById["session.access.accounts.search"], options?: ActionExecutionOptions) => execute("session.access.accounts.search", input, options),
-        },
-        candidates: {
-          inspect: (input: PublicActionInputById["session.access.candidates.inspect"], options?: ActionExecutionOptions) => execute("session.access.candidates.inspect", input, options),
-        },
-        context: {
-          set: (input: PublicActionInputById["session.access.context.set"], options?: ActionExecutionOptions) => execute("session.access.context.set", input, options),
-        },
-        encryption: {
-          prepare: (input: PublicActionInputById["session.access.encryption.prepare"], options?: ActionExecutionOptions) => execute("session.access.encryption.prepare", input, options),
-          reprepare: (input: PublicActionInputById["session.access.encryption.reprepare"], options?: ActionExecutionOptions) => execute("session.access.encryption.reprepare", input, options),
-        },
-        grant: {
-          remove: (input: PublicActionInputById["session.access.grant.remove"], options?: ActionExecutionOptions) => execute("session.access.grant.remove", input, options),
-          set: (input: PublicActionInputById["session.access.grant.set"], options?: ActionExecutionOptions) => execute("session.access.grant.set", input, options),
-        },
-        grants: {
-          list: (input: PublicActionInputById["session.access.grants.list"], options?: ActionExecutionOptions) => execute("session.access.grants.list", input, options),
-        },
-        layout: {
-          update: (input: PublicActionInputById["session.access.layout.update"], options?: ActionExecutionOptions) => execute("session.access.layout.update", input, options),
-        },
-        principals: {
-          resolve: (input: PublicActionInputById["session.access.principals.resolve"], options?: ActionExecutionOptions) => execute("session.access.principals.resolve", input, options),
-        },
-      },
-      activity: {
-        get: (input: PublicActionInputById["session.activity.get"], options?: ActionExecutionOptions) => execute("session.activity.get", input, options),
-      },
-      agent: {
-        transition: (input: PublicActionInputById["session.agent.transition"], options?: ActionExecutionOptions) => execute("session.agent.transition", input, options),
-      },
-      approvalProfile: {
-        set: (input: PublicActionInputById["session.approval_profile.set"], options?: ActionExecutionOptions) => execute("session.approval_profile.set", input, options),
-      },
-      archive: (input: PublicActionInputById["session.archive"], options?: ActionExecutionOptions) => execute("session.archive", input, options),
-      attention: {
-        set: (input: PublicActionInputById["session.attention.set"], options?: ActionExecutionOptions) => execute("session.attention.set", input, options),
-      },
-      authoring: {
-        open: (input: PublicActionInputById["session.authoring.open"], options?: ActionExecutionOptions) => execute("session.authoring.open", input, options),
-      },
-      board: {
-        get: (input: PublicActionInputById["session.board.get"], options?: ActionExecutionOptions) => execute("session.board.get", input, options),
-        item: {
-          remove: (input: PublicActionInputById["session.board.item.remove"], options?: ActionExecutionOptions) => execute("session.board.item.remove", input, options),
-          upsert: (input: PublicActionInputById["session.board.item.upsert"], options?: ActionExecutionOptions) => execute("session.board.item.upsert", input, options),
-        },
-        layout: {
-          update: (input: PublicActionInputById["session.board.layout.update"], options?: ActionExecutionOptions) => execute("session.board.layout.update", input, options),
-        },
-      },
-      bot: {
-        face: {
-          set: (input: PublicActionInputById["session.bot.face.set"], options?: ActionExecutionOptions) => execute("session.bot.face.set", input, options),
-        },
-        set: (input: PublicActionInputById["session.bot.set"], options?: ActionExecutionOptions) => execute("session.bot.set", input, options),
-      },
-      capabilities: {
-        get: (input: PublicActionInputById["session.capabilities.get"], options?: ActionExecutionOptions) => execute("session.capabilities.get", input, options),
-        set: (input: PublicActionInputById["session.capabilities.set"], options?: ActionExecutionOptions) => execute("session.capabilities.set", input, options),
-      },
-      checkpoint: (input: PublicActionInputById["session.checkpoint"], options?: ActionExecutionOptions) => execute("session.checkpoint", input, options),
-      checkpointCodeRollback: (input: PublicActionInputById["session.checkpoint_code_rollback"], options?: ActionExecutionOptions) => execute("session.checkpoint_code_rollback", input, options),
-      compact: (input: PublicActionInputById["session.compact"], options?: ActionExecutionOptions) => execute("session.compact", input, options),
-      configOption: {
-        set: (input: PublicActionInputById["session.config_option.set"], options?: ActionExecutionOptions) => execute("session.config_option.set", input, options),
-      },
-      connectedServicesAuth: {
-        set: (input: PublicActionInputById["session.connected_services_auth.set"], options?: ActionExecutionOptions) => execute("session.connected_services_auth.set", input, options),
-      },
-      context: {
-        update: (input: PublicActionInputById["session.context.update"], options?: ActionExecutionOptions) => execute("session.context.update", input, options),
-      },
-      continuation: {
-        inspect: (input: PublicActionInputById["session.continuation.inspect"], options?: ActionExecutionOptions) => execute("session.continuation.inspect", input, options),
-      },
-      continueWithReplay: (input: PublicActionInputById["session.continue_with_replay"], options?: ActionExecutionOptions) => execute("session.continue_with_replay", input, options),
-      control: {
-        switch: (input: PublicActionInputById["session.control.switch"], options?: ActionExecutionOptions) => execute("session.control.switch", input, options),
-      },
-      coordinator: {
-        enable: (input: PublicActionInputById["session.coordinator.enable"], options?: ActionExecutionOptions) => execute("session.coordinator.enable", input, options),
-      },
-      delete: (input: PublicActionInputById["session.delete"], options?: ActionExecutionOptions) => execute("session.delete", input, options),
-      delivery: {
-        mute: {
-          list: (input: PublicActionInputById["session.delivery.mute.list"], options?: ActionExecutionOptions) => execute("session.delivery.mute.list", input, options),
-          remove: (input: PublicActionInputById["session.delivery.mute.remove"], options?: ActionExecutionOptions) => execute("session.delivery.mute.remove", input, options),
-          set: (input: PublicActionInputById["session.delivery.mute.set"], options?: ActionExecutionOptions) => execute("session.delivery.mute.set", input, options),
-        },
-      },
-      draft: {
-        agent: {
-          set: (input: PublicActionInputById["session.draft.agent.set"], options?: ActionExecutionOptions) => execute("session.draft.agent.set", input, options),
-        },
-        append: (input: PublicActionInputById["session.draft.append"], options?: ActionExecutionOptions) => execute("session.draft.append", input, options),
-        delete: (input: PublicActionInputById["session.draft.delete"], options?: ActionExecutionOptions) => execute("session.draft.delete", input, options),
-        directory: {
-          set: (input: PublicActionInputById["session.draft.directory.set"], options?: ActionExecutionOptions) => execute("session.draft.directory.set", input, options),
-        },
-        model: {
-          set: (input: PublicActionInputById["session.draft.model.set"], options?: ActionExecutionOptions) => execute("session.draft.model.set", input, options),
-        },
-        open: (input: PublicActionInputById["session.draft.open"], options?: ActionExecutionOptions) => execute("session.draft.open", input, options),
-      },
-      events: {
-        get: (input: PublicActionInputById["session.events.get"], options?: ActionExecutionOptions) => execute("session.events.get", input, options),
-      },
-      exchange: {
-        control: (input: PublicActionInputById["session.exchange.control"], options?: ActionExecutionOptions) => execute("session.exchange.control", input, options),
-      },
-      fork: (input: PublicActionInputById["session.fork"], options?: ActionExecutionOptions) => execute("session.fork", input, options),
-      goal: {
-        clear: (input: PublicActionInputById["session.goal.clear"], options?: ActionExecutionOptions) => execute("session.goal.clear", input, options),
-        get: (input: PublicActionInputById["session.goal.get"], options?: ActionExecutionOptions) => execute("session.goal.get", input, options),
-        set: (input: PublicActionInputById["session.goal.set"], options?: ActionExecutionOptions) => execute("session.goal.set", input, options),
-      },
-      handoff: {
-        prepareTarget: {
-          resume: (input: PublicActionInputById["session.handoff.prepare_target.resume"], options?: ActionExecutionOptions) => execute("session.handoff.prepare_target.resume", input, options),
-        },
-        start: (input: PublicActionInputById["session.handoff"], options?: ActionExecutionOptions) => execute("session.handoff", input, options),
-        status: {
-          get: (input: PublicActionInputById["session.handoff.status.get"], options?: ActionExecutionOptions) => execute("session.handoff.status.get", input, options),
-        },
-      },
-      history: {
-        get: (input: PublicActionInputById["session.history.get"], options?: ActionExecutionOptions) => execute("session.history.get", input, options),
-      },
-      hooks: {
-        manage: (input: PublicActionInputById["session.hooks.manage"], options?: ActionExecutionOptions) => execute("session.hooks.manage", input, options),
-      },
-      input: {
-        handoff: (input: PublicActionInputById["session.input.handoff"], options?: ActionExecutionOptions) => execute("session.input.handoff", input, options),
-        result: {
-          get: (input: PublicActionInputById["session.input.result.get"], options?: ActionExecutionOptions) => execute("session.input.result.get", input, options),
-        },
-      },
-      instructions: {
-        set: (input: PublicActionInputById["session.instructions.set"], options?: ActionExecutionOptions) => execute("session.instructions.set", input, options),
-      },
-      list: (input: PublicActionInputById["session.list"], options?: ActionExecutionOptions) => execute("session.list", input, options),
-      listView: {
-        get: (input: PublicActionInputById["session.list.view.get"], options?: ActionExecutionOptions) => execute("session.list.view.get", input, options),
-        reset: (input: PublicActionInputById["session.list.view.reset"], options?: ActionExecutionOptions) => execute("session.list.view.reset", input, options),
-        set: (input: PublicActionInputById["session.list.view.set"], options?: ActionExecutionOptions) => execute("session.list.view.set", input, options),
-      },
-      log: {
-        tail: (input: PublicActionInputById["session.log.tail"], options?: ActionExecutionOptions) => execute("session.log.tail", input, options),
-      },
-      manager: {
-        set: (input: PublicActionInputById["session.manager.set"], options?: ActionExecutionOptions) => execute("session.manager.set", input, options),
-      },
-      memory: {
-        set: (input: PublicActionInputById["session.memory.set"], options?: ActionExecutionOptions) => execute("session.memory.set", input, options),
-      },
-      message: {
-        reply: (input: PublicActionInputById["session.message.reply"], options?: ActionExecutionOptions) => execute("session.message.reply", input, options),
-        send: (input: PublicActionInputById["session.message.send"], options?: ActionExecutionOptions) => execute("session.message.send", input, options),
-      },
-      messages: {
-        pins: (input: PublicActionInputById["session.messages.pins"], options?: ActionExecutionOptions) => execute("session.messages.pins", input, options),
-        recent: {
-          get: (input: PublicActionInputById["session.messages.recent.get"], options?: ActionExecutionOptions) => execute("session.messages.recent.get", input, options),
-        },
-      },
-      mode: {
-        set: (input: PublicActionInputById["session.mode.set"], options?: ActionExecutionOptions) => execute("session.mode.set", input, options),
-      },
-      model: {
-        set: (input: PublicActionInputById["session.model.set"], options?: ActionExecutionOptions) => execute("session.model.set", input, options),
-        unarm: (input: PublicActionInputById["session.model.unarm"], options?: ActionExecutionOptions) => execute("session.model.unarm", input, options),
-      },
-      needsYou: {
-        raise: (input: PublicActionInputById["session.needs_you.raise"], options?: ActionExecutionOptions) => execute("session.needs_you.raise", input, options),
-      },
-      notes: {
-        set: (input: PublicActionInputById["session.notes.set"], options?: ActionExecutionOptions) => execute("session.notes.set", input, options),
-      },
-      open: (input: PublicActionInputById["session.open"], options?: ActionExecutionOptions) => execute("session.open", input, options),
-      organization: {
-        appearance: {
-          set: (input: PublicActionInputById["session.organization.appearance.set"], options?: ActionExecutionOptions) => execute("session.organization.appearance.set", input, options),
-        },
-        move: (input: PublicActionInputById["session.organization.move"], options?: ActionExecutionOptions) => execute("session.organization.move", input, options),
-        pin: {
-          set: (input: PublicActionInputById["session.organization.pin.set"], options?: ActionExecutionOptions) => execute("session.organization.pin.set", input, options),
-        },
-      },
-      pending: {
-        action: {
-          set: (input: PublicActionInputById["session.pending.action.set"], options?: ActionExecutionOptions) => execute("session.pending.action.set", input, options),
-        },
-        dismiss: (input: PublicActionInputById["session.pending.dismiss"], options?: ActionExecutionOptions) => execute("session.pending.dismiss", input, options),
-        edit: (input: PublicActionInputById["session.pending.edit"], options?: ActionExecutionOptions) => execute("session.pending.edit", input, options),
-        markHandled: (input: PublicActionInputById["session.pending.markHandled"], options?: ActionExecutionOptions) => execute("session.pending.markHandled", input, options),
-        next: (input: PublicActionInputById["session.pending.next"], options?: ActionExecutionOptions) => execute("session.pending.next", input, options),
-        reorder: (input: PublicActionInputById["session.pending.reorder"], options?: ActionExecutionOptions) => execute("session.pending.reorder", input, options),
-        requeue: (input: PublicActionInputById["session.pending.requeue"], options?: ActionExecutionOptions) => execute("session.pending.requeue", input, options),
-        resetStart: {
-          cancel: (input: PublicActionInputById["session.pending.resetStart.cancel"], options?: ActionExecutionOptions) => execute("session.pending.resetStart.cancel", input, options),
-          set: (input: PublicActionInputById["session.pending.resetStart.set"], options?: ActionExecutionOptions) => execute("session.pending.resetStart.set", input, options),
-        },
-        retry: (input: PublicActionInputById["session.pending.retry"], options?: ActionExecutionOptions) => execute("session.pending.retry", input, options),
-        sendAsNew: (input: PublicActionInputById["session.pending.sendAsNew"], options?: ActionExecutionOptions) => execute("session.pending.sendAsNew", input, options),
-        sendNow: (input: PublicActionInputById["session.pending.sendNow"], options?: ActionExecutionOptions) => execute("session.pending.sendNow", input, options),
-        withdraw: (input: PublicActionInputById["session.pending.withdraw"], options?: ActionExecutionOptions) => execute("session.pending.withdraw", input, options),
-      },
-      pendingInput: {
-        interruptAndRun: (input: PublicActionInputById["session.pendingInput.interruptAndRun"], options?: ActionExecutionOptions) => execute("session.pendingInput.interruptAndRun", input, options),
-      },
-      permission: {
-        remote: {
-          grants: {
-            list: (input: PublicActionInputById["session.permission.remote.grants.list"], options?: ActionExecutionOptions) => execute("session.permission.remote.grants.list", input, options),
-            revoke: (input: PublicActionInputById["session.permission.remote.grants.revoke"], options?: ActionExecutionOptions) => execute("session.permission.remote.grants.revoke", input, options),
-          },
-        },
-        respond: (input: PublicActionInputById["session.permission.respond"], options?: ActionExecutionOptions) => execute("session.permission.respond", input, options),
-      },
-      permissionMode: {
-        set: (input: PublicActionInputById["session.permission_mode.set"], options?: ActionExecutionOptions) => execute("session.permission_mode.set", input, options),
-      },
-      publicLink: {
-        create: (input: PublicActionInputById["session.public_link.create"], options?: ActionExecutionOptions) => execute("session.public_link.create", input, options),
-        get: (input: PublicActionInputById["session.public_link.get"], options?: ActionExecutionOptions) => execute("session.public_link.get", input, options),
-        remove: (input: PublicActionInputById["session.public_link.remove"], options?: ActionExecutionOptions) => execute("session.public_link.remove", input, options),
-      },
-      readState: {
-        set: (input: PublicActionInputById["session.read_state.set"], options?: ActionExecutionOptions) => execute("session.read_state.set", input, options),
-      },
-      responsibility: {
-        candidates: {
-          list: (input: PublicActionInputById["session.responsibility.candidates.list"], options?: ActionExecutionOptions) => execute("session.responsibility.candidates.list", input, options),
-        },
-        set: (input: PublicActionInputById["session.responsibility.set"], options?: ActionExecutionOptions) => execute("session.responsibility.set", input, options),
-      },
-      restore: (input: PublicActionInputById["session.restore"], options?: ActionExecutionOptions) => execute("session.restore", input, options),
-      role: {
-        set: (input: PublicActionInputById["session.role.set"], options?: ActionExecutionOptions) => execute("session.role.set", input, options),
-      },
-      roles: {
-        add: (input: PublicActionInputById["session.roles.add"], options?: ActionExecutionOptions) => execute("session.roles.add", input, options),
-        applyToReports: (input: PublicActionInputById["session.roles.apply_to_reports"], options?: ActionExecutionOptions) => execute("session.roles.apply_to_reports", input, options),
-        override: {
-          clear: (input: PublicActionInputById["session.roles.override.clear"], options?: ActionExecutionOptions) => execute("session.roles.override.clear", input, options),
-          set: (input: PublicActionInputById["session.roles.override.set"], options?: ActionExecutionOptions) => execute("session.roles.override.set", input, options),
-        },
-        remove: (input: PublicActionInputById["session.roles.remove"], options?: ActionExecutionOptions) => execute("session.roles.remove", input, options),
-      },
-      rollback: (input: PublicActionInputById["session.rollback"], options?: ActionExecutionOptions) => execute("session.rollback", input, options),
-      runtime: {
-        refresh: (input: PublicActionInputById["session.runtime.refresh"], options?: ActionExecutionOptions) => execute("session.runtime.refresh", input, options),
-      },
-      section: {
-        set: (input: PublicActionInputById["session.section.set"], options?: ActionExecutionOptions) => execute("session.section.set", input, options),
-      },
-      sections: {
-        archive: (input: PublicActionInputById["session.sections.archive"], options?: ActionExecutionOptions) => execute("session.sections.archive", input, options),
-        create: (input: PublicActionInputById["session.sections.create"], options?: ActionExecutionOptions) => execute("session.sections.create", input, options),
-        delete: (input: PublicActionInputById["session.sections.delete"], options?: ActionExecutionOptions) => execute("session.sections.delete", input, options),
-        list: (input: PublicActionInputById["session.sections.list"], options?: ActionExecutionOptions) => execute("session.sections.list", input, options),
-        reorder: (input: PublicActionInputById["session.sections.reorder"], options?: ActionExecutionOptions) => execute("session.sections.reorder", input, options),
-        update: (input: PublicActionInputById["session.sections.update"], options?: ActionExecutionOptions) => execute("session.sections.update", input, options),
-      },
-      skillCatalog: {
-        list: (input: PublicActionInputById["session.skill_catalog.list"], options?: ActionExecutionOptions) => execute("session.skill_catalog.list", input, options),
-      },
-      spaceMembership: {
-        set: (input: PublicActionInputById["session.space_membership.set"], options?: ActionExecutionOptions) => execute("session.space_membership.set", input, options),
-      },
-      spawnNew: (input: PublicActionInputById["session.spawn_new"], options?: ActionExecutionOptions) => execute("session.spawn_new", input, options),
-      status: {
-        clear: (input: PublicActionInputById["session.status.clear"], options?: ActionExecutionOptions) => execute("session.status.clear", input, options),
-        get: (input: PublicActionInputById["session.status.get"], options?: ActionExecutionOptions) => execute("session.status.get", input, options),
-        setProgress: (input: PublicActionInputById["session.status.set_progress"], options?: ActionExecutionOptions) => execute("session.status.set_progress", input, options),
-        setReason: (input: PublicActionInputById["session.status.set_reason"], options?: ActionExecutionOptions) => execute("session.status.set_reason", input, options),
-      },
-      stop: (input: PublicActionInputById["session.stop"], options?: ActionExecutionOptions) => execute("session.stop", input, options),
-      tags: {
-        create: (input: PublicActionInputById["session.tags.create"], options?: ActionExecutionOptions) => execute("session.tags.create", input, options),
-        delete: (input: PublicActionInputById["session.tags.delete"], options?: ActionExecutionOptions) => execute("session.tags.delete", input, options),
-        list: (input: PublicActionInputById["session.tags.list"], options?: ActionExecutionOptions) => execute("session.tags.list", input, options),
-        rename: (input: PublicActionInputById["session.tags.rename"], options?: ActionExecutionOptions) => execute("session.tags.rename", input, options),
-        set: (input: PublicActionInputById["session.tags.set"], options?: ActionExecutionOptions) => execute("session.tags.set", input, options),
-      },
-      target: {
-        primary: {
-          set: (input: PublicActionInputById["session.target.primary.set"], options?: ActionExecutionOptions) => execute("session.target.primary.set", input, options),
-        },
-        tracked: {
-          set: (input: PublicActionInputById["session.target.tracked.set"], options?: ActionExecutionOptions) => execute("session.target.tracked.set", input, options),
-        },
-      },
-      targets: {
-        resolve: (input: PublicActionInputById["session.targets.resolve"], options?: ActionExecutionOptions) => execute("session.targets.resolve", input, options),
-      },
-      tasks: {
-        set: (input: PublicActionInputById["session.tasks.set"], options?: ActionExecutionOptions) => execute("session.tasks.set", input, options),
-      },
-      terminalComposer: {
-        clear: (input: PublicActionInputById["session.terminalComposer.clear"], options?: ActionExecutionOptions) => execute("session.terminalComposer.clear", input, options),
-      },
-      terminals: {
-        close: (input: PublicActionInputById["session.terminals.close"], options?: ActionExecutionOptions) => execute("session.terminals.close", input, options),
-        closeOthers: (input: PublicActionInputById["session.terminals.close_others"], options?: ActionExecutionOptions) => execute("session.terminals.close_others", input, options),
-        closeTab: (input: PublicActionInputById["session.terminals.close_tab"], options?: ActionExecutionOptions) => execute("session.terminals.close_tab", input, options),
-        detach: (input: PublicActionInputById["session.terminals.detach"], options?: ActionExecutionOptions) => execute("session.terminals.detach", input, options),
-        focus: (input: PublicActionInputById["session.terminals.focus"], options?: ActionExecutionOptions) => execute("session.terminals.focus", input, options),
-        list: (input: PublicActionInputById["session.terminals.list"], options?: ActionExecutionOptions) => execute("session.terminals.list", input, options),
-        listView: (input: PublicActionInputById["session.terminals.list_view"], options?: ActionExecutionOptions) => execute("session.terminals.list_view", input, options),
-        open: (input: PublicActionInputById["session.terminals.open"], options?: ActionExecutionOptions) => execute("session.terminals.open", input, options),
-        openInDetails: (input: PublicActionInputById["session.terminals.open_in_details"], options?: ActionExecutionOptions) => execute("session.terminals.open_in_details", input, options),
-        rename: (input: PublicActionInputById["session.terminals.rename"], options?: ActionExecutionOptions) => execute("session.terminals.rename", input, options),
-        reorder: (input: PublicActionInputById["session.terminals.reorder"], options?: ActionExecutionOptions) => execute("session.terminals.reorder", input, options),
-        resize: (input: PublicActionInputById["session.terminals.resize"], options?: ActionExecutionOptions) => execute("session.terminals.resize", input, options),
-        restart: (input: PublicActionInputById["session.terminals.restart"], options?: ActionExecutionOptions) => execute("session.terminals.restart", input, options),
-        runScript: (input: PublicActionInputById["session.terminals.run_script"], options?: ActionExecutionOptions) => execute("session.terminals.run_script", input, options),
-        split: (input: PublicActionInputById["session.terminals.split"], options?: ActionExecutionOptions) => execute("session.terminals.split", input, options),
-      },
-      title: {
-        set: (input: PublicActionInputById["session.title.set"], options?: ActionExecutionOptions) => execute("session.title.set", input, options),
-      },
-      transcript: {
-        get: (input: PublicActionInputById["session.transcript.get"], options?: ActionExecutionOptions) => execute("session.transcript.get", input, options),
-      },
-      turn: {
-        cancel: (input: PublicActionInputById["session.turn.cancel"], options?: ActionExecutionOptions) => execute("session.turn.cancel", input, options),
-      },
-      unarchive: (input: PublicActionInputById["session.unarchive"], options?: ActionExecutionOptions) => execute("session.unarchive", input, options),
-      update: {
-        post: (input: PublicActionInputById["session.update.post"], options?: ActionExecutionOptions) => execute("session.update.post", input, options),
-      },
-      usageLimit: {
-        checkNow: (input: PublicActionInputById["session.usageLimit.checkNow"], options?: ActionExecutionOptions) => execute("session.usageLimit.checkNow", input, options),
-        consumeResetCredit: (input: PublicActionInputById["session.usageLimit.consumeResetCredit"], options?: ActionExecutionOptions) => execute("session.usageLimit.consumeResetCredit", input, options),
-        waitResume: {
-          cancel: (input: PublicActionInputById["session.usageLimit.waitResume.cancel"], options?: ActionExecutionOptions) => execute("session.usageLimit.waitResume.cancel", input, options),
-          enable: (input: PublicActionInputById["session.usageLimit.waitResume.enable"], options?: ActionExecutionOptions) => execute("session.usageLimit.waitResume.enable", input, options),
-        },
-      },
-      userAction: {
-        answer: (input: PublicActionInputById["session.user_action.answer"], options?: ActionExecutionOptions) => execute("session.user_action.answer", input, options),
-      },
-      vendorPluginCatalog: {
-        list: (input: PublicActionInputById["session.vendor_plugin_catalog.list"], options?: ActionExecutionOptions) => execute("session.vendor_plugin_catalog.list", input, options),
-      },
-      voice: {
-        preference: {
-          set: (input: PublicActionInputById["session.voice.preference.set"], options?: ActionExecutionOptions) => execute("session.voice.preference.set", input, options),
-        },
-      },
-      wait: {
-        idle: (input: PublicActionInputById["session.wait.idle"], options?: ActionExecutionOptions) => execute("session.wait.idle", input, options),
-      },
-      work: {
-        get: (input: PublicActionInputById["session.work.get"], options?: ActionExecutionOptions) => execute("session.work.get", input, options),
-      },
-      workspace: {
-        return: {
-          apply: (input: PublicActionInputById["session.workspace.return.apply"], options?: ActionExecutionOptions) => execute("session.workspace.return.apply", input, options),
-          capture: (input: PublicActionInputById["session.workspace.return.capture"], options?: ActionExecutionOptions) => execute("session.workspace.return.capture", input, options),
-          prepare: (input: PublicActionInputById["session.workspace.return.prepare"], options?: ActionExecutionOptions) => execute("session.workspace.return.prepare", input, options),
-        },
-      },
-      workState: {
-        get: (input: PublicActionInputById["session.work_state.get"], options?: ActionExecutionOptions) => execute("session.work_state.get", input, options),
-      },
-    },
-    sessions: {
-      external: {
-        backgroundFollow: {
-          set: (input: PublicActionInputById["sessions.external.backgroundFollow.set"], options?: ActionExecutionOptions) => execute("sessions.external.backgroundFollow.set", input, options),
-        },
-        candidate: {
-          delete: (input: PublicActionInputById["sessions.external.candidate.delete"], options?: ActionExecutionOptions) => execute("sessions.external.candidate.delete", input, options),
-        },
-        follow: (input: PublicActionInputById["sessions.external.follow"], options?: ActionExecutionOptions) => execute("sessions.external.follow", input, options),
-        link: {
-          ensure: (input: PublicActionInputById["sessions.external.link.ensure"], options?: ActionExecutionOptions) => execute("sessions.external.link.ensure", input, options),
-        },
-        listCandidates: (input: PublicActionInputById["sessions.external.candidates.list"], options?: ActionExecutionOptions) => execute("sessions.external.candidates.list", input, options),
-        materialize: {
-          start: (input: PublicActionInputById["sessions.external.materialize.start"], options?: ActionExecutionOptions) => execute("sessions.external.materialize.start", input, options),
-        },
-        operation: {
-          cancel: (input: PublicActionInputById["sessions.external.operation.cancel"], options?: ActionExecutionOptions) => execute("sessions.external.operation.cancel", input, options),
-          discard: (input: PublicActionInputById["sessions.external.operation.discard"], options?: ActionExecutionOptions) => execute("sessions.external.operation.discard", input, options),
-          resume: (input: PublicActionInputById["sessions.external.operation.resume"], options?: ActionExecutionOptions) => execute("sessions.external.operation.resume", input, options),
-          retry: (input: PublicActionInputById["sessions.external.operation.retry"], options?: ActionExecutionOptions) => execute("sessions.external.operation.retry", input, options),
-          status: {
-            get: (input: PublicActionInputById["sessions.external.operation.status.get"], options?: ActionExecutionOptions) => execute("sessions.external.operation.status.get", input, options),
-          },
-        },
-        pageTranscript: (input: PublicActionInputById["sessions.external.transcript.page"], options?: ActionExecutionOptions) => execute("sessions.external.transcript.page", input, options),
-        readAfterTranscript: (input: PublicActionInputById["sessions.external.transcript.readAfter"], options?: ActionExecutionOptions) => execute("sessions.external.transcript.readAfter", input, options),
-        status: {
-          get: (input: PublicActionInputById["sessions.external.status.get"], options?: ActionExecutionOptions) => execute("sessions.external.status.get", input, options),
-        },
-        takeover: {
-          start: (input: PublicActionInputById["sessions.external.takeover.start"], options?: ActionExecutionOptions) => execute("sessions.external.takeover.start", input, options),
-        },
-        unfollow: (input: PublicActionInputById["sessions.external.unfollow"], options?: ActionExecutionOptions) => execute("sessions.external.unfollow", input, options),
-      },
-      spawn: {
-        capabilities: {
-          preview: (input: PublicActionInputById["sessions.spawn.capabilities.preview"], options?: ActionExecutionOptions) => execute("sessions.spawn.capabilities.preview", input, options),
-        },
-        connectedServices: {
-          list: (input: PublicActionInputById["sessions.spawn.connected_services.list"], options?: ActionExecutionOptions) => execute("sessions.spawn.connected_services.list", input, options),
-        },
-        mcpServers: {
-          preview: (input: PublicActionInputById["sessions.spawn.mcp_servers.preview"], options?: ActionExecutionOptions) => execute("sessions.spawn.mcp_servers.preview", input, options),
-        },
-        profiles: {
-          list: (input: PublicActionInputById["sessions.spawn.profiles.list"], options?: ActionExecutionOptions) => execute("sessions.spawn.profiles.list", input, options),
-        },
-      },
-      subagents: {
-        control: (input: PublicActionInputById["sessions.subagents.control"], options?: ActionExecutionOptions) => execute("sessions.subagents.control", input, options),
-        get: (input: PublicActionInputById["sessions.subagents.get"], options?: ActionExecutionOptions) => execute("sessions.subagents.get", input, options),
-        list: (input: PublicActionInputById["sessions.subagents.list"], options?: ActionExecutionOptions) => execute("sessions.subagents.list", input, options),
-        watch: (input: PublicActionInputById["sessions.subagents.watch"], options?: ActionExecutionOptions) => execute("sessions.subagents.watch", input, options),
-      },
-    },
-    settings: {
-      columnFilter: {
-        clear: (input: PublicActionInputById["settings.column.filter.clear"], options?: ActionExecutionOptions) => execute("settings.column.filter.clear", input, options),
-        get: (input: PublicActionInputById["settings.column.filter.get"], options?: ActionExecutionOptions) => execute("settings.column.filter.get", input, options),
-        set: (input: PublicActionInputById["settings.column.filter.set"], options?: ActionExecutionOptions) => execute("settings.column.filter.set", input, options),
-      },
-      get: (input: PublicActionInputById["settings.get"], options?: ActionExecutionOptions) => execute("settings.get", input, options),
-      invoke: (input: PublicActionInputById["settings.invoke"], options?: ActionExecutionOptions) => execute("settings.invoke", input, options),
-      list: (input: PublicActionInputById["settings.list"], options?: ActionExecutionOptions) => execute("settings.list", input, options),
-      reset: (input: PublicActionInputById["settings.reset"], options?: ActionExecutionOptions) => execute("settings.reset", input, options),
-      set: (input: PublicActionInputById["settings.set"], options?: ActionExecutionOptions) => execute("settings.set", input, options),
-    },
-    shell: {
-      column: {
-        get: (input: PublicActionInputById["shell.column.get"], options?: ActionExecutionOptions) => execute("shell.column.get", input, options),
-        set: (input: PublicActionInputById["shell.column.set"], options?: ActionExecutionOptions) => execute("shell.column.set", input, options),
-      },
-    },
-    skills: {
-      create: (input: PublicActionInputById["skills.create"], options?: ActionExecutionOptions) => execute("skills.create", input, options),
-      delete: (input: PublicActionInputById["skills.delete"], options?: ActionExecutionOptions) => execute("skills.delete", input, options),
-      duplicate: (input: PublicActionInputById["skills.duplicate"], options?: ActionExecutionOptions) => execute("skills.duplicate", input, options),
-      export: (input: PublicActionInputById["skills.export"], options?: ActionExecutionOptions) => execute("skills.export", input, options),
-      found: {
-        adopt: (input: PublicActionInputById["skills.found.adopt"], options?: ActionExecutionOptions) => execute("skills.found.adopt", input, options),
-        list: (input: PublicActionInputById["skills.found.list"], options?: ActionExecutionOptions) => execute("skills.found.list", input, options),
-        read: (input: PublicActionInputById["skills.found.read"], options?: ActionExecutionOptions) => execute("skills.found.read", input, options),
-      },
-      install: (input: PublicActionInputById["skills.install"], options?: ActionExecutionOptions) => execute("skills.install", input, options),
-      list: (input: PublicActionInputById["skills.list"], options?: ActionExecutionOptions) => execute("skills.list", input, options),
-      machine: {
-        install: (input: PublicActionInputById["skills.machine.install"], options?: ActionExecutionOptions) => execute("skills.machine.install", input, options),
-        uninstall: (input: PublicActionInputById["skills.machine.uninstall"], options?: ActionExecutionOptions) => execute("skills.machine.uninstall", input, options),
-      },
-      read: (input: PublicActionInputById["skills.read"], options?: ActionExecutionOptions) => execute("skills.read", input, options),
-      rules: {
-        set: (input: PublicActionInputById["skills.rules.set"], options?: ActionExecutionOptions) => execute("skills.rules.set", input, options),
-      },
-      update: (input: PublicActionInputById["skills.update"], options?: ActionExecutionOptions) => execute("skills.update", input, options),
-      updates: {
-        apply: (input: PublicActionInputById["skills.updates.apply"], options?: ActionExecutionOptions) => execute("skills.updates.apply", input, options),
-        diff: (input: PublicActionInputById["skills.updates.diff"], options?: ActionExecutionOptions) => execute("skills.updates.diff", input, options),
-      },
-    },
-    storage: {
-      inventory: {
-        read: (input: PublicActionInputById["storage.inventory.read"], options?: ActionExecutionOptions) => execute("storage.inventory.read", input, options),
-      },
-    },
-    store: {
-      creator: {
-        follow: (input: PublicActionInputById["store.creator.follow"], options?: ActionExecutionOptions) => execute("store.creator.follow", input, options),
-      },
-      listing: {
-        appeal: (input: PublicActionInputById["store.listing.appeal"], options?: ActionExecutionOptions) => execute("store.listing.appeal", input, options),
-        like: (input: PublicActionInputById["store.listing.like"], options?: ActionExecutionOptions) => execute("store.listing.like", input, options),
-        publishVersion: (input: PublicActionInputById["store.listing.publish_version"], options?: ActionExecutionOptions) => execute("store.listing.publish_version", input, options),
-        updateMetadata: (input: PublicActionInputById["store.listing.update_metadata"], options?: ActionExecutionOptions) => execute("store.listing.update_metadata", input, options),
-      },
-      publish: (input: PublicActionInputById["store.publish"], options?: ActionExecutionOptions) => execute("store.publish", input, options),
-      use: (input: PublicActionInputById["store.use"], options?: ActionExecutionOptions) => execute("store.use", input, options),
-      withdraw: (input: PublicActionInputById["store.withdraw"], options?: ActionExecutionOptions) => execute("store.withdraw", input, options),
-    },
-    subagents: {
-      delegate: {
-        start: (input: PublicActionInputById["subagents.delegate.start"], options?: ActionExecutionOptions) => execute("subagents.delegate.start", input, options),
-      },
-      plan: {
-        start: (input: PublicActionInputById["subagents.plan.start"], options?: ActionExecutionOptions) => execute("subagents.plan.start", input, options),
-      },
-      sideQuestion: {
-        start: (input: PublicActionInputById["subagents.side_question.start"], options?: ActionExecutionOptions) => execute("subagents.side_question.start", input, options),
-      },
-    },
-    tasks: {
-      internal: {
-        create: (input: PublicActionInputById["tasks.internal.create"], options?: ActionExecutionOptions) => execute("tasks.internal.create", input, options),
-        delete: (input: PublicActionInputById["tasks.internal.delete"], options?: ActionExecutionOptions) => execute("tasks.internal.delete", input, options),
-        edit: (input: PublicActionInputById["tasks.internal.edit"], options?: ActionExecutionOptions) => execute("tasks.internal.edit", input, options),
-        grants: (input: PublicActionInputById["tasks.internal.grants"], options?: ActionExecutionOptions) => execute("tasks.internal.grants", input, options),
-        labels: {
-          clearColor: (input: PublicActionInputById["tasks.internal.labels.clearColor"], options?: ActionExecutionOptions) => execute("tasks.internal.labels.clearColor", input, options),
-          setColor: (input: PublicActionInputById["tasks.internal.labels.setColor"], options?: ActionExecutionOptions) => execute("tasks.internal.labels.setColor", input, options),
-        },
-        list: (input: PublicActionInputById["tasks.internal.list"], options?: ActionExecutionOptions) => execute("tasks.internal.list", input, options),
-        prepare: (input: PublicActionInputById["tasks.internal.prepare"], options?: ActionExecutionOptions) => execute("tasks.internal.prepare", input, options),
-        read: (input: PublicActionInputById["tasks.internal.read"], options?: ActionExecutionOptions) => execute("tasks.internal.read", input, options),
-        reorder: (input: PublicActionInputById["tasks.internal.reorder"], options?: ActionExecutionOptions) => execute("tasks.internal.reorder", input, options),
-        session: {
-          link: (input: PublicActionInputById["tasks.internal.session.link"], options?: ActionExecutionOptions) => execute("tasks.internal.session.link", input, options),
-        },
-        share: (input: PublicActionInputById["tasks.internal.share"], options?: ActionExecutionOptions) => execute("tasks.internal.share", input, options),
-        transition: (input: PublicActionInputById["tasks.internal.transition"], options?: ActionExecutionOptions) => execute("tasks.internal.transition", input, options),
-        unshare: (input: PublicActionInputById["tasks.internal.unshare"], options?: ActionExecutionOptions) => execute("tasks.internal.unshare", input, options),
-      },
-    },
-    teams: {
-      archive: (input: PublicActionInputById["teams.archive"], options?: ActionExecutionOptions) => execute("teams.archive", input, options),
-      billing: {
-        cancel: (input: PublicActionInputById["teams.billing.cancel"], options?: ActionExecutionOptions) => execute("teams.billing.cancel", input, options),
-        checkout: {
-          open: (input: PublicActionInputById["teams.billing.checkout.open"], options?: ActionExecutionOptions) => execute("teams.billing.checkout.open", input, options),
-        },
-      },
-      create: (input: PublicActionInputById["teams.create"], options?: ActionExecutionOptions) => execute("teams.create", input, options),
-      credentials: {
-        activity: {
-          list: (input: PublicActionInputById["teams.credentials.activity.list"], options?: ActionExecutionOptions) => execute("teams.credentials.activity.list", input, options),
-        },
-        audience: {
-          set: (input: PublicActionInputById["teams.credentials.audience.set"], options?: ActionExecutionOptions) => execute("teams.credentials.audience.set", input, options),
-        },
-        create: (input: PublicActionInputById["teams.credentials.create"], options?: ActionExecutionOptions) => execute("teams.credentials.create", input, options),
-        delete: (input: PublicActionInputById["teams.credentials.delete"], options?: ActionExecutionOptions) => execute("teams.credentials.delete", input, options),
-        entitled: {
-          list: (input: PublicActionInputById["teams.credentials.entitled.list"], options?: ActionExecutionOptions) => execute("teams.credentials.entitled.list", input, options),
-        },
-        externalKeys: {
-          authorize: (input: PublicActionInputById["teams.credentials.externalKeys.authorize"], options?: ActionExecutionOptions) => execute("teams.credentials.externalKeys.authorize", input, options),
-          create: (input: PublicActionInputById["teams.credentials.externalKeys.create"], options?: ActionExecutionOptions) => execute("teams.credentials.externalKeys.create", input, options),
-          list: (input: PublicActionInputById["teams.credentials.externalKeys.list"], options?: ActionExecutionOptions) => execute("teams.credentials.externalKeys.list", input, options),
-          revoke: (input: PublicActionInputById["teams.credentials.externalKeys.revoke"], options?: ActionExecutionOptions) => execute("teams.credentials.externalKeys.revoke", input, options),
-          revokeAll: (input: PublicActionInputById["teams.credentials.externalKeys.revokeAll"], options?: ActionExecutionOptions) => execute("teams.credentials.externalKeys.revokeAll", input, options),
-        },
-        get: (input: PublicActionInputById["teams.credentials.get"], options?: ActionExecutionOptions) => execute("teams.credentials.get", input, options),
-        limits: {
-          delete: (input: PublicActionInputById["teams.credentials.limits.delete"], options?: ActionExecutionOptions) => execute("teams.credentials.limits.delete", input, options),
-          list: (input: PublicActionInputById["teams.credentials.limits.list"], options?: ActionExecutionOptions) => execute("teams.credentials.limits.list", input, options),
-          upsert: (input: PublicActionInputById["teams.credentials.limits.upsert"], options?: ActionExecutionOptions) => execute("teams.credentials.limits.upsert", input, options),
-        },
-        list: (input: PublicActionInputById["teams.credentials.list"], options?: ActionExecutionOptions) => execute("teams.credentials.list", input, options),
-        preparation: {
-          get: (input: PublicActionInputById["teams.credentials.preparation.get"], options?: ActionExecutionOptions) => execute("teams.credentials.preparation.get", input, options),
-        },
-        requestPolicySupport: {
-          get: (input: PublicActionInputById["teams.credentials.requestPolicySupport.get"], options?: ActionExecutionOptions) => execute("teams.credentials.requestPolicySupport.get", input, options),
-        },
-        sourceResources: {
-          list: (input: PublicActionInputById["teams.credentials.sourceResources.list"], options?: ActionExecutionOptions) => execute("teams.credentials.sourceResources.list", input, options),
-        },
-        sources: {
-          list: (input: PublicActionInputById["teams.credentials.sources.list"], options?: ActionExecutionOptions) => execute("teams.credentials.sources.list", input, options),
-        },
-        update: (input: PublicActionInputById["teams.credentials.update"], options?: ActionExecutionOptions) => execute("teams.credentials.update", input, options),
-        usage: {
-          export: (input: PublicActionInputById["teams.credentials.usage.export"], options?: ActionExecutionOptions) => execute("teams.credentials.usage.export", input, options),
-          query: (input: PublicActionInputById["teams.credentials.usage.query"], options?: ActionExecutionOptions) => execute("teams.credentials.usage.query", input, options),
-        },
-      },
-      directory: {
-        groups: {
-          list: (input: PublicActionInputById["teams.directory.groups.list"], options?: ActionExecutionOptions) => execute("teams.directory.groups.list", input, options),
-        },
-        people: {
-          list: (input: PublicActionInputById["teams.directory.people.list"], options?: ActionExecutionOptions) => execute("teams.directory.people.list", input, options),
-        },
-        sources: {
-          get: (input: PublicActionInputById["teams.directory.sources.get"], options?: ActionExecutionOptions) => execute("teams.directory.sources.get", input, options),
-          list: (input: PublicActionInputById["teams.directory.sources.list"], options?: ActionExecutionOptions) => execute("teams.directory.sources.list", input, options),
-          remove: {
-            execute: (input: PublicActionInputById["teams.directory.sources.remove"], options?: ActionExecutionOptions) => execute("teams.directory.sources.remove", input, options),
-            preview: (input: PublicActionInputById["teams.directory.sources.remove.preview"], options?: ActionExecutionOptions) => execute("teams.directory.sources.remove.preview", input, options),
-          },
-        },
-        sourceSetup: {
-          list: (input: PublicActionInputById["teams.directory.sourceSetup.list"], options?: ActionExecutionOptions) => execute("teams.directory.sourceSetup.list", input, options),
-        },
-      },
-      externalGroupBindings: {
-        list: (input: PublicActionInputById["teams.externalGroupBindings.list"], options?: ActionExecutionOptions) => execute("teams.externalGroupBindings.list", input, options),
-        remove: (input: PublicActionInputById["teams.externalGroupBindings.remove"], options?: ActionExecutionOptions) => execute("teams.externalGroupBindings.remove", input, options),
-        set: (input: PublicActionInputById["teams.externalGroupBindings.set"], options?: ActionExecutionOptions) => execute("teams.externalGroupBindings.set", input, options),
-      },
-      get: (input: PublicActionInputById["teams.get"], options?: ActionExecutionOptions) => execute("teams.get", input, options),
-      groups: {
-        archive: (input: PublicActionInputById["teams.groups.archive"], options?: ActionExecutionOptions) => execute("teams.groups.archive", input, options),
-        create: (input: PublicActionInputById["teams.groups.create"], options?: ActionExecutionOptions) => execute("teams.groups.create", input, options),
-        get: (input: PublicActionInputById["teams.groups.get"], options?: ActionExecutionOptions) => execute("teams.groups.get", input, options),
-        list: (input: PublicActionInputById["teams.groups.list"], options?: ActionExecutionOptions) => execute("teams.groups.list", input, options),
-        members: {
-          add: (input: PublicActionInputById["teams.groups.members.add"], options?: ActionExecutionOptions) => execute("teams.groups.members.add", input, options),
-          list: (input: PublicActionInputById["teams.groups.members.list"], options?: ActionExecutionOptions) => execute("teams.groups.members.list", input, options),
-          remove: (input: PublicActionInputById["teams.groups.members.remove"], options?: ActionExecutionOptions) => execute("teams.groups.members.remove", input, options),
-        },
-        restore: (input: PublicActionInputById["teams.groups.restore"], options?: ActionExecutionOptions) => execute("teams.groups.restore", input, options),
-        update: (input: PublicActionInputById["teams.groups.update"], options?: ActionExecutionOptions) => execute("teams.groups.update", input, options),
-      },
-      identity: {
-        connections: {
-          list: (input: PublicActionInputById["teams.identity.connections.list"], options?: ActionExecutionOptions) => execute("teams.identity.connections.list", input, options),
-          remove: {
-            preview: (input: PublicActionInputById["teams.identity.connections.remove.preview"], options?: ActionExecutionOptions) => execute("teams.identity.connections.remove.preview", input, options),
-          },
-          test: {
-            consume: (input: PublicActionInputById["teams.identity.connections.test.consume"], options?: ActionExecutionOptions) => execute("teams.identity.connections.test.consume", input, options),
-            start: (input: PublicActionInputById["teams.identity.connections.test.start"], options?: ActionExecutionOptions) => execute("teams.identity.connections.test.start", input, options),
-          },
-        },
-        workos: {
-          adminPortalLink: {
-            create: (input: PublicActionInputById["teams.identity.workos.adminPortalLink.create"], options?: ActionExecutionOptions) => execute("teams.identity.workos.adminPortalLink.create", input, options),
-          },
-        },
-      },
-      invitations: {
-        accept: (input: PublicActionInputById["teams.invitations.accept"], options?: ActionExecutionOptions) => execute("teams.invitations.accept", input, options),
-        list: (input: PublicActionInputById["teams.invitations.list"], options?: ActionExecutionOptions) => execute("teams.invitations.list", input, options),
-        preview: (input: PublicActionInputById["teams.invitations.preview"], options?: ActionExecutionOptions) => execute("teams.invitations.preview", input, options),
-        revoke: (input: PublicActionInputById["teams.invitations.revoke"], options?: ActionExecutionOptions) => execute("teams.invitations.revoke", input, options),
-      },
-      list: (input: PublicActionInputById["teams.list"], options?: ActionExecutionOptions) => execute("teams.list", input, options),
-      logo: {
-        remove: (input: PublicActionInputById["teams.logo.remove"], options?: ActionExecutionOptions) => execute("teams.logo.remove", input, options),
-        set: (input: PublicActionInputById["teams.logo.set"], options?: ActionExecutionOptions) => execute("teams.logo.set", input, options),
-      },
-      members: {
-        add: (input: PublicActionInputById["teams.members.add"], options?: ActionExecutionOptions) => execute("teams.members.add", input, options),
-        get: (input: PublicActionInputById["teams.members.get"], options?: ActionExecutionOptions) => execute("teams.members.get", input, options),
-        groups: {
-          list: (input: PublicActionInputById["teams.members.groups.list"], options?: ActionExecutionOptions) => execute("teams.members.groups.list", input, options),
-        },
-        history: {
-          preparation: {
-            get: (input: PublicActionInputById["teams.members.history.preparation.get"], options?: ActionExecutionOptions) => execute("teams.members.history.preparation.get", input, options),
-          },
-        },
-        leave: (input: PublicActionInputById["teams.members.leave"], options?: ActionExecutionOptions) => execute("teams.members.leave", input, options),
-        list: (input: PublicActionInputById["teams.members.list"], options?: ActionExecutionOptions) => execute("teams.members.list", input, options),
-        management: {
-          set: (input: PublicActionInputById["teams.members.management.set"], options?: ActionExecutionOptions) => execute("teams.members.management.set", input, options),
-        },
-        reactivate: (input: PublicActionInputById["teams.members.reactivate"], options?: ActionExecutionOptions) => execute("teams.members.reactivate", input, options),
-        remove: (input: PublicActionInputById["teams.members.remove"], options?: ActionExecutionOptions) => execute("teams.members.remove", input, options),
-        role: {
-          set: (input: PublicActionInputById["teams.members.role.set"], options?: ActionExecutionOptions) => execute("teams.members.role.set", input, options),
-        },
-        suspend: (input: PublicActionInputById["teams.members.suspend"], options?: ActionExecutionOptions) => execute("teams.members.suspend", input, options),
-      },
-      policy: {
-        set: (input: PublicActionInputById["teams.policy.set"], options?: ActionExecutionOptions) => execute("teams.policy.set", input, options),
-      },
-      restore: (input: PublicActionInputById["teams.restore"], options?: ActionExecutionOptions) => execute("teams.restore", input, options),
-      seatRequests: {
-        decide: (input: PublicActionInputById["teams.seatRequests.decide"], options?: ActionExecutionOptions) => execute("teams.seatRequests.decide", input, options),
-      },
-      seats: {
-        get: (input: PublicActionInputById["teams.seats.get"], options?: ActionExecutionOptions) => execute("teams.seats.get", input, options),
-      },
-      setup: {
-        run: (input: PublicActionInputById["teams.setup.run"], options?: ActionExecutionOptions) => execute("teams.setup.run", input, options),
-      },
-      sharedResources: {
-        summary: (input: PublicActionInputById["teams.sharedResources.summary"], options?: ActionExecutionOptions) => execute("teams.sharedResources.summary", input, options),
-      },
-      update: (input: PublicActionInputById["teams.update"], options?: ActionExecutionOptions) => execute("teams.update", input, options),
-      usage: {
-        get: (input: PublicActionInputById["teams.usage.get"], options?: ActionExecutionOptions) => execute("teams.usage.get", input, options),
-      },
-    },
-    template: {
-      draft: (input: PublicActionInputById["template.draft"], options?: ActionExecutionOptions) => execute("template.draft", input, options),
-      exportFile: (input: PublicActionInputById["template.export_file"], options?: ActionExecutionOptions) => execute("template.export_file", input, options),
-      follow: {
-        stop: (input: PublicActionInputById["template.follow.stop"], options?: ActionExecutionOptions) => execute("template.follow.stop", input, options),
-      },
-      instantiate: (input: PublicActionInputById["template.instantiate"], options?: ActionExecutionOptions) => execute("template.instantiate", input, options),
-      open: (input: PublicActionInputById["template.open"], options?: ActionExecutionOptions) => execute("template.open", input, options),
-      preview: (input: PublicActionInputById["template.preview"], options?: ActionExecutionOptions) => execute("template.preview", input, options),
-      release: (input: PublicActionInputById["template.release"], options?: ActionExecutionOptions) => execute("template.release", input, options),
-      updates: {
-        apply: (input: PublicActionInputById["template.updates.apply"], options?: ActionExecutionOptions) => execute("template.updates.apply", input, options),
-        diff: (input: PublicActionInputById["template.updates.diff"], options?: ActionExecutionOptions) => execute("template.updates.diff", input, options),
-        skip: (input: PublicActionInputById["template.updates.skip"], options?: ActionExecutionOptions) => execute("template.updates.skip", input, options),
-      },
-    },
-    tools: {
-      call: (input: PublicActionInputById["tools.call"], options?: ActionExecutionOptions) => execute("tools.call", input, options),
-      describe: (input: PublicActionInputById["tools.describe"], options?: ActionExecutionOptions) => execute("tools.describe", input, options),
-      search: (input: PublicActionInputById["tools.search"], options?: ActionExecutionOptions) => execute("tools.search", input, options),
-    },
-    transcript: {
-      follow: (input: PublicActionInputById["transcript.follow"], options?: ActionExecutionOptions) => execute("transcript.follow", input, options),
-      import: (input: PublicActionInputById["transcript.import"], options?: ActionExecutionOptions) => execute("transcript.import", input, options),
-      page: (input: PublicActionInputById["transcript.page"], options?: ActionExecutionOptions) => execute("transcript.page", input, options),
-      readAfter: (input: PublicActionInputById["transcript.readAfter"], options?: ActionExecutionOptions) => execute("transcript.readAfter", input, options),
-      search: (input: PublicActionInputById["transcript.search"], options?: ActionExecutionOptions) => execute("transcript.search", input, options),
-      unfollow: (input: PublicActionInputById["transcript.unfollow"], options?: ActionExecutionOptions) => execute("transcript.unfollow", input, options),
-    },
-    ui: {
-      commandPalette: {
-        invoke: (input: PublicActionInputById["ui.command_palette.invoke"], options?: ActionExecutionOptions) => execute("ui.command_palette.invoke", input, options),
-        list: (input: PublicActionInputById["ui.command_palette.list"], options?: ActionExecutionOptions) => execute("ui.command_palette.list", input, options),
-      },
-      currentContext: {
-        command: {
-          invoke: (input: PublicActionInputById["ui.current_context.command.invoke"], options?: ActionExecutionOptions) => execute("ui.current_context.command.invoke", input, options),
-        },
-        read: (input: PublicActionInputById["ui.current_context.read"], options?: ActionExecutionOptions) => execute("ui.current_context.read", input, options),
-      },
-      find: (input: PublicActionInputById["ui.find"], options?: ActionExecutionOptions) => execute("ui.find", input, options),
-      pet: {
-        choose: (input: PublicActionInputById["ui.pet.choose"], options?: ActionExecutionOptions) => execute("ui.pet.choose", input, options),
-      },
-      prompts: {
-        history: (input: PublicActionInputById["ui.prompts.history"], options?: ActionExecutionOptions) => execute("ui.prompts.history", input, options),
-        picker: {
-          apply: (input: PublicActionInputById["ui.prompts.picker.apply"], options?: ActionExecutionOptions) => execute("ui.prompts.picker.apply", input, options),
-          open: (input: PublicActionInputById["ui.prompts.picker.open"], options?: ActionExecutionOptions) => execute("ui.prompts.picker.open", input, options),
-          select: (input: PublicActionInputById["ui.prompts.picker.select"], options?: ActionExecutionOptions) => execute("ui.prompts.picker.select", input, options),
-        },
-      },
-      sideChat: {
-        close: (input: PublicActionInputById["ui.side_chat.close"], options?: ActionExecutionOptions) => execute("ui.side_chat.close", input, options),
-        focus: (input: PublicActionInputById["ui.side_chat.focus"], options?: ActionExecutionOptions) => execute("ui.side_chat.focus", input, options),
-        list: (input: PublicActionInputById["ui.side_chat.list"], options?: ActionExecutionOptions) => execute("ui.side_chat.list", input, options),
-        open: (input: PublicActionInputById["ui.side_chat.open"], options?: ActionExecutionOptions) => execute("ui.side_chat.open", input, options),
-        switch: (input: PublicActionInputById["ui.side_chat.switch"], options?: ActionExecutionOptions) => execute("ui.side_chat.switch", input, options),
-      },
-      voiceAgent: {
-        teleport: (input: PublicActionInputById["ui.voice_agent.teleport"], options?: ActionExecutionOptions) => execute("ui.voice_agent.teleport", input, options),
-      },
-      voiceGlobal: {
-        brief: {
-          close: (input: PublicActionInputById["ui.voice_global.brief.close"], options?: ActionExecutionOptions) => execute("ui.voice_global.brief.close", input, options),
-          request: (input: PublicActionInputById["ui.voice_global.brief.request"], options?: ActionExecutionOptions) => execute("ui.voice_global.brief.request", input, options),
-          retry: (input: PublicActionInputById["ui.voice_global.brief.retry"], options?: ActionExecutionOptions) => execute("ui.voice_global.brief.retry", input, options),
-          stop: (input: PublicActionInputById["ui.voice_global.brief.stop"], options?: ActionExecutionOptions) => execute("ui.voice_global.brief.stop", input, options),
-        },
-        companion: {
-          reveal: (input: PublicActionInputById["ui.voice_global.companion.reveal"], options?: ActionExecutionOptions) => execute("ui.voice_global.companion.reveal", input, options),
-        },
-        continueConversation: (input: PublicActionInputById["ui.voice_global.continue_conversation"], options?: ActionExecutionOptions) => execute("ui.voice_global.continue_conversation", input, options),
-        conversations: {
-          list: (input: PublicActionInputById["ui.voice_global.conversations.list"], options?: ActionExecutionOptions) => execute("ui.voice_global.conversations.list", input, options),
-          open: (input: PublicActionInputById["ui.voice_global.conversations.open"], options?: ActionExecutionOptions) => execute("ui.voice_global.conversations.open", input, options),
-        },
-        dictation: {
-          cancel: (input: PublicActionInputById["ui.voice_global.dictation.cancel"], options?: ActionExecutionOptions) => execute("ui.voice_global.dictation.cancel", input, options),
-          dismiss: (input: PublicActionInputById["ui.voice_global.dictation.dismiss"], options?: ActionExecutionOptions) => execute("ui.voice_global.dictation.dismiss", input, options),
-          finish: (input: PublicActionInputById["ui.voice_global.dictation.finish"], options?: ActionExecutionOptions) => execute("ui.voice_global.dictation.finish", input, options),
-          retry: (input: PublicActionInputById["ui.voice_global.dictation.retry"], options?: ActionExecutionOptions) => execute("ui.voice_global.dictation.retry", input, options),
-          start: (input: PublicActionInputById["ui.voice_global.dictation.start"], options?: ActionExecutionOptions) => execute("ui.voice_global.dictation.start", input, options),
-        },
-        dismiss: (input: PublicActionInputById["ui.voice_global.dismiss"], options?: ActionExecutionOptions) => execute("ui.voice_global.dismiss", input, options),
-        end: (input: PublicActionInputById["ui.voice_global.end"], options?: ActionExecutionOptions) => execute("ui.voice_global.end", input, options),
-        get: (input: PublicActionInputById["ui.voice_global.get"], options?: ActionExecutionOptions) => execute("ui.voice_global.get", input, options),
-        glance: {
-          close: (input: PublicActionInputById["ui.voice_global.glance.close"], options?: ActionExecutionOptions) => execute("ui.voice_global.glance.close", input, options),
-          open: (input: PublicActionInputById["ui.voice_global.glance.open"], options?: ActionExecutionOptions) => execute("ui.voice_global.glance.open", input, options),
-        },
-        history: {
-          clear: (input: PublicActionInputById["ui.voice_global.history.clear"], options?: ActionExecutionOptions) => execute("ui.voice_global.history.clear", input, options),
-          export: (input: PublicActionInputById["ui.voice_global.history.export"], options?: ActionExecutionOptions) => execute("ui.voice_global.history.export", input, options),
-          loadOlder: (input: PublicActionInputById["ui.voice_global.history.load_older"], options?: ActionExecutionOptions) => execute("ui.voice_global.history.load_older", input, options),
-          search: (input: PublicActionInputById["ui.voice_global.history.search"], options?: ActionExecutionOptions) => execute("ui.voice_global.history.search", input, options),
-        },
-        holdBegin: (input: PublicActionInputById["ui.voice_global.hold_begin"], options?: ActionExecutionOptions) => execute("ui.voice_global.hold_begin", input, options),
-        holdCancel: (input: PublicActionInputById["ui.voice_global.hold_cancel"], options?: ActionExecutionOptions) => execute("ui.voice_global.hold_cancel", input, options),
-        holdRelease: (input: PublicActionInputById["ui.voice_global.hold_release"], options?: ActionExecutionOptions) => execute("ui.voice_global.hold_release", input, options),
-        newConversation: (input: PublicActionInputById["ui.voice_global.new_conversation"], options?: ActionExecutionOptions) => execute("ui.voice_global.new_conversation", input, options),
-        openConversation: (input: PublicActionInputById["ui.voice_global.open_conversation"], options?: ActionExecutionOptions) => execute("ui.voice_global.open_conversation", input, options),
-        position: {
-          set: (input: PublicActionInputById["ui.voice_global.position.set"], options?: ActionExecutionOptions) => execute("ui.voice_global.position.set", input, options),
-        },
-        recover: (input: PublicActionInputById["ui.voice_global.recover"], options?: ActionExecutionOptions) => execute("ui.voice_global.recover", input, options),
-        reset: (input: PublicActionInputById["ui.voice_global.reset"], options?: ActionExecutionOptions) => execute("ui.voice_global.reset", input, options),
-        say: {
-          start: (input: PublicActionInputById["ui.voice_global.say.start"], options?: ActionExecutionOptions) => execute("ui.voice_global.say.start", input, options),
-          stop: (input: PublicActionInputById["ui.voice_global.say.stop"], options?: ActionExecutionOptions) => execute("ui.voice_global.say.stop", input, options),
-        },
-        setMuted: (input: PublicActionInputById["ui.voice_global.set_muted"], options?: ActionExecutionOptions) => execute("ui.voice_global.set_muted", input, options),
-        setup: {
-          close: (input: PublicActionInputById["ui.voice_global.setup.close"], options?: ActionExecutionOptions) => execute("ui.voice_global.setup.close", input, options),
-          microphone: {
-            permission: {
-              request: (input: PublicActionInputById["ui.voice_global.setup.microphone.permission.request"], options?: ActionExecutionOptions) => execute("ui.voice_global.setup.microphone.permission.request", input, options),
+          get: (input: PublicActionInputById["account.plan.get"], options?: ActionExecutionOptions) => execute("account.plan.get", input, options),
+        },
+        plugins: {
+          availability: {
+            intent: {
+              read: (input: PublicActionInputById["account.plugins.availability.intent.read"], options?: ActionExecutionOptions) => execute("account.plugins.availability.intent.read", input, options),
+              set: (input: PublicActionInputById["account.plugins.availability.intent.set"], options?: ActionExecutionOptions) => execute("account.plugins.availability.intent.set", input, options),
             },
           },
-          open: (input: PublicActionInputById["ui.voice_global.setup.open"], options?: ActionExecutionOptions) => execute("ui.voice_global.setup.open", input, options),
-          systemSettings: {
-            open: (input: PublicActionInputById["ui.voice_global.setup.system_settings.open"], options?: ActionExecutionOptions) => execute("ui.voice_global.setup.system_settings.open", input, options),
+        },
+        profile: {
+          get: (input: PublicActionInputById["account.profile.get"], options?: ActionExecutionOptions) => execute("account.profile.get", input, options),
+        },
+        publicProfile: {
+          embed: {
+            get: (input: PublicActionInputById["account.public_profile.embed.get"], options?: ActionExecutionOptions) => execute("account.public_profile.embed.get", input, options),
+          },
+          get: (input: PublicActionInputById["account.public_profile.get"], options?: ActionExecutionOptions) => execute("account.public_profile.get", input, options),
+          pause: (input: PublicActionInputById["account.public_profile.pause"], options?: ActionExecutionOptions) => execute("account.public_profile.pause", input, options),
+          preview: (input: PublicActionInputById["account.public_profile.preview"], options?: ActionExecutionOptions) => execute("account.public_profile.preview", input, options),
+          publish: (input: PublicActionInputById["account.public_profile.publish"], options?: ActionExecutionOptions) => execute("account.public_profile.publish", input, options),
+          refresh: (input: PublicActionInputById["account.public_profile.refresh"], options?: ActionExecutionOptions) => execute("account.public_profile.refresh", input, options),
+          report: {
+            get: (input: PublicActionInputById["account.public_profile.report.get"], options?: ActionExecutionOptions) => execute("account.public_profile.report.get", input, options),
+          },
+          resume: (input: PublicActionInputById["account.public_profile.resume"], options?: ActionExecutionOptions) => execute("account.public_profile.resume", input, options),
+          unpublish: (input: PublicActionInputById["account.public_profile.unpublish"], options?: ActionExecutionOptions) => execute("account.public_profile.unpublish", input, options),
+          update: (input: PublicActionInputById["account.public_profile.update"], options?: ActionExecutionOptions) => execute("account.public_profile.update", input, options),
+        },
+        recoveryKey: {
+          rotate: (input: PublicActionInputById["account.recoveryKey.rotate"], options?: ActionExecutionOptions) => execute("account.recoveryKey.rotate", input, options),
+        },
+        security: {
+          get: (input: PublicActionInputById["account.security.get"], options?: ActionExecutionOptions) => execute("account.security.get", input, options),
+        },
+        signOut: (input: PublicActionInputById["account.signOut"], options?: ActionExecutionOptions) => execute("account.signOut", input, options),
+        username: {
+          check: (input: PublicActionInputById["account.username.check"], options?: ActionExecutionOptions) => execute("account.username.check", input, options),
+          release: (input: PublicActionInputById["account.username.release"], options?: ActionExecutionOptions) => execute("account.username.release", input, options),
+          set: (input: PublicActionInputById["account.username.set"], options?: ActionExecutionOptions) => execute("account.username.set", input, options),
+        },
+      }) as GeneratedActions["account"];
+    },
+    get action() {
+      return (namespaces["action"] ??= {
+        invoke: (input: PublicActionInputById["action.invoke"], options?: ActionExecutionOptions) => execute("action.invoke", input, options),
+        operations: {
+          cancel: (input: PublicActionInputById["action.operations.cancel"], options?: ActionExecutionOptions) => execute("action.operations.cancel", input, options),
+          get: (input: PublicActionInputById["action.operations.get"], options?: ActionExecutionOptions) => execute("action.operations.get", input, options),
+          list: (input: PublicActionInputById["action.operations.list"], options?: ActionExecutionOptions) => execute("action.operations.list", input, options),
+          task: {
+            respond: (input: PublicActionInputById["action.operations.task.respond"], options?: ActionExecutionOptions) => execute("action.operations.task.respond", input, options),
           },
         },
-        start: (input: PublicActionInputById["ui.voice_global.start"], options?: ActionExecutionOptions) => execute("ui.voice_global.start", input, options),
-        transcript: {
-          setVisible: (input: PublicActionInputById["ui.voice_global.transcript.set_visible"], options?: ActionExecutionOptions) => execute("ui.voice_global.transcript.set_visible", input, options),
+        options: {
+          resolve: (input: PublicActionInputById["action.options.resolve"], options?: ActionExecutionOptions) => execute("action.options.resolve", input, options),
         },
-        turnControl: (input: PublicActionInputById["ui.voice_global.turn_control"], options?: ActionExecutionOptions) => execute("ui.voice_global.turn_control", input, options),
-      },
+        spec: {
+          get: (input: PublicActionInputById["action.spec.get"], options?: ActionExecutionOptions) => execute("action.spec.get", input, options),
+          search: (input: PublicActionInputById["action.spec.search"], options?: ActionExecutionOptions) => execute("action.spec.search", input, options),
+        },
+      }) as GeneratedActions["action"];
     },
-    updates: {
-      batch: {
-        start: (input: PublicActionInputById["updates.batch.start"], options?: ActionExecutionOptions) => execute("updates.batch.start", input, options),
-        stop: (input: PublicActionInputById["updates.batch.stop"], options?: ActionExecutionOptions) => execute("updates.batch.stop", input, options),
-      },
-      check: (input: PublicActionInputById["updates.check"], options?: ActionExecutionOptions) => execute("updates.check", input, options),
-      get: (input: PublicActionInputById["updates.get"], options?: ActionExecutionOptions) => execute("updates.get", input, options),
+    get actions() {
+      return (namespaces["actions"] ??= {
+        policy: {
+          get: (input: PublicActionInputById["actions.policy.get"], options?: ActionExecutionOptions) => execute("actions.policy.get", input, options),
+        },
+      }) as GeneratedActions["actions"];
     },
-    usage: {
-      calendar: {
-        export: (input: PublicActionInputById["usage.calendar.export"], options?: ActionExecutionOptions) => execute("usage.calendar.export", input, options),
-      },
-      coach: {
-        apply: (input: PublicActionInputById["usage.coach.apply"], options?: ActionExecutionOptions) => execute("usage.coach.apply", input, options),
-        dismiss: (input: PublicActionInputById["usage.coach.dismiss"], options?: ActionExecutionOptions) => execute("usage.coach.dismiss", input, options),
-        snooze: (input: PublicActionInputById["usage.coach.snooze"], options?: ActionExecutionOptions) => execute("usage.coach.snooze", input, options),
-        undo: (input: PublicActionInputById["usage.coach.undo"], options?: ActionExecutionOptions) => execute("usage.coach.undo", input, options),
-      },
-      export: (input: PublicActionInputById["usage.export"], options?: ActionExecutionOptions) => execute("usage.export", input, options),
-      history: {
-        read: (input: PublicActionInputById["usage.history.read"], options?: ActionExecutionOptions) => execute("usage.history.read", input, options),
-      },
-      prices: {
-        get: (input: PublicActionInputById["usage.prices.get"], options?: ActionExecutionOptions) => execute("usage.prices.get", input, options),
-        refresh: (input: PublicActionInputById["usage.prices.refresh"], options?: ActionExecutionOptions) => execute("usage.prices.refresh", input, options),
-      },
-      query: (input: PublicActionInputById["usage.query"], options?: ActionExecutionOptions) => execute("usage.query", input, options),
-      recap: {
-        compose: (input: PublicActionInputById["usage.recap.compose"], options?: ActionExecutionOptions) => execute("usage.recap.compose", input, options),
-        deliver: (input: PublicActionInputById["usage.recap.deliver"], options?: ActionExecutionOptions) => execute("usage.recap.deliver", input, options),
-        export: (input: PublicActionInputById["usage.recap.export"], options?: ActionExecutionOptions) => execute("usage.recap.export", input, options),
-        private: {
-          compose: (input: PublicActionInputById["usage.recap.private.compose"], options?: ActionExecutionOptions) => execute("usage.recap.private.compose", input, options),
-          deliver: (input: PublicActionInputById["usage.recap.private.deliver"], options?: ActionExecutionOptions) => execute("usage.recap.private.deliver", input, options),
-          export: (input: PublicActionInputById["usage.recap.private.export"], options?: ActionExecutionOptions) => execute("usage.recap.private.export", input, options),
+    get agents() {
+      return (namespaces["agents"] ??= {
+        acp: {
+          backends: {
+            delete: (input: PublicActionInputById["agents.acp.backends.delete"], options?: ActionExecutionOptions) => execute("agents.acp.backends.delete", input, options),
+            get: (input: PublicActionInputById["agents.acp.backends.get"], options?: ActionExecutionOptions) => execute("agents.acp.backends.get", input, options),
+            installFromRegistry: (input: PublicActionInputById["agents.acp.backends.installFromRegistry"], options?: ActionExecutionOptions) => execute("agents.acp.backends.installFromRegistry", input, options),
+            upsert: (input: PublicActionInputById["agents.acp.backends.upsert"], options?: ActionExecutionOptions) => execute("agents.acp.backends.upsert", input, options),
+          },
         },
-      },
-      sources: {
-        consent: {
-          set: (input: PublicActionInputById["usage.sources.consent.set"], options?: ActionExecutionOptions) => execute("usage.sources.consent.set", input, options),
+        backends: {
+          list: (input: PublicActionInputById["agents.backends.list"], options?: ActionExecutionOptions) => execute("agents.backends.list", input, options),
         },
-        discover: (input: PublicActionInputById["usage.sources.discover"], options?: ActionExecutionOptions) => execute("usage.sources.discover", input, options),
-        dismiss: (input: PublicActionInputById["usage.sources.dismiss"], options?: ActionExecutionOptions) => execute("usage.sources.dismiss", input, options),
-        get: (input: PublicActionInputById["usage.sources.get"], options?: ActionExecutionOptions) => execute("usage.sources.get", input, options),
+        configOptions: {
+          list: (input: PublicActionInputById["agents.config_options.list"], options?: ActionExecutionOptions) => execute("agents.config_options.list", input, options),
+        },
+        models: {
+          list: (input: PublicActionInputById["agents.models.list"], options?: ActionExecutionOptions) => execute("agents.models.list", input, options),
+        },
+        sessionModes: {
+          list: (input: PublicActionInputById["agents.session_modes.list"], options?: ActionExecutionOptions) => execute("agents.session_modes.list", input, options),
+        },
+      }) as GeneratedActions["agents"];
+    },
+    get app() {
+      return (namespaces["app"] ??= {
+        updates: {
+          check: (input: PublicActionInputById["app.updates.check"], options?: ActionExecutionOptions) => execute("app.updates.check", input, options),
+          get: (input: PublicActionInputById["app.updates.get"], options?: ActionExecutionOptions) => execute("app.updates.get", input, options),
+          restart: (input: PublicActionInputById["app.updates.restart"], options?: ActionExecutionOptions) => execute("app.updates.restart", input, options),
+          retry: (input: PublicActionInputById["app.updates.retry"], options?: ActionExecutionOptions) => execute("app.updates.retry", input, options),
+          skip: (input: PublicActionInputById["app.updates.skip"], options?: ActionExecutionOptions) => execute("app.updates.skip", input, options),
+          update: (input: PublicActionInputById["app.updates.update"], options?: ActionExecutionOptions) => execute("app.updates.update", input, options),
+        },
+      }) as GeneratedActions["app"];
+    },
+    get appearance() {
+      return (namespaces["appearance"] ??= {
+        themes: {
+          apply: (input: PublicActionInputById["appearance.themes.apply"], options?: ActionExecutionOptions) => execute("appearance.themes.apply", input, options),
+          customCss: {
+            get: (input: PublicActionInputById["appearance.themes.customCss.get"], options?: ActionExecutionOptions) => execute("appearance.themes.customCss.get", input, options),
+            set: (input: PublicActionInputById["appearance.themes.customCss.set"], options?: ActionExecutionOptions) => execute("appearance.themes.customCss.set", input, options),
+          },
+          delete: (input: PublicActionInputById["appearance.themes.delete"], options?: ActionExecutionOptions) => execute("appearance.themes.delete", input, options),
+          duplicate: (input: PublicActionInputById["appearance.themes.duplicate"], options?: ActionExecutionOptions) => execute("appearance.themes.duplicate", input, options),
+          export: (input: PublicActionInputById["appearance.themes.export"], options?: ActionExecutionOptions) => execute("appearance.themes.export", input, options),
+          get: (input: PublicActionInputById["appearance.themes.get"], options?: ActionExecutionOptions) => execute("appearance.themes.get", input, options),
+          import: (input: PublicActionInputById["appearance.themes.import"], options?: ActionExecutionOptions) => execute("appearance.themes.import", input, options),
+          install: (input: PublicActionInputById["appearance.themes.install"], options?: ActionExecutionOptions) => execute("appearance.themes.install", input, options),
+          keep: (input: PublicActionInputById["appearance.themes.keep"], options?: ActionExecutionOptions) => execute("appearance.themes.keep", input, options),
+          list: (input: PublicActionInputById["appearance.themes.list"], options?: ActionExecutionOptions) => execute("appearance.themes.list", input, options),
+          revert: (input: PublicActionInputById["appearance.themes.revert"], options?: ActionExecutionOptions) => execute("appearance.themes.revert", input, options),
+          save: (input: PublicActionInputById["appearance.themes.save"], options?: ActionExecutionOptions) => execute("appearance.themes.save", input, options),
+          sharePlugin: (input: PublicActionInputById["appearance.themes.sharePlugin"], options?: ActionExecutionOptions) => execute("appearance.themes.sharePlugin", input, options),
+          store: {
+            get: (input: PublicActionInputById["appearance.themes.store.get"], options?: ActionExecutionOptions) => execute("appearance.themes.store.get", input, options),
+          },
+          tryOn: (input: PublicActionInputById["appearance.themes.tryOn"], options?: ActionExecutionOptions) => execute("appearance.themes.tryOn", input, options),
+          undo: (input: PublicActionInputById["appearance.themes.undo"], options?: ActionExecutionOptions) => execute("appearance.themes.undo", input, options),
+          uninstall: (input: PublicActionInputById["appearance.themes.uninstall"], options?: ActionExecutionOptions) => execute("appearance.themes.uninstall", input, options),
+        },
+      }) as GeneratedActions["appearance"];
+    },
+    get approval() {
+      return (namespaces["approval"] ??= {
+        request: {
+          create: (input: PublicActionInputById["approval.request.create"], options?: ActionExecutionOptions) => execute("approval.request.create", input, options),
+          decide: (input: PublicActionInputById["approval.request.decide"], options?: ActionExecutionOptions) => execute("approval.request.decide", input, options),
+          get: (input: PublicActionInputById["approval.request.get"], options?: ActionExecutionOptions) => execute("approval.request.get", input, options),
+          list: (input: PublicActionInputById["approval.request.list"], options?: ActionExecutionOptions) => execute("approval.request.list", input, options),
+        },
+      }) as GeneratedActions["approval"];
+    },
+    get artifact() {
+      return (namespaces["artifact"] ??= {
+        access: {
+          grants: {
+            list: (input: PublicActionInputById["artifact.access.grants.list"], options?: ActionExecutionOptions) => execute("artifact.access.grants.list", input, options),
+            remove: (input: PublicActionInputById["artifact.access.grants.remove"], options?: ActionExecutionOptions) => execute("artifact.access.grants.remove", input, options),
+            set: (input: PublicActionInputById["artifact.access.grants.set"], options?: ActionExecutionOptions) => execute("artifact.access.grants.set", input, options),
+          },
+        },
+        create: (input: PublicActionInputById["artifact.create"], options?: ActionExecutionOptions) => execute("artifact.create", input, options),
+        delete: (input: PublicActionInputById["artifact.delete"], options?: ActionExecutionOptions) => execute("artifact.delete", input, options),
+        export: (input: PublicActionInputById["artifact.export"], options?: ActionExecutionOptions) => execute("artifact.export", input, options),
+        folder: {
+          set: (input: PublicActionInputById["artifact.folder.set"], options?: ActionExecutionOptions) => execute("artifact.folder.set", input, options),
+        },
+        folders: {
+          create: (input: PublicActionInputById["artifact.folders.create"], options?: ActionExecutionOptions) => execute("artifact.folders.create", input, options),
+          delete: (input: PublicActionInputById["artifact.folders.delete"], options?: ActionExecutionOptions) => execute("artifact.folders.delete", input, options),
+          list: (input: PublicActionInputById["artifact.folders.list"], options?: ActionExecutionOptions) => execute("artifact.folders.list", input, options),
+          move: (input: PublicActionInputById["artifact.folders.move"], options?: ActionExecutionOptions) => execute("artifact.folders.move", input, options),
+          read: (input: PublicActionInputById["artifact.folders.read"], options?: ActionExecutionOptions) => execute("artifact.folders.read", input, options),
+          rename: (input: PublicActionInputById["artifact.folders.rename"], options?: ActionExecutionOptions) => execute("artifact.folders.rename", input, options),
+        },
+        get: (input: PublicActionInputById["artifact.get"], options?: ActionExecutionOptions) => execute("artifact.get", input, options),
+        list: (input: PublicActionInputById["artifact.list"], options?: ActionExecutionOptions) => execute("artifact.list", input, options),
+        publicLink: {
+          audit: (input: PublicActionInputById["artifact.public_link.audit"], options?: ActionExecutionOptions) => execute("artifact.public_link.audit", input, options),
+          comments: {
+            delete: (input: PublicActionInputById["artifact.public_link.comments.delete"], options?: ActionExecutionOptions) => execute("artifact.public_link.comments.delete", input, options),
+            list: (input: PublicActionInputById["artifact.public_link.comments.list"], options?: ActionExecutionOptions) => execute("artifact.public_link.comments.list", input, options),
+            reply: (input: PublicActionInputById["artifact.public_link.comments.reply"], options?: ActionExecutionOptions) => execute("artifact.public_link.comments.reply", input, options),
+            setHidden: (input: PublicActionInputById["artifact.public_link.comments.set_hidden"], options?: ActionExecutionOptions) => execute("artifact.public_link.comments.set_hidden", input, options),
+          },
+          create: (input: PublicActionInputById["artifact.public_link.create"], options?: ActionExecutionOptions) => execute("artifact.public_link.create", input, options),
+          join: (input: PublicActionInputById["artifact.public_link.join"], options?: ActionExecutionOptions) => execute("artifact.public_link.join", input, options),
+          list: (input: PublicActionInputById["artifact.public_link.list"], options?: ActionExecutionOptions) => execute("artifact.public_link.list", input, options),
+          revoke: (input: PublicActionInputById["artifact.public_link.revoke"], options?: ActionExecutionOptions) => execute("artifact.public_link.revoke", input, options),
+          update: (input: PublicActionInputById["artifact.public_link.update"], options?: ActionExecutionOptions) => execute("artifact.public_link.update", input, options),
+        },
+        publishFromFile: (input: PublicActionInputById["artifact.publish_from_file"], options?: ActionExecutionOptions) => execute("artifact.publish_from_file", input, options),
+        revisions: {
+          list: (input: PublicActionInputById["artifact.revisions.list"], options?: ActionExecutionOptions) => execute("artifact.revisions.list", input, options),
+          restore: (input: PublicActionInputById["artifact.revisions.restore"], options?: ActionExecutionOptions) => execute("artifact.revisions.restore", input, options),
+          trim: (input: PublicActionInputById["artifact.revisions.trim"], options?: ActionExecutionOptions) => execute("artifact.revisions.trim", input, options),
+        },
+        update: (input: PublicActionInputById["artifact.update"], options?: ActionExecutionOptions) => execute("artifact.update", input, options),
+      }) as GeneratedActions["artifact"];
+    },
+    get automation() {
+      return (namespaces["automation"] ??= {
+        run: {
+          replyHandoff: {
+            retry: (input: PublicActionInputById["automation.run.reply_handoff.retry"], options?: ActionExecutionOptions) => execute("automation.run.reply_handoff.retry", input, options),
+          },
+          result: {
+            redeliver: (input: PublicActionInputById["automation.run.result.redeliver"], options?: ActionExecutionOptions) => execute("automation.run.result.redeliver", input, options),
+          },
+        },
+      }) as GeneratedActions["automation"];
+    },
+    get billing() {
+      return (namespaces["billing"] ??= {
+        alwaysOn: {
+          addOns: {
+            set: (input: PublicActionInputById["billing.alwaysOn.addOns.set"], options?: ActionExecutionOptions) => execute("billing.alwaysOn.addOns.set", input, options),
+          },
+        },
+        manage: {
+          open: (input: PublicActionInputById["billing.manage.open"], options?: ActionExecutionOptions) => execute("billing.manage.open", input, options),
+        },
+        restore: (input: PublicActionInputById["billing.restore"], options?: ActionExecutionOptions) => execute("billing.restore", input, options),
+      }) as GeneratedActions["billing"];
+    },
+    get boards() {
+      return (namespaces["boards"] ??= {
+        apply: (input: PublicActionInputById["boards.apply"], options?: ActionExecutionOptions) => execute("boards.apply", input, options),
+        list: (input: PublicActionInputById["boards.list"], options?: ActionExecutionOptions) => execute("boards.list", input, options),
+      }) as GeneratedActions["boards"];
+    },
+    get browser() {
+      return (namespaces["browser"] ??= {
+        automation: {
+          answerDialog: (input: PublicActionInputById["browser.automation.answerDialog"], options?: ActionExecutionOptions) => execute("browser.automation.answerDialog", input, options),
+          cancelActive: (input: PublicActionInputById["browser.automation.cancelActive"], options?: ActionExecutionOptions) => execute("browser.automation.cancelActive", input, options),
+          click: (input: PublicActionInputById["browser.automation.click"], options?: ActionExecutionOptions) => execute("browser.automation.click", input, options),
+          clipboardRead: (input: PublicActionInputById["browser.automation.clipboardRead"], options?: ActionExecutionOptions) => execute("browser.automation.clipboardRead", input, options),
+          clipboardWrite: (input: PublicActionInputById["browser.automation.clipboardWrite"], options?: ActionExecutionOptions) => execute("browser.automation.clipboardWrite", input, options),
+          download: (input: PublicActionInputById["browser.automation.download"], options?: ActionExecutionOptions) => execute("browser.automation.download", input, options),
+          drag: (input: PublicActionInputById["browser.automation.drag"], options?: ActionExecutionOptions) => execute("browser.automation.drag", input, options),
+          focus: (input: PublicActionInputById["browser.automation.focus"], options?: ActionExecutionOptions) => execute("browser.automation.focus", input, options),
+          getInteractionState: (input: PublicActionInputById["browser.automation.getInteractionState"], options?: ActionExecutionOptions) => execute("browser.automation.getInteractionState", input, options),
+          goBack: (input: PublicActionInputById["browser.automation.goBack"], options?: ActionExecutionOptions) => execute("browser.automation.goBack", input, options),
+          goForward: (input: PublicActionInputById["browser.automation.goForward"], options?: ActionExecutionOptions) => execute("browser.automation.goForward", input, options),
+          hover: (input: PublicActionInputById["browser.automation.hover"], options?: ActionExecutionOptions) => execute("browser.automation.hover", input, options),
+          navigate: (input: PublicActionInputById["browser.automation.navigate"], options?: ActionExecutionOptions) => execute("browser.automation.navigate", input, options),
+          press: (input: PublicActionInputById["browser.automation.press"], options?: ActionExecutionOptions) => execute("browser.automation.press", input, options),
+          queryElements: (input: PublicActionInputById["browser.automation.queryElements"], options?: ActionExecutionOptions) => execute("browser.automation.queryElements", input, options),
+          reload: (input: PublicActionInputById["browser.automation.reload"], options?: ActionExecutionOptions) => execute("browser.automation.reload", input, options),
+          scroll: (input: PublicActionInputById["browser.automation.scroll"], options?: ActionExecutionOptions) => execute("browser.automation.scroll", input, options),
+          secret: {
+            fill: (input: PublicActionInputById["browser.automation.secret.fill"], options?: ActionExecutionOptions) => execute("browser.automation.secret.fill", input, options),
+          },
+          select: (input: PublicActionInputById["browser.automation.select"], options?: ActionExecutionOptions) => execute("browser.automation.select", input, options),
+          semanticSnapshot: (input: PublicActionInputById["browser.automation.semanticSnapshot"], options?: ActionExecutionOptions) => execute("browser.automation.semanticSnapshot", input, options),
+          setValue: (input: PublicActionInputById["browser.automation.setValue"], options?: ActionExecutionOptions) => execute("browser.automation.setValue", input, options),
+          snapshot: (input: PublicActionInputById["browser.automation.snapshot"], options?: ActionExecutionOptions) => execute("browser.automation.snapshot", input, options),
+          status: (input: PublicActionInputById["browser.automation.status"], options?: ActionExecutionOptions) => execute("browser.automation.status", input, options),
+          tap: (input: PublicActionInputById["browser.automation.tap"], options?: ActionExecutionOptions) => execute("browser.automation.tap", input, options),
+          timeline: {
+            get: (input: PublicActionInputById["browser.automation.timeline.get"], options?: ActionExecutionOptions) => execute("browser.automation.timeline.get", input, options),
+          },
+          type: (input: PublicActionInputById["browser.automation.type"], options?: ActionExecutionOptions) => execute("browser.automation.type", input, options),
+          upload: (input: PublicActionInputById["browser.automation.upload"], options?: ActionExecutionOptions) => execute("browser.automation.upload", input, options),
+          waitFor: (input: PublicActionInputById["browser.automation.waitFor"], options?: ActionExecutionOptions) => execute("browser.automation.waitFor", input, options),
+        },
+        bridge: {
+          attachTab: (input: PublicActionInputById["browser.bridge.attachTab"], options?: ActionExecutionOptions) => execute("browser.bridge.attachTab", input, options),
+          captureToTarget: (input: PublicActionInputById["browser.bridge.captureToTarget"], options?: ActionExecutionOptions) => execute("browser.bridge.captureToTarget", input, options),
+          detachAll: (input: PublicActionInputById["browser.bridge.detachAll"], options?: ActionExecutionOptions) => execute("browser.bridge.detachAll", input, options),
+          installHost: (input: PublicActionInputById["browser.bridge.installHost"], options?: ActionExecutionOptions) => execute("browser.bridge.installHost", input, options),
+          status: (input: PublicActionInputById["browser.bridge.status"], options?: ActionExecutionOptions) => execute("browser.bridge.status", input, options),
+        },
+        context: {
+          annotation: {
+            attachDraft: (input: PublicActionInputById["browser.context.annotation.attachDraft"], options?: ActionExecutionOptions) => execute("browser.context.annotation.attachDraft", input, options),
+            cancel: (input: PublicActionInputById["browser.context.annotation.cancel"], options?: ActionExecutionOptions) => execute("browser.context.annotation.cancel", input, options),
+            setDraftComment: (input: PublicActionInputById["browser.context.annotation.setDraftComment"], options?: ActionExecutionOptions) => execute("browser.context.annotation.setDraftComment", input, options),
+            start: (input: PublicActionInputById["browser.context.annotation.start"], options?: ActionExecutionOptions) => execute("browser.context.annotation.start", input, options),
+          },
+          attachToAgentTurn: (input: PublicActionInputById["browser.context.attachToAgentTurn"], options?: ActionExecutionOptions) => execute("browser.context.attachToAgentTurn", input, options),
+          attachToComposer: (input: PublicActionInputById["browser.context.attachToComposer"], options?: ActionExecutionOptions) => execute("browser.context.attachToComposer", input, options),
+          captureConsoleSummary: (input: PublicActionInputById["browser.context.captureConsoleSummary"], options?: ActionExecutionOptions) => execute("browser.context.captureConsoleSummary", input, options),
+          captureNetworkSummary: (input: PublicActionInputById["browser.context.captureNetworkSummary"], options?: ActionExecutionOptions) => execute("browser.context.captureNetworkSummary", input, options),
+          capturePage: (input: PublicActionInputById["browser.context.capturePage"], options?: ActionExecutionOptions) => execute("browser.context.capturePage", input, options),
+          captureScreenshot: (input: PublicActionInputById["browser.context.captureScreenshot"], options?: ActionExecutionOptions) => execute("browser.context.captureScreenshot", input, options),
+          captureSelectedElement: (input: PublicActionInputById["browser.context.captureSelectedElement"], options?: ActionExecutionOptions) => execute("browser.context.captureSelectedElement", input, options),
+          clear: (input: PublicActionInputById["browser.context.clear"], options?: ActionExecutionOptions) => execute("browser.context.clear", input, options),
+        },
+        control: {
+          handBack: (input: PublicActionInputById["browser.control.handBack"], options?: ActionExecutionOptions) => execute("browser.control.handBack", input, options),
+          takeControl: (input: PublicActionInputById["browser.control.takeControl"], options?: ActionExecutionOptions) => execute("browser.control.takeControl", input, options),
+        },
+        diagnostics: {
+          clear: (input: PublicActionInputById["browser.diagnostics.clear"], options?: ActionExecutionOptions) => execute("browser.diagnostics.clear", input, options),
+          elementPicker: {
+            cancel: (input: PublicActionInputById["browser.diagnostics.elementPicker.cancel"], options?: ActionExecutionOptions) => execute("browser.diagnostics.elementPicker.cancel", input, options),
+            start: (input: PublicActionInputById["browser.diagnostics.elementPicker.start"], options?: ActionExecutionOptions) => execute("browser.diagnostics.elementPicker.start", input, options),
+          },
+          eval: (input: PublicActionInputById["browser.diagnostics.eval"], options?: ActionExecutionOptions) => execute("browser.diagnostics.eval", input, options),
+          getProperties: (input: PublicActionInputById["browser.diagnostics.getProperties"], options?: ActionExecutionOptions) => execute("browser.diagnostics.getProperties", input, options),
+          pause: (input: PublicActionInputById["browser.diagnostics.pause"], options?: ActionExecutionOptions) => execute("browser.diagnostics.pause", input, options),
+          releaseObjectGroup: (input: PublicActionInputById["browser.diagnostics.releaseObjectGroup"], options?: ActionExecutionOptions) => execute("browser.diagnostics.releaseObjectGroup", input, options),
+          resume: (input: PublicActionInputById["browser.diagnostics.resume"], options?: ActionExecutionOptions) => execute("browser.diagnostics.resume", input, options),
+          snapshot: (input: PublicActionInputById["browser.diagnostics.snapshot"], options?: ActionExecutionOptions) => execute("browser.diagnostics.snapshot", input, options),
+        },
+        extensions: {
+          disable: (input: PublicActionInputById["browser.extensions.disable"], options?: ActionExecutionOptions) => execute("browser.extensions.disable", input, options),
+          enable: (input: PublicActionInputById["browser.extensions.enable"], options?: ActionExecutionOptions) => execute("browser.extensions.enable", input, options),
+          install: (input: PublicActionInputById["browser.extensions.install"], options?: ActionExecutionOptions) => execute("browser.extensions.install", input, options),
+          list: (input: PublicActionInputById["browser.extensions.list"], options?: ActionExecutionOptions) => execute("browser.extensions.list", input, options),
+          openActionPopup: (input: PublicActionInputById["browser.extensions.openActionPopup"], options?: ActionExecutionOptions) => execute("browser.extensions.openActionPopup", input, options),
+          openOptions: (input: PublicActionInputById["browser.extensions.openOptions"], options?: ActionExecutionOptions) => execute("browser.extensions.openOptions", input, options),
+          remove: (input: PublicActionInputById["browser.extensions.remove"], options?: ActionExecutionOptions) => execute("browser.extensions.remove", input, options),
+          update: (input: PublicActionInputById["browser.extensions.update"], options?: ActionExecutionOptions) => execute("browser.extensions.update", input, options),
+        },
+        goBack: (input: PublicActionInputById["browser.goBack"], options?: ActionExecutionOptions) => execute("browser.goBack", input, options),
+        goForward: (input: PublicActionInputById["browser.goForward"], options?: ActionExecutionOptions) => execute("browser.goForward", input, options),
+        navigate: (input: PublicActionInputById["browser.navigate"], options?: ActionExecutionOptions) => execute("browser.navigate", input, options),
+        profile: {
+          create: (input: PublicActionInputById["browser.profile.create"], options?: ActionExecutionOptions) => execute("browser.profile.create", input, options),
+          delete: (input: PublicActionInputById["browser.profile.delete"], options?: ActionExecutionOptions) => execute("browser.profile.delete", input, options),
+          list: (input: PublicActionInputById["browser.profile.list"], options?: ActionExecutionOptions) => execute("browser.profile.list", input, options),
+          logins: {
+            import: (input: PublicActionInputById["browser.profile.logins.import"], options?: ActionExecutionOptions) => execute("browser.profile.logins.import", input, options),
+          },
+          select: (input: PublicActionInputById["browser.profile.select"], options?: ActionExecutionOptions) => execute("browser.profile.select", input, options),
+        },
+        recording: {
+          attachToComposer: (input: PublicActionInputById["browser.recording.attachToComposer"], options?: ActionExecutionOptions) => execute("browser.recording.attachToComposer", input, options),
+          cancel: (input: PublicActionInputById["browser.recording.cancel"], options?: ActionExecutionOptions) => execute("browser.recording.cancel", input, options),
+          cleanupExpired: (input: PublicActionInputById["browser.recording.cleanupExpired"], options?: ActionExecutionOptions) => execute("browser.recording.cleanupExpired", input, options),
+          discard: (input: PublicActionInputById["browser.recording.discard"], options?: ActionExecutionOptions) => execute("browser.recording.discard", input, options),
+          listForView: (input: PublicActionInputById["browser.recording.listForView"], options?: ActionExecutionOptions) => execute("browser.recording.listForView", input, options),
+          start: (input: PublicActionInputById["browser.recording.start"], options?: ActionExecutionOptions) => execute("browser.recording.start", input, options),
+          status: (input: PublicActionInputById["browser.recording.status"], options?: ActionExecutionOptions) => execute("browser.recording.status", input, options),
+          stop: (input: PublicActionInputById["browser.recording.stop"], options?: ActionExecutionOptions) => execute("browser.recording.stop", input, options),
+        },
+        reload: (input: PublicActionInputById["browser.reload"], options?: ActionExecutionOptions) => execute("browser.reload", input, options),
+        sandbox: {
+          install: (input: PublicActionInputById["browser.sandbox.install"], options?: ActionExecutionOptions) => execute("browser.sandbox.install", input, options),
+        },
+        stop: (input: PublicActionInputById["browser.stop"], options?: ActionExecutionOptions) => execute("browser.stop", input, options),
+        target: {
+          set: (input: PublicActionInputById["browser.target.set"], options?: ActionExecutionOptions) => execute("browser.target.set", input, options),
+        },
+        view: {
+          close: (input: PublicActionInputById["browser.view.close"], options?: ActionExecutionOptions) => execute("browser.view.close", input, options),
+          focus: (input: PublicActionInputById["browser.view.focus"], options?: ActionExecutionOptions) => execute("browser.view.focus", input, options),
+          list: (input: PublicActionInputById["browser.view.list"], options?: ActionExecutionOptions) => execute("browser.view.list", input, options),
+          open: (input: PublicActionInputById["browser.view.open"], options?: ActionExecutionOptions) => execute("browser.view.open", input, options),
+          openDevtools: (input: PublicActionInputById["browser.view.openDevtools"], options?: ActionExecutionOptions) => execute("browser.view.openDevtools", input, options),
+          openExternal: (input: PublicActionInputById["browser.view.openExternal"], options?: ActionExecutionOptions) => execute("browser.view.openExternal", input, options),
+          setViewport: (input: PublicActionInputById["browser.view.setViewport"], options?: ActionExecutionOptions) => execute("browser.view.setViewport", input, options),
+        },
+        workspace: {
+          open: (input: PublicActionInputById["browser.workspace.open"], options?: ActionExecutionOptions) => execute("browser.workspace.open", input, options),
+        },
+      }) as GeneratedActions["browser"];
+    },
+    get bugreport() {
+      return (namespaces["bugreport"] ??= {
+        collectDiagnostics: (input: PublicActionInputById["bugreport.collectDiagnostics"], options?: ActionExecutionOptions) => execute("bugreport.collectDiagnostics", input, options),
+        getLogTail: (input: PublicActionInputById["bugreport.getLogTail"], options?: ActionExecutionOptions) => execute("bugreport.getLogTail", input, options),
+        submit: (input: PublicActionInputById["bugreport.submit"], options?: ActionExecutionOptions) => execute("bugreport.submit", input, options),
+        uploadArtifact: (input: PublicActionInputById["bugreport.uploadArtifact"], options?: ActionExecutionOptions) => execute("bugreport.uploadArtifact", input, options),
+      }) as GeneratedActions["bugreport"];
+    },
+    get clipboard() {
+      return (namespaces["clipboard"] ??= {
+        write: (input: PublicActionInputById["clipboard.write"], options?: ActionExecutionOptions) => execute("clipboard.write", input, options),
+      }) as GeneratedActions["clipboard"];
+    },
+    get code() {
+      return (namespaces["code"] ??= {
+        callHierarchy: {
+          get: (input: PublicActionInputById["code.callHierarchy.get"], options?: ActionExecutionOptions) => execute("code.callHierarchy.get", input, options),
+        },
+        codeAction: {
+          apply: (input: PublicActionInputById["code.codeAction.apply"], options?: ActionExecutionOptions) => execute("code.codeAction.apply", input, options),
+        },
+        codeActions: {
+          list: (input: PublicActionInputById["code.codeActions.list"], options?: ActionExecutionOptions) => execute("code.codeActions.list", input, options),
+        },
+        completion: {
+          list: (input: PublicActionInputById["code.completion.list"], options?: ActionExecutionOptions) => execute("code.completion.list", input, options),
+        },
+        definition: {
+          get: (input: PublicActionInputById["code.definition.get"], options?: ActionExecutionOptions) => execute("code.definition.get", input, options),
+        },
+        diagnostics: {
+          list: (input: PublicActionInputById["code.diagnostics.list"], options?: ActionExecutionOptions) => execute("code.diagnostics.list", input, options),
+        },
+        file: {
+          rename: {
+            apply: (input: PublicActionInputById["code.file.rename.apply"], options?: ActionExecutionOptions) => execute("code.file.rename.apply", input, options),
+            preview: (input: PublicActionInputById["code.file.rename.preview"], options?: ActionExecutionOptions) => execute("code.file.rename.preview", input, options),
+          },
+        },
+        format: {
+          apply: (input: PublicActionInputById["code.format.apply"], options?: ActionExecutionOptions) => execute("code.format.apply", input, options),
+        },
+        hover: {
+          get: (input: PublicActionInputById["code.hover.get"], options?: ActionExecutionOptions) => execute("code.hover.get", input, options),
+        },
+        implementation: {
+          get: (input: PublicActionInputById["code.implementation.get"], options?: ActionExecutionOptions) => execute("code.implementation.get", input, options),
+        },
+        imports: {
+          organize: (input: PublicActionInputById["code.imports.organize"], options?: ActionExecutionOptions) => execute("code.imports.organize", input, options),
+        },
+        references: {
+          list: (input: PublicActionInputById["code.references.list"], options?: ActionExecutionOptions) => execute("code.references.list", input, options),
+        },
+        rename: {
+          apply: (input: PublicActionInputById["code.rename.apply"], options?: ActionExecutionOptions) => execute("code.rename.apply", input, options),
+          preview: (input: PublicActionInputById["code.rename.preview"], options?: ActionExecutionOptions) => execute("code.rename.preview", input, options),
+        },
+        restart: (input: PublicActionInputById["code.restart"], options?: ActionExecutionOptions) => execute("code.restart", input, options),
+        signature: {
+          get: (input: PublicActionInputById["code.signature.get"], options?: ActionExecutionOptions) => execute("code.signature.get", input, options),
+        },
+        symbols: {
+          list: (input: PublicActionInputById["code.symbols.list"], options?: ActionExecutionOptions) => execute("code.symbols.list", input, options),
+          workspace: (input: PublicActionInputById["code.symbols.workspace"], options?: ActionExecutionOptions) => execute("code.symbols.workspace", input, options),
+        },
+        typeDefinition: {
+          get: (input: PublicActionInputById["code.typeDefinition.get"], options?: ActionExecutionOptions) => execute("code.typeDefinition.get", input, options),
+        },
+      }) as GeneratedActions["code"];
+    },
+    get collection() {
+      return (namespaces["collection"] ??= {
+        space: {
+          membership: {
+            set: (input: PublicActionInputById["collection.space.membership.set"], options?: ActionExecutionOptions) => execute("collection.space.membership.set", input, options),
+          },
+        },
+      }) as GeneratedActions["collection"];
+    },
+    get community() {
+      return (namespaces["community"] ??= {
+        following: {
+          list: (input: PublicActionInputById["community.following.list"], options?: ActionExecutionOptions) => execute("community.following.list", input, options),
+        },
+      }) as GeneratedActions["community"];
+    },
+    get composer() {
+      return (namespaces["composer"] ??= {
+        attachments: {
+          pick: (input: PublicActionInputById["composer.attachments.pick"], options?: ActionExecutionOptions) => execute("composer.attachments.pick", input, options),
+        },
+        transaction: {
+          apply: (input: PublicActionInputById["composer.transaction.apply"], options?: ActionExecutionOptions) => execute("composer.transaction.apply", input, options),
+        },
+      }) as GeneratedActions["composer"];
+    },
+    get computer() {
+      return (namespaces["computer"] ??= {
+        capture: (input: PublicActionInputById["computer.capture"], options?: ActionExecutionOptions) => execute("computer.capture", input, options),
+        clipboard: {
+          read: (input: PublicActionInputById["computer.clipboard.read"], options?: ActionExecutionOptions) => execute("computer.clipboard.read", input, options),
+          write: (input: PublicActionInputById["computer.clipboard.write"], options?: ActionExecutionOptions) => execute("computer.clipboard.write", input, options),
+        },
+        control: {
+          handBack: (input: PublicActionInputById["computer.control.handBack"], options?: ActionExecutionOptions) => execute("computer.control.handBack", input, options),
+          interrupt: (input: PublicActionInputById["computer.control.interrupt"], options?: ActionExecutionOptions) => execute("computer.control.interrupt", input, options),
+          status: (input: PublicActionInputById["computer.control.status"], options?: ActionExecutionOptions) => execute("computer.control.status", input, options),
+        },
+        input: (input: PublicActionInputById["computer.input"], options?: ActionExecutionOptions) => execute("computer.input", input, options),
+        permissions: {
+          openSettings: (input: PublicActionInputById["computer.permissions.openSettings"], options?: ActionExecutionOptions) => execute("computer.permissions.openSettings", input, options),
+        },
+        query: (input: PublicActionInputById["computer.query"], options?: ActionExecutionOptions) => execute("computer.query", input, options),
+        recording: {
+          attachToComposer: (input: PublicActionInputById["computer.recording.attachToComposer"], options?: ActionExecutionOptions) => execute("computer.recording.attachToComposer", input, options),
+          cancel: (input: PublicActionInputById["computer.recording.cancel"], options?: ActionExecutionOptions) => execute("computer.recording.cancel", input, options),
+          cleanupExpired: (input: PublicActionInputById["computer.recording.cleanupExpired"], options?: ActionExecutionOptions) => execute("computer.recording.cleanupExpired", input, options),
+          discard: (input: PublicActionInputById["computer.recording.discard"], options?: ActionExecutionOptions) => execute("computer.recording.discard", input, options),
+          listForTarget: (input: PublicActionInputById["computer.recording.listForTarget"], options?: ActionExecutionOptions) => execute("computer.recording.listForTarget", input, options),
+          start: (input: PublicActionInputById["computer.recording.start"], options?: ActionExecutionOptions) => execute("computer.recording.start", input, options),
+          status: (input: PublicActionInputById["computer.recording.status"], options?: ActionExecutionOptions) => execute("computer.recording.status", input, options),
+          stop: (input: PublicActionInputById["computer.recording.stop"], options?: ActionExecutionOptions) => execute("computer.recording.stop", input, options),
+        },
+        target: {
+          close: (input: PublicActionInputById["computer.target.close"], options?: ActionExecutionOptions) => execute("computer.target.close", input, options),
+          get: (input: PublicActionInputById["computer.target.get"], options?: ActionExecutionOptions) => execute("computer.target.get", input, options),
+          select: (input: PublicActionInputById["computer.target.select"], options?: ActionExecutionOptions) => execute("computer.target.select", input, options),
+        },
+        targets: {
+          list: (input: PublicActionInputById["computer.targets.list"], options?: ActionExecutionOptions) => execute("computer.targets.list", input, options),
+        },
+      }) as GeneratedActions["computer"];
+    },
+    get connectedServices() {
+      return (namespaces["connectedServices"] ??= {
+        accounts: {
+          credentials: {
+            save: (input: PublicActionInputById["connectedServices.accounts.credentials.save"], options?: ActionExecutionOptions) => execute("connectedServices.accounts.credentials.save", input, options),
+          },
+          default: {
+            set: (input: PublicActionInputById["connectedServices.accounts.default.set"], options?: ActionExecutionOptions) => execute("connectedServices.accounts.default.set", input, options),
+          },
+          list: (input: PublicActionInputById["connectedServices.accounts.list"], options?: ActionExecutionOptions) => execute("connectedServices.accounts.list", input, options),
+          purposeDefault: {
+            set: (input: PublicActionInputById["connectedServices.accounts.purposeDefault.set"], options?: ActionExecutionOptions) => execute("connectedServices.accounts.purposeDefault.set", input, options),
+          },
+          rename: (input: PublicActionInputById["connectedServices.accounts.rename"], options?: ActionExecutionOptions) => execute("connectedServices.accounts.rename", input, options),
+          revoke: (input: PublicActionInputById["connectedServices.accounts.revoke"], options?: ActionExecutionOptions) => execute("connectedServices.accounts.revoke", input, options),
+          testConnection: (input: PublicActionInputById["connectedServices.accounts.testConnection"], options?: ActionExecutionOptions) => execute("connectedServices.accounts.testConnection", input, options),
+        },
+        acknowledgements: {
+          reset: (input: PublicActionInputById["connectedServices.acknowledgements.reset"], options?: ActionExecutionOptions) => execute("connectedServices.acknowledgements.reset", input, options),
+          set: (input: PublicActionInputById["connectedServices.acknowledgements.set"], options?: ActionExecutionOptions) => execute("connectedServices.acknowledgements.set", input, options),
+        },
+        authentication: {
+          beginConnect: (input: PublicActionInputById["connectedServices.authentication.beginConnect"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.beginConnect", input, options),
+          beginReconnect: (input: PublicActionInputById["connectedServices.authentication.beginReconnect"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.beginReconnect", input, options),
+          cancel: (input: PublicActionInputById["connectedServices.authentication.cancel"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.cancel", input, options),
+          completeOAuth: (input: PublicActionInputById["connectedServices.authentication.completeOAuth"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.completeOAuth", input, options),
+          continueConnect: (input: PublicActionInputById["connectedServices.authentication.continueConnect"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.continueConnect", input, options),
+          pending: {
+            list: (input: PublicActionInputById["connectedServices.authentication.pending.list"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.pending.list", input, options),
+          },
+          pollDevice: (input: PublicActionInputById["connectedServices.authentication.pollDevice"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.pollDevice", input, options),
+          read: (input: PublicActionInputById["connectedServices.authentication.read"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.read", input, options),
+          reconcile: (input: PublicActionInputById["connectedServices.authentication.reconcile"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.reconcile", input, options),
+          resumeDevice: (input: PublicActionInputById["connectedServices.authentication.resumeDevice"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.resumeDevice", input, options),
+          submitManual: (input: PublicActionInputById["connectedServices.authentication.submitManual"], options?: ActionExecutionOptions) => execute("connectedServices.authentication.submitManual", input, options),
+        },
+        billing: {
+          open: (input: PublicActionInputById["connectedServices.billing.open"], options?: ActionExecutionOptions) => execute("connectedServices.billing.open", input, options),
+        },
+        catalog: {
+          list: (input: PublicActionInputById["connectedServices.catalog.list"], options?: ActionExecutionOptions) => execute("connectedServices.catalog.list", input, options),
+        },
+        configuration: {
+          get: (input: PublicActionInputById["connectedServices.configuration.get"], options?: ActionExecutionOptions) => execute("connectedServices.configuration.get", input, options),
+          replace: (input: PublicActionInputById["connectedServices.configuration.replace"], options?: ActionExecutionOptions) => execute("connectedServices.configuration.replace", input, options),
+        },
+        identityPrivacy: {
+          set: (input: PublicActionInputById["connectedServices.identityPrivacy.set"], options?: ActionExecutionOptions) => execute("connectedServices.identityPrivacy.set", input, options),
+        },
+        labels: {
+          reset: (input: PublicActionInputById["connectedServices.labels.reset"], options?: ActionExecutionOptions) => execute("connectedServices.labels.reset", input, options),
+          set: (input: PublicActionInputById["connectedServices.labels.set"], options?: ActionExecutionOptions) => execute("connectedServices.labels.set", input, options),
+        },
+        pools: {
+          create: (input: PublicActionInputById["connectedServices.pools.create"], options?: ActionExecutionOptions) => execute("connectedServices.pools.create", input, options),
+          default: {
+            set: (input: PublicActionInputById["connectedServices.pools.default.set"], options?: ActionExecutionOptions) => execute("connectedServices.pools.default.set", input, options),
+          },
+          delete: (input: PublicActionInputById["connectedServices.pools.delete"], options?: ActionExecutionOptions) => execute("connectedServices.pools.delete", input, options),
+          get: (input: PublicActionInputById["connectedServices.pools.get"], options?: ActionExecutionOptions) => execute("connectedServices.pools.get", input, options),
+          members: {
+            add: (input: PublicActionInputById["connectedServices.pools.members.add"], options?: ActionExecutionOptions) => execute("connectedServices.pools.members.add", input, options),
+            patch: (input: PublicActionInputById["connectedServices.pools.members.patch"], options?: ActionExecutionOptions) => execute("connectedServices.pools.members.patch", input, options),
+            remove: (input: PublicActionInputById["connectedServices.pools.members.remove"], options?: ActionExecutionOptions) => execute("connectedServices.pools.members.remove", input, options),
+          },
+          patch: (input: PublicActionInputById["connectedServices.pools.patch"], options?: ActionExecutionOptions) => execute("connectedServices.pools.patch", input, options),
+          reorder: (input: PublicActionInputById["connectedServices.pools.reorder"], options?: ActionExecutionOptions) => execute("connectedServices.pools.reorder", input, options),
+          selection: {
+            get: (input: PublicActionInputById["connectedServices.pools.selection.get"], options?: ActionExecutionOptions) => execute("connectedServices.pools.selection.get", input, options),
+          },
+          switchNow: (input: PublicActionInputById["connectedServices.pools.switchNow"], options?: ActionExecutionOptions) => execute("connectedServices.pools.switchNow", input, options),
+        },
+        purposes: {
+          default: {
+            set: (input: PublicActionInputById["connectedServices.purposes.default.set"], options?: ActionExecutionOptions) => execute("connectedServices.purposes.default.set", input, options),
+          },
+        },
+        quota: {
+          get: (input: PublicActionInputById["connectedServices.quota.get"], options?: ActionExecutionOptions) => execute("connectedServices.quota.get", input, options),
+          refresh: (input: PublicActionInputById["connectedServices.quota.refresh"], options?: ActionExecutionOptions) => execute("connectedServices.quota.refresh", input, options),
+          reset: (input: PublicActionInputById["connectedServices.quota.reset"], options?: ActionExecutionOptions) => execute("connectedServices.quota.reset", input, options),
+        },
+        subscription: {
+          price: {
+            set: (input: PublicActionInputById["connectedServices.subscription.price.set"], options?: ActionExecutionOptions) => execute("connectedServices.subscription.price.set", input, options),
+          },
+        },
+      }) as GeneratedActions["connectedServices"];
+    },
+    get conversationSearch() {
+      return (namespaces["conversationSearch"] ??= {
+        search: (input: PublicActionInputById["search.conversations"], options?: ActionExecutionOptions) => execute("search.conversations", input, options),
+        settings: {
+          get: (input: PublicActionInputById["search.settings.get"], options?: ActionExecutionOptions) => execute("search.settings.get", input, options),
+          set: (input: PublicActionInputById["search.settings.set"], options?: ActionExecutionOptions) => execute("search.settings.set", input, options),
+        },
+      }) as GeneratedActions["conversationSearch"];
+    },
+    get daemon() {
+      return (namespaces["daemon"] ??= {
+        filesystem: {
+          browseDirectory: (input: PublicActionInputById["daemon.filesystem.browseDirectory"], options?: ActionExecutionOptions) => execute("daemon.filesystem.browseDirectory", input, options),
+          copy: (input: PublicActionInputById["daemon.filesystem.copy"], options?: ActionExecutionOptions) => execute("daemon.filesystem.copy", input, options),
+          createDirectory: (input: PublicActionInputById["daemon.filesystem.createDirectory"], options?: ActionExecutionOptions) => execute("daemon.filesystem.createDirectory", input, options),
+          delete: (input: PublicActionInputById["daemon.filesystem.delete"], options?: ActionExecutionOptions) => execute("daemon.filesystem.delete", input, options),
+          download: (input: PublicActionInputById["daemon.filesystem.download"], options?: ActionExecutionOptions) => execute("daemon.filesystem.download", input, options),
+          getDirectoryTree: (input: PublicActionInputById["daemon.filesystem.getDirectoryTree"], options?: ActionExecutionOptions) => execute("daemon.filesystem.getDirectoryTree", input, options),
+          listDirectory: (input: PublicActionInputById["daemon.filesystem.listDirectory"], options?: ActionExecutionOptions) => execute("daemon.filesystem.listDirectory", input, options),
+          listFiles: (input: PublicActionInputById["daemon.filesystem.listFiles"], options?: ActionExecutionOptions) => execute("daemon.filesystem.listFiles", input, options),
+          listRoots: (input: PublicActionInputById["daemon.filesystem.listRoots"], options?: ActionExecutionOptions) => execute("daemon.filesystem.listRoots", input, options),
+          readFile: (input: PublicActionInputById["daemon.filesystem.readFile"], options?: ActionExecutionOptions) => execute("daemon.filesystem.readFile", input, options),
+          rename: (input: PublicActionInputById["daemon.filesystem.rename"], options?: ActionExecutionOptions) => execute("daemon.filesystem.rename", input, options),
+          transfer: {
+            cancel: (input: PublicActionInputById["daemon.filesystem.transfer.cancel"], options?: ActionExecutionOptions) => execute("daemon.filesystem.transfer.cancel", input, options),
+          },
+          upload: (input: PublicActionInputById["daemon.filesystem.upload"], options?: ActionExecutionOptions) => execute("daemon.filesystem.upload", input, options),
+          writeFile: (input: PublicActionInputById["daemon.filesystem.writeFile"], options?: ActionExecutionOptions) => execute("daemon.filesystem.writeFile", input, options),
+        },
+      }) as GeneratedActions["daemon"];
+    },
+    get dataViews() {
+      return (namespaces["dataViews"] ??= {
+        hosted: {
+          remove: (input: PublicActionInputById["dataViews.hosted.remove"], options?: ActionExecutionOptions) => execute("dataViews.hosted.remove", input, options),
+          result: {
+            read: (input: PublicActionInputById["dataViews.hosted.result.read"], options?: ActionExecutionOptions) => execute("dataViews.hosted.result.read", input, options),
+          },
+        },
+      }) as GeneratedActions["dataViews"];
+    },
+    get deployments() {
+      return (namespaces["deployments"] ??= {
+        backups: {
+          configure: (input: PublicActionInputById["deployments.backups.configure"], options?: ActionExecutionOptions) => execute("deployments.backups.configure", input, options),
+          history: (input: PublicActionInputById["deployments.backups.history"], options?: ActionExecutionOptions) => execute("deployments.backups.history", input, options),
+          inventory: (input: PublicActionInputById["deployments.backups.inventory"], options?: ActionExecutionOptions) => execute("deployments.backups.inventory", input, options),
+          prune: (input: PublicActionInputById["deployments.backups.prune"], options?: ActionExecutionOptions) => execute("deployments.backups.prune", input, options),
+          restore: (input: PublicActionInputById["deployments.backups.restore"], options?: ActionExecutionOptions) => execute("deployments.backups.restore", input, options),
+          run: (input: PublicActionInputById["deployments.backups.run"], options?: ActionExecutionOptions) => execute("deployments.backups.run", input, options),
+          test: (input: PublicActionInputById["deployments.backups.test"], options?: ActionExecutionOptions) => execute("deployments.backups.test", input, options),
+          verify: (input: PublicActionInputById["deployments.backups.verify"], options?: ActionExecutionOptions) => execute("deployments.backups.verify", input, options),
+        },
+        bindings: {
+          set: (input: PublicActionInputById["deployments.bindings.set"], options?: ActionExecutionOptions) => execute("deployments.bindings.set", input, options),
+        },
+        cancel: (input: PublicActionInputById["deployments.cancel"], options?: ActionExecutionOptions) => execute("deployments.cancel", input, options),
+        data: {
+          page: (input: PublicActionInputById["deployments.data.page"], options?: ActionExecutionOptions) => execute("deployments.data.page", input, options),
+          size: (input: PublicActionInputById["deployments.data.size"], options?: ActionExecutionOptions) => execute("deployments.data.size", input, options),
+        },
+        deploy: (input: PublicActionInputById["deployments.deploy"], options?: ActionExecutionOptions) => execute("deployments.deploy", input, options),
+        domains: {
+          add: (input: PublicActionInputById["deployments.domains.add"], options?: ActionExecutionOptions) => execute("deployments.domains.add", input, options),
+          dns: {
+            create: (input: PublicActionInputById["deployments.domains.dns.create"], options?: ActionExecutionOptions) => execute("deployments.domains.dns.create", input, options),
+            verify: (input: PublicActionInputById["deployments.domains.dns.verify"], options?: ActionExecutionOptions) => execute("deployments.domains.dns.verify", input, options),
+          },
+          get: (input: PublicActionInputById["deployments.domains.get"], options?: ActionExecutionOptions) => execute("deployments.domains.get", input, options),
+          list: (input: PublicActionInputById["deployments.domains.list"], options?: ActionExecutionOptions) => execute("deployments.domains.list", input, options),
+          page: (input: PublicActionInputById["deployments.domains.page"], options?: ActionExecutionOptions) => execute("deployments.domains.page", input, options),
+          remove: (input: PublicActionInputById["deployments.domains.remove"], options?: ActionExecutionOptions) => execute("deployments.domains.remove", input, options),
+          verify: (input: PublicActionInputById["deployments.domains.verify"], options?: ActionExecutionOptions) => execute("deployments.domains.verify", input, options),
+        },
+        drift: {
+          read: (input: PublicActionInputById["deployments.drift.read"], options?: ActionExecutionOptions) => execute("deployments.drift.read", input, options),
+        },
+        environments: {
+          analytics: {
+            query: (input: PublicActionInputById["deployments.environments.analytics.query"], options?: ActionExecutionOptions) => execute("deployments.environments.analytics.query", input, options),
+          },
+          controller: {
+            set: (input: PublicActionInputById["deployments.environments.controller.set"], options?: ActionExecutionOptions) => execute("deployments.environments.controller.set", input, options),
+          },
+          create: (input: PublicActionInputById["deployments.environments.create"], options?: ActionExecutionOptions) => execute("deployments.environments.create", input, options),
+          delete: (input: PublicActionInputById["deployments.environments.delete"], options?: ActionExecutionOptions) => execute("deployments.environments.delete", input, options),
+          get: (input: PublicActionInputById["deployments.environments.get"], options?: ActionExecutionOptions) => execute("deployments.environments.get", input, options),
+          list: (input: PublicActionInputById["deployments.environments.list"], options?: ActionExecutionOptions) => execute("deployments.environments.list", input, options),
+          maintenance: {
+            set: (input: PublicActionInputById["deployments.environments.maintenance.set"], options?: ActionExecutionOptions) => execute("deployments.environments.maintenance.set", input, options),
+          },
+          moveToRepository: (input: PublicActionInputById["deployments.environments.moveToRepository"], options?: ActionExecutionOptions) => execute("deployments.environments.moveToRepository", input, options),
+          telemetry: {
+            set: (input: PublicActionInputById["deployments.environments.telemetry.set"], options?: ActionExecutionOptions) => execute("deployments.environments.telemetry.set", input, options),
+          },
+          update: (input: PublicActionInputById["deployments.environments.update"], options?: ActionExecutionOptions) => execute("deployments.environments.update", input, options),
+        },
+        health: {
+          current: (input: PublicActionInputById["deployments.health.current"], options?: ActionExecutionOptions) => execute("deployments.health.current", input, options),
+          monitorPlacement: {
+            set: (input: PublicActionInputById["deployments.health.monitorPlacement.set"], options?: ActionExecutionOptions) => execute("deployments.health.monitorPlacement.set", input, options),
+          },
+          read: (input: PublicActionInputById["deployments.health.read"], options?: ActionExecutionOptions) => execute("deployments.health.read", input, options),
+        },
+        logs: {
+          read: (input: PublicActionInputById["deployments.logs.read"], options?: ActionExecutionOptions) => execute("deployments.logs.read", input, options),
+        },
+        observation: {
+          get: (input: PublicActionInputById["deployments.observation.get"], options?: ActionExecutionOptions) => execute("deployments.observation.get", input, options),
+        },
+        prepare: (input: PublicActionInputById["deployments.prepare"], options?: ActionExecutionOptions) => execute("deployments.prepare", input, options),
+        preparePublishCatalog: (input: PublicActionInputById["deployments.publish.prepare"], options?: ActionExecutionOptions) => execute("deployments.publish.prepare", input, options),
+        promote: (input: PublicActionInputById["deployments.promote"], options?: ActionExecutionOptions) => execute("deployments.promote", input, options),
+        receipts: {
+          get: (input: PublicActionInputById["deployments.receipts.get"], options?: ActionExecutionOptions) => execute("deployments.receipts.get", input, options),
+          list: (input: PublicActionInputById["deployments.receipts.list"], options?: ActionExecutionOptions) => execute("deployments.receipts.list", input, options),
+          observe: (input: PublicActionInputById["deployments.receipts.observe"], options?: ActionExecutionOptions) => execute("deployments.receipts.observe", input, options),
+        },
+        restart: (input: PublicActionInputById["deployments.restart"], options?: ActionExecutionOptions) => execute("deployments.restart", input, options),
+        rollback: (input: PublicActionInputById["deployments.rollback"], options?: ActionExecutionOptions) => execute("deployments.rollback", input, options),
+        suggestions: {
+          catalog: (input: PublicActionInputById["deployments.suggestions.catalog"], options?: ActionExecutionOptions) => execute("deployments.suggestions.catalog", input, options),
+          check: (input: PublicActionInputById["deployments.suggestions.check"], options?: ActionExecutionOptions) => execute("deployments.suggestions.check", input, options),
+        },
+        targets: {
+          check: (input: PublicActionInputById["deployments.targets.check"], options?: ActionExecutionOptions) => execute("deployments.targets.check", input, options),
+          link: (input: PublicActionInputById["deployments.targets.link"], options?: ActionExecutionOptions) => execute("deployments.targets.link", input, options),
+          unlink: (input: PublicActionInputById["deployments.targets.unlink"], options?: ActionExecutionOptions) => execute("deployments.targets.unlink", input, options),
+        },
+        teardown: (input: PublicActionInputById["deployments.teardown"], options?: ActionExecutionOptions) => execute("deployments.teardown", input, options),
+        templates: {
+          instantiate: (input: PublicActionInputById["deployments.templates.instantiate"], options?: ActionExecutionOptions) => execute("deployments.templates.instantiate", input, options),
+        },
+      }) as GeneratedActions["deployments"];
+    },
+    get desktop() {
+      return (namespaces["desktop"] ??= {
+        displays: {
+          list: (input: PublicActionInputById["desktop.displays.list"], options?: ActionExecutionOptions) => execute("desktop.displays.list", input, options),
+        },
+        notch: {
+          set: (input: PublicActionInputById["desktop.notch.set"], options?: ActionExecutionOptions) => execute("desktop.notch.set", input, options),
+        },
+        windows: {
+          open: (input: PublicActionInputById["desktop.windows.open"], options?: ActionExecutionOptions) => execute("desktop.windows.open", input, options),
+        },
+      }) as GeneratedActions["desktop"];
+    },
+    get devices() {
+      return (namespaces["devices"] ??= {
+        simulator: {
+          accessibility: {
+            press: (input: PublicActionInputById["devices.simulator.accessibility.press"], options?: ActionExecutionOptions) => execute("devices.simulator.accessibility.press", input, options),
+            snapshot: (input: PublicActionInputById["devices.simulator.accessibility.snapshot"], options?: ActionExecutionOptions) => execute("devices.simulator.accessibility.snapshot", input, options),
+          },
+          app: {
+            launch: (input: PublicActionInputById["devices.simulator.app.launch"], options?: ActionExecutionOptions) => execute("devices.simulator.app.launch", input, options),
+            terminate: (input: PublicActionInputById["devices.simulator.app.terminate"], options?: ActionExecutionOptions) => execute("devices.simulator.app.terminate", input, options),
+          },
+          appearance: {
+            set: (input: PublicActionInputById["devices.simulator.appearance.set"], options?: ActionExecutionOptions) => execute("devices.simulator.appearance.set", input, options),
+          },
+          device: {
+            boot: (input: PublicActionInputById["devices.simulator.device.boot"], options?: ActionExecutionOptions) => execute("devices.simulator.device.boot", input, options),
+            powerOff: (input: PublicActionInputById["devices.simulator.device.powerOff"], options?: ActionExecutionOptions) => execute("devices.simulator.device.powerOff", input, options),
+          },
+          hardware: {
+            button: (input: PublicActionInputById["devices.simulator.hardware.button"], options?: ActionExecutionOptions) => execute("devices.simulator.hardware.button", input, options),
+          },
+          input: {
+            button: (input: PublicActionInputById["devices.simulator.input.button"], options?: ActionExecutionOptions) => execute("devices.simulator.input.button", input, options),
+            key: (input: PublicActionInputById["devices.simulator.input.key"], options?: ActionExecutionOptions) => execute("devices.simulator.input.key", input, options),
+            pinch: (input: PublicActionInputById["devices.simulator.input.pinch"], options?: ActionExecutionOptions) => execute("devices.simulator.input.pinch", input, options),
+            rotate: (input: PublicActionInputById["devices.simulator.input.rotate"], options?: ActionExecutionOptions) => execute("devices.simulator.input.rotate", input, options),
+            swipe: (input: PublicActionInputById["devices.simulator.input.swipe"], options?: ActionExecutionOptions) => execute("devices.simulator.input.swipe", input, options),
+            tap: (input: PublicActionInputById["devices.simulator.input.tap"], options?: ActionExecutionOptions) => execute("devices.simulator.input.tap", input, options),
+            text: (input: PublicActionInputById["devices.simulator.input.text"], options?: ActionExecutionOptions) => execute("devices.simulator.input.text", input, options),
+          },
+          lease: {
+            acquire: (input: PublicActionInputById["devices.simulator.lease.acquire"], options?: ActionExecutionOptions) => execute("devices.simulator.lease.acquire", input, options),
+            release: (input: PublicActionInputById["devices.simulator.lease.release"], options?: ActionExecutionOptions) => execute("devices.simulator.lease.release", input, options),
+            renew: (input: PublicActionInputById["devices.simulator.lease.renew"], options?: ActionExecutionOptions) => execute("devices.simulator.lease.renew", input, options),
+          },
+          list: (input: PublicActionInputById["devices.simulator.list"], options?: ActionExecutionOptions) => execute("devices.simulator.list", input, options),
+          location: {
+            clear: (input: PublicActionInputById["devices.simulator.location.clear"], options?: ActionExecutionOptions) => execute("devices.simulator.location.clear", input, options),
+            set: (input: PublicActionInputById["devices.simulator.location.set"], options?: ActionExecutionOptions) => execute("devices.simulator.location.set", input, options),
+          },
+          permission: {
+            set: (input: PublicActionInputById["devices.simulator.permission.set"], options?: ActionExecutionOptions) => execute("devices.simulator.permission.set", input, options),
+          },
+          push: {
+            send: (input: PublicActionInputById["devices.simulator.push.send"], options?: ActionExecutionOptions) => execute("devices.simulator.push.send", input, options),
+          },
+          rotation: {
+            set: (input: PublicActionInputById["devices.simulator.rotation.set"], options?: ActionExecutionOptions) => execute("devices.simulator.rotation.set", input, options),
+          },
+          screenshot: {
+            capture: (input: PublicActionInputById["devices.simulator.screenshot.capture"], options?: ActionExecutionOptions) => execute("devices.simulator.screenshot.capture", input, options),
+          },
+          sideband: {
+            request: (input: PublicActionInputById["devices.simulator.sideband.request"], options?: ActionExecutionOptions) => execute("devices.simulator.sideband.request", input, options),
+          },
+          stream: {
+            fps: {
+              set: (input: PublicActionInputById["devices.simulator.stream.fps.set"], options?: ActionExecutionOptions) => execute("devices.simulator.stream.fps.set", input, options),
+            },
+            keyframe: (input: PublicActionInputById["devices.simulator.stream.keyframe"], options?: ActionExecutionOptions) => execute("devices.simulator.stream.keyframe", input, options),
+            quality: {
+              set: (input: PublicActionInputById["devices.simulator.stream.quality.set"], options?: ActionExecutionOptions) => execute("devices.simulator.stream.quality.set", input, options),
+            },
+            scale: {
+              set: (input: PublicActionInputById["devices.simulator.stream.scale.set"], options?: ActionExecutionOptions) => execute("devices.simulator.stream.scale.set", input, options),
+            },
+            snapshot: (input: PublicActionInputById["devices.simulator.stream.snapshot"], options?: ActionExecutionOptions) => execute("devices.simulator.stream.snapshot", input, options),
+          },
+          textSize: {
+            set: (input: PublicActionInputById["devices.simulator.textSize.set"], options?: ActionExecutionOptions) => execute("devices.simulator.textSize.set", input, options),
+          },
+          url: {
+            open: (input: PublicActionInputById["devices.simulator.url.open"], options?: ActionExecutionOptions) => execute("devices.simulator.url.open", input, options),
+          },
+        },
+      }) as GeneratedActions["devices"];
+    },
+    get diagnostics() {
+      return (namespaces["diagnostics"] ??= {
+        daemons: {
+          check: (input: PublicActionInputById["diagnostics.daemons.check"], options?: ActionExecutionOptions) => execute("diagnostics.daemons.check", input, options),
+        },
+        diagnosis: {
+          run: (input: PublicActionInputById["diagnostics.diagnosis.run"], options?: ActionExecutionOptions) => execute("diagnostics.diagnosis.run", input, options),
+        },
+        status: {
+          get: (input: PublicActionInputById["diagnostics.status.get"], options?: ActionExecutionOptions) => execute("diagnostics.status.get", input, options),
+        },
+      }) as GeneratedActions["diagnostics"];
+    },
+    get discussion() {
+      return (namespaces["discussion"] ??= {
+        access: {
+          grants: {
+            list: (input: PublicActionInputById["discussion.access.grants.list"], options?: ActionExecutionOptions) => execute("discussion.access.grants.list", input, options),
+            remove: (input: PublicActionInputById["discussion.access.grants.remove"], options?: ActionExecutionOptions) => execute("discussion.access.grants.remove", input, options),
+            set: (input: PublicActionInputById["discussion.access.grants.set"], options?: ActionExecutionOptions) => execute("discussion.access.grants.set", input, options),
+          },
+        },
+        attachment: {
+          read: (input: PublicActionInputById["discussion.attachment.read"], options?: ActionExecutionOptions) => execute("discussion.attachment.read", input, options),
+        },
+        candidates: {
+          list: (input: PublicActionInputById["discussion.candidates.list"], options?: ActionExecutionOptions) => execute("discussion.candidates.list", input, options),
+        },
+        get: (input: PublicActionInputById["discussion.get"], options?: ActionExecutionOptions) => execute("discussion.get", input, options),
+        invite: (input: PublicActionInputById["discussion.invite"], options?: ActionExecutionOptions) => execute("discussion.invite", input, options),
+        list: (input: PublicActionInputById["discussion.list"], options?: ActionExecutionOptions) => execute("discussion.list", input, options),
+        listView: {
+          get: (input: PublicActionInputById["discussion.list.view.get"], options?: ActionExecutionOptions) => execute("discussion.list.view.get", input, options),
+          reset: (input: PublicActionInputById["discussion.list.view.reset"], options?: ActionExecutionOptions) => execute("discussion.list.view.reset", input, options),
+          set: (input: PublicActionInputById["discussion.list.view.set"], options?: ActionExecutionOptions) => execute("discussion.list.view.set", input, options),
+        },
+        participant: {
+          policy: {
+            set: (input: PublicActionInputById["discussion.participant.policy.set"], options?: ActionExecutionOptions) => execute("discussion.participant.policy.set", input, options),
+          },
+          remove: (input: PublicActionInputById["discussion.participant.remove"], options?: ActionExecutionOptions) => execute("discussion.participant.remove", input, options),
+        },
+        participants: {
+          list: (input: PublicActionInputById["discussion.participants.list"], options?: ActionExecutionOptions) => execute("discussion.participants.list", input, options),
+        },
+        pass: (input: PublicActionInputById["discussion.pass"], options?: ActionExecutionOptions) => execute("discussion.pass", input, options),
+        post: (input: PublicActionInputById["discussion.post"], options?: ActionExecutionOptions) => execute("discussion.post", input, options),
+        read: (input: PublicActionInputById["discussion.read"], options?: ActionExecutionOptions) => execute("discussion.read", input, options),
+        reply: (input: PublicActionInputById["discussion.reply"], options?: ActionExecutionOptions) => execute("discussion.reply", input, options),
+        settings: {
+          get: (input: PublicActionInputById["discussion.settings.get"], options?: ActionExecutionOptions) => execute("discussion.settings.get", input, options),
+          set: (input: PublicActionInputById["discussion.settings.set"], options?: ActionExecutionOptions) => execute("discussion.settings.set", input, options),
+        },
+      }) as GeneratedActions["discussion"];
+    },
+    get doc() {
+      return (namespaces["doc"] ??= {
+        comment: {
+          reply: (input: PublicActionInputById["doc.comment.reply"], options?: ActionExecutionOptions) => execute("doc.comment.reply", input, options),
+        },
+        edit: {
+          propose: (input: PublicActionInputById["doc.edit.propose"], options?: ActionExecutionOptions) => execute("doc.edit.propose", input, options),
+        },
+        read: (input: PublicActionInputById["doc.read"], options?: ActionExecutionOptions) => execute("doc.read", input, options),
+      }) as GeneratedActions["doc"];
+    },
+    get execution() {
+      return (namespaces["execution"] ??= {
+        run: {
+          action: (input: PublicActionInputById["execution.run.action"], options?: ActionExecutionOptions) => execute("execution.run.action", input, options),
+          cancelTurn: (input: PublicActionInputById["execution.run.cancel_turn"], options?: ActionExecutionOptions) => execute("execution.run.cancel_turn", input, options),
+          ensure: (input: PublicActionInputById["execution.run.ensure"], options?: ActionExecutionOptions) => execute("execution.run.ensure", input, options),
+          ensureOrStart: (input: PublicActionInputById["execution.run.ensure_or_start"], options?: ActionExecutionOptions) => execute("execution.run.ensure_or_start", input, options),
+          get: (input: PublicActionInputById["execution.run.get"], options?: ActionExecutionOptions) => execute("execution.run.get", input, options),
+          list: (input: PublicActionInputById["execution.run.list"], options?: ActionExecutionOptions) => execute("execution.run.list", input, options),
+          send: (input: PublicActionInputById["execution.run.send"], options?: ActionExecutionOptions) => execute("execution.run.send", input, options),
+          start: (input: PublicActionInputById["execution.run.start"], options?: ActionExecutionOptions) => execute("execution.run.start", input, options),
+          stop: (input: PublicActionInputById["execution.run.stop"], options?: ActionExecutionOptions) => execute("execution.run.stop", input, options),
+          stream: {
+            cancel: (input: PublicActionInputById["execution.run.stream.cancel"], options?: ActionExecutionOptions) => execute("execution.run.stream.cancel", input, options),
+            read: (input: PublicActionInputById["execution.run.stream.read"], options?: ActionExecutionOptions) => execute("execution.run.stream.read", input, options),
+            start: (input: PublicActionInputById["execution.run.stream.start"], options?: ActionExecutionOptions) => execute("execution.run.stream.start", input, options),
+          },
+          wait: (input: PublicActionInputById["execution.run.wait"], options?: ActionExecutionOptions) => execute("execution.run.wait", input, options),
+        },
+      }) as GeneratedActions["execution"];
+    },
+    get file() {
+      return (namespaces["file"] ??= {
+        editor: {
+          resolve: (input: PublicActionInputById["file.editor.resolve"], options?: ActionExecutionOptions) => execute("file.editor.resolve", input, options),
+          save: (input: PublicActionInputById["file.editor.save"], options?: ActionExecutionOptions) => execute("file.editor.save", input, options),
+        },
+        view: {
+          get: (input: PublicActionInputById["file.view.get"], options?: ActionExecutionOptions) => execute("file.view.get", input, options),
+          preference: {
+            set: (input: PublicActionInputById["file.view.preference.set"], options?: ActionExecutionOptions) => execute("file.view.preference.set", input, options),
+          },
+          set: (input: PublicActionInputById["file.view.set"], options?: ActionExecutionOptions) => execute("file.view.set", input, options),
+        },
+      }) as GeneratedActions["file"];
+    },
+    get files() {
+      return (namespaces["files"] ??= {
+        save: (input: PublicActionInputById["files.save"], options?: ActionExecutionOptions) => execute("files.save", input, options),
+      }) as GeneratedActions["files"];
+    },
+    get follow() {
+      return (namespaces["follow"] ??= {
+        get: (input: PublicActionInputById["follow.get"], options?: ActionExecutionOptions) => execute("follow.get", input, options),
+        list: (input: PublicActionInputById["follow.list"], options?: ActionExecutionOptions) => execute("follow.list", input, options),
+        preferences: {
+          get: (input: PublicActionInputById["follow.preferences.get"], options?: ActionExecutionOptions) => execute("follow.preferences.get", input, options),
+          set: (input: PublicActionInputById["follow.preferences.set"], options?: ActionExecutionOptions) => execute("follow.preferences.set", input, options),
+        },
+        preview: (input: PublicActionInputById["follow.preview"], options?: ActionExecutionOptions) => execute("follow.preview", input, options),
+        remove: (input: PublicActionInputById["follow.remove"], options?: ActionExecutionOptions) => execute("follow.remove", input, options),
+        set: (input: PublicActionInputById["follow.set"], options?: ActionExecutionOptions) => execute("follow.set", input, options),
+      }) as GeneratedActions["follow"];
+    },
+    get friends() {
+      return (namespaces["friends"] ??= {
+        add: (input: PublicActionInputById["friends.add"], options?: ActionExecutionOptions) => execute("friends.add", input, options),
+        remove: (input: PublicActionInputById["friends.remove"], options?: ActionExecutionOptions) => execute("friends.remove", input, options),
+      }) as GeneratedActions["friends"];
+    },
+    get growth() {
+      return (namespaces["growth"] ??= {
+        social: {
+          post: {
+            create: (input: PublicActionInputById["growth.social.post.create"], options?: ActionExecutionOptions) => execute("growth.social.post.create", input, options),
+            delete: (input: PublicActionInputById["growth.social.post.delete"], options?: ActionExecutionOptions) => execute("growth.social.post.delete", input, options),
+            get: (input: PublicActionInputById["growth.social.post.get"], options?: ActionExecutionOptions) => execute("growth.social.post.get", input, options),
+            list: (input: PublicActionInputById["growth.social.post.list"], options?: ActionExecutionOptions) => execute("growth.social.post.list", input, options),
+            put: (input: PublicActionInputById["growth.social.post.put"], options?: ActionExecutionOptions) => execute("growth.social.post.put", input, options),
+          },
+        },
+      }) as GeneratedActions["growth"];
+    },
+    get home() {
+      return (namespaces["home"] ??= {
+        accounts: {
+          delete: (input: PublicActionInputById["home.accounts.delete"], options?: ActionExecutionOptions) => execute("home.accounts.delete", input, options),
+          disable: (input: PublicActionInputById["home.accounts.disable"], options?: ActionExecutionOptions) => execute("home.accounts.disable", input, options),
+          enable: (input: PublicActionInputById["home.accounts.enable"], options?: ActionExecutionOptions) => execute("home.accounts.enable", input, options),
+          get: (input: PublicActionInputById["home.accounts.get"], options?: ActionExecutionOptions) => execute("home.accounts.get", input, options),
+          list: (input: PublicActionInputById["home.accounts.list"], options?: ActionExecutionOptions) => execute("home.accounts.list", input, options),
+          role: {
+            set: (input: PublicActionInputById["home.accounts.role.set"], options?: ActionExecutionOptions) => execute("home.accounts.role.set", input, options),
+          },
+          search: (input: PublicActionInputById["home.accounts.search"], options?: ActionExecutionOptions) => execute("home.accounts.search", input, options),
+          signOutEverywhere: (input: PublicActionInputById["home.accounts.signOutEverywhere"], options?: ActionExecutionOptions) => execute("home.accounts.signOutEverywhere", input, options),
+        },
+        audit: {
+          list: (input: PublicActionInputById["home.audit.list"], options?: ActionExecutionOptions) => execute("home.audit.list", input, options),
+        },
+        billing: {
+          bulk: {
+            apply: (input: PublicActionInputById["home.billing.bulk.apply"], options?: ActionExecutionOptions) => execute("home.billing.bulk.apply", input, options),
+            preview: (input: PublicActionInputById["home.billing.bulk.preview"], options?: ActionExecutionOptions) => execute("home.billing.bulk.preview", input, options),
+          },
+          credits: {
+            adjust: (input: PublicActionInputById["home.billing.credits.adjust"], options?: ActionExecutionOptions) => execute("home.billing.credits.adjust", input, options),
+          },
+          people: {
+            get: (input: PublicActionInputById["home.billing.people.get"], options?: ActionExecutionOptions) => execute("home.billing.people.get", input, options),
+            list: (input: PublicActionInputById["home.billing.people.list"], options?: ActionExecutionOptions) => execute("home.billing.people.list", input, options),
+          },
+          plan: {
+            cancel: (input: PublicActionInputById["home.billing.plan.cancel"], options?: ActionExecutionOptions) => execute("home.billing.plan.cancel", input, options),
+            set: (input: PublicActionInputById["home.billing.plan.set"], options?: ActionExecutionOptions) => execute("home.billing.plan.set", input, options),
+          },
+          queue: {
+            list: (input: PublicActionInputById["home.billing.queue.list"], options?: ActionExecutionOptions) => execute("home.billing.queue.list", input, options),
+          },
+          reset: {
+            grant: (input: PublicActionInputById["home.billing.reset.grant"], options?: ActionExecutionOptions) => execute("home.billing.reset.grant", input, options),
+            token: {
+              issue: (input: PublicActionInputById["home.billing.reset.token.issue"], options?: ActionExecutionOptions) => execute("home.billing.reset.token.issue", input, options),
+            },
+          },
+          resync: (input: PublicActionInputById["home.billing.resync"], options?: ActionExecutionOptions) => execute("home.billing.resync", input, options),
+        },
+        economics: {
+          csv: {
+            export: (input: PublicActionInputById["home.economics.csv.export"], options?: ActionExecutionOptions) => execute("home.economics.csv.export", input, options),
+          },
+          fixedCosts: {
+            apply: (input: PublicActionInputById["home.economics.fixedCosts.apply"], options?: ActionExecutionOptions) => execute("home.economics.fixedCosts.apply", input, options),
+            read: (input: PublicActionInputById["home.economics.fixedCosts.read"], options?: ActionExecutionOptions) => execute("home.economics.fixedCosts.read", input, options),
+          },
+          overview: {
+            read: (input: PublicActionInputById["home.economics.overview.read"], options?: ActionExecutionOptions) => execute("home.economics.overview.read", input, options),
+          },
+          period: {
+            read: (input: PublicActionInputById["home.economics.period.read"], options?: ActionExecutionOptions) => execute("home.economics.period.read", input, options),
+          },
+          rates: {
+            apply: (input: PublicActionInputById["home.economics.rates.apply"], options?: ActionExecutionOptions) => execute("home.economics.rates.apply", input, options),
+            read: (input: PublicActionInputById["home.economics.rates.read"], options?: ActionExecutionOptions) => execute("home.economics.rates.read", input, options),
+          },
+        },
+        emptiness: {
+          get: (input: PublicActionInputById["home.emptiness.get"], options?: ActionExecutionOptions) => execute("home.emptiness.get", input, options),
+        },
+        governance: {
+          claim: (input: PublicActionInputById["home.governance.claim"], options?: ActionExecutionOptions) => execute("home.governance.claim", input, options),
+          eligibility: {
+            get: (input: PublicActionInputById["home.governance.eligibility.get"], options?: ActionExecutionOptions) => execute("home.governance.eligibility.get", input, options),
+          },
+          get: (input: PublicActionInputById["home.governance.get"], options?: ActionExecutionOptions) => execute("home.governance.get", input, options),
+        },
+        hub: {
+          layout: {
+            get: (input: PublicActionInputById["home.hub.layout.get"], options?: ActionExecutionOptions) => execute("home.hub.layout.get", input, options),
+            update: (input: PublicActionInputById["home.hub.layout.update"], options?: ActionExecutionOptions) => execute("home.hub.layout.update", input, options),
+          },
+        },
+        identity: {
+          connections: {
+            list: (input: PublicActionInputById["home.identity.connections.list"], options?: ActionExecutionOptions) => execute("home.identity.connections.list", input, options),
+            remove: {
+              preview: (input: PublicActionInputById["home.identity.connections.remove.preview"], options?: ActionExecutionOptions) => execute("home.identity.connections.remove.preview", input, options),
+            },
+            test: {
+              consume: (input: PublicActionInputById["home.identity.connections.test.consume"], options?: ActionExecutionOptions) => execute("home.identity.connections.test.consume", input, options),
+              start: (input: PublicActionInputById["home.identity.connections.test.start"], options?: ActionExecutionOptions) => execute("home.identity.connections.test.start", input, options),
+            },
+          },
+          workos: {
+            adminPortalLink: {
+              create: (input: PublicActionInputById["home.identity.workos.adminPortalLink.create"], options?: ActionExecutionOptions) => execute("home.identity.workos.adminPortalLink.create", input, options),
+            },
+          },
+        },
+        mailDelivery: {
+          get: (input: PublicActionInputById["home.mailDelivery.get"], options?: ActionExecutionOptions) => execute("home.mailDelivery.get", input, options),
+          test: (input: PublicActionInputById["home.mailDelivery.test"], options?: ActionExecutionOptions) => execute("home.mailDelivery.test", input, options),
+        },
+        plans: {
+          editor: {
+            apply: (input: PublicActionInputById["home.plans.editor.apply"], options?: ActionExecutionOptions) => execute("home.plans.editor.apply", input, options),
+            preview: (input: PublicActionInputById["home.plans.editor.preview"], options?: ActionExecutionOptions) => execute("home.plans.editor.preview", input, options),
+            read: (input: PublicActionInputById["home.plans.editor.read"], options?: ActionExecutionOptions) => execute("home.plans.editor.read", input, options),
+          },
+        },
+        policy: {
+          set: (input: PublicActionInputById["home.policy.set"], options?: ActionExecutionOptions) => execute("home.policy.set", input, options),
+        },
+        publicProfiles: {
+          handleReclaim: (input: PublicActionInputById["home.public_profiles.handle_reclaim"], options?: ActionExecutionOptions) => execute("home.public_profiles.handle_reclaim", input, options),
+          restore: (input: PublicActionInputById["home.public_profiles.restore"], options?: ActionExecutionOptions) => execute("home.public_profiles.restore", input, options),
+          restrict: (input: PublicActionInputById["home.public_profiles.restrict"], options?: ActionExecutionOptions) => execute("home.public_profiles.restrict", input, options),
+        },
+        reachability: {
+          get: (input: PublicActionInputById["home.reachability.get"], options?: ActionExecutionOptions) => execute("home.reachability.get", input, options),
+          iroh: {
+            set: (input: PublicActionInputById["home.reachability.iroh.set"], options?: ActionExecutionOptions) => execute("home.reachability.iroh.set", input, options),
+          },
+        },
+        reachNudge: {
+          dismiss: (input: PublicActionInputById["home.reachNudge.dismiss"], options?: ActionExecutionOptions) => execute("home.reachNudge.dismiss", input, options),
+        },
+        retention: {
+          dryRun: (input: PublicActionInputById["home.retention.dryRun"], options?: ActionExecutionOptions) => execute("home.retention.dryRun", input, options),
+        },
+        runtime: {
+          get: (input: PublicActionInputById["home.runtime.get"], options?: ActionExecutionOptions) => execute("home.runtime.get", input, options),
+          restart: (input: PublicActionInputById["home.runtime.restart"], options?: ActionExecutionOptions) => execute("home.runtime.restart", input, options),
+        },
+        settings: {
+          get: (input: PublicActionInputById["home.settings.get"], options?: ActionExecutionOptions) => execute("home.settings.get", input, options),
+          set: (input: PublicActionInputById["home.settings.set"], options?: ActionExecutionOptions) => execute("home.settings.set", input, options),
+        },
+      }) as GeneratedActions["home"];
+    },
+    get homes() {
+      return (namespaces["homes"] ??= {
+        connect: (input: PublicActionInputById["homes.connect"], options?: ActionExecutionOptions) => execute("homes.connect", input, options),
+        connectAndFocus: (input: PublicActionInputById["homes.connect_and_focus"], options?: ActionExecutionOptions) => execute("homes.connect_and_focus", input, options),
+        forget: (input: PublicActionInputById["homes.forget"], options?: ActionExecutionOptions) => execute("homes.forget", input, options),
+        personal: {
+          create: (input: PublicActionInputById["homes.personal.create"], options?: ActionExecutionOptions) => execute("homes.personal.create", input, options),
+        },
+        reconnect: (input: PublicActionInputById["homes.reconnect"], options?: ActionExecutionOptions) => execute("homes.reconnect", input, options),
+        switch: (input: PublicActionInputById["homes.switch"], options?: ActionExecutionOptions) => execute("homes.switch", input, options),
+      }) as GeneratedActions["homes"];
+    },
+    get identity() {
+      return (namespaces["identity"] ??= {
+        githubApps: {
+          cloneSources: {
+            list: (input: PublicActionInputById["identity.githubApps.cloneSources.list"], options?: ActionExecutionOptions) => execute("identity.githubApps.cloneSources.list", input, options),
+          },
+          list: (input: PublicActionInputById["identity.githubApps.list"], options?: ActionExecutionOptions) => execute("identity.githubApps.list", input, options),
+        },
+        providers: {
+          list: (input: PublicActionInputById["identity.providers.list"], options?: ActionExecutionOptions) => execute("identity.providers.list", input, options),
+          remove: {
+            preview: (input: PublicActionInputById["identity.providers.remove.preview"], options?: ActionExecutionOptions) => execute("identity.providers.remove.preview", input, options),
+          },
+          test: {
+            consume: (input: PublicActionInputById["identity.providers.test.consume"], options?: ActionExecutionOptions) => execute("identity.providers.test.consume", input, options),
+            start: (input: PublicActionInputById["identity.providers.test.start"], options?: ActionExecutionOptions) => execute("identity.providers.test.start", input, options),
+          },
+        },
+      }) as GeneratedActions["identity"];
+    },
+    get inbox() {
+      return (namespaces["inbox"] ??= {
+        get: (input: PublicActionInputById["inbox.get"], options?: ActionExecutionOptions) => execute("inbox.get", input, options),
+        markAllRead: (input: PublicActionInputById["inbox.mark_all_read"], options?: ActionExecutionOptions) => execute("inbox.mark_all_read", input, options),
+        notice: {
+          dismiss: (input: PublicActionInputById["inbox.notice.dismiss"], options?: ActionExecutionOptions) => execute("inbox.notice.dismiss", input, options),
+          reminder: {
+            set: (input: PublicActionInputById["inbox.notice.reminder.set"], options?: ActionExecutionOptions) => execute("inbox.notice.reminder.set", input, options),
+          },
+        },
+      }) as GeneratedActions["inbox"];
+    },
+    get launchProfiles() {
+      return (namespaces["launchProfiles"] ??= {
+        create: (input: PublicActionInputById["launch_profiles.create"], options?: ActionExecutionOptions) => execute("launch_profiles.create", input, options),
+        delete: (input: PublicActionInputById["launch_profiles.delete"], options?: ActionExecutionOptions) => execute("launch_profiles.delete", input, options),
+        draft: {
+          discard: (input: PublicActionInputById["launch_profiles.draft.discard"], options?: ActionExecutionOptions) => execute("launch_profiles.draft.discard", input, options),
+        },
+        duplicate: (input: PublicActionInputById["launch_profiles.duplicate"], options?: ActionExecutionOptions) => execute("launch_profiles.duplicate", input, options),
+        edit: (input: PublicActionInputById["launch_profiles.edit"], options?: ActionExecutionOptions) => execute("launch_profiles.edit", input, options),
+        enabled: {
+          set: (input: PublicActionInputById["launch_profiles.enabled.set"], options?: ActionExecutionOptions) => execute("launch_profiles.enabled.set", input, options),
+        },
+        favorite: {
+          set: (input: PublicActionInputById["launch_profiles.favorite.set"], options?: ActionExecutionOptions) => execute("launch_profiles.favorite.set", input, options),
+        },
+        legacy: {
+          convert: (input: PublicActionInputById["launch_profiles.legacy.convert"], options?: ActionExecutionOptions) => execute("launch_profiles.legacy.convert", input, options),
+          preview: (input: PublicActionInputById["launch_profiles.legacy.preview"], options?: ActionExecutionOptions) => execute("launch_profiles.legacy.preview", input, options),
+          resolveConflict: (input: PublicActionInputById["launch_profiles.legacy.resolve_conflict"], options?: ActionExecutionOptions) => execute("launch_profiles.legacy.resolve_conflict", input, options),
+        },
+        promptStack: {
+          update: (input: PublicActionInputById["launch_profiles.prompt_stack.update"], options?: ActionExecutionOptions) => execute("launch_profiles.prompt_stack.update", input, options),
+        },
+        publish: (input: PublicActionInputById["launch_profiles.publish"], options?: ActionExecutionOptions) => execute("launch_profiles.publish", input, options),
+        read: (input: PublicActionInputById["launch_profiles.read"], options?: ActionExecutionOptions) => execute("launch_profiles.read", input, options),
+        save: (input: PublicActionInputById["launch_profiles.save"], options?: ActionExecutionOptions) => execute("launch_profiles.save", input, options),
+        search: (input: PublicActionInputById["launch_profiles.search"], options?: ActionExecutionOptions) => execute("launch_profiles.search", input, options),
+        secrets: {
+          select: (input: PublicActionInputById["launch_profiles.secrets.select"], options?: ActionExecutionOptions) => execute("launch_profiles.secrets.select", input, options),
+        },
+        select: (input: PublicActionInputById["launch_profiles.select"], options?: ActionExecutionOptions) => execute("launch_profiles.select", input, options),
+      }) as GeneratedActions["launchProfiles"];
+    },
+    get links() {
+      return (namespaces["links"] ??= {
+        openExternal: (input: PublicActionInputById["links.openExternal"], options?: ActionExecutionOptions) => execute("links.openExternal", input, options),
+      }) as GeneratedActions["links"];
+    },
+    get localServices() {
+      return (namespaces["localServices"] ??= {
+        actions: {
+          copyUrl: (input: PublicActionInputById["localServices.actions.copyUrl"], options?: ActionExecutionOptions) => execute("localServices.actions.copyUrl", input, options),
+          forget: (input: PublicActionInputById["localServices.actions.forget"], options?: ActionExecutionOptions) => execute("localServices.actions.forget", input, options),
+          openPreview: (input: PublicActionInputById["localServices.actions.openPreview"], options?: ActionExecutionOptions) => execute("localServices.actions.openPreview", input, options),
+          restartManaged: (input: PublicActionInputById["localServices.actions.restartManaged"], options?: ActionExecutionOptions) => execute("localServices.actions.restartManaged", input, options),
+          stopManaged: (input: PublicActionInputById["localServices.actions.stopManaged"], options?: ActionExecutionOptions) => execute("localServices.actions.stopManaged", input, options),
+          terminateDetected: (input: PublicActionInputById["localServices.actions.terminateDetected"], options?: ActionExecutionOptions) => execute("localServices.actions.terminateDetected", input, options),
+        },
+        inventory: {
+          list: (input: PublicActionInputById["localServices.inventory.list"], options?: ActionExecutionOptions) => execute("localServices.inventory.list", input, options),
+          refresh: (input: PublicActionInputById["localServices.inventory.refresh"], options?: ActionExecutionOptions) => execute("localServices.inventory.refresh", input, options),
+        },
+        launcher: {
+          history: {
+            clear: (input: PublicActionInputById["localServices.launcher.history.clear"], options?: ActionExecutionOptions) => execute("localServices.launcher.history.clear", input, options),
+          },
+          openPreview: (input: PublicActionInputById["localServices.launcher.openPreview"], options?: ActionExecutionOptions) => execute("localServices.launcher.openPreview", input, options),
+          registerPreview: (input: PublicActionInputById["localServices.launcher.registerPreview"], options?: ActionExecutionOptions) => execute("localServices.launcher.registerPreview", input, options),
+          snapshot: (input: PublicActionInputById["localServices.launcher.snapshot"], options?: ActionExecutionOptions) => execute("localServices.launcher.snapshot", input, options),
+          start: (input: PublicActionInputById["localServices.launcher.start"], options?: ActionExecutionOptions) => execute("localServices.launcher.start", input, options),
+        },
+        preview: {
+          openOrCreate: (input: PublicActionInputById["localServices.preview.openOrCreate"], options?: ActionExecutionOptions) => execute("localServices.preview.openOrCreate", input, options),
+          revoke: (input: PublicActionInputById["localServices.preview.revoke"], options?: ActionExecutionOptions) => execute("localServices.preview.revoke", input, options),
+          status: (input: PublicActionInputById["localServices.preview.status"], options?: ActionExecutionOptions) => execute("localServices.preview.status", input, options),
+        },
+        publicPreview: {
+          copyUrl: (input: PublicActionInputById["localServices.publicPreview.copyUrl"], options?: ActionExecutionOptions) => execute("localServices.publicPreview.copyUrl", input, options),
+          create: (input: PublicActionInputById["localServices.publicPreview.create"], options?: ActionExecutionOptions) => execute("localServices.publicPreview.create", input, options),
+          revoke: (input: PublicActionInputById["localServices.publicPreview.revoke"], options?: ActionExecutionOptions) => execute("localServices.publicPreview.revoke", input, options),
+          status: (input: PublicActionInputById["localServices.publicPreview.status"], options?: ActionExecutionOptions) => execute("localServices.publicPreview.status", input, options),
+        },
+      }) as GeneratedActions["localServices"];
+    },
+    get machines() {
+      return (namespaces["machines"] ??= {
+        access: {
+          grant: {
+            remove: (input: PublicActionInputById["machines.access.grant.remove"], options?: ActionExecutionOptions) => execute("machines.access.grant.remove", input, options),
+            set: (input: PublicActionInputById["machines.access.grant.set"], options?: ActionExecutionOptions) => execute("machines.access.grant.set", input, options),
+          },
+          grants: {
+            list: (input: PublicActionInputById["machines.access.grants.list"], options?: ActionExecutionOptions) => execute("machines.access.grants.list", input, options),
+          },
+          leave: (input: PublicActionInputById["machines.access.leave"], options?: ActionExecutionOptions) => execute("machines.access.leave", input, options),
+          prepareKeys: (input: PublicActionInputById["machines.access.prepareKeys"], options?: ActionExecutionOptions) => execute("machines.access.prepareKeys", input, options),
+        },
+        activity: {
+          list: (input: PublicActionInputById["machines.activity.list"], options?: ActionExecutionOptions) => execute("machines.activity.list", input, options),
+        },
+        add: {
+          command: (input: PublicActionInputById["machines.add.command"], options?: ActionExecutionOptions) => execute("machines.add.command", input, options),
+          local: {
+            cancel: (input: PublicActionInputById["machines.add.local.cancel"], options?: ActionExecutionOptions) => execute("machines.add.local.cancel", input, options),
+            start: (input: PublicActionInputById["machines.add.local.start"], options?: ActionExecutionOptions) => execute("machines.add.local.start", input, options),
+          },
+          ssh: {
+            cancel: (input: PublicActionInputById["machines.add.ssh.cancel"], options?: ActionExecutionOptions) => execute("machines.add.ssh.cancel", input, options),
+            respond: (input: PublicActionInputById["machines.add.ssh.respond"], options?: ActionExecutionOptions) => execute("machines.add.ssh.respond", input, options),
+            start: (input: PublicActionInputById["machines.add.ssh.start"], options?: ActionExecutionOptions) => execute("machines.add.ssh.start", input, options),
+            status: (input: PublicActionInputById["machines.add.ssh.status"], options?: ActionExecutionOptions) => execute("machines.add.ssh.status", input, options),
+          },
+        },
+        agentIsolation: {
+          preview: (input: PublicActionInputById["machines.agentIsolation.preview"], options?: ActionExecutionOptions) => execute("machines.agentIsolation.preview", input, options),
+          set: (input: PublicActionInputById["machines.agentIsolation.set"], options?: ActionExecutionOptions) => execute("machines.agentIsolation.set", input, options),
+          status: (input: PublicActionInputById["machines.agentIsolation.status"], options?: ActionExecutionOptions) => execute("machines.agentIsolation.status", input, options),
+        },
+        agents: {
+          install: {
+            cancel: (input: PublicActionInputById["machines.agents.install.cancel"], options?: ActionExecutionOptions) => execute("machines.agents.install.cancel", input, options),
+            list: (input: PublicActionInputById["machines.agents.install.list"], options?: ActionExecutionOptions) => execute("machines.agents.install.list", input, options),
+            start: (input: PublicActionInputById["machines.agents.install"], options?: ActionExecutionOptions) => execute("machines.agents.install", input, options),
+            status: (input: PublicActionInputById["machines.agents.install.status"], options?: ActionExecutionOptions) => execute("machines.agents.install.status", input, options),
+          },
+          list: (input: PublicActionInputById["machines.agents.list"], options?: ActionExecutionOptions) => execute("machines.agents.list", input, options),
+          signIn: {
+            cancel: (input: PublicActionInputById["machines.agents.signIn.cancel"], options?: ActionExecutionOptions) => execute("machines.agents.signIn.cancel", input, options),
+            restart: (input: PublicActionInputById["machines.agents.signIn.restart"], options?: ActionExecutionOptions) => execute("machines.agents.signIn.restart", input, options),
+            start: (input: PublicActionInputById["machines.agents.signIn.start"], options?: ActionExecutionOptions) => execute("machines.agents.signIn.start", input, options),
+            status: (input: PublicActionInputById["machines.agents.signIn.status"], options?: ActionExecutionOptions) => execute("machines.agents.signIn.status", input, options),
+          },
+          uninstall: (input: PublicActionInputById["machines.agents.uninstall"], options?: ActionExecutionOptions) => execute("machines.agents.uninstall", input, options),
+        },
+        alwaysOn: {
+          enrollment: {
+            set: (input: PublicActionInputById["machines.alwaysOn.enrollment.set"], options?: ActionExecutionOptions) => execute("machines.alwaysOn.enrollment.set", input, options),
+          },
+        },
+        capabilities: {
+          detect: (input: PublicActionInputById["machines.capabilities.detect"], options?: ActionExecutionOptions) => execute("machines.capabilities.detect", input, options),
+          install: (input: PublicActionInputById["machines.capabilities.install"], options?: ActionExecutionOptions) => execute("machines.capabilities.install", input, options),
+        },
+        cli: {
+          update: (input: PublicActionInputById["machines.cli.update"], options?: ActionExecutionOptions) => execute("machines.cli.update", input, options),
+          updateRemote: (input: PublicActionInputById["machines.cli.updateRemote"], options?: ActionExecutionOptions) => execute("machines.cli.updateRemote", input, options),
+        },
+        command: {
+          run: (input: PublicActionInputById["machines.command.run"], options?: ActionExecutionOptions) => execute("machines.command.run", input, options),
+        },
+        daemon: {
+          stop: (input: PublicActionInputById["machines.daemon.stop"], options?: ActionExecutionOptions) => execute("machines.daemon.stop", input, options),
+        },
+        detail: (input: PublicActionInputById["machines.detail"], options?: ActionExecutionOptions) => execute("machines.detail", input, options),
+        doctor: {
+          snapshot: (input: PublicActionInputById["machines.doctor.snapshot"], options?: ActionExecutionOptions) => execute("machines.doctor.snapshot", input, options),
+        },
+        driveReach: {
+          get: (input: PublicActionInputById["machines.driveReach.get"], options?: ActionExecutionOptions) => execute("machines.driveReach.get", input, options),
+          set: (input: PublicActionInputById["machines.driveReach.set"], options?: ActionExecutionOptions) => execute("machines.driveReach.set", input, options),
+        },
+        guard: {
+          activity: {
+            list: (input: PublicActionInputById["machines.guard.activity.list"], options?: ActionExecutionOptions) => execute("machines.guard.activity.list", input, options),
+            undo: (input: PublicActionInputById["machines.guard.activity.undo"], options?: ActionExecutionOptions) => execute("machines.guard.activity.undo", input, options),
+          },
+          get: (input: PublicActionInputById["machines.guard.get"], options?: ActionExecutionOptions) => execute("machines.guard.get", input, options),
+          idleStop: {
+            keepRunning: (input: PublicActionInputById["machines.guard.idleStop.keepRunning"], options?: ActionExecutionOptions) => execute("machines.guard.idleStop.keepRunning", input, options),
+          },
+          sessionCeiling: {
+            set: (input: PublicActionInputById["machines.guard.sessionCeiling.set"], options?: ActionExecutionOptions) => execute("machines.guard.sessionCeiling.set", input, options),
+          },
+        },
+        isolation: {
+          get: (input: PublicActionInputById["machines.isolation.get"], options?: ActionExecutionOptions) => execute("machines.isolation.get", input, options),
+          set: (input: PublicActionInputById["machines.isolation.set"], options?: ActionExecutionOptions) => execute("machines.isolation.set", input, options),
+        },
+        list: (input: PublicActionInputById["machines.list"], options?: ActionExecutionOptions) => execute("machines.list", input, options),
+        local: {
+          service: {
+            autostart: {
+              set: (input: PublicActionInputById["machines.local.service.autostart.set"], options?: ActionExecutionOptions) => execute("machines.local.service.autostart.set", input, options),
+            },
+            cancel: (input: PublicActionInputById["machines.local.service.cancel"], options?: ActionExecutionOptions) => execute("machines.local.service.cancel", input, options),
+            disconnect: (input: PublicActionInputById["machines.local.service.disconnect"], options?: ActionExecutionOptions) => execute("machines.local.service.disconnect", input, options),
+            pathExposure: {
+              set: (input: PublicActionInputById["machines.local.service.pathExposure.set"], options?: ActionExecutionOptions) => execute("machines.local.service.pathExposure.set", input, options),
+            },
+            restart: (input: PublicActionInputById["machines.local.service.restart"], options?: ActionExecutionOptions) => execute("machines.local.service.restart", input, options),
+            start: (input: PublicActionInputById["machines.local.service.start"], options?: ActionExecutionOptions) => execute("machines.local.service.start", input, options),
+            status: (input: PublicActionInputById["machines.local.service.status"], options?: ActionExecutionOptions) => execute("machines.local.service.status", input, options),
+            stop: (input: PublicActionInputById["machines.local.service.stop"], options?: ActionExecutionOptions) => execute("machines.local.service.stop", input, options),
+            update: (input: PublicActionInputById["machines.local.service.update"], options?: ActionExecutionOptions) => execute("machines.local.service.update", input, options),
+          },
+        },
+        localHistory: {
+          cleanup: {
+            preview: (input: PublicActionInputById["machines.localHistory.cleanup.preview"], options?: ActionExecutionOptions) => execute("machines.localHistory.cleanup.preview", input, options),
+            set: (input: PublicActionInputById["machines.localHistory.cleanup.set"], options?: ActionExecutionOptions) => execute("machines.localHistory.cleanup.set", input, options),
+          },
+          due: {
+            list: (input: PublicActionInputById["machines.localHistory.due.list"], options?: ActionExecutionOptions) => execute("machines.localHistory.due.list", input, options),
+          },
+          keep: (input: PublicActionInputById["machines.localHistory.keep"], options?: ActionExecutionOptions) => execute("machines.localHistory.keep", input, options),
+          letGo: (input: PublicActionInputById["machines.localHistory.letGo"], options?: ActionExecutionOptions) => execute("machines.localHistory.letGo", input, options),
+          retention: {
+            set: (input: PublicActionInputById["machines.localHistory.retention.set"], options?: ActionExecutionOptions) => execute("machines.localHistory.retention.set", input, options),
+          },
+          sessions: {
+            list: (input: PublicActionInputById["machines.localHistory.sessions.list"], options?: ActionExecutionOptions) => execute("machines.localHistory.sessions.list", input, options),
+          },
+          status: {
+            get: (input: PublicActionInputById["machines.localHistory.status.get"], options?: ActionExecutionOptions) => execute("machines.localHistory.status.get", input, options),
+          },
+        },
+        maintenance: {
+          get: (input: PublicActionInputById["machines.maintenance.get"], options?: ActionExecutionOptions) => execute("machines.maintenance.get", input, options),
+          set: (input: PublicActionInputById["machines.maintenance.set"], options?: ActionExecutionOptions) => execute("machines.maintenance.set", input, options),
+        },
+        managed: {
+          acquire: (input: PublicActionInputById["machines.managed.acquire"], options?: ActionExecutionOptions) => execute("machines.managed.acquire", input, options),
+          birth: {
+            get: (input: PublicActionInputById["machines.managed.birth.get"], options?: ActionExecutionOptions) => execute("machines.managed.birth.get", input, options),
+          },
+          bootstrap: {
+            respond: (input: PublicActionInputById["machines.managed.bootstrap.respond"], options?: ActionExecutionOptions) => execute("machines.managed.bootstrap.respond", input, options),
+            retry: (input: PublicActionInputById["machines.managed.bootstrap.retry"], options?: ActionExecutionOptions) => execute("machines.managed.bootstrap.retry", input, options),
+          },
+          cancel: (input: PublicActionInputById["machines.managed.cancel"], options?: ActionExecutionOptions) => execute("machines.managed.cancel", input, options),
+          controller: {
+            update: (input: PublicActionInputById["machines.managed.controller.update"], options?: ActionExecutionOptions) => execute("machines.managed.controller.update", input, options),
+          },
+          credentials: {
+            install: (input: PublicActionInputById["machines.managed.credentials.install"], options?: ActionExecutionOptions) => execute("machines.managed.credentials.install", input, options),
+          },
+          delete: (input: PublicActionInputById["machines.managed.delete"], options?: ActionExecutionOptions) => execute("machines.managed.delete", input, options),
+          exec: (input: PublicActionInputById["machines.managed.exec"], options?: ActionExecutionOptions) => execute("machines.managed.exec", input, options),
+          get: (input: PublicActionInputById["machines.managed.get"], options?: ActionExecutionOptions) => execute("machines.managed.get", input, options),
+          inspect: (input: PublicActionInputById["machines.managed.inspect"], options?: ActionExecutionOptions) => execute("machines.managed.inspect", input, options),
+          list: (input: PublicActionInputById["machines.managed.list"], options?: ActionExecutionOptions) => execute("machines.managed.list", input, options),
+          power: {
+            set: (input: PublicActionInputById["machines.managed.power.set"], options?: ActionExecutionOptions) => execute("machines.managed.power.set", input, options),
+          },
+          rebuild: (input: PublicActionInputById["machines.managed.rebuild"], options?: ActionExecutionOptions) => execute("machines.managed.rebuild", input, options),
+          references: {
+            get: (input: PublicActionInputById["machines.managed.references.get"], options?: ActionExecutionOptions) => execute("machines.managed.references.get", input, options),
+          },
+          resize: (input: PublicActionInputById["machines.managed.resize"], options?: ActionExecutionOptions) => execute("machines.managed.resize", input, options),
+          retention: {
+            update: (input: PublicActionInputById["machines.managed.retention.update"], options?: ActionExecutionOptions) => execute("machines.managed.retention.update", input, options),
+          },
+          retire: (input: PublicActionInputById["machines.managed.retire"], options?: ActionExecutionOptions) => execute("machines.managed.retire", input, options),
+          setup: {
+            skip: (input: PublicActionInputById["machines.managed.setup.skip"], options?: ActionExecutionOptions) => execute("machines.managed.setup.skip", input, options),
+          },
+        },
+        metadata: {
+          update: (input: PublicActionInputById["machines.metadata.update"], options?: ActionExecutionOptions) => execute("machines.metadata.update", input, options),
+        },
+        pairing: {
+          cancel: (input: PublicActionInputById["machines.pairing.cancel"], options?: ActionExecutionOptions) => execute("machines.pairing.cancel", input, options),
+          create: (input: PublicActionInputById["machines.pairing.create"], options?: ActionExecutionOptions) => execute("machines.pairing.create", input, options),
+        },
+        pools: {
+          create: (input: PublicActionInputById["machines.pools.create"], options?: ActionExecutionOptions) => execute("machines.pools.create", input, options),
+          delete: (input: PublicActionInputById["machines.pools.delete"], options?: ActionExecutionOptions) => execute("machines.pools.delete", input, options),
+          get: (input: PublicActionInputById["machines.pools.get"], options?: ActionExecutionOptions) => execute("machines.pools.get", input, options),
+          list: (input: PublicActionInputById["machines.pools.list"], options?: ActionExecutionOptions) => execute("machines.pools.list", input, options),
+          resolve: (input: PublicActionInputById["machines.pools.resolve"], options?: ActionExecutionOptions) => execute("machines.pools.resolve", input, options),
+          update: (input: PublicActionInputById["machines.pools.update"], options?: ActionExecutionOptions) => execute("machines.pools.update", input, options),
+        },
+        presence: {
+          read: (input: PublicActionInputById["machines.presence.read"], options?: ActionExecutionOptions) => execute("machines.presence.read", input, options),
+        },
+        presets: {
+          archive: (input: PublicActionInputById["machines.presets.archive"], options?: ActionExecutionOptions) => execute("machines.presets.archive", input, options),
+          create: (input: PublicActionInputById["machines.presets.create"], options?: ActionExecutionOptions) => execute("machines.presets.create", input, options),
+          get: (input: PublicActionInputById["machines.presets.get"], options?: ActionExecutionOptions) => execute("machines.presets.get", input, options),
+          list: (input: PublicActionInputById["machines.presets.list"], options?: ActionExecutionOptions) => execute("machines.presets.list", input, options),
+          prepare: (input: PublicActionInputById["machines.presets.prepare"], options?: ActionExecutionOptions) => execute("machines.presets.prepare", input, options),
+          restore: (input: PublicActionInputById["machines.presets.restore"], options?: ActionExecutionOptions) => execute("machines.presets.restore", input, options),
+          update: (input: PublicActionInputById["machines.presets.update"], options?: ActionExecutionOptions) => execute("machines.presets.update", input, options),
+        },
+        processes: {
+          check: (input: PublicActionInputById["machines.processes.check"], options?: ActionExecutionOptions) => execute("machines.processes.check", input, options),
+          get: (input: PublicActionInputById["machines.processes.get"], options?: ActionExecutionOptions) => execute("machines.processes.get", input, options),
+          kill: (input: PublicActionInputById["machines.processes.kill"], options?: ActionExecutionOptions) => execute("machines.processes.kill", input, options),
+          leftBehind: {
+            cleanUp: (input: PublicActionInputById["machines.processes.leftBehind.cleanUp"], options?: ActionExecutionOptions) => execute("machines.processes.leftBehind.cleanUp", input, options),
+          },
+          list: (input: PublicActionInputById["machines.processes.list"], options?: ActionExecutionOptions) => execute("machines.processes.list", input, options),
+          startAgain: (input: PublicActionInputById["machines.processes.startAgain"], options?: ActionExecutionOptions) => execute("machines.processes.startAgain", input, options),
+          stop: (input: PublicActionInputById["machines.processes.stop"], options?: ActionExecutionOptions) => execute("machines.processes.stop", input, options),
+        },
+        provisioners: {
+          check: (input: PublicActionInputById["machines.provisioners.check"], options?: ActionExecutionOptions) => execute("machines.provisioners.check", input, options),
+          list: (input: PublicActionInputById["machines.provisioners.list"], options?: ActionExecutionOptions) => execute("machines.provisioners.list", input, options),
+          options: (input: PublicActionInputById["machines.provisioners.options"], options?: ActionExecutionOptions) => execute("machines.provisioners.options", input, options),
+        },
+        reachability: {
+          configure: (input: PublicActionInputById["machines.reachability.configure"], options?: ActionExecutionOptions) => execute("machines.reachability.configure", input, options),
+          inspect: (input: PublicActionInputById["machines.reachability.inspect"], options?: ActionExecutionOptions) => execute("machines.reachability.inspect", input, options),
+        },
+        reboot: (input: PublicActionInputById["machines.reboot"], options?: ActionExecutionOptions) => execute("machines.reboot", input, options),
+        remove: (input: PublicActionInputById["machines.remove"], options?: ActionExecutionOptions) => execute("machines.remove", input, options),
+        replacement: {
+          clear: (input: PublicActionInputById["machines.replacement.clear"], options?: ActionExecutionOptions) => execute("machines.replacement.clear", input, options),
+          set: (input: PublicActionInputById["machines.replacement.set"], options?: ActionExecutionOptions) => execute("machines.replacement.set", input, options),
+        },
+        resources: {
+          outcomes: {
+            read: (input: PublicActionInputById["machines.resources.outcomes.read"], options?: ActionExecutionOptions) => execute("machines.resources.outcomes.read", input, options),
+          },
+          policy: {
+            get: (input: PublicActionInputById["machines.resources.policy.get"], options?: ActionExecutionOptions) => execute("machines.resources.policy.get", input, options),
+            set: (input: PublicActionInputById["machines.resources.policy.set"], options?: ActionExecutionOptions) => execute("machines.resources.policy.set", input, options),
+          },
+        },
+        roles: {
+          get: (input: PublicActionInputById["machines.roles.get"], options?: ActionExecutionOptions) => execute("machines.roles.get", input, options),
+          list: (input: PublicActionInputById["machines.roles.list"], options?: ActionExecutionOptions) => execute("machines.roles.list", input, options),
+          set: (input: PublicActionInputById["machines.roles.set"], options?: ActionExecutionOptions) => execute("machines.roles.set", input, options),
+        },
+        runs: {
+          list: (input: PublicActionInputById["machines.runs.list"], options?: ActionExecutionOptions) => execute("machines.runs.list", input, options),
+        },
+        scheduled: {
+          list: (input: PublicActionInputById["machines.scheduled.list"], options?: ActionExecutionOptions) => execute("machines.scheduled.list", input, options),
+          watch: (input: PublicActionInputById["machines.scheduled.watch"], options?: ActionExecutionOptions) => execute("machines.scheduled.watch", input, options),
+        },
+        security: {
+          inspect: (input: PublicActionInputById["machines.security.inspect"], options?: ActionExecutionOptions) => execute("machines.security.inspect", input, options),
+        },
+        services: {
+          adopt: (input: PublicActionInputById["machines.services.adopt"], options?: ActionExecutionOptions) => execute("machines.services.adopt", input, options),
+          control: (input: PublicActionInputById["machines.services.control"], options?: ActionExecutionOptions) => execute("machines.services.control", input, options),
+          detail: (input: PublicActionInputById["machines.services.detail"], options?: ActionExecutionOptions) => execute("machines.services.detail", input, options),
+          discovery: (input: PublicActionInputById["machines.services.discovery"], options?: ActionExecutionOptions) => execute("machines.services.discovery", input, options),
+          exec: (input: PublicActionInputById["machines.services.exec"], options?: ActionExecutionOptions) => execute("machines.services.exec", input, options),
+          list: (input: PublicActionInputById["machines.services.list"], options?: ActionExecutionOptions) => execute("machines.services.list", input, options),
+          logs: {
+            read: (input: PublicActionInputById["machines.services.logs.read"], options?: ActionExecutionOptions) => execute("machines.services.logs.read", input, options),
+          },
+          unwatch: (input: PublicActionInputById["machines.services.unwatch"], options?: ActionExecutionOptions) => execute("machines.services.unwatch", input, options),
+          watch: (input: PublicActionInputById["machines.services.watch"], options?: ActionExecutionOptions) => execute("machines.services.watch", input, options),
+        },
+        setup: {
+          adminAccess: {
+            inspect: (input: PublicActionInputById["machines.setup.adminAccess.inspect"], options?: ActionExecutionOptions) => execute("machines.setup.adminAccess.inspect", input, options),
+            set: (input: PublicActionInputById["machines.setup.adminAccess.set"], options?: ActionExecutionOptions) => execute("machines.setup.adminAccess.set", input, options),
+          },
+          apply: (input: PublicActionInputById["machines.setup.apply"], options?: ActionExecutionOptions) => execute("machines.setup.apply", input, options),
+          plan: (input: PublicActionInputById["machines.setup.plan"], options?: ActionExecutionOptions) => execute("machines.setup.plan", input, options),
+          remove: (input: PublicActionInputById["machines.setup.remove"], options?: ActionExecutionOptions) => execute("machines.setup.remove", input, options),
+          updates: {
+            apply: (input: PublicActionInputById["machines.setup.updates.apply"], options?: ActionExecutionOptions) => execute("machines.setup.updates.apply", input, options),
+            rollout: (input: PublicActionInputById["machines.setup.updates.rollout"], options?: ActionExecutionOptions) => execute("machines.setup.updates.rollout", input, options),
+          },
+        },
+        storage: {
+          category: {
+            list: (input: PublicActionInputById["machines.storage.category.list"], options?: ActionExecutionOptions) => execute("machines.storage.category.list", input, options),
+          },
+          deleteNow: (input: PublicActionInputById["machines.storage.deleteNow"], options?: ActionExecutionOptions) => execute("machines.storage.deleteNow", input, options),
+          docker: {
+            prune: (input: PublicActionInputById["machines.storage.docker.prune"], options?: ActionExecutionOptions) => execute("machines.storage.docker.prune", input, options),
+          },
+          items: {
+            check: (input: PublicActionInputById["machines.storage.items.check"], options?: ActionExecutionOptions) => execute("machines.storage.items.check", input, options),
+          },
+          path: {
+            capacity: {
+              get: (input: PublicActionInputById["machines.storage.path.capacity.get"], options?: ActionExecutionOptions) => execute("machines.storage.path.capacity.get", input, options),
+            },
+          },
+          pile: {
+            get: (input: PublicActionInputById["machines.storage.pile.get"], options?: ActionExecutionOptions) => execute("machines.storage.pile.get", input, options),
+            set: (input: PublicActionInputById["machines.storage.pile.set"], options?: ActionExecutionOptions) => execute("machines.storage.pile.set", input, options),
+          },
+          protected: {
+            add: (input: PublicActionInputById["machines.storage.protected.add"], options?: ActionExecutionOptions) => execute("machines.storage.protected.add", input, options),
+            remove: (input: PublicActionInputById["machines.storage.protected.remove"], options?: ActionExecutionOptions) => execute("machines.storage.protected.remove", input, options),
+          },
+          scan: {
+            cancel: (input: PublicActionInputById["machines.storage.scan.cancel"], options?: ActionExecutionOptions) => execute("machines.storage.scan.cancel", input, options),
+            get: (input: PublicActionInputById["machines.storage.scan.get"], options?: ActionExecutionOptions) => execute("machines.storage.scan.get", input, options),
+            skip: (input: PublicActionInputById["machines.storage.scan.skip"], options?: ActionExecutionOptions) => execute("machines.storage.scan.skip", input, options),
+            start: (input: PublicActionInputById["machines.storage.scan.start"], options?: ActionExecutionOptions) => execute("machines.storage.scan.start", input, options),
+          },
+          size: {
+            refresh: (input: PublicActionInputById["machines.storage.size.refresh"], options?: ActionExecutionOptions) => execute("machines.storage.size.refresh", input, options),
+          },
+          suggestions: {
+            decline: (input: PublicActionInputById["machines.storage.suggestions.decline"], options?: ActionExecutionOptions) => execute("machines.storage.suggestions.decline", input, options),
+            list: (input: PublicActionInputById["machines.storage.suggestions.list"], options?: ActionExecutionOptions) => execute("machines.storage.suggestions.list", input, options),
+          },
+          summary: {
+            get: (input: PublicActionInputById["machines.storage.summary.get"], options?: ActionExecutionOptions) => execute("machines.storage.summary.get", input, options),
+          },
+          trash: {
+            empty: (input: PublicActionInputById["machines.storage.trash.empty"], options?: ActionExecutionOptions) => execute("machines.storage.trash.empty", input, options),
+            move: (input: PublicActionInputById["machines.storage.trash.move"], options?: ActionExecutionOptions) => execute("machines.storage.trash.move", input, options),
+            restore: (input: PublicActionInputById["machines.storage.trash.restore"], options?: ActionExecutionOptions) => execute("machines.storage.trash.restore", input, options),
+          },
+          worktrees: {
+            list: (input: PublicActionInputById["machines.storage.worktrees.list"], options?: ActionExecutionOptions) => execute("machines.storage.worktrees.list", input, options),
+          },
+        },
+        terminal: {
+          open: (input: PublicActionInputById["machines.terminal.open"], options?: ActionExecutionOptions) => execute("machines.terminal.open", input, options),
+          restart: (input: PublicActionInputById["machines.terminal.restart"], options?: ActionExecutionOptions) => execute("machines.terminal.restart", input, options),
+        },
+        vitals: {
+          get: (input: PublicActionInputById["machines.vitals.get"], options?: ActionExecutionOptions) => execute("machines.vitals.get", input, options),
+          history: {
+            get: (input: PublicActionInputById["machines.vitals.history.get"], options?: ActionExecutionOptions) => execute("machines.vitals.history.get", input, options),
+          },
+          summaries: {
+            list: (input: PublicActionInputById["machines.vitals.summaries.list"], options?: ActionExecutionOptions) => execute("machines.vitals.summaries.list", input, options),
+          },
+        },
+        work: {
+          summary: {
+            get: (input: PublicActionInputById["machines.work.summary.get"], options?: ActionExecutionOptions) => execute("machines.work.summary.get", input, options),
+          },
+        },
+        worker: {
+          policy: {
+            get: (input: PublicActionInputById["machines.worker.policy.get"], options?: ActionExecutionOptions) => execute("machines.worker.policy.get", input, options),
+            set: (input: PublicActionInputById["machines.worker.policy.set"], options?: ActionExecutionOptions) => execute("machines.worker.policy.set", input, options),
+          },
+        },
+      }) as GeneratedActions["machines"];
+    },
+    get mcp() {
+      return (namespaces["mcp"] ??= {
+        found: {
+          adopt: (input: PublicActionInputById["mcp.found.adopt"], options?: ActionExecutionOptions) => execute("mcp.found.adopt", input, options),
+          list: (input: PublicActionInputById["mcp.found.list"], options?: ActionExecutionOptions) => execute("mcp.found.list", input, options),
+        },
+        rules: {
+          set: (input: PublicActionInputById["mcp.rules.set"], options?: ActionExecutionOptions) => execute("mcp.rules.set", input, options),
+        },
+        servers: {
+          create: (input: PublicActionInputById["mcp.servers.create"], options?: ActionExecutionOptions) => execute("mcp.servers.create", input, options),
+          delete: (input: PublicActionInputById["mcp.servers.delete"], options?: ActionExecutionOptions) => execute("mcp.servers.delete", input, options),
+          duplicate: (input: PublicActionInputById["mcp.servers.duplicate"], options?: ActionExecutionOptions) => execute("mcp.servers.duplicate", input, options),
+          import: (input: PublicActionInputById["mcp.servers.import"], options?: ActionExecutionOptions) => execute("mcp.servers.import", input, options),
+          list: (input: PublicActionInputById["mcp.servers.list"], options?: ActionExecutionOptions) => execute("mcp.servers.list", input, options),
+          read: (input: PublicActionInputById["mcp.servers.read"], options?: ActionExecutionOptions) => execute("mcp.servers.read", input, options),
+          signIn: {
+            start: (input: PublicActionInputById["mcp.servers.signIn.start"], options?: ActionExecutionOptions) => execute("mcp.servers.signIn.start", input, options),
+          },
+          test: (input: PublicActionInputById["mcp.servers.test"], options?: ActionExecutionOptions) => execute("mcp.servers.test", input, options),
+          tools: {
+            list: (input: PublicActionInputById["mcp.servers.tools.list"], options?: ActionExecutionOptions) => execute("mcp.servers.tools.list", input, options),
+            set: (input: PublicActionInputById["mcp.servers.tools.set"], options?: ActionExecutionOptions) => execute("mcp.servers.tools.set", input, options),
+          },
+          update: (input: PublicActionInputById["mcp.servers.update"], options?: ActionExecutionOptions) => execute("mcp.servers.update", input, options),
+        },
+      }) as GeneratedActions["mcp"];
+    },
+    get media() {
+      return (namespaces["media"] ??= {
+        annotation: {
+          apply: (input: PublicActionInputById["media.annotation.apply"], options?: ActionExecutionOptions) => execute("media.annotation.apply", input, options),
+          read: (input: PublicActionInputById["media.annotation.read"], options?: ActionExecutionOptions) => execute("media.annotation.read", input, options),
+        },
+      }) as GeneratedActions["media"];
+    },
+    get memory() {
+      return (namespaces["memory"] ??= {
+        clearIndex: (input: PublicActionInputById["memory.clear_index"], options?: ActionExecutionOptions) => execute("memory.clear_index", input, options),
+        decision: {
+          save: (input: PublicActionInputById["memory.decision.save"], options?: ActionExecutionOptions) => execute("memory.decision.save", input, options),
+        },
+        ensureUpToDate: (input: PublicActionInputById["memory.ensure_up_to_date"], options?: ActionExecutionOptions) => execute("memory.ensure_up_to_date", input, options),
+        forget: (input: PublicActionInputById["memory.forget"], options?: ActionExecutionOptions) => execute("memory.forget", input, options),
+        getWindow: (input: PublicActionInputById["memory.get_window"], options?: ActionExecutionOptions) => execute("memory.get_window", input, options),
+        list: (input: PublicActionInputById["memory.list"], options?: ActionExecutionOptions) => execute("memory.list", input, options),
+        read: (input: PublicActionInputById["memory.read"], options?: ActionExecutionOptions) => execute("memory.read", input, options),
+        remember: (input: PublicActionInputById["memory.remember"], options?: ActionExecutionOptions) => execute("memory.remember", input, options),
+        search: (input: PublicActionInputById["memory.search"], options?: ActionExecutionOptions) => execute("memory.search", input, options),
+        status: (input: PublicActionInputById["memory.status"], options?: ActionExecutionOptions) => execute("memory.status", input, options),
+        update: (input: PublicActionInputById["memory.update"], options?: ActionExecutionOptions) => execute("memory.update", input, options),
+      }) as GeneratedActions["memory"];
+    },
+    get models() {
+      return (namespaces["models"] ??= {
+        favorite: {
+          set: (input: PublicActionInputById["models.favorite.set"], options?: ActionExecutionOptions) => execute("models.favorite.set", input, options),
+        },
+      }) as GeneratedActions["models"];
+    },
+    get notifications() {
+      return (namespaces["notifications"] ??= {
+        desktop: {
+          permission: {
+            read: (input: PublicActionInputById["notifications.desktop.permission.read"], options?: ActionExecutionOptions) => execute("notifications.desktop.permission.read", input, options),
+            request: (input: PublicActionInputById["notifications.desktop.permission.request"], options?: ActionExecutionOptions) => execute("notifications.desktop.permission.request", input, options),
+          },
+        },
+        expoPush: {
+          update: (input: PublicActionInputById["notifications.expoPush.update"], options?: ActionExecutionOptions) => execute("notifications.expoPush.update", input, options),
+        },
+        notifyMe: (input: PublicActionInputById["notifications.notify_me"], options?: ActionExecutionOptions) => execute("notifications.notify_me", input, options),
+        push: {
+          permission: {
+            read: (input: PublicActionInputById["notifications.push.permission.read"], options?: ActionExecutionOptions) => execute("notifications.push.permission.read", input, options),
+            request: (input: PublicActionInputById["notifications.push.permission.request"], options?: ActionExecutionOptions) => execute("notifications.push.permission.request", input, options),
+          },
+          register: (input: PublicActionInputById["notifications.push.register"], options?: ActionExecutionOptions) => execute("notifications.push.register", input, options),
+          test: (input: PublicActionInputById["notifications.push.test"], options?: ActionExecutionOptions) => execute("notifications.push.test", input, options),
+          tokens: {
+            list: (input: PublicActionInputById["notifications.push.tokens.list"], options?: ActionExecutionOptions) => execute("notifications.push.tokens.list", input, options),
+            remove: (input: PublicActionInputById["notifications.push.tokens.remove"], options?: ActionExecutionOptions) => execute("notifications.push.tokens.remove", input, options),
+          },
+        },
+        sounds: {
+          preview: (input: PublicActionInputById["notifications.sounds.preview"], options?: ActionExecutionOptions) => execute("notifications.sounds.preview", input, options),
+        },
+        test: (input: PublicActionInputById["notifications.test"], options?: ActionExecutionOptions) => execute("notifications.test", input, options),
+        webhooks: {
+          add: (input: PublicActionInputById["notifications.webhooks.add"], options?: ActionExecutionOptions) => execute("notifications.webhooks.add", input, options),
+          list: (input: PublicActionInputById["notifications.webhooks.list"], options?: ActionExecutionOptions) => execute("notifications.webhooks.list", input, options),
+          remove: (input: PublicActionInputById["notifications.webhooks.remove"], options?: ActionExecutionOptions) => execute("notifications.webhooks.remove", input, options),
+          signingSecret: {
+            clear: (input: PublicActionInputById["notifications.webhooks.signingSecret.clear"], options?: ActionExecutionOptions) => execute("notifications.webhooks.signingSecret.clear", input, options),
+            set: (input: PublicActionInputById["notifications.webhooks.signingSecret.set"], options?: ActionExecutionOptions) => execute("notifications.webhooks.signingSecret.set", input, options),
+          },
+          test: (input: PublicActionInputById["notifications.webhooks.test"], options?: ActionExecutionOptions) => execute("notifications.webhooks.test", input, options),
+          update: (input: PublicActionInputById["notifications.webhooks.update"], options?: ActionExecutionOptions) => execute("notifications.webhooks.update", input, options),
+        },
+      }) as GeneratedActions["notifications"];
+    },
+    get operator() {
+      return (namespaces["operator"] ??= {
+        communityIndex: {
+          listing: {
+            restore: (input: PublicActionInputById["operator.community_index.listing.restore"], options?: ActionExecutionOptions) => execute("operator.community_index.listing.restore", input, options),
+            restrict: (input: PublicActionInputById["operator.community_index.listing.restrict"], options?: ActionExecutionOptions) => execute("operator.community_index.listing.restrict", input, options),
+          },
+          report: {
+            dismiss: (input: PublicActionInputById["operator.community_index.report.dismiss"], options?: ActionExecutionOptions) => execute("operator.community_index.report.dismiss", input, options),
+          },
+          reports: {
+            list: (input: PublicActionInputById["operator.community_index.reports.list"], options?: ActionExecutionOptions) => execute("operator.community_index.reports.list", input, options),
+          },
+        },
+      }) as GeneratedActions["operator"];
+    },
+    get paths() {
+      return (namespaces["paths"] ??= {
+        listRecent: (input: PublicActionInputById["paths.list_recent"], options?: ActionExecutionOptions) => execute("paths.list_recent", input, options),
+      }) as GeneratedActions["paths"];
+    },
+    get peerMediation() {
+      return (namespaces["peerMediation"] ??= {
+        observability: {
+          snapshot: (input: PublicActionInputById["peerMediation.observability.snapshot"], options?: ActionExecutionOptions) => execute("peerMediation.observability.snapshot", input, options),
+          subscribe: (input: PublicActionInputById["peerMediation.observability.subscribe"], options?: ActionExecutionOptions) => execute("peerMediation.observability.subscribe", input, options),
+          unsubscribe: (input: PublicActionInputById["peerMediation.observability.unsubscribe"], options?: ActionExecutionOptions) => execute("peerMediation.observability.unsubscribe", input, options),
+        },
+      }) as GeneratedActions["peerMediation"];
+    },
+    get pet() {
+      return (namespaces["pet"] ??= {
+        delete: (input: PublicActionInputById["pet.delete"], options?: ActionExecutionOptions) => execute("pet.delete", input, options),
+        import: (input: PublicActionInputById["pet.import"], options?: ActionExecutionOptions) => execute("pet.import", input, options),
+      }) as GeneratedActions["pet"];
+    },
+    get plans() {
+      return (namespaces["plans"] ??= {
+        reset: {
+          redeem: (input: PublicActionInputById["plans.reset.redeem"], options?: ActionExecutionOptions) => execute("plans.reset.redeem", input, options),
+        },
+      }) as GeneratedActions["plans"];
+    },
+    get plugin() {
+      return (namespaces["plugin"] ??= {
+        webhook: {
+          delivery: {
+            discard: (input: PublicActionInputById["plugin.webhook.delivery.discard"], options?: ActionExecutionOptions) => execute("plugin.webhook.delivery.discard", input, options),
+            replay: (input: PublicActionInputById["plugin.webhook.delivery.replay"], options?: ActionExecutionOptions) => execute("plugin.webhook.delivery.replay", input, options),
+          },
+          status: {
+            read: (input: PublicActionInputById["plugin.webhook.status.read"], options?: ActionExecutionOptions) => execute("plugin.webhook.status.read", input, options),
+          },
+        },
+      }) as GeneratedActions["plugin"];
+    },
+    get plugins() {
+      return (namespaces["plugins"] ??= {
+        account: {
+          cache: {
+            clear: (input: PublicActionInputById["plugins.account.cache.clear"], options?: ActionExecutionOptions) => execute("plugins.account.cache.clear", input, options),
+          },
+          hosting: {
+            remove: (input: PublicActionInputById["plugins.account.hosting.remove"], options?: ActionExecutionOptions) => execute("plugins.account.hosting.remove", input, options),
+            set: (input: PublicActionInputById["plugins.account.hosting.set"], options?: ActionExecutionOptions) => execute("plugins.account.hosting.set", input, options),
+          },
+          release: {
+            select: (input: PublicActionInputById["plugins.account.release.select"], options?: ActionExecutionOptions) => execute("plugins.account.release.select", input, options),
+          },
+        },
+        change: {
+          status: (input: PublicActionInputById["plugins.change.status"], options?: ActionExecutionOptions) => execute("plugins.change.status", input, options),
+        },
+        collections: {
+          shared: {
+            get: (input: PublicActionInputById["plugins.collections.shared.get"], options?: ActionExecutionOptions) => execute("plugins.collections.shared.get", input, options),
+            grants: {
+              list: (input: PublicActionInputById["plugins.collections.shared.grants.list"], options?: ActionExecutionOptions) => execute("plugins.collections.shared.grants.list", input, options),
+              revoke: (input: PublicActionInputById["plugins.collections.shared.grants.revoke"], options?: ActionExecutionOptions) => execute("plugins.collections.shared.grants.revoke", input, options),
+              set: (input: PublicActionInputById["plugins.collections.shared.grants.set"], options?: ActionExecutionOptions) => execute("plugins.collections.shared.grants.set", input, options),
+            },
+            list: (input: PublicActionInputById["plugins.collections.shared.list"], options?: ActionExecutionOptions) => execute("plugins.collections.shared.list", input, options),
+            put: (input: PublicActionInputById["plugins.collections.shared.put"], options?: ActionExecutionOptions) => execute("plugins.collections.shared.put", input, options),
+          },
+        },
+        dev: {
+          build: (input: PublicActionInputById["plugins.dev.build"], options?: ActionExecutionOptions) => execute("plugins.dev.build", input, options),
+          publication: {
+            inspect: (input: PublicActionInputById["plugins.dev.publication.inspect"], options?: ActionExecutionOptions) => execute("plugins.dev.publication.inspect", input, options),
+            prepare: (input: PublicActionInputById["plugins.dev.publication.prepare"], options?: ActionExecutionOptions) => execute("plugins.dev.publication.prepare", input, options),
+            status: (input: PublicActionInputById["plugins.dev.publication.status"], options?: ActionExecutionOptions) => execute("plugins.dev.publication.status", input, options),
+          },
+          publish: (input: PublicActionInputById["plugins.dev.publish"], options?: ActionExecutionOptions) => execute("plugins.dev.publish", input, options),
+          test: (input: PublicActionInputById["plugins.dev.test"], options?: ActionExecutionOptions) => execute("plugins.dev.test", input, options),
+          typecheck: (input: PublicActionInputById["plugins.dev.typecheck"], options?: ActionExecutionOptions) => execute("plugins.dev.typecheck", input, options),
+        },
+        disable: (input: PublicActionInputById["plugins.disable"], options?: ActionExecutionOptions) => execute("plugins.disable", input, options),
+        doctor: (input: PublicActionInputById["plugins.doctor"], options?: ActionExecutionOptions) => execute("plugins.doctor", input, options),
+        enable: (input: PublicActionInputById["plugins.enable"], options?: ActionExecutionOptions) => execute("plugins.enable", input, options),
+        executionOrigin: {
+          clear: (input: PublicActionInputById["plugins.execution_origin.clear"], options?: ActionExecutionOptions) => execute("plugins.execution_origin.clear", input, options),
+          list: (input: PublicActionInputById["plugins.execution_origin.list"], options?: ActionExecutionOptions) => execute("plugins.execution_origin.list", input, options),
+          set: (input: PublicActionInputById["plugins.execution_origin.set"], options?: ActionExecutionOptions) => execute("plugins.execution_origin.set", input, options),
+        },
+        git: {
+          preview: (input: PublicActionInputById["plugins.git.preview"], options?: ActionExecutionOptions) => execute("plugins.git.preview", input, options),
+        },
+        install: (input: PublicActionInputById["plugins.install"], options?: ActionExecutionOptions) => execute("plugins.install", input, options),
+        list: (input: PublicActionInputById["plugins.list"], options?: ActionExecutionOptions) => execute("plugins.list", input, options),
+        logs: {
+          read: (input: PublicActionInputById["plugins.logs.read"], options?: ActionExecutionOptions) => execute("plugins.logs.read", input, options),
+        },
+        npmRegistryProfiles: {
+          add: (input: PublicActionInputById["plugins.npm_registry_profiles.add"], options?: ActionExecutionOptions) => execute("plugins.npm_registry_profiles.add", input, options),
+          list: (input: PublicActionInputById["plugins.npm_registry_profiles.list"], options?: ActionExecutionOptions) => execute("plugins.npm_registry_profiles.list", input, options),
+          login: (input: PublicActionInputById["plugins.npm_registry_profiles.login"], options?: ActionExecutionOptions) => execute("plugins.npm_registry_profiles.login", input, options),
+          logout: (input: PublicActionInputById["plugins.npm_registry_profiles.logout"], options?: ActionExecutionOptions) => execute("plugins.npm_registry_profiles.logout", input, options),
+          remove: (input: PublicActionInputById["plugins.npm_registry_profiles.remove"], options?: ActionExecutionOptions) => execute("plugins.npm_registry_profiles.remove", input, options),
+          test: (input: PublicActionInputById["plugins.npm_registry_profiles.test"], options?: ActionExecutionOptions) => execute("plugins.npm_registry_profiles.test", input, options),
+          update: (input: PublicActionInputById["plugins.npm_registry_profiles.update"], options?: ActionExecutionOptions) => execute("plugins.npm_registry_profiles.update", input, options),
+        },
+        pack: (input: PublicActionInputById["plugins.pack"], options?: ActionExecutionOptions) => execute("plugins.pack", input, options),
+        permissions: {
+          grants: {
+            list: (input: PublicActionInputById["plugins.permissions.grants.list"], options?: ActionExecutionOptions) => execute("plugins.permissions.grants.list", input, options),
+            request: (input: PublicActionInputById["plugins.permissions.grants.request"], options?: ActionExecutionOptions) => execute("plugins.permissions.grants.request", input, options),
+          },
+        },
+        reload: (input: PublicActionInputById["plugins.reload"], options?: ActionExecutionOptions) => execute("plugins.reload", input, options),
+        rollback: (input: PublicActionInputById["plugins.rollback"], options?: ActionExecutionOptions) => execute("plugins.rollback", input, options),
+        scaffold: (input: PublicActionInputById["plugins.scaffold"], options?: ActionExecutionOptions) => execute("plugins.scaffold", input, options),
+        sessionHooks: {
+          status: {
+            get: (input: PublicActionInputById["plugins.sessionHooks.status.get"], options?: ActionExecutionOptions) => execute("plugins.sessionHooks.status.get", input, options),
+          },
+        },
+        settings: {
+          get: (input: PublicActionInputById["plugins.settings.get"], options?: ActionExecutionOptions) => execute("plugins.settings.get", input, options),
+          list: (input: PublicActionInputById["plugins.settings.list"], options?: ActionExecutionOptions) => execute("plugins.settings.list", input, options),
+          reset: (input: PublicActionInputById["plugins.settings.reset"], options?: ActionExecutionOptions) => execute("plugins.settings.reset", input, options),
+          secret: {
+            status: (input: PublicActionInputById["plugins.settings.secret.status"], options?: ActionExecutionOptions) => execute("plugins.settings.secret.status", input, options),
+          },
+          set: (input: PublicActionInputById["plugins.settings.set"], options?: ActionExecutionOptions) => execute("plugins.settings.set", input, options),
+        },
+        trust: {
+          forget: (input: PublicActionInputById["plugins.trust.forget"], options?: ActionExecutionOptions) => execute("plugins.trust.forget", input, options),
+        },
+        updatePolicy: {
+          set: (input: PublicActionInputById["plugins.update_policy.set"], options?: ActionExecutionOptions) => execute("plugins.update_policy.set", input, options),
+        },
+      }) as GeneratedActions["plugins"];
+    },
+    get policy() {
+      return (namespaces["policy"] ??= {
+        check: (input: PublicActionInputById["policy.check"], options?: ActionExecutionOptions) => execute("policy.check", input, options),
+        show: (input: PublicActionInputById["policy.show"], options?: ActionExecutionOptions) => execute("policy.show", input, options),
+        templates: (input: PublicActionInputById["policy.templates"], options?: ActionExecutionOptions) => execute("policy.templates", input, options),
+      }) as GeneratedActions["policy"];
+    },
+    get projects() {
+      return (namespaces["projects"] ??= {
+        compute: {
+          exec: (input: PublicActionInputById["projects.compute.exec"], options?: ActionExecutionOptions) => execute("projects.compute.exec", input, options),
+        },
+        context: {
+          update: (input: PublicActionInputById["projects.context.update"], options?: ActionExecutionOptions) => execute("projects.context.update", input, options),
+        },
+        deploymentDefaults: {
+          read: (input: PublicActionInputById["projects.deploymentDefaults.read"], options?: ActionExecutionOptions) => execute("projects.deploymentDefaults.read", input, options),
+          set: (input: PublicActionInputById["projects.deploymentDefaults.set"], options?: ActionExecutionOptions) => execute("projects.deploymentDefaults.set", input, options),
+        },
+        execution: {
+          output: {
+            copy: (input: PublicActionInputById["projects.execution.output.copy"], options?: ActionExecutionOptions) => execute("projects.execution.output.copy", input, options),
+            open: (input: PublicActionInputById["projects.execution.output.open"], options?: ActionExecutionOptions) => execute("projects.execution.output.open", input, options),
+            read: (input: PublicActionInputById["projects.execution.output.read"], options?: ActionExecutionOptions) => execute("projects.execution.output.read", input, options),
+          },
+        },
+        inspect: (input: PublicActionInputById["projects.inspect"], options?: ActionExecutionOptions) => execute("projects.inspect", input, options),
+        list: (input: PublicActionInputById["projects.list"], options?: ActionExecutionOptions) => execute("projects.list", input, options),
+        manifest: {
+          update: (input: PublicActionInputById["projects.manifest.update"], options?: ActionExecutionOptions) => execute("projects.manifest.update", input, options),
+        },
+        open: (input: PublicActionInputById["projects.open"], options?: ActionExecutionOptions) => execute("projects.open", input, options),
+        organization: {
+          color: {
+            set: (input: PublicActionInputById["projects.organization.color.set"], options?: ActionExecutionOptions) => execute("projects.organization.color.set", input, options),
+          },
+          update: (input: PublicActionInputById["projects.organization.update"], options?: ActionExecutionOptions) => execute("projects.organization.update", input, options),
+        },
+        pages: {
+          list: (input: PublicActionInputById["projects.pages.list"], options?: ActionExecutionOptions) => execute("projects.pages.list", input, options),
+        },
+        prepare: (input: PublicActionInputById["projects.prepare"], options?: ActionExecutionOptions) => execute("projects.prepare", input, options),
+        readiness: {
+          read: (input: PublicActionInputById["projects.readiness.read"], options?: ActionExecutionOptions) => execute("projects.readiness.read", input, options),
+        },
+        script: {
+          run: (input: PublicActionInputById["projects.script.run"], options?: ActionExecutionOptions) => execute("projects.script.run", input, options),
+        },
+        service: {
+          placement: {
+            get: (input: PublicActionInputById["projects.service.placement.get"], options?: ActionExecutionOptions) => execute("projects.service.placement.get", input, options),
+            set: (input: PublicActionInputById["projects.service.placement.set"], options?: ActionExecutionOptions) => execute("projects.service.placement.set", input, options),
+          },
+          relocate: (input: PublicActionInputById["projects.service.relocate"], options?: ActionExecutionOptions) => execute("projects.service.relocate", input, options),
+        },
+        services: {
+          pin: (input: PublicActionInputById["projects.services.pin"], options?: ActionExecutionOptions) => execute("projects.services.pin", input, options),
+        },
+        sessionDefaults: {
+          get: (input: PublicActionInputById["projects.sessionDefaults.get"], options?: ActionExecutionOptions) => execute("projects.sessionDefaults.get", input, options),
+        },
+        setup: {
+          set: (input: PublicActionInputById["projects.setup.set"], options?: ActionExecutionOptions) => execute("projects.setup.set", input, options),
+        },
+        sources: {
+          create: (input: PublicActionInputById["projects.sources.create"], options?: ActionExecutionOptions) => execute("projects.sources.create", input, options),
+          delete: (input: PublicActionInputById["projects.sources.delete"], options?: ActionExecutionOptions) => execute("projects.sources.delete", input, options),
+          list: (input: PublicActionInputById["projects.sources.list"], options?: ActionExecutionOptions) => execute("projects.sources.list", input, options),
+          moveToTeam: (input: PublicActionInputById["projects.sources.moveToTeam"], options?: ActionExecutionOptions) => execute("projects.sources.moveToTeam", input, options),
+          read: (input: PublicActionInputById["projects.sources.read"], options?: ActionExecutionOptions) => execute("projects.sources.read", input, options),
+          setupRequirements: (input: PublicActionInputById["projects.sources.setupRequirements"], options?: ActionExecutionOptions) => execute("projects.sources.setupRequirements", input, options),
+          update: (input: PublicActionInputById["projects.sources.update"], options?: ActionExecutionOptions) => execute("projects.sources.update", input, options),
+        },
+        starters: {
+          create: (input: PublicActionInputById["projects.starters.create"], options?: ActionExecutionOptions) => execute("projects.starters.create", input, options),
+        },
+        trust: {
+          list: (input: PublicActionInputById["projects.trust.list"], options?: ActionExecutionOptions) => execute("projects.trust.list", input, options),
+          revoke: (input: PublicActionInputById["projects.trust.revoke"], options?: ActionExecutionOptions) => execute("projects.trust.revoke", input, options),
+        },
+        visibility: {
+          set: (input: PublicActionInputById["projects.visibility.set"], options?: ActionExecutionOptions) => execute("projects.visibility.set", input, options),
+        },
+        worker: {
+          copy: {
+            inspect: (input: PublicActionInputById["projects.worker.copy.inspect"], options?: ActionExecutionOptions) => execute("projects.worker.copy.inspect", input, options),
+            retire: (input: PublicActionInputById["projects.worker.copy.retire"], options?: ActionExecutionOptions) => execute("projects.worker.copy.retire", input, options),
+          },
+          preferences: {
+            get: (input: PublicActionInputById["projects.worker.preferences.get"], options?: ActionExecutionOptions) => execute("projects.worker.preferences.get", input, options),
+            reset: (input: PublicActionInputById["projects.worker.preferences.reset"], options?: ActionExecutionOptions) => execute("projects.worker.preferences.reset", input, options),
+            set: (input: PublicActionInputById["projects.worker.preferences.set"], options?: ActionExecutionOptions) => execute("projects.worker.preferences.set", input, options),
+          },
+          status: (input: PublicActionInputById["projects.worker.status"], options?: ActionExecutionOptions) => execute("projects.worker.status", input, options),
+        },
+        workspace: {
+          forget: (input: PublicActionInputById["projects.workspace.forget"], options?: ActionExecutionOptions) => execute("projects.workspace.forget", input, options),
+          update: (input: PublicActionInputById["projects.workspace.update"], options?: ActionExecutionOptions) => execute("projects.workspace.update", input, options),
+        },
+        worktree: {
+          ports: {
+            reassign: (input: PublicActionInputById["projects.worktree.ports.reassign"], options?: ActionExecutionOptions) => execute("projects.worktree.ports.reassign", input, options),
+          },
+        },
+      }) as GeneratedActions["projects"];
+    },
+    get promptBundle() {
+      return (namespaces["promptBundle"] ??= {
+        update: (input: PublicActionInputById["prompt_bundle.update"], options?: ActionExecutionOptions) => execute("prompt_bundle.update", input, options),
+      }) as GeneratedActions["promptBundle"];
+    },
+    get promptDoc() {
+      return (namespaces["promptDoc"] ??= {
+        create: (input: PublicActionInputById["prompt_doc.create"], options?: ActionExecutionOptions) => execute("prompt_doc.create", input, options),
+        favorite: {
+          set: (input: PublicActionInputById["prompt_doc.favorite.set"], options?: ActionExecutionOptions) => execute("prompt_doc.favorite.set", input, options),
+        },
+        get: (input: PublicActionInputById["prompt_doc.get"], options?: ActionExecutionOptions) => execute("prompt_doc.get", input, options),
+        update: (input: PublicActionInputById["prompt_doc.update"], options?: ActionExecutionOptions) => execute("prompt_doc.update", input, options),
+      }) as GeneratedActions["promptDoc"];
+    },
+    get promptRegistry() {
+      return (namespaces["promptRegistry"] ??= {
+        install: (input: PublicActionInputById["prompt_registry.install"], options?: ActionExecutionOptions) => execute("prompt_registry.install", input, options),
+      }) as GeneratedActions["promptRegistry"];
+    },
+    get prompts() {
+      return (namespaces["prompts"] ??= {
+        invocation: {
+          create: (input: PublicActionInputById["prompts.invocation.create"], options?: ActionExecutionOptions) => execute("prompts.invocation.create", input, options),
+          delete: (input: PublicActionInputById["prompts.invocation.delete"], options?: ActionExecutionOptions) => execute("prompts.invocation.delete", input, options),
+          resolve: (input: PublicActionInputById["prompts.invocation.resolve"], options?: ActionExecutionOptions) => execute("prompts.invocation.resolve", input, options),
+          update: (input: PublicActionInputById["prompts.invocation.update"], options?: ActionExecutionOptions) => execute("prompts.invocation.update", input, options),
+        },
+        invocations: {
+          list: (input: PublicActionInputById["prompts.invocations.list"], options?: ActionExecutionOptions) => execute("prompts.invocations.list", input, options),
+        },
+        library: {
+          list: (input: PublicActionInputById["prompts.library.list"], options?: ActionExecutionOptions) => execute("prompts.library.list", input, options),
+        },
+        stack: {
+          update: (input: PublicActionInputById["prompts.stack.update"], options?: ActionExecutionOptions) => execute("prompts.stack.update", input, options),
+        },
+      }) as GeneratedActions["prompts"];
+    },
+    get providers() {
+      return (namespaces["providers"] ??= {
+        batch: {
+          cancel: (input: PublicActionInputById["providers.batch.cancel"], options?: ActionExecutionOptions) => execute("providers.batch.cancel", input, options),
+          results: (input: PublicActionInputById["providers.batch.results"], options?: ActionExecutionOptions) => execute("providers.batch.results", input, options),
+          status: (input: PublicActionInputById["providers.batch.status"], options?: ActionExecutionOptions) => execute("providers.batch.status", input, options),
+          submit: (input: PublicActionInputById["providers.batch.submit"], options?: ActionExecutionOptions) => execute("providers.batch.submit", input, options),
+        },
+        binding: {
+          status: (input: PublicActionInputById["providers.binding.status"], options?: ActionExecutionOptions) => execute("providers.binding.status", input, options),
+        },
+        connections: {
+          createContribution: (input: PublicActionInputById["providers.connections.create_contribution"], options?: ActionExecutionOptions) => execute("providers.connections.create_contribution", input, options),
+          createCustom: (input: PublicActionInputById["providers.connections.create_custom"], options?: ActionExecutionOptions) => execute("providers.connections.create_custom", input, options),
+          delete: (input: PublicActionInputById["providers.connections.delete"], options?: ActionExecutionOptions) => execute("providers.connections.delete", input, options),
+          describe: (input: PublicActionInputById["providers.connections.describe"], options?: ActionExecutionOptions) => execute("providers.connections.describe", input, options),
+          duplicate: (input: PublicActionInputById["providers.connections.duplicate"], options?: ActionExecutionOptions) => execute("providers.connections.duplicate", input, options),
+          enabled: {
+            set: (input: PublicActionInputById["providers.connections.enabled.set"], options?: ActionExecutionOptions) => execute("providers.connections.enabled.set", input, options),
+          },
+          enableDetected: (input: PublicActionInputById["providers.connections.enable_detected"], options?: ActionExecutionOptions) => execute("providers.connections.enable_detected", input, options),
+          endpoint: {
+            set: (input: PublicActionInputById["providers.connections.endpoint.set"], options?: ActionExecutionOptions) => execute("providers.connections.endpoint.set", input, options),
+          },
+          secrets: {
+            bind: (input: PublicActionInputById["providers.connections.secrets.bind"], options?: ActionExecutionOptions) => execute("providers.connections.secrets.bind", input, options),
+          },
+          startLocal: (input: PublicActionInputById["providers.connections.start_local"], options?: ActionExecutionOptions) => execute("providers.connections.start_local", input, options),
+          update: (input: PublicActionInputById["providers.connections.update"], options?: ActionExecutionOptions) => execute("providers.connections.update", input, options),
+        },
+        defaults: {
+          set: (input: PublicActionInputById["providers.defaults.set"], options?: ActionExecutionOptions) => execute("providers.defaults.set", input, options),
+        },
+        gateways: {
+          choose: (input: PublicActionInputById["providers.gateways.choose"], options?: ActionExecutionOptions) => execute("providers.gateways.choose", input, options),
+        },
+        legacy: {
+          prepare: (input: PublicActionInputById["providers.legacy.prepare"], options?: ActionExecutionOptions) => execute("providers.legacy.prepare", input, options),
+        },
+        models: {
+          cancelLoad: (input: PublicActionInputById["providers.models.cancel_load"], options?: ActionExecutionOptions) => execute("providers.models.cancel_load", input, options),
+          experimental: {
+            confirm: (input: PublicActionInputById["providers.models.experimental.confirm"], options?: ActionExecutionOptions) => execute("providers.models.experimental.confirm", input, options),
+          },
+          list: (input: PublicActionInputById["providers.models.list"], options?: ActionExecutionOptions) => execute("providers.models.list", input, options),
+          load: (input: PublicActionInputById["providers.models.load"], options?: ActionExecutionOptions) => execute("providers.models.load", input, options),
+          manual: {
+            add: (input: PublicActionInputById["providers.models.manual.add"], options?: ActionExecutionOptions) => execute("providers.models.manual.add", input, options),
+            remove: (input: PublicActionInputById["providers.models.manual.remove"], options?: ActionExecutionOptions) => execute("providers.models.manual.remove", input, options),
+          },
+          projection: (input: PublicActionInputById["providers.models.projection"], options?: ActionExecutionOptions) => execute("providers.models.projection", input, options),
+          refresh: (input: PublicActionInputById["providers.models.refresh"], options?: ActionExecutionOptions) => execute("providers.models.refresh", input, options),
+          sourceVisibility: {
+            set: (input: PublicActionInputById["providers.models.source_visibility.set"], options?: ActionExecutionOptions) => execute("providers.models.source_visibility.set", input, options),
+          },
+          visibility: {
+            bulk: (input: PublicActionInputById["providers.models.visibility.bulk"], options?: ActionExecutionOptions) => execute("providers.models.visibility.bulk", input, options),
+            reset: (input: PublicActionInputById["providers.models.visibility.reset"], options?: ActionExecutionOptions) => execute("providers.models.visibility.reset", input, options),
+            set: (input: PublicActionInputById["providers.models.visibility.set"], options?: ActionExecutionOptions) => execute("providers.models.visibility.set", input, options),
+          },
+        },
+        probe: (input: PublicActionInputById["providers.probe"], options?: ActionExecutionOptions) => execute("providers.probe", input, options),
+        usage: {
+          refresh: (input: PublicActionInputById["providers.usage.refresh"], options?: ActionExecutionOptions) => execute("providers.usage.refresh", input, options),
+        },
+      }) as GeneratedActions["providers"];
+    },
+    get registries() {
+      return (namespaces["registries"] ??= {
+        items: {
+          list: (input: PublicActionInputById["registries.items.list"], options?: ActionExecutionOptions) => execute("registries.items.list", input, options),
+          read: (input: PublicActionInputById["registries.items.read"], options?: ActionExecutionOptions) => execute("registries.items.read", input, options),
+        },
+        sources: {
+          create: (input: PublicActionInputById["registries.sources.create"], options?: ActionExecutionOptions) => execute("registries.sources.create", input, options),
+          delete: (input: PublicActionInputById["registries.sources.delete"], options?: ActionExecutionOptions) => execute("registries.sources.delete", input, options),
+          detect: (input: PublicActionInputById["registries.sources.detect"], options?: ActionExecutionOptions) => execute("registries.sources.detect", input, options),
+          list: (input: PublicActionInputById["registries.sources.list"], options?: ActionExecutionOptions) => execute("registries.sources.list", input, options),
+          token: {
+            set: (input: PublicActionInputById["registries.sources.token.set"], options?: ActionExecutionOptions) => execute("registries.sources.token.set", input, options),
+          },
+          update: (input: PublicActionInputById["registries.sources.update"], options?: ActionExecutionOptions) => execute("registries.sources.update", input, options),
+        },
+        updates: {
+          check: (input: PublicActionInputById["registries.updates.check"], options?: ActionExecutionOptions) => execute("registries.updates.check", input, options),
+        },
+      }) as GeneratedActions["registries"];
+    },
+    get relay() {
+      return (namespaces["relay"] ??= {
+        access: {
+          configure: (input: PublicActionInputById["relay.access.configure"], options?: ActionExecutionOptions) => execute("relay.access.configure", input, options),
+          disable: (input: PublicActionInputById["relay.access.disable"], options?: ActionExecutionOptions) => execute("relay.access.disable", input, options),
+          status: (input: PublicActionInputById["relay.access.status"], options?: ActionExecutionOptions) => execute("relay.access.status", input, options),
+        },
+        runtime: {
+          installOrUpdate: (input: PublicActionInputById["relay.runtime.install_or_update"], options?: ActionExecutionOptions) => execute("relay.runtime.install_or_update", input, options),
+          openPath: (input: PublicActionInputById["relay.runtime.open_path"], options?: ActionExecutionOptions) => execute("relay.runtime.open_path", input, options),
+          personalHome: {
+            backup: (input: PublicActionInputById["relay.runtime.personal_home.backup"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.backup", input, options),
+            chooseArchive: (input: PublicActionInputById["relay.runtime.personal_home.choose_archive"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.choose_archive", input, options),
+            chooseBackupDestination: (input: PublicActionInputById["relay.runtime.personal_home.choose_backup_destination"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.choose_backup_destination", input, options),
+            claim: (input: PublicActionInputById["relay.runtime.personal_home.claim"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.claim", input, options),
+            erase: (input: PublicActionInputById["relay.runtime.personal_home.erase"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.erase", input, options),
+            inspect: (input: PublicActionInputById["relay.runtime.personal_home.inspect"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.inspect", input, options),
+            recoverRestore: (input: PublicActionInputById["relay.runtime.personal_home.recover_restore"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.recover_restore", input, options),
+            relocate: (input: PublicActionInputById["relay.runtime.personal_home.relocate"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.relocate", input, options),
+            restore: (input: PublicActionInputById["relay.runtime.personal_home.restore"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.restore", input, options),
+            verifyBackup: (input: PublicActionInputById["relay.runtime.personal_home.verify_backup"], options?: ActionExecutionOptions) => execute("relay.runtime.personal_home.verify_backup", input, options),
+          },
+          restart: (input: PublicActionInputById["relay.runtime.restart"], options?: ActionExecutionOptions) => execute("relay.runtime.restart", input, options),
+          revealOutput: (input: PublicActionInputById["relay.runtime.reveal_output"], options?: ActionExecutionOptions) => execute("relay.runtime.reveal_output", input, options),
+          start: (input: PublicActionInputById["relay.runtime.start"], options?: ActionExecutionOptions) => execute("relay.runtime.start", input, options),
+          status: (input: PublicActionInputById["relay.runtime.status"], options?: ActionExecutionOptions) => execute("relay.runtime.status", input, options),
+          stop: (input: PublicActionInputById["relay.runtime.stop"], options?: ActionExecutionOptions) => execute("relay.runtime.stop", input, options),
+          task: {
+            cancel: (input: PublicActionInputById["relay.runtime.task.cancel"], options?: ActionExecutionOptions) => execute("relay.runtime.task.cancel", input, options),
+          },
+          uninstall: (input: PublicActionInputById["relay.runtime.uninstall"], options?: ActionExecutionOptions) => execute("relay.runtime.uninstall", input, options),
+        },
+      }) as GeneratedActions["relay"];
+    },
+    get remoteHosts() {
+      return (namespaces["remoteHosts"] ??= {
+        add: (input: PublicActionInputById["remote_hosts.add"], options?: ActionExecutionOptions) => execute("remote_hosts.add", input, options),
+        cli: {
+          installOrUpdate: (input: PublicActionInputById["remote_hosts.cli.install_or_update"], options?: ActionExecutionOptions) => execute("remote_hosts.cli.install_or_update", input, options),
+        },
+        connect: (input: PublicActionInputById["remote_hosts.connect"], options?: ActionExecutionOptions) => execute("remote_hosts.connect", input, options),
+        credential: {
+          change: (input: PublicActionInputById["remote_hosts.credential.change"], options?: ActionExecutionOptions) => execute("remote_hosts.credential.change", input, options),
+        },
+        daemon: {
+          installOrUpdate: (input: PublicActionInputById["remote_hosts.daemon.install_or_update"], options?: ActionExecutionOptions) => execute("remote_hosts.daemon.install_or_update", input, options),
+          restart: (input: PublicActionInputById["remote_hosts.daemon.restart"], options?: ActionExecutionOptions) => execute("remote_hosts.daemon.restart", input, options),
+          start: (input: PublicActionInputById["remote_hosts.daemon.start"], options?: ActionExecutionOptions) => execute("remote_hosts.daemon.start", input, options),
+          stop: (input: PublicActionInputById["remote_hosts.daemon.stop"], options?: ActionExecutionOptions) => execute("remote_hosts.daemon.stop", input, options),
+        },
+        delete: (input: PublicActionInputById["remote_hosts.delete"], options?: ActionExecutionOptions) => execute("remote_hosts.delete", input, options),
+        duplicate: (input: PublicActionInputById["remote_hosts.duplicate"], options?: ActionExecutionOptions) => execute("remote_hosts.duplicate", input, options),
+        edit: (input: PublicActionInputById["remote_hosts.edit"], options?: ActionExecutionOptions) => execute("remote_hosts.edit", input, options),
+        list: (input: PublicActionInputById["remote_hosts.list"], options?: ActionExecutionOptions) => execute("remote_hosts.list", input, options),
+        personalHome: {
+          erase: (input: PublicActionInputById["remote_hosts.personal_home.erase"], options?: ActionExecutionOptions) => execute("remote_hosts.personal_home.erase", input, options),
+        },
+        read: (input: PublicActionInputById["remote_hosts.read"], options?: ActionExecutionOptions) => execute("remote_hosts.read", input, options),
+        relay: {
+          access: {
+            status: (input: PublicActionInputById["remote_hosts.relay.access.status"], options?: ActionExecutionOptions) => execute("remote_hosts.relay.access.status", input, options),
+          },
+          configure: (input: PublicActionInputById["remote_hosts.relay.configure"], options?: ActionExecutionOptions) => execute("remote_hosts.relay.configure", input, options),
+          installOrUpdate: (input: PublicActionInputById["remote_hosts.relay.install_or_update"], options?: ActionExecutionOptions) => execute("remote_hosts.relay.install_or_update", input, options),
+          restart: (input: PublicActionInputById["remote_hosts.relay.restart"], options?: ActionExecutionOptions) => execute("remote_hosts.relay.restart", input, options),
+          start: (input: PublicActionInputById["remote_hosts.relay.start"], options?: ActionExecutionOptions) => execute("remote_hosts.relay.start", input, options),
+          status: (input: PublicActionInputById["remote_hosts.relay.status"], options?: ActionExecutionOptions) => execute("remote_hosts.relay.status", input, options),
+          stop: (input: PublicActionInputById["remote_hosts.relay.stop"], options?: ActionExecutionOptions) => execute("remote_hosts.relay.stop", input, options),
+          test: (input: PublicActionInputById["remote_hosts.relay.test"], options?: ActionExecutionOptions) => execute("remote_hosts.relay.test", input, options),
+          use: (input: PublicActionInputById["remote_hosts.relay.use"], options?: ActionExecutionOptions) => execute("remote_hosts.relay.use", input, options),
+        },
+        save: (input: PublicActionInputById["remote_hosts.save"], options?: ActionExecutionOptions) => execute("remote_hosts.save", input, options),
+        setupAsMachine: (input: PublicActionInputById["remote_hosts.setup_as_machine"], options?: ActionExecutionOptions) => execute("remote_hosts.setup_as_machine", input, options),
+        ssh: {
+          discover: (input: PublicActionInputById["remote_hosts.ssh.discover"], options?: ActionExecutionOptions) => execute("remote_hosts.ssh.discover", input, options),
+        },
+        trustedKeys: {
+          clear: (input: PublicActionInputById["remote_hosts.trusted_keys.clear"], options?: ActionExecutionOptions) => execute("remote_hosts.trusted_keys.clear", input, options),
+          list: (input: PublicActionInputById["remote_hosts.trusted_keys.list"], options?: ActionExecutionOptions) => execute("remote_hosts.trusted_keys.list", input, options),
+          remove: (input: PublicActionInputById["remote_hosts.trusted_keys.remove"], options?: ActionExecutionOptions) => execute("remote_hosts.trusted_keys.remove", input, options),
+        },
+        tunnel: {
+          list: (input: PublicActionInputById["remote_hosts.tunnel.list"], options?: ActionExecutionOptions) => execute("remote_hosts.tunnel.list", input, options),
+          stop: (input: PublicActionInputById["remote_hosts.tunnel.stop"], options?: ActionExecutionOptions) => execute("remote_hosts.tunnel.stop", input, options),
+        },
+      }) as GeneratedActions["remoteHosts"];
+    },
+    get reports() {
+      return (namespaces["reports"] ??= {
+        board: {
+          digest: (input: PublicActionInputById["reports.board.digest"], options?: ActionExecutionOptions) => execute("reports.board.digest", input, options),
+        },
+      }) as GeneratedActions["reports"];
+    },
+    get repository() {
+      return (namespaces["repository"] ??= {
+        upload: {
+          pick: (input: PublicActionInputById["repository.upload.pick"], options?: ActionExecutionOptions) => execute("repository.upload.pick", input, options),
+        },
+      }) as GeneratedActions["repository"];
+    },
+    get review() {
+      return (namespaces["review"] ??= {
+        apply: (input: PublicActionInputById["review.apply"], options?: ActionExecutionOptions) => execute("review.apply", input, options),
+        engines: {
+          list: (input: PublicActionInputById["review.engines.list"], options?: ActionExecutionOptions) => execute("review.engines.list", input, options),
+        },
+        explainFindings: (input: PublicActionInputById["review.explain_findings"], options?: ActionExecutionOptions) => execute("review.explain_findings", input, options),
+        get: (input: PublicActionInputById["review.get"], options?: ActionExecutionOptions) => execute("review.get", input, options),
         history: {
-          delete: (input: PublicActionInputById["usage.sources.history.delete"], options?: ActionExecutionOptions) => execute("usage.sources.history.delete", input, options),
+          list: (input: PublicActionInputById["review.history.list"], options?: ActionExecutionOptions) => execute("review.history.list", input, options),
         },
-        importCoverage: (input: PublicActionInputById["usage.sources.importCoverage"], options?: ActionExecutionOptions) => execute("usage.sources.importCoverage", input, options),
-        root: {
-          set: (input: PublicActionInputById["usage.sources.root.set"], options?: ActionExecutionOptions) => execute("usage.sources.root.set", input, options),
+        human: {
+          get: (input: PublicActionInputById["review.human.get"], options?: ActionExecutionOptions) => execute("review.human.get", input, options),
         },
-        stop: (input: PublicActionInputById["usage.sources.stop"], options?: ActionExecutionOptions) => execute("usage.sources.stop", input, options),
-      },
+        import: (input: PublicActionInputById["review.import"], options?: ActionExecutionOptions) => execute("review.import", input, options),
+        newRound: (input: PublicActionInputById["review.new_round"], options?: ActionExecutionOptions) => execute("review.new_round", input, options),
+        prepareRound: (input: PublicActionInputById["review.prepare_round"], options?: ActionExecutionOptions) => execute("review.prepare_round", input, options),
+        reviewers: {
+          set: (input: PublicActionInputById["review.reviewers.set"], options?: ActionExecutionOptions) => execute("review.reviewers.set", input, options),
+        },
+        settleRound: (input: PublicActionInputById["review.settle_round"], options?: ActionExecutionOptions) => execute("review.settle_round", input, options),
+        start: (input: PublicActionInputById["review.start"], options?: ActionExecutionOptions) => execute("review.start", input, options),
+        walkthrough: (input: PublicActionInputById["review.walkthrough"], options?: ActionExecutionOptions) => execute("review.walkthrough", input, options),
+      }) as GeneratedActions["review"];
     },
-    voiceAgent: {
-      start: (input: PublicActionInputById["voice_agent.start"], options?: ActionExecutionOptions) => execute("voice_agent.start", input, options),
+    get reviews() {
+      return (namespaces["reviews"] ??= {
+        comments: {
+          attachEvidence: (input: PublicActionInputById["reviews.comments.attachEvidence"], options?: ActionExecutionOptions) => execute("reviews.comments.attachEvidence", input, options),
+          bulkTransition: (input: PublicActionInputById["reviews.comments.bulkTransition"], options?: ActionExecutionOptions) => execute("reviews.comments.bulkTransition", input, options),
+          claimPublicationDispatch: (input: PublicActionInputById["reviews.comments.claimPublicationDispatch"], options?: ActionExecutionOptions) => execute("reviews.comments.claimPublicationDispatch", input, options),
+          create: (input: PublicActionInputById["reviews.comments.create"], options?: ActionExecutionOptions) => execute("reviews.comments.create", input, options),
+          edit: (input: PublicActionInputById["reviews.comments.edit"], options?: ActionExecutionOptions) => execute("reviews.comments.edit", input, options),
+          get: (input: PublicActionInputById["reviews.comments.get"], options?: ActionExecutionOptions) => execute("reviews.comments.get", input, options),
+          list: (input: PublicActionInputById["reviews.comments.list"], options?: ActionExecutionOptions) => execute("reviews.comments.list", input, options),
+          redact: (input: PublicActionInputById["reviews.comments.redact"], options?: ActionExecutionOptions) => execute("reviews.comments.redact", input, options),
+          reply: (input: PublicActionInputById["reviews.comments.reply"], options?: ActionExecutionOptions) => execute("reviews.comments.reply", input, options),
+          setDisposition: (input: PublicActionInputById["reviews.comments.setDisposition"], options?: ActionExecutionOptions) => execute("reviews.comments.setDisposition", input, options),
+          transition: (input: PublicActionInputById["reviews.comments.transition"], options?: ActionExecutionOptions) => execute("reviews.comments.transition", input, options),
+        },
+        list: (input: PublicActionInputById["reviews.list"], options?: ActionExecutionOptions) => execute("reviews.list", input, options),
+      }) as GeneratedActions["reviews"];
     },
-    wait: (input: PublicActionInputById["wait"], options?: ActionExecutionOptions) => execute("wait", input, options),
-    webhooks: {
-      call: (input: PublicActionInputById["webhooks.call"], options?: ActionExecutionOptions) => execute("webhooks.call", input, options),
+    get roles() {
+      return (namespaces["roles"] ??= {
+        create: (input: PublicActionInputById["roles.create"], options?: ActionExecutionOptions) => execute("roles.create", input, options),
+        delete: (input: PublicActionInputById["roles.delete"], options?: ActionExecutionOptions) => execute("roles.delete", input, options),
+        get: (input: PublicActionInputById["roles.get"], options?: ActionExecutionOptions) => execute("roles.get", input, options),
+        list: (input: PublicActionInputById["roles.list"], options?: ActionExecutionOptions) => execute("roles.list", input, options),
+        override: {
+          reset: (input: PublicActionInputById["roles.override.reset"], options?: ActionExecutionOptions) => execute("roles.override.reset", input, options),
+          set: (input: PublicActionInputById["roles.override.set"], options?: ActionExecutionOptions) => execute("roles.override.set", input, options),
+        },
+        update: (input: PublicActionInputById["roles.update"], options?: ActionExecutionOptions) => execute("roles.update", input, options),
+      }) as GeneratedActions["roles"];
     },
-    widgets: {
-      area: {
-        layout: {
-          create: (input: PublicActionInputById["widgets.area.layout.create"], options?: ActionExecutionOptions) => execute("widgets.area.layout.create", input, options),
-          delete: (input: PublicActionInputById["widgets.area.layout.delete"], options?: ActionExecutionOptions) => execute("widgets.area.layout.delete", input, options),
-          list: (input: PublicActionInputById["widgets.area.layout.list"], options?: ActionExecutionOptions) => execute("widgets.area.layout.list", input, options),
-          rename: (input: PublicActionInputById["widgets.area.layout.rename"], options?: ActionExecutionOptions) => execute("widgets.area.layout.rename", input, options),
-          reorder: (input: PublicActionInputById["widgets.area.layout.reorder"], options?: ActionExecutionOptions) => execute("widgets.area.layout.reorder", input, options),
-          reset: (input: PublicActionInputById["widgets.area.layout.reset"], options?: ActionExecutionOptions) => execute("widgets.area.layout.reset", input, options),
-          select: (input: PublicActionInputById["widgets.area.layout.select"], options?: ActionExecutionOptions) => execute("widgets.area.layout.select", input, options),
-          undo: (input: PublicActionInputById["widgets.area.layout.undo"], options?: ActionExecutionOptions) => execute("widgets.area.layout.undo", input, options),
+    get scm() {
+      return (namespaces["scm"] ??= {
+        backend: {
+          describe: (input: PublicActionInputById["scm.backend.describe"], options?: ActionExecutionOptions) => execute("scm.backend.describe", input, options),
         },
-      },
-      catalog: {
-        list: (input: PublicActionInputById["widgets.catalog.list"], options?: ActionExecutionOptions) => execute("widgets.catalog.list", input, options),
-      },
-      definition: {
-        create: (input: PublicActionInputById["widgets.definition.create"], options?: ActionExecutionOptions) => execute("widgets.definition.create", input, options),
-        delete: (input: PublicActionInputById["widgets.definition.delete"], options?: ActionExecutionOptions) => execute("widgets.definition.delete", input, options),
-        duplicate: (input: PublicActionInputById["widgets.definition.duplicate"], options?: ActionExecutionOptions) => execute("widgets.definition.duplicate", input, options),
-        get: (input: PublicActionInputById["widgets.definition.get"], options?: ActionExecutionOptions) => execute("widgets.definition.get", input, options),
-        list: (input: PublicActionInputById["widgets.definition.list"], options?: ActionExecutionOptions) => execute("widgets.definition.list", input, options),
-        saveFromSession: (input: PublicActionInputById["widgets.definition.saveFromSession"], options?: ActionExecutionOptions) => execute("widgets.definition.saveFromSession", input, options),
-        update: (input: PublicActionInputById["widgets.definition.update"], options?: ActionExecutionOptions) => execute("widgets.definition.update", input, options),
-      },
-      fragment: {
-        create: (input: PublicActionInputById["widgets.fragment.create"], options?: ActionExecutionOptions) => execute("widgets.fragment.create", input, options),
-        delete: (input: PublicActionInputById["widgets.fragment.delete"], options?: ActionExecutionOptions) => execute("widgets.fragment.delete", input, options),
-        duplicate: (input: PublicActionInputById["widgets.fragment.duplicate"], options?: ActionExecutionOptions) => execute("widgets.fragment.duplicate", input, options),
-        get: (input: PublicActionInputById["widgets.fragment.get"], options?: ActionExecutionOptions) => execute("widgets.fragment.get", input, options),
-        list: (input: PublicActionInputById["widgets.fragment.list"], options?: ActionExecutionOptions) => execute("widgets.fragment.list", input, options),
-        update: (input: PublicActionInputById["widgets.fragment.update"], options?: ActionExecutionOptions) => execute("widgets.fragment.update", input, options),
-      },
-      group: {
-        add: (input: PublicActionInputById["widgets.group.add"], options?: ActionExecutionOptions) => execute("widgets.group.add", input, options),
-        create: (input: PublicActionInputById["widgets.group.create"], options?: ActionExecutionOptions) => execute("widgets.group.create", input, options),
-        inputs: {
-          set: (input: PublicActionInputById["widgets.group.inputs.set"], options?: ActionExecutionOptions) => execute("widgets.group.inputs.set", input, options),
+        blame: {
+          get: (input: PublicActionInputById["scm.blame.get"], options?: ActionExecutionOptions) => execute("scm.blame.get", input, options),
         },
-        set: (input: PublicActionInputById["widgets.group.set"], options?: ActionExecutionOptions) => execute("widgets.group.set", input, options),
-        ungroup: (input: PublicActionInputById["widgets.group.ungroup"], options?: ActionExecutionOptions) => execute("widgets.group.ungroup", input, options),
-      },
-      item: {
-        add: (input: PublicActionInputById["widgets.item.add"], options?: ActionExecutionOptions) => execute("widgets.item.add", input, options),
-        frame: {
-          set: (input: PublicActionInputById["widgets.item.frame.set"], options?: ActionExecutionOptions) => execute("widgets.item.frame.set", input, options),
+        branch: {
+          checkout: (input: PublicActionInputById["scm.branch.checkout"], options?: ActionExecutionOptions) => execute("scm.branch.checkout", input, options),
+          create: (input: PublicActionInputById["scm.branch.create"], options?: ActionExecutionOptions) => execute("scm.branch.create", input, options),
+          list: (input: PublicActionInputById["scm.branch.list"], options?: ActionExecutionOptions) => execute("scm.branch.list", input, options),
+          merge: (input: PublicActionInputById["scm.branch.merge"], options?: ActionExecutionOptions) => execute("scm.branch.merge", input, options),
+          operation: {
+            abort: (input: PublicActionInputById["scm.branch.operation.abort"], options?: ActionExecutionOptions) => execute("scm.branch.operation.abort", input, options),
+            continue: (input: PublicActionInputById["scm.branch.operation.continue"], options?: ActionExecutionOptions) => execute("scm.branch.operation.continue", input, options),
+            skip: (input: PublicActionInputById["scm.branch.operation.skip"], options?: ActionExecutionOptions) => execute("scm.branch.operation.skip", input, options),
+          },
+          rebase: (input: PublicActionInputById["scm.branch.rebase"], options?: ActionExecutionOptions) => execute("scm.branch.rebase", input, options),
         },
-        inputs: {
-          get: (input: PublicActionInputById["widgets.item.inputs.get"], options?: ActionExecutionOptions) => execute("widgets.item.inputs.get", input, options),
-          reset: (input: PublicActionInputById["widgets.item.inputs.reset"], options?: ActionExecutionOptions) => execute("widgets.item.inputs.reset", input, options),
-          set: (input: PublicActionInputById["widgets.item.inputs.set"], options?: ActionExecutionOptions) => execute("widgets.item.inputs.set", input, options),
-          validate: (input: PublicActionInputById["widgets.item.inputs.validate"], options?: ActionExecutionOptions) => execute("widgets.item.inputs.validate", input, options),
+        change: {
+          discard: (input: PublicActionInputById["scm.change.discard"], options?: ActionExecutionOptions) => execute("scm.change.discard", input, options),
+          exclude: (input: PublicActionInputById["scm.change.exclude"], options?: ActionExecutionOptions) => execute("scm.change.exclude", input, options),
+          include: (input: PublicActionInputById["scm.change.include"], options?: ActionExecutionOptions) => execute("scm.change.include", input, options),
         },
-        list: (input: PublicActionInputById["widgets.item.list"], options?: ActionExecutionOptions) => execute("widgets.item.list", input, options),
-        move: (input: PublicActionInputById["widgets.item.move"], options?: ActionExecutionOptions) => execute("widgets.item.move", input, options),
-        network: {
-          set: (input: PublicActionInputById["widgets.item.network.set"], options?: ActionExecutionOptions) => execute("widgets.item.network.set", input, options),
+        commit: {
+          backout: (input: PublicActionInputById["scm.commit.backout"], options?: ActionExecutionOptions) => execute("scm.commit.backout", input, options),
+          create: (input: PublicActionInputById["scm.commit.create"], options?: ActionExecutionOptions) => execute("scm.commit.create", input, options),
+          resolveOutcome: (input: PublicActionInputById["scm.commit.resolveOutcome"], options?: ActionExecutionOptions) => execute("scm.commit.resolveOutcome", input, options),
+          undoLast: (input: PublicActionInputById["scm.commit.undoLast"], options?: ActionExecutionOptions) => execute("scm.commit.undoLast", input, options),
         },
-        refresh: (input: PublicActionInputById["widgets.item.refresh"], options?: ActionExecutionOptions) => execute("widgets.item.refresh", input, options),
-        remove: (input: PublicActionInputById["widgets.item.remove"], options?: ActionExecutionOptions) => execute("widgets.item.remove", input, options),
-        rename: (input: PublicActionInputById["widgets.item.rename"], options?: ActionExecutionOptions) => execute("widgets.item.rename", input, options),
-        size: {
-          set: (input: PublicActionInputById["widgets.item.size.set"], options?: ActionExecutionOptions) => execute("widgets.item.size.set", input, options),
+        conflict: {
+          acceptSide: (input: PublicActionInputById["scm.conflict.acceptSide"], options?: ActionExecutionOptions) => execute("scm.conflict.acceptSide", input, options),
+          markResolved: (input: PublicActionInputById["scm.conflict.markResolved"], options?: ActionExecutionOptions) => execute("scm.conflict.markResolved", input, options),
         },
-      },
-      snapshot: {
-        post: (input: PublicActionInputById["widgets.snapshot.post"], options?: ActionExecutionOptions) => execute("widgets.snapshot.post", input, options),
-      },
+        diff: {
+          commit: (input: PublicActionInputById["scm.diff.commit"], options?: ActionExecutionOptions) => execute("scm.diff.commit", input, options),
+          file: (input: PublicActionInputById["scm.diff.file"], options?: ActionExecutionOptions) => execute("scm.diff.file", input, options),
+        },
+        diffSummary: {
+          addOutputs: (input: PublicActionInputById["scm.diffSummary.addOutputs"], options?: ActionExecutionOptions) => execute("scm.diffSummary.addOutputs", input, options),
+          capture: (input: PublicActionInputById["scm.diffSummary.capture"], options?: ActionExecutionOptions) => execute("scm.diffSummary.capture", input, options),
+          commitPlan: {
+            accept: (input: PublicActionInputById["scm.diffSummary.commitPlan.accept"], options?: ActionExecutionOptions) => execute("scm.diffSummary.commitPlan.accept", input, options),
+            cancel: (input: PublicActionInputById["scm.diffSummary.commitPlan.cancel"], options?: ActionExecutionOptions) => execute("scm.diffSummary.commitPlan.cancel", input, options),
+            includeHookChanges: (input: PublicActionInputById["scm.diffSummary.commitPlan.includeHookChanges"], options?: ActionExecutionOptions) => execute("scm.diffSummary.commitPlan.includeHookChanges", input, options),
+            recover: (input: PublicActionInputById["scm.diffSummary.commitPlan.recover"], options?: ActionExecutionOptions) => execute("scm.diffSummary.commitPlan.recover", input, options),
+            stop: (input: PublicActionInputById["scm.diffSummary.commitPlan.stop"], options?: ActionExecutionOptions) => execute("scm.diffSummary.commitPlan.stop", input, options),
+          },
+          discuss: (input: PublicActionInputById["scm.diffSummary.discuss"], options?: ActionExecutionOptions) => execute("scm.diffSummary.discuss", input, options),
+          draftPullRequest: (input: PublicActionInputById["scm.diffSummary.draftPullRequest"], options?: ActionExecutionOptions) => execute("scm.diffSummary.draftPullRequest", input, options),
+          generate: (input: PublicActionInputById["scm.diffSummary.generate"], options?: ActionExecutionOptions) => execute("scm.diffSummary.generate", input, options),
+          refine: (input: PublicActionInputById["scm.diffSummary.refine"], options?: ActionExecutionOptions) => execute("scm.diffSummary.refine", input, options),
+          result: {
+            clear: (input: PublicActionInputById["scm.diffSummary.result.clear"], options?: ActionExecutionOptions) => execute("scm.diffSummary.result.clear", input, options),
+            delete: (input: PublicActionInputById["scm.diffSummary.result.delete"], options?: ActionExecutionOptions) => execute("scm.diffSummary.result.delete", input, options),
+            edit: (input: PublicActionInputById["scm.diffSummary.result.edit"], options?: ActionExecutionOptions) => execute("scm.diffSummary.result.edit", input, options),
+            list: (input: PublicActionInputById["scm.diffSummary.result.list"], options?: ActionExecutionOptions) => execute("scm.diffSummary.result.list", input, options),
+            read: (input: PublicActionInputById["scm.diffSummary.result.read"], options?: ActionExecutionOptions) => execute("scm.diffSummary.result.read", input, options),
+            undo: (input: PublicActionInputById["scm.diffSummary.result.undo"], options?: ActionExecutionOptions) => execute("scm.diffSummary.result.undo", input, options),
+          },
+          reviewed: {
+            mark: (input: PublicActionInputById["scm.diffSummary.reviewed.mark"], options?: ActionExecutionOptions) => execute("scm.diffSummary.reviewed.mark", input, options),
+            unmark: (input: PublicActionInputById["scm.diffSummary.reviewed.unmark"], options?: ActionExecutionOptions) => execute("scm.diffSummary.reviewed.unmark", input, options),
+          },
+        },
+        file: {
+          read: (input: PublicActionInputById["scm.file.read"], options?: ActionExecutionOptions) => execute("scm.file.read", input, options),
+        },
+        history: {
+          entries: (input: PublicActionInputById["scm.history.entries"], options?: ActionExecutionOptions) => execute("scm.history.entries", input, options),
+        },
+        hostingRepository: {
+          describePublishTargets: (input: PublicActionInputById["scm.hostingRepository.describePublishTargets"], options?: ActionExecutionOptions) => execute("scm.hostingRepository.describePublishTargets", input, options),
+          get: (input: PublicActionInputById["scm.hostingRepository.get"], options?: ActionExecutionOptions) => execute("scm.hostingRepository.get", input, options),
+          publish: (input: PublicActionInputById["scm.hostingRepository.publish"], options?: ActionExecutionOptions) => execute("scm.hostingRepository.publish", input, options),
+          resolveAddress: (input: PublicActionInputById["scm.hostingRepository.resolveAddress"], options?: ActionExecutionOptions) => execute("scm.hostingRepository.resolveAddress", input, options),
+        },
+        log: {
+          list: (input: PublicActionInputById["scm.log.list"], options?: ActionExecutionOptions) => execute("scm.log.list", input, options),
+        },
+        pullRequest: {
+          checkout: (input: PublicActionInputById["scm.pullRequest.checkout"], options?: ActionExecutionOptions) => execute("scm.pullRequest.checkout", input, options),
+          get: (input: PublicActionInputById["scm.pullRequest.get"], options?: ActionExecutionOptions) => execute("scm.pullRequest.get", input, options),
+          list: (input: PublicActionInputById["scm.pullRequest.list"], options?: ActionExecutionOptions) => execute("scm.pullRequest.list", input, options),
+          openCompose: (input: PublicActionInputById["scm.pullRequest.openCompose"], options?: ActionExecutionOptions) => execute("scm.pullRequest.openCompose", input, options),
+          openOrReuse: (input: PublicActionInputById["scm.pullRequest.openOrReuse"], options?: ActionExecutionOptions) => execute("scm.pullRequest.openOrReuse", input, options),
+          prepareWorktree: (input: PublicActionInputById["scm.pullRequest.prepareWorktree"], options?: ActionExecutionOptions) => execute("scm.pullRequest.prepareWorktree", input, options),
+          runStacked: (input: PublicActionInputById["scm.pullRequest.runStacked"], options?: ActionExecutionOptions) => execute("scm.pullRequest.runStacked", input, options),
+        },
+        remote: {
+          add: (input: PublicActionInputById["scm.remote.add"], options?: ActionExecutionOptions) => execute("scm.remote.add", input, options),
+          fetch: (input: PublicActionInputById["scm.remote.fetch"], options?: ActionExecutionOptions) => execute("scm.remote.fetch", input, options),
+          publish: (input: PublicActionInputById["scm.remote.publish"], options?: ActionExecutionOptions) => execute("scm.remote.publish", input, options),
+          pull: (input: PublicActionInputById["scm.remote.pull"], options?: ActionExecutionOptions) => execute("scm.remote.pull", input, options),
+          push: (input: PublicActionInputById["scm.remote.push"], options?: ActionExecutionOptions) => execute("scm.remote.push", input, options),
+          remove: (input: PublicActionInputById["scm.remote.remove"], options?: ActionExecutionOptions) => execute("scm.remote.remove", input, options),
+          setUrl: (input: PublicActionInputById["scm.remote.setUrl"], options?: ActionExecutionOptions) => execute("scm.remote.setUrl", input, options),
+        },
+        repository: {
+          clone: (input: PublicActionInputById["scm.repository.clone"], options?: ActionExecutionOptions) => execute("scm.repository.clone", input, options),
+          discover: (input: PublicActionInputById["scm.repository.discover"], options?: ActionExecutionOptions) => execute("scm.repository.discover", input, options),
+          init: (input: PublicActionInputById["scm.repository.init"], options?: ActionExecutionOptions) => execute("scm.repository.init", input, options),
+          removeIndexLock: (input: PublicActionInputById["scm.repository.removeIndexLock"], options?: ActionExecutionOptions) => execute("scm.repository.removeIndexLock", input, options),
+        },
+        stash: {
+          apply: (input: PublicActionInputById["scm.stash.apply"], options?: ActionExecutionOptions) => execute("scm.stash.apply", input, options),
+          create: (input: PublicActionInputById["scm.stash.create"], options?: ActionExecutionOptions) => execute("scm.stash.create", input, options),
+          drop: (input: PublicActionInputById["scm.stash.drop"], options?: ActionExecutionOptions) => execute("scm.stash.drop", input, options),
+          list: (input: PublicActionInputById["scm.stash.list"], options?: ActionExecutionOptions) => execute("scm.stash.list", input, options),
+          pop: (input: PublicActionInputById["scm.stash.pop"], options?: ActionExecutionOptions) => execute("scm.stash.pop", input, options),
+          show: (input: PublicActionInputById["scm.stash.show"], options?: ActionExecutionOptions) => execute("scm.stash.show", input, options),
+        },
+        status: {
+          snapshot: (input: PublicActionInputById["scm.status.snapshot"], options?: ActionExecutionOptions) => execute("scm.status.snapshot", input, options),
+        },
+        suggestion: {
+          apply: (input: PublicActionInputById["scm.suggestion.apply"], options?: ActionExecutionOptions) => execute("scm.suggestion.apply", input, options),
+        },
+        worktree: {
+          create: (input: PublicActionInputById["scm.worktree.create"], options?: ActionExecutionOptions) => execute("scm.worktree.create", input, options),
+          prune: (input: PublicActionInputById["scm.worktree.prune"], options?: ActionExecutionOptions) => execute("scm.worktree.prune", input, options),
+          remove: (input: PublicActionInputById["scm.worktree.remove"], options?: ActionExecutionOptions) => execute("scm.worktree.remove", input, options),
+        },
+        worktrees: {
+          enrichment: (input: PublicActionInputById["scm.worktrees.enrichment"], options?: ActionExecutionOptions) => execute("scm.worktrees.enrichment", input, options),
+        },
+      }) as GeneratedActions["scm"];
     },
-    workflow: {
-      activity: {
-        list: (input: PublicActionInputById["workflow.activity.list"], options?: ActionExecutionOptions) => execute("workflow.activity.list", input, options),
-      },
-      anomaly: {
-        backtest: (input: PublicActionInputById["workflow.anomaly.backtest"], options?: ActionExecutionOptions) => execute("workflow.anomaly.backtest", input, options),
-      },
-      authoring: {
-        conversation: {
-          bind: (input: PublicActionInputById["workflow.authoring.conversation.bind"], options?: ActionExecutionOptions) => execute("workflow.authoring.conversation.bind", input, options),
+    get screenCapture() {
+      return (namespaces["screenCapture"] ??= {
+        addToDraft: (input: PublicActionInputById["screenCapture.addToDraft"], options?: ActionExecutionOptions) => execute("screenCapture.addToDraft", input, options),
+        copy: (input: PublicActionInputById["screenCapture.copy"], options?: ActionExecutionOptions) => execute("screenCapture.copy", input, options),
+        discard: (input: PublicActionInputById["screenCapture.discard"], options?: ActionExecutionOptions) => execute("screenCapture.discard", input, options),
+        open: (input: PublicActionInputById["screenCapture.open"], options?: ActionExecutionOptions) => execute("screenCapture.open", input, options),
+        permissions: {
+          read: (input: PublicActionInputById["screenCapture.permissions.read"], options?: ActionExecutionOptions) => execute("screenCapture.permissions.read", input, options),
+          request: (input: PublicActionInputById["screenCapture.permissions.request"], options?: ActionExecutionOptions) => execute("screenCapture.permissions.request", input, options),
+        },
+        privacy: {
+          set: (input: PublicActionInputById["screenCapture.privacy.set"], options?: ActionExecutionOptions) => execute("screenCapture.privacy.set", input, options),
+        },
+        recent: {
+          list: (input: PublicActionInputById["screenCapture.recent.list"], options?: ActionExecutionOptions) => execute("screenCapture.recent.list", input, options),
+        },
+        recording: {
+          edit: (input: PublicActionInputById["screenCapture.recording.edit"], options?: ActionExecutionOptions) => execute("screenCapture.recording.edit", input, options),
+          pause: (input: PublicActionInputById["screenCapture.recording.pause"], options?: ActionExecutionOptions) => execute("screenCapture.recording.pause", input, options),
+          read: (input: PublicActionInputById["screenCapture.recording.read"], options?: ActionExecutionOptions) => execute("screenCapture.recording.read", input, options),
+          resume: (input: PublicActionInputById["screenCapture.recording.resume"], options?: ActionExecutionOptions) => execute("screenCapture.recording.resume", input, options),
+          status: (input: PublicActionInputById["screenCapture.recording.status"], options?: ActionExecutionOptions) => execute("screenCapture.recording.status", input, options),
+          stop: (input: PublicActionInputById["screenCapture.recording.stop"], options?: ActionExecutionOptions) => execute("screenCapture.recording.stop", input, options),
+        },
+        send: (input: PublicActionInputById["screenCapture.send"], options?: ActionExecutionOptions) => execute("screenCapture.send", input, options),
+        showInFolder: (input: PublicActionInputById["screenCapture.showInFolder"], options?: ActionExecutionOptions) => execute("screenCapture.showInFolder", input, options),
+        start: (input: PublicActionInputById["screenCapture.start"], options?: ActionExecutionOptions) => execute("screenCapture.start", input, options),
+        targets: {
+          list: (input: PublicActionInputById["screenCapture.targets.list"], options?: ActionExecutionOptions) => execute("screenCapture.targets.list", input, options),
+        },
+        windowText: {
+          read: (input: PublicActionInputById["screenCapture.windowText.read"], options?: ActionExecutionOptions) => execute("screenCapture.windowText.read", input, options),
+        },
+      }) as GeneratedActions["screenCapture"];
+    },
+    get secrets() {
+      return (namespaces["secrets"] ??= {
+        create: (input: PublicActionInputById["secrets.create"], options?: ActionExecutionOptions) => execute("secrets.create", input, options),
+        delete: (input: PublicActionInputById["secrets.delete"], options?: ActionExecutionOptions) => execute("secrets.delete", input, options),
+        export: (input: PublicActionInputById["secrets.export"], options?: ActionExecutionOptions) => execute("secrets.export", input, options),
+        link: (input: PublicActionInputById["secrets.link"], options?: ActionExecutionOptions) => execute("secrets.link", input, options),
+        list: (input: PublicActionInputById["secrets.list"], options?: ActionExecutionOptions) => execute("secrets.list", input, options),
+        request: (input: PublicActionInputById["secrets.request"], options?: ActionExecutionOptions) => execute("secrets.request", input, options),
+        shared: {
+          create: (input: PublicActionInputById["secrets.shared.create"], options?: ActionExecutionOptions) => execute("secrets.shared.create", input, options),
+          delete: (input: PublicActionInputById["secrets.shared.delete"], options?: ActionExecutionOptions) => execute("secrets.shared.delete", input, options),
+          disclosures: {
+            list: (input: PublicActionInputById["secrets.shared.disclosures.list"], options?: ActionExecutionOptions) => execute("secrets.shared.disclosures.list", input, options),
+          },
+          grants: {
+            set: (input: PublicActionInputById["secrets.shared.grants.set"], options?: ActionExecutionOptions) => execute("secrets.shared.grants.set", input, options),
+          },
+          hostedCredentials: {
+            list: (input: PublicActionInputById["secrets.shared.hostedCredentials.list"], options?: ActionExecutionOptions) => execute("secrets.shared.hostedCredentials.list", input, options),
+          },
+          list: (input: PublicActionInputById["secrets.shared.list"], options?: ActionExecutionOptions) => execute("secrets.shared.list", input, options),
+          promote: (input: PublicActionInputById["secrets.shared.promote"], options?: ActionExecutionOptions) => execute("secrets.shared.promote", input, options),
+          recipients: {
+            list: (input: PublicActionInputById["secrets.shared.recipients.list"], options?: ActionExecutionOptions) => execute("secrets.shared.recipients.list", input, options),
+          },
+          update: (input: PublicActionInputById["secrets.shared.update"], options?: ActionExecutionOptions) => execute("secrets.shared.update", input, options),
+        },
+        sources: {
+          verify: (input: PublicActionInputById["secrets.sources.verify"], options?: ActionExecutionOptions) => execute("secrets.sources.verify", input, options),
+        },
+        update: (input: PublicActionInputById["secrets.update"], options?: ActionExecutionOptions) => execute("secrets.update", input, options),
+        usedBy: (input: PublicActionInputById["secrets.usedBy"], options?: ActionExecutionOptions) => execute("secrets.usedBy", input, options),
+      }) as GeneratedActions["secrets"];
+    },
+    get servers() {
+      return (namespaces["servers"] ??= {
+        list: (input: PublicActionInputById["servers.list"], options?: ActionExecutionOptions) => execute("servers.list", input, options),
+      }) as GeneratedActions["servers"];
+    },
+    get session() {
+      return (namespaces["session"] ??= {
+        access: {
+          accounts: {
+            search: (input: PublicActionInputById["session.access.accounts.search"], options?: ActionExecutionOptions) => execute("session.access.accounts.search", input, options),
+          },
+          candidates: {
+            inspect: (input: PublicActionInputById["session.access.candidates.inspect"], options?: ActionExecutionOptions) => execute("session.access.candidates.inspect", input, options),
+          },
+          context: {
+            set: (input: PublicActionInputById["session.access.context.set"], options?: ActionExecutionOptions) => execute("session.access.context.set", input, options),
+          },
+          encryption: {
+            prepare: (input: PublicActionInputById["session.access.encryption.prepare"], options?: ActionExecutionOptions) => execute("session.access.encryption.prepare", input, options),
+            reprepare: (input: PublicActionInputById["session.access.encryption.reprepare"], options?: ActionExecutionOptions) => execute("session.access.encryption.reprepare", input, options),
+          },
+          grant: {
+            remove: (input: PublicActionInputById["session.access.grant.remove"], options?: ActionExecutionOptions) => execute("session.access.grant.remove", input, options),
+            set: (input: PublicActionInputById["session.access.grant.set"], options?: ActionExecutionOptions) => execute("session.access.grant.set", input, options),
+          },
+          grants: {
+            list: (input: PublicActionInputById["session.access.grants.list"], options?: ActionExecutionOptions) => execute("session.access.grants.list", input, options),
+          },
+          layout: {
+            update: (input: PublicActionInputById["session.access.layout.update"], options?: ActionExecutionOptions) => execute("session.access.layout.update", input, options),
+          },
+          principals: {
+            resolve: (input: PublicActionInputById["session.access.principals.resolve"], options?: ActionExecutionOptions) => execute("session.access.principals.resolve", input, options),
+          },
+        },
+        activity: {
+          get: (input: PublicActionInputById["session.activity.get"], options?: ActionExecutionOptions) => execute("session.activity.get", input, options),
+        },
+        agent: {
+          transition: (input: PublicActionInputById["session.agent.transition"], options?: ActionExecutionOptions) => execute("session.agent.transition", input, options),
+        },
+        approvalProfile: {
+          set: (input: PublicActionInputById["session.approval_profile.set"], options?: ActionExecutionOptions) => execute("session.approval_profile.set", input, options),
+        },
+        archive: (input: PublicActionInputById["session.archive"], options?: ActionExecutionOptions) => execute("session.archive", input, options),
+        attention: {
+          set: (input: PublicActionInputById["session.attention.set"], options?: ActionExecutionOptions) => execute("session.attention.set", input, options),
+        },
+        authoring: {
+          open: (input: PublicActionInputById["session.authoring.open"], options?: ActionExecutionOptions) => execute("session.authoring.open", input, options),
+        },
+        board: {
+          get: (input: PublicActionInputById["session.board.get"], options?: ActionExecutionOptions) => execute("session.board.get", input, options),
+          item: {
+            remove: (input: PublicActionInputById["session.board.item.remove"], options?: ActionExecutionOptions) => execute("session.board.item.remove", input, options),
+            upsert: (input: PublicActionInputById["session.board.item.upsert"], options?: ActionExecutionOptions) => execute("session.board.item.upsert", input, options),
+          },
+          layout: {
+            update: (input: PublicActionInputById["session.board.layout.update"], options?: ActionExecutionOptions) => execute("session.board.layout.update", input, options),
+          },
+        },
+        bot: {
+          face: {
+            set: (input: PublicActionInputById["session.bot.face.set"], options?: ActionExecutionOptions) => execute("session.bot.face.set", input, options),
+          },
+          set: (input: PublicActionInputById["session.bot.set"], options?: ActionExecutionOptions) => execute("session.bot.set", input, options),
+        },
+        capabilities: {
+          get: (input: PublicActionInputById["session.capabilities.get"], options?: ActionExecutionOptions) => execute("session.capabilities.get", input, options),
+          set: (input: PublicActionInputById["session.capabilities.set"], options?: ActionExecutionOptions) => execute("session.capabilities.set", input, options),
+        },
+        checkpoint: (input: PublicActionInputById["session.checkpoint"], options?: ActionExecutionOptions) => execute("session.checkpoint", input, options),
+        checkpointCodeRollback: (input: PublicActionInputById["session.checkpoint_code_rollback"], options?: ActionExecutionOptions) => execute("session.checkpoint_code_rollback", input, options),
+        compact: (input: PublicActionInputById["session.compact"], options?: ActionExecutionOptions) => execute("session.compact", input, options),
+        configOption: {
+          set: (input: PublicActionInputById["session.config_option.set"], options?: ActionExecutionOptions) => execute("session.config_option.set", input, options),
+        },
+        connectedServicesAuth: {
+          set: (input: PublicActionInputById["session.connected_services_auth.set"], options?: ActionExecutionOptions) => execute("session.connected_services_auth.set", input, options),
+        },
+        context: {
+          update: (input: PublicActionInputById["session.context.update"], options?: ActionExecutionOptions) => execute("session.context.update", input, options),
+        },
+        continuation: {
+          inspect: (input: PublicActionInputById["session.continuation.inspect"], options?: ActionExecutionOptions) => execute("session.continuation.inspect", input, options),
+        },
+        continueWithReplay: (input: PublicActionInputById["session.continue_with_replay"], options?: ActionExecutionOptions) => execute("session.continue_with_replay", input, options),
+        control: {
+          switch: (input: PublicActionInputById["session.control.switch"], options?: ActionExecutionOptions) => execute("session.control.switch", input, options),
+        },
+        coordinator: {
+          enable: (input: PublicActionInputById["session.coordinator.enable"], options?: ActionExecutionOptions) => execute("session.coordinator.enable", input, options),
+        },
+        delete: (input: PublicActionInputById["session.delete"], options?: ActionExecutionOptions) => execute("session.delete", input, options),
+        delivery: {
+          mute: {
+            list: (input: PublicActionInputById["session.delivery.mute.list"], options?: ActionExecutionOptions) => execute("session.delivery.mute.list", input, options),
+            remove: (input: PublicActionInputById["session.delivery.mute.remove"], options?: ActionExecutionOptions) => execute("session.delivery.mute.remove", input, options),
+            set: (input: PublicActionInputById["session.delivery.mute.set"], options?: ActionExecutionOptions) => execute("session.delivery.mute.set", input, options),
+          },
         },
         draft: {
-          discard: (input: PublicActionInputById["workflow.authoring.draft.discard"], options?: ActionExecutionOptions) => execute("workflow.authoring.draft.discard", input, options),
-          edit: (input: PublicActionInputById["workflow.authoring.draft.edit"], options?: ActionExecutionOptions) => execute("workflow.authoring.draft.edit", input, options),
-          get: (input: PublicActionInputById["workflow.authoring.draft.get"], options?: ActionExecutionOptions) => execute("workflow.authoring.draft.get", input, options),
-          redo: (input: PublicActionInputById["workflow.authoring.draft.redo"], options?: ActionExecutionOptions) => execute("workflow.authoring.draft.redo", input, options),
-          save: (input: PublicActionInputById["workflow.authoring.draft.save"], options?: ActionExecutionOptions) => execute("workflow.authoring.draft.save", input, options),
-          undo: (input: PublicActionInputById["workflow.authoring.draft.undo"], options?: ActionExecutionOptions) => execute("workflow.authoring.draft.undo", input, options),
+          agent: {
+            set: (input: PublicActionInputById["session.draft.agent.set"], options?: ActionExecutionOptions) => execute("session.draft.agent.set", input, options),
+          },
+          append: (input: PublicActionInputById["session.draft.append"], options?: ActionExecutionOptions) => execute("session.draft.append", input, options),
+          delete: (input: PublicActionInputById["session.draft.delete"], options?: ActionExecutionOptions) => execute("session.draft.delete", input, options),
+          directory: {
+            set: (input: PublicActionInputById["session.draft.directory.set"], options?: ActionExecutionOptions) => execute("session.draft.directory.set", input, options),
+          },
+          model: {
+            set: (input: PublicActionInputById["session.draft.model.set"], options?: ActionExecutionOptions) => execute("session.draft.model.set", input, options),
+          },
+          open: (input: PublicActionInputById["session.draft.open"], options?: ActionExecutionOptions) => execute("session.draft.open", input, options),
         },
-      },
-      definition: {
-        capture: (input: PublicActionInputById["workflow.definition.capture"], options?: ActionExecutionOptions) => execute("workflow.definition.capture", input, options),
-        create: (input: PublicActionInputById["workflow.definition.create"], options?: ActionExecutionOptions) => execute("workflow.definition.create", input, options),
-        delete: (input: PublicActionInputById["workflow.definition.delete"], options?: ActionExecutionOptions) => execute("workflow.definition.delete", input, options),
-        edit: (input: PublicActionInputById["workflow.definition.edit"], options?: ActionExecutionOptions) => execute("workflow.definition.edit", input, options),
-        export: (input: PublicActionInputById["workflow.definition.export"], options?: ActionExecutionOptions) => execute("workflow.definition.export", input, options),
-        get: (input: PublicActionInputById["workflow.definition.get"], options?: ActionExecutionOptions) => execute("workflow.definition.get", input, options),
-        import: (input: PublicActionInputById["workflow.definition.import"], options?: ActionExecutionOptions) => execute("workflow.definition.import", input, options),
-        list: (input: PublicActionInputById["workflow.definition.list"], options?: ActionExecutionOptions) => execute("workflow.definition.list", input, options),
-        update: (input: PublicActionInputById["workflow.definition.update"], options?: ActionExecutionOptions) => execute("workflow.definition.update", input, options),
-      },
-      discussion: {
-        round: {
-          project: (input: PublicActionInputById["workflow.discussion.round.project"], options?: ActionExecutionOptions) => execute("workflow.discussion.round.project", input, options),
+        events: {
+          get: (input: PublicActionInputById["session.events.get"], options?: ActionExecutionOptions) => execute("session.events.get", input, options),
         },
-      },
-      events: {
-        list: (input: PublicActionInputById["workflow.events.list"], options?: ActionExecutionOptions) => execute("workflow.events.list", input, options),
-      },
-      libraryView: {
-        get: (input: PublicActionInputById["workflow.library.view.get"], options?: ActionExecutionOptions) => execute("workflow.library.view.get", input, options),
-        reset: (input: PublicActionInputById["workflow.library.view.reset"], options?: ActionExecutionOptions) => execute("workflow.library.view.reset", input, options),
-        set: (input: PublicActionInputById["workflow.library.view.set"], options?: ActionExecutionOptions) => execute("workflow.library.view.set", input, options),
-      },
-      run: {
-        cancel: (input: PublicActionInputById["workflow.run.cancel"], options?: ActionExecutionOptions) => execute("workflow.run.cancel", input, options),
-        delete: (input: PublicActionInputById["workflow.run.delete"], options?: ActionExecutionOptions) => execute("workflow.run.delete", input, options),
-        get: (input: PublicActionInputById["workflow.run.get"], options?: ActionExecutionOptions) => execute("workflow.run.get", input, options),
-        invocations: {
-          completeReview: (input: PublicActionInputById["workflow.run.invocations.complete_review"], options?: ActionExecutionOptions) => execute("workflow.run.invocations.complete_review", input, options),
-          get: (input: PublicActionInputById["workflow.run.invocations.get"], options?: ActionExecutionOptions) => execute("workflow.run.invocations.get", input, options),
-          list: (input: PublicActionInputById["workflow.run.invocations.list"], options?: ActionExecutionOptions) => execute("workflow.run.invocations.list", input, options),
-          publishDraft: (input: PublicActionInputById["workflow.run.invocations.publish_draft"], options?: ActionExecutionOptions) => execute("workflow.run.invocations.publish_draft", input, options),
-          retry: (input: PublicActionInputById["workflow.run.invocations.retry"], options?: ActionExecutionOptions) => execute("workflow.run.invocations.retry", input, options),
+        exchange: {
+          control: (input: PublicActionInputById["session.exchange.control"], options?: ActionExecutionOptions) => execute("session.exchange.control", input, options),
         },
-        list: (input: PublicActionInputById["workflow.run.list"], options?: ActionExecutionOptions) => execute("workflow.run.list", input, options),
-        pause: (input: PublicActionInputById["workflow.run.pause"], options?: ActionExecutionOptions) => execute("workflow.run.pause", input, options),
-        readState: {
-          set: (input: PublicActionInputById["workflow.run.read_state.set"], options?: ActionExecutionOptions) => execute("workflow.run.read_state.set", input, options),
+        fork: (input: PublicActionInputById["session.fork"], options?: ActionExecutionOptions) => execute("session.fork", input, options),
+        goal: {
+          clear: (input: PublicActionInputById["session.goal.clear"], options?: ActionExecutionOptions) => execute("session.goal.clear", input, options),
+          get: (input: PublicActionInputById["session.goal.get"], options?: ActionExecutionOptions) => execute("session.goal.get", input, options),
+          set: (input: PublicActionInputById["session.goal.set"], options?: ActionExecutionOptions) => execute("session.goal.set", input, options),
         },
-        resume: (input: PublicActionInputById["workflow.run.resume"], options?: ActionExecutionOptions) => execute("workflow.run.resume", input, options),
-        review: {
-          draft: {
-            set: (input: PublicActionInputById["workflow.run.review.draft.set"], options?: ActionExecutionOptions) => execute("workflow.run.review.draft.set", input, options),
+        handoff: {
+          prepareTarget: {
+            resume: (input: PublicActionInputById["session.handoff.prepare_target.resume"], options?: ActionExecutionOptions) => execute("session.handoff.prepare_target.resume", input, options),
+          },
+          start: (input: PublicActionInputById["session.handoff"], options?: ActionExecutionOptions) => execute("session.handoff", input, options),
+          status: {
+            get: (input: PublicActionInputById["session.handoff.status.get"], options?: ActionExecutionOptions) => execute("session.handoff.status.get", input, options),
           },
         },
-        start: (input: PublicActionInputById["workflow.run.start"], options?: ActionExecutionOptions) => execute("workflow.run.start", input, options),
-        summaries: (input: PublicActionInputById["workflow.run.summaries"], options?: ActionExecutionOptions) => execute("workflow.run.summaries", input, options),
-        wait: (input: PublicActionInputById["workflow.run.wait"], options?: ActionExecutionOptions) => execute("workflow.run.wait", input, options),
-      },
-      runView: {
-        get: (input: PublicActionInputById["workflow.run.view.get"], options?: ActionExecutionOptions) => execute("workflow.run.view.get", input, options),
-        reset: (input: PublicActionInputById["workflow.run.view.reset"], options?: ActionExecutionOptions) => execute("workflow.run.view.reset", input, options),
-        set: (input: PublicActionInputById["workflow.run.view.set"], options?: ActionExecutionOptions) => execute("workflow.run.view.set", input, options),
-      },
-      starters: {
-        list: (input: PublicActionInputById["workflow.starters.list"], options?: ActionExecutionOptions) => execute("workflow.starters.list", input, options),
-        resolve: (input: PublicActionInputById["workflow.starters.resolve"], options?: ActionExecutionOptions) => execute("workflow.starters.resolve", input, options),
-      },
-      subjects: {
-        list: (input: PublicActionInputById["workflow.subjects.list"], options?: ActionExecutionOptions) => execute("workflow.subjects.list", input, options),
-      },
-      trigger: {
-        add: (input: PublicActionInputById["workflow.trigger.add"], options?: ActionExecutionOptions) => execute("workflow.trigger.add", input, options),
-        list: (input: PublicActionInputById["workflow.trigger.list"], options?: ActionExecutionOptions) => execute("workflow.trigger.list", input, options),
-        remove: (input: PublicActionInputById["workflow.trigger.remove"], options?: ActionExecutionOptions) => execute("workflow.trigger.remove", input, options),
-        runNow: (input: PublicActionInputById["workflow.trigger.run_now"], options?: ActionExecutionOptions) => execute("workflow.trigger.run_now", input, options),
-        test: (input: PublicActionInputById["workflow.trigger.test"], options?: ActionExecutionOptions) => execute("workflow.trigger.test", input, options),
-        update: (input: PublicActionInputById["workflow.trigger.update"], options?: ActionExecutionOptions) => execute("workflow.trigger.update", input, options),
-      },
-      validate: (input: PublicActionInputById["workflow.validate"], options?: ActionExecutionOptions) => execute("workflow.validate", input, options),
+        history: {
+          get: (input: PublicActionInputById["session.history.get"], options?: ActionExecutionOptions) => execute("session.history.get", input, options),
+        },
+        hooks: {
+          manage: (input: PublicActionInputById["session.hooks.manage"], options?: ActionExecutionOptions) => execute("session.hooks.manage", input, options),
+        },
+        input: {
+          handoff: (input: PublicActionInputById["session.input.handoff"], options?: ActionExecutionOptions) => execute("session.input.handoff", input, options),
+          result: {
+            get: (input: PublicActionInputById["session.input.result.get"], options?: ActionExecutionOptions) => execute("session.input.result.get", input, options),
+          },
+        },
+        instructions: {
+          set: (input: PublicActionInputById["session.instructions.set"], options?: ActionExecutionOptions) => execute("session.instructions.set", input, options),
+        },
+        list: (input: PublicActionInputById["session.list"], options?: ActionExecutionOptions) => execute("session.list", input, options),
+        listView: {
+          get: (input: PublicActionInputById["session.list.view.get"], options?: ActionExecutionOptions) => execute("session.list.view.get", input, options),
+          reset: (input: PublicActionInputById["session.list.view.reset"], options?: ActionExecutionOptions) => execute("session.list.view.reset", input, options),
+          set: (input: PublicActionInputById["session.list.view.set"], options?: ActionExecutionOptions) => execute("session.list.view.set", input, options),
+        },
+        log: {
+          tail: (input: PublicActionInputById["session.log.tail"], options?: ActionExecutionOptions) => execute("session.log.tail", input, options),
+        },
+        manager: {
+          set: (input: PublicActionInputById["session.manager.set"], options?: ActionExecutionOptions) => execute("session.manager.set", input, options),
+        },
+        memory: {
+          set: (input: PublicActionInputById["session.memory.set"], options?: ActionExecutionOptions) => execute("session.memory.set", input, options),
+        },
+        message: {
+          reply: (input: PublicActionInputById["session.message.reply"], options?: ActionExecutionOptions) => execute("session.message.reply", input, options),
+          send: (input: PublicActionInputById["session.message.send"], options?: ActionExecutionOptions) => execute("session.message.send", input, options),
+        },
+        messages: {
+          pins: (input: PublicActionInputById["session.messages.pins"], options?: ActionExecutionOptions) => execute("session.messages.pins", input, options),
+          recent: {
+            get: (input: PublicActionInputById["session.messages.recent.get"], options?: ActionExecutionOptions) => execute("session.messages.recent.get", input, options),
+          },
+        },
+        mode: {
+          set: (input: PublicActionInputById["session.mode.set"], options?: ActionExecutionOptions) => execute("session.mode.set", input, options),
+        },
+        model: {
+          set: (input: PublicActionInputById["session.model.set"], options?: ActionExecutionOptions) => execute("session.model.set", input, options),
+          unarm: (input: PublicActionInputById["session.model.unarm"], options?: ActionExecutionOptions) => execute("session.model.unarm", input, options),
+        },
+        needsYou: {
+          raise: (input: PublicActionInputById["session.needs_you.raise"], options?: ActionExecutionOptions) => execute("session.needs_you.raise", input, options),
+        },
+        notes: {
+          set: (input: PublicActionInputById["session.notes.set"], options?: ActionExecutionOptions) => execute("session.notes.set", input, options),
+        },
+        open: (input: PublicActionInputById["session.open"], options?: ActionExecutionOptions) => execute("session.open", input, options),
+        organization: {
+          appearance: {
+            set: (input: PublicActionInputById["session.organization.appearance.set"], options?: ActionExecutionOptions) => execute("session.organization.appearance.set", input, options),
+          },
+          move: (input: PublicActionInputById["session.organization.move"], options?: ActionExecutionOptions) => execute("session.organization.move", input, options),
+          pin: {
+            set: (input: PublicActionInputById["session.organization.pin.set"], options?: ActionExecutionOptions) => execute("session.organization.pin.set", input, options),
+          },
+        },
+        pending: {
+          action: {
+            set: (input: PublicActionInputById["session.pending.action.set"], options?: ActionExecutionOptions) => execute("session.pending.action.set", input, options),
+          },
+          dismiss: (input: PublicActionInputById["session.pending.dismiss"], options?: ActionExecutionOptions) => execute("session.pending.dismiss", input, options),
+          edit: (input: PublicActionInputById["session.pending.edit"], options?: ActionExecutionOptions) => execute("session.pending.edit", input, options),
+          markHandled: (input: PublicActionInputById["session.pending.markHandled"], options?: ActionExecutionOptions) => execute("session.pending.markHandled", input, options),
+          next: (input: PublicActionInputById["session.pending.next"], options?: ActionExecutionOptions) => execute("session.pending.next", input, options),
+          reorder: (input: PublicActionInputById["session.pending.reorder"], options?: ActionExecutionOptions) => execute("session.pending.reorder", input, options),
+          requeue: (input: PublicActionInputById["session.pending.requeue"], options?: ActionExecutionOptions) => execute("session.pending.requeue", input, options),
+          resetStart: {
+            cancel: (input: PublicActionInputById["session.pending.resetStart.cancel"], options?: ActionExecutionOptions) => execute("session.pending.resetStart.cancel", input, options),
+            set: (input: PublicActionInputById["session.pending.resetStart.set"], options?: ActionExecutionOptions) => execute("session.pending.resetStart.set", input, options),
+          },
+          retry: (input: PublicActionInputById["session.pending.retry"], options?: ActionExecutionOptions) => execute("session.pending.retry", input, options),
+          sendAsNew: (input: PublicActionInputById["session.pending.sendAsNew"], options?: ActionExecutionOptions) => execute("session.pending.sendAsNew", input, options),
+          sendNow: (input: PublicActionInputById["session.pending.sendNow"], options?: ActionExecutionOptions) => execute("session.pending.sendNow", input, options),
+          withdraw: (input: PublicActionInputById["session.pending.withdraw"], options?: ActionExecutionOptions) => execute("session.pending.withdraw", input, options),
+        },
+        pendingInput: {
+          interruptAndRun: (input: PublicActionInputById["session.pendingInput.interruptAndRun"], options?: ActionExecutionOptions) => execute("session.pendingInput.interruptAndRun", input, options),
+        },
+        permission: {
+          remote: {
+            grants: {
+              list: (input: PublicActionInputById["session.permission.remote.grants.list"], options?: ActionExecutionOptions) => execute("session.permission.remote.grants.list", input, options),
+              revoke: (input: PublicActionInputById["session.permission.remote.grants.revoke"], options?: ActionExecutionOptions) => execute("session.permission.remote.grants.revoke", input, options),
+            },
+          },
+          respond: (input: PublicActionInputById["session.permission.respond"], options?: ActionExecutionOptions) => execute("session.permission.respond", input, options),
+        },
+        permissionMode: {
+          set: (input: PublicActionInputById["session.permission_mode.set"], options?: ActionExecutionOptions) => execute("session.permission_mode.set", input, options),
+        },
+        publicLink: {
+          create: (input: PublicActionInputById["session.public_link.create"], options?: ActionExecutionOptions) => execute("session.public_link.create", input, options),
+          get: (input: PublicActionInputById["session.public_link.get"], options?: ActionExecutionOptions) => execute("session.public_link.get", input, options),
+          remove: (input: PublicActionInputById["session.public_link.remove"], options?: ActionExecutionOptions) => execute("session.public_link.remove", input, options),
+        },
+        readState: {
+          set: (input: PublicActionInputById["session.read_state.set"], options?: ActionExecutionOptions) => execute("session.read_state.set", input, options),
+        },
+        responsibility: {
+          candidates: {
+            list: (input: PublicActionInputById["session.responsibility.candidates.list"], options?: ActionExecutionOptions) => execute("session.responsibility.candidates.list", input, options),
+          },
+          set: (input: PublicActionInputById["session.responsibility.set"], options?: ActionExecutionOptions) => execute("session.responsibility.set", input, options),
+        },
+        restore: (input: PublicActionInputById["session.restore"], options?: ActionExecutionOptions) => execute("session.restore", input, options),
+        role: {
+          set: (input: PublicActionInputById["session.role.set"], options?: ActionExecutionOptions) => execute("session.role.set", input, options),
+        },
+        roles: {
+          add: (input: PublicActionInputById["session.roles.add"], options?: ActionExecutionOptions) => execute("session.roles.add", input, options),
+          applyToReports: (input: PublicActionInputById["session.roles.apply_to_reports"], options?: ActionExecutionOptions) => execute("session.roles.apply_to_reports", input, options),
+          override: {
+            clear: (input: PublicActionInputById["session.roles.override.clear"], options?: ActionExecutionOptions) => execute("session.roles.override.clear", input, options),
+            set: (input: PublicActionInputById["session.roles.override.set"], options?: ActionExecutionOptions) => execute("session.roles.override.set", input, options),
+          },
+          remove: (input: PublicActionInputById["session.roles.remove"], options?: ActionExecutionOptions) => execute("session.roles.remove", input, options),
+        },
+        rollback: (input: PublicActionInputById["session.rollback"], options?: ActionExecutionOptions) => execute("session.rollback", input, options),
+        runtime: {
+          refresh: (input: PublicActionInputById["session.runtime.refresh"], options?: ActionExecutionOptions) => execute("session.runtime.refresh", input, options),
+        },
+        section: {
+          set: (input: PublicActionInputById["session.section.set"], options?: ActionExecutionOptions) => execute("session.section.set", input, options),
+        },
+        sections: {
+          archive: (input: PublicActionInputById["session.sections.archive"], options?: ActionExecutionOptions) => execute("session.sections.archive", input, options),
+          create: (input: PublicActionInputById["session.sections.create"], options?: ActionExecutionOptions) => execute("session.sections.create", input, options),
+          delete: (input: PublicActionInputById["session.sections.delete"], options?: ActionExecutionOptions) => execute("session.sections.delete", input, options),
+          list: (input: PublicActionInputById["session.sections.list"], options?: ActionExecutionOptions) => execute("session.sections.list", input, options),
+          reorder: (input: PublicActionInputById["session.sections.reorder"], options?: ActionExecutionOptions) => execute("session.sections.reorder", input, options),
+          update: (input: PublicActionInputById["session.sections.update"], options?: ActionExecutionOptions) => execute("session.sections.update", input, options),
+        },
+        skillCatalog: {
+          list: (input: PublicActionInputById["session.skill_catalog.list"], options?: ActionExecutionOptions) => execute("session.skill_catalog.list", input, options),
+        },
+        spaceMembership: {
+          set: (input: PublicActionInputById["session.space_membership.set"], options?: ActionExecutionOptions) => execute("session.space_membership.set", input, options),
+        },
+        spawnNew: (input: PublicActionInputById["session.spawn_new"], options?: ActionExecutionOptions) => execute("session.spawn_new", input, options),
+        status: {
+          clear: (input: PublicActionInputById["session.status.clear"], options?: ActionExecutionOptions) => execute("session.status.clear", input, options),
+          get: (input: PublicActionInputById["session.status.get"], options?: ActionExecutionOptions) => execute("session.status.get", input, options),
+          setProgress: (input: PublicActionInputById["session.status.set_progress"], options?: ActionExecutionOptions) => execute("session.status.set_progress", input, options),
+          setReason: (input: PublicActionInputById["session.status.set_reason"], options?: ActionExecutionOptions) => execute("session.status.set_reason", input, options),
+        },
+        stop: (input: PublicActionInputById["session.stop"], options?: ActionExecutionOptions) => execute("session.stop", input, options),
+        tags: {
+          create: (input: PublicActionInputById["session.tags.create"], options?: ActionExecutionOptions) => execute("session.tags.create", input, options),
+          delete: (input: PublicActionInputById["session.tags.delete"], options?: ActionExecutionOptions) => execute("session.tags.delete", input, options),
+          list: (input: PublicActionInputById["session.tags.list"], options?: ActionExecutionOptions) => execute("session.tags.list", input, options),
+          rename: (input: PublicActionInputById["session.tags.rename"], options?: ActionExecutionOptions) => execute("session.tags.rename", input, options),
+          set: (input: PublicActionInputById["session.tags.set"], options?: ActionExecutionOptions) => execute("session.tags.set", input, options),
+        },
+        target: {
+          primary: {
+            set: (input: PublicActionInputById["session.target.primary.set"], options?: ActionExecutionOptions) => execute("session.target.primary.set", input, options),
+          },
+          tracked: {
+            set: (input: PublicActionInputById["session.target.tracked.set"], options?: ActionExecutionOptions) => execute("session.target.tracked.set", input, options),
+          },
+        },
+        targets: {
+          resolve: (input: PublicActionInputById["session.targets.resolve"], options?: ActionExecutionOptions) => execute("session.targets.resolve", input, options),
+        },
+        tasks: {
+          set: (input: PublicActionInputById["session.tasks.set"], options?: ActionExecutionOptions) => execute("session.tasks.set", input, options),
+        },
+        terminalComposer: {
+          clear: (input: PublicActionInputById["session.terminalComposer.clear"], options?: ActionExecutionOptions) => execute("session.terminalComposer.clear", input, options),
+        },
+        terminals: {
+          close: (input: PublicActionInputById["session.terminals.close"], options?: ActionExecutionOptions) => execute("session.terminals.close", input, options),
+          closeOthers: (input: PublicActionInputById["session.terminals.close_others"], options?: ActionExecutionOptions) => execute("session.terminals.close_others", input, options),
+          closeTab: (input: PublicActionInputById["session.terminals.close_tab"], options?: ActionExecutionOptions) => execute("session.terminals.close_tab", input, options),
+          detach: (input: PublicActionInputById["session.terminals.detach"], options?: ActionExecutionOptions) => execute("session.terminals.detach", input, options),
+          focus: (input: PublicActionInputById["session.terminals.focus"], options?: ActionExecutionOptions) => execute("session.terminals.focus", input, options),
+          list: (input: PublicActionInputById["session.terminals.list"], options?: ActionExecutionOptions) => execute("session.terminals.list", input, options),
+          listView: (input: PublicActionInputById["session.terminals.list_view"], options?: ActionExecutionOptions) => execute("session.terminals.list_view", input, options),
+          open: (input: PublicActionInputById["session.terminals.open"], options?: ActionExecutionOptions) => execute("session.terminals.open", input, options),
+          openInDetails: (input: PublicActionInputById["session.terminals.open_in_details"], options?: ActionExecutionOptions) => execute("session.terminals.open_in_details", input, options),
+          rename: (input: PublicActionInputById["session.terminals.rename"], options?: ActionExecutionOptions) => execute("session.terminals.rename", input, options),
+          reorder: (input: PublicActionInputById["session.terminals.reorder"], options?: ActionExecutionOptions) => execute("session.terminals.reorder", input, options),
+          resize: (input: PublicActionInputById["session.terminals.resize"], options?: ActionExecutionOptions) => execute("session.terminals.resize", input, options),
+          restart: (input: PublicActionInputById["session.terminals.restart"], options?: ActionExecutionOptions) => execute("session.terminals.restart", input, options),
+          runScript: (input: PublicActionInputById["session.terminals.run_script"], options?: ActionExecutionOptions) => execute("session.terminals.run_script", input, options),
+          split: (input: PublicActionInputById["session.terminals.split"], options?: ActionExecutionOptions) => execute("session.terminals.split", input, options),
+        },
+        title: {
+          set: (input: PublicActionInputById["session.title.set"], options?: ActionExecutionOptions) => execute("session.title.set", input, options),
+        },
+        transcript: {
+          get: (input: PublicActionInputById["session.transcript.get"], options?: ActionExecutionOptions) => execute("session.transcript.get", input, options),
+        },
+        turn: {
+          cancel: (input: PublicActionInputById["session.turn.cancel"], options?: ActionExecutionOptions) => execute("session.turn.cancel", input, options),
+        },
+        unarchive: (input: PublicActionInputById["session.unarchive"], options?: ActionExecutionOptions) => execute("session.unarchive", input, options),
+        update: {
+          post: (input: PublicActionInputById["session.update.post"], options?: ActionExecutionOptions) => execute("session.update.post", input, options),
+        },
+        usageLimit: {
+          checkNow: (input: PublicActionInputById["session.usageLimit.checkNow"], options?: ActionExecutionOptions) => execute("session.usageLimit.checkNow", input, options),
+          consumeResetCredit: (input: PublicActionInputById["session.usageLimit.consumeResetCredit"], options?: ActionExecutionOptions) => execute("session.usageLimit.consumeResetCredit", input, options),
+          waitResume: {
+            cancel: (input: PublicActionInputById["session.usageLimit.waitResume.cancel"], options?: ActionExecutionOptions) => execute("session.usageLimit.waitResume.cancel", input, options),
+            enable: (input: PublicActionInputById["session.usageLimit.waitResume.enable"], options?: ActionExecutionOptions) => execute("session.usageLimit.waitResume.enable", input, options),
+          },
+        },
+        userAction: {
+          answer: (input: PublicActionInputById["session.user_action.answer"], options?: ActionExecutionOptions) => execute("session.user_action.answer", input, options),
+        },
+        vendorPluginCatalog: {
+          list: (input: PublicActionInputById["session.vendor_plugin_catalog.list"], options?: ActionExecutionOptions) => execute("session.vendor_plugin_catalog.list", input, options),
+        },
+        voice: {
+          preference: {
+            set: (input: PublicActionInputById["session.voice.preference.set"], options?: ActionExecutionOptions) => execute("session.voice.preference.set", input, options),
+          },
+        },
+        wait: {
+          idle: (input: PublicActionInputById["session.wait.idle"], options?: ActionExecutionOptions) => execute("session.wait.idle", input, options),
+        },
+        work: {
+          get: (input: PublicActionInputById["session.work.get"], options?: ActionExecutionOptions) => execute("session.work.get", input, options),
+        },
+        workspace: {
+          return: {
+            apply: (input: PublicActionInputById["session.workspace.return.apply"], options?: ActionExecutionOptions) => execute("session.workspace.return.apply", input, options),
+            capture: (input: PublicActionInputById["session.workspace.return.capture"], options?: ActionExecutionOptions) => execute("session.workspace.return.capture", input, options),
+            prepare: (input: PublicActionInputById["session.workspace.return.prepare"], options?: ActionExecutionOptions) => execute("session.workspace.return.prepare", input, options),
+          },
+        },
+        workState: {
+          get: (input: PublicActionInputById["session.work_state.get"], options?: ActionExecutionOptions) => execute("session.work_state.get", input, options),
+        },
+      }) as GeneratedActions["session"];
     },
-    workspace: {
-      files: {
-        exec: (input: PublicActionInputById["workspace.files.exec"], options?: ActionExecutionOptions) => execute("workspace.files.exec", input, options),
-        link: {
-          get: (input: PublicActionInputById["workspace.files.link.get"], options?: ActionExecutionOptions) => execute("workspace.files.link.get", input, options),
+    get sessions() {
+      return (namespaces["sessions"] ??= {
+        external: {
+          backgroundFollow: {
+            set: (input: PublicActionInputById["sessions.external.backgroundFollow.set"], options?: ActionExecutionOptions) => execute("sessions.external.backgroundFollow.set", input, options),
+          },
+          candidate: {
+            delete: (input: PublicActionInputById["sessions.external.candidate.delete"], options?: ActionExecutionOptions) => execute("sessions.external.candidate.delete", input, options),
+          },
+          follow: (input: PublicActionInputById["sessions.external.follow"], options?: ActionExecutionOptions) => execute("sessions.external.follow", input, options),
+          link: {
+            ensure: (input: PublicActionInputById["sessions.external.link.ensure"], options?: ActionExecutionOptions) => execute("sessions.external.link.ensure", input, options),
+          },
+          listCandidates: (input: PublicActionInputById["sessions.external.candidates.list"], options?: ActionExecutionOptions) => execute("sessions.external.candidates.list", input, options),
+          materialize: {
+            start: (input: PublicActionInputById["sessions.external.materialize.start"], options?: ActionExecutionOptions) => execute("sessions.external.materialize.start", input, options),
+          },
+          operation: {
+            cancel: (input: PublicActionInputById["sessions.external.operation.cancel"], options?: ActionExecutionOptions) => execute("sessions.external.operation.cancel", input, options),
+            discard: (input: PublicActionInputById["sessions.external.operation.discard"], options?: ActionExecutionOptions) => execute("sessions.external.operation.discard", input, options),
+            resume: (input: PublicActionInputById["sessions.external.operation.resume"], options?: ActionExecutionOptions) => execute("sessions.external.operation.resume", input, options),
+            retry: (input: PublicActionInputById["sessions.external.operation.retry"], options?: ActionExecutionOptions) => execute("sessions.external.operation.retry", input, options),
+            status: {
+              get: (input: PublicActionInputById["sessions.external.operation.status.get"], options?: ActionExecutionOptions) => execute("sessions.external.operation.status.get", input, options),
+            },
+          },
+          pageTranscript: (input: PublicActionInputById["sessions.external.transcript.page"], options?: ActionExecutionOptions) => execute("sessions.external.transcript.page", input, options),
+          readAfterTranscript: (input: PublicActionInputById["sessions.external.transcript.readAfter"], options?: ActionExecutionOptions) => execute("sessions.external.transcript.readAfter", input, options),
+          status: {
+            get: (input: PublicActionInputById["sessions.external.status.get"], options?: ActionExecutionOptions) => execute("sessions.external.status.get", input, options),
+          },
+          takeover: {
+            start: (input: PublicActionInputById["sessions.external.takeover.start"], options?: ActionExecutionOptions) => execute("sessions.external.takeover.start", input, options),
+          },
+          unfollow: (input: PublicActionInputById["sessions.external.unfollow"], options?: ActionExecutionOptions) => execute("sessions.external.unfollow", input, options),
         },
-        replace: {
-          apply: (input: PublicActionInputById["workspace.files.replace"], options?: ActionExecutionOptions) => execute("workspace.files.replace", input, options),
-          preview: (input: PublicActionInputById["workspace.files.replace.preview"], options?: ActionExecutionOptions) => execute("workspace.files.replace.preview", input, options),
+        spawn: {
+          capabilities: {
+            preview: (input: PublicActionInputById["sessions.spawn.capabilities.preview"], options?: ActionExecutionOptions) => execute("sessions.spawn.capabilities.preview", input, options),
+          },
+          connectedServices: {
+            list: (input: PublicActionInputById["sessions.spawn.connected_services.list"], options?: ActionExecutionOptions) => execute("sessions.spawn.connected_services.list", input, options),
+          },
+          mcpServers: {
+            preview: (input: PublicActionInputById["sessions.spawn.mcp_servers.preview"], options?: ActionExecutionOptions) => execute("sessions.spawn.mcp_servers.preview", input, options),
+          },
+          profiles: {
+            list: (input: PublicActionInputById["sessions.spawn.profiles.list"], options?: ActionExecutionOptions) => execute("sessions.spawn.profiles.list", input, options),
+          },
         },
-        search: (input: PublicActionInputById["workspace.files.search"], options?: ActionExecutionOptions) => execute("workspace.files.search", input, options),
-      },
-      groups: {
-        focus: (input: PublicActionInputById["workspace.groups.focus"], options?: ActionExecutionOptions) => execute("workspace.groups.focus", input, options),
-        maximize: (input: PublicActionInputById["workspace.groups.maximize"], options?: ActionExecutionOptions) => execute("workspace.groups.maximize", input, options),
-        restore: (input: PublicActionInputById["workspace.groups.restore"], options?: ActionExecutionOptions) => execute("workspace.groups.restore", input, options),
-      },
-      resize: (input: PublicActionInputById["workspace.resize"], options?: ActionExecutionOptions) => execute("workspace.resize", input, options),
-      split: (input: PublicActionInputById["workspace.split"], options?: ActionExecutionOptions) => execute("workspace.split", input, options),
-      sync: {
-        conflict: {
-          inspect: (input: PublicActionInputById["workspace.sync.conflict.inspect"], options?: ActionExecutionOptions) => execute("workspace.sync.conflict.inspect", input, options),
-          resolve: (input: PublicActionInputById["workspace.sync.conflict.resolve"], options?: ActionExecutionOptions) => execute("workspace.sync.conflict.resolve", input, options),
+        subagents: {
+          control: (input: PublicActionInputById["sessions.subagents.control"], options?: ActionExecutionOptions) => execute("sessions.subagents.control", input, options),
+          get: (input: PublicActionInputById["sessions.subagents.get"], options?: ActionExecutionOptions) => execute("sessions.subagents.get", input, options),
+          list: (input: PublicActionInputById["sessions.subagents.list"], options?: ActionExecutionOptions) => execute("sessions.subagents.list", input, options),
+          watch: (input: PublicActionInputById["sessions.subagents.watch"], options?: ActionExecutionOptions) => execute("sessions.subagents.watch", input, options),
         },
-        conflicts: {
-          list: (input: PublicActionInputById["workspace.sync.conflicts.list"], options?: ActionExecutionOptions) => execute("workspace.sync.conflicts.list", input, options),
+      }) as GeneratedActions["sessions"];
+    },
+    get settings() {
+      return (namespaces["settings"] ??= {
+        columnFilter: {
+          clear: (input: PublicActionInputById["settings.column.filter.clear"], options?: ActionExecutionOptions) => execute("settings.column.filter.clear", input, options),
+          get: (input: PublicActionInputById["settings.column.filter.get"], options?: ActionExecutionOptions) => execute("settings.column.filter.get", input, options),
+          set: (input: PublicActionInputById["settings.column.filter.set"], options?: ActionExecutionOptions) => execute("settings.column.filter.set", input, options),
         },
-        relationship: {
-          create: (input: PublicActionInputById["workspace.sync.relationship.create"], options?: ActionExecutionOptions) => execute("workspace.sync.relationship.create", input, options),
-          disable: (input: PublicActionInputById["workspace.sync.relationship.disable"], options?: ActionExecutionOptions) => execute("workspace.sync.relationship.disable", input, options),
-          enable: (input: PublicActionInputById["workspace.sync.relationship.enable"], options?: ActionExecutionOptions) => execute("workspace.sync.relationship.enable", input, options),
-          flush: (input: PublicActionInputById["workspace.sync.relationship.flush"], options?: ActionExecutionOptions) => execute("workspace.sync.relationship.flush", input, options),
-          replace: (input: PublicActionInputById["workspace.sync.relationship.replace"], options?: ActionExecutionOptions) => execute("workspace.sync.relationship.replace", input, options),
-          terminate: (input: PublicActionInputById["workspace.sync.relationship.terminate"], options?: ActionExecutionOptions) => execute("workspace.sync.relationship.terminate", input, options),
+        get: (input: PublicActionInputById["settings.get"], options?: ActionExecutionOptions) => execute("settings.get", input, options),
+        invoke: (input: PublicActionInputById["settings.invoke"], options?: ActionExecutionOptions) => execute("settings.invoke", input, options),
+        list: (input: PublicActionInputById["settings.list"], options?: ActionExecutionOptions) => execute("settings.list", input, options),
+        reset: (input: PublicActionInputById["settings.reset"], options?: ActionExecutionOptions) => execute("settings.reset", input, options),
+        set: (input: PublicActionInputById["settings.set"], options?: ActionExecutionOptions) => execute("settings.set", input, options),
+      }) as GeneratedActions["settings"];
+    },
+    get shell() {
+      return (namespaces["shell"] ??= {
+        column: {
+          get: (input: PublicActionInputById["shell.column.get"], options?: ActionExecutionOptions) => execute("shell.column.get", input, options),
+          set: (input: PublicActionInputById["shell.column.set"], options?: ActionExecutionOptions) => execute("shell.column.set", input, options),
         },
-        relationships: {
-          list: (input: PublicActionInputById["workspace.sync.relationships.list"], options?: ActionExecutionOptions) => execute("workspace.sync.relationships.list", input, options),
+      }) as GeneratedActions["shell"];
+    },
+    get skills() {
+      return (namespaces["skills"] ??= {
+        create: (input: PublicActionInputById["skills.create"], options?: ActionExecutionOptions) => execute("skills.create", input, options),
+        delete: (input: PublicActionInputById["skills.delete"], options?: ActionExecutionOptions) => execute("skills.delete", input, options),
+        duplicate: (input: PublicActionInputById["skills.duplicate"], options?: ActionExecutionOptions) => execute("skills.duplicate", input, options),
+        export: (input: PublicActionInputById["skills.export"], options?: ActionExecutionOptions) => execute("skills.export", input, options),
+        found: {
+          adopt: (input: PublicActionInputById["skills.found.adopt"], options?: ActionExecutionOptions) => execute("skills.found.adopt", input, options),
+          list: (input: PublicActionInputById["skills.found.list"], options?: ActionExecutionOptions) => execute("skills.found.list", input, options),
+          read: (input: PublicActionInputById["skills.found.read"], options?: ActionExecutionOptions) => execute("skills.found.read", input, options),
         },
-      },
-      tabs: {
-        activate: (input: PublicActionInputById["workspace.tabs.activate"], options?: ActionExecutionOptions) => execute("workspace.tabs.activate", input, options),
-        close: (input: PublicActionInputById["workspace.tabs.close"], options?: ActionExecutionOptions) => execute("workspace.tabs.close", input, options),
-        closeAll: (input: PublicActionInputById["workspace.tabs.close_all"], options?: ActionExecutionOptions) => execute("workspace.tabs.close_all", input, options),
-        closed: {
-          list: (input: PublicActionInputById["workspace.tabs.closed.list"], options?: ActionExecutionOptions) => execute("workspace.tabs.closed.list", input, options),
+        install: (input: PublicActionInputById["skills.install"], options?: ActionExecutionOptions) => execute("skills.install", input, options),
+        list: (input: PublicActionInputById["skills.list"], options?: ActionExecutionOptions) => execute("skills.list", input, options),
+        machine: {
+          install: (input: PublicActionInputById["skills.machine.install"], options?: ActionExecutionOptions) => execute("skills.machine.install", input, options),
+          uninstall: (input: PublicActionInputById["skills.machine.uninstall"], options?: ActionExecutionOptions) => execute("skills.machine.uninstall", input, options),
         },
-        closeLeft: (input: PublicActionInputById["workspace.tabs.close_left"], options?: ActionExecutionOptions) => execute("workspace.tabs.close_left", input, options),
-        closeOthers: (input: PublicActionInputById["workspace.tabs.close_others"], options?: ActionExecutionOptions) => execute("workspace.tabs.close_others", input, options),
-        closeRight: (input: PublicActionInputById["workspace.tabs.close_right"], options?: ActionExecutionOptions) => execute("workspace.tabs.close_right", input, options),
-        list: (input: PublicActionInputById["workspace.tabs.list"], options?: ActionExecutionOptions) => execute("workspace.tabs.list", input, options),
-        move: (input: PublicActionInputById["workspace.tabs.move"], options?: ActionExecutionOptions) => execute("workspace.tabs.move", input, options),
-        open: (input: PublicActionInputById["workspace.tabs.open"], options?: ActionExecutionOptions) => execute("workspace.tabs.open", input, options),
-        pin: (input: PublicActionInputById["workspace.tabs.pin"], options?: ActionExecutionOptions) => execute("workspace.tabs.pin", input, options),
-        reopen: (input: PublicActionInputById["workspace.tabs.reopen"], options?: ActionExecutionOptions) => execute("workspace.tabs.reopen", input, options),
-        reorder: (input: PublicActionInputById["workspace.tabs.reorder"], options?: ActionExecutionOptions) => execute("workspace.tabs.reorder", input, options),
-      },
+        read: (input: PublicActionInputById["skills.read"], options?: ActionExecutionOptions) => execute("skills.read", input, options),
+        rules: {
+          set: (input: PublicActionInputById["skills.rules.set"], options?: ActionExecutionOptions) => execute("skills.rules.set", input, options),
+        },
+        update: (input: PublicActionInputById["skills.update"], options?: ActionExecutionOptions) => execute("skills.update", input, options),
+        updates: {
+          apply: (input: PublicActionInputById["skills.updates.apply"], options?: ActionExecutionOptions) => execute("skills.updates.apply", input, options),
+          diff: (input: PublicActionInputById["skills.updates.diff"], options?: ActionExecutionOptions) => execute("skills.updates.diff", input, options),
+        },
+      }) as GeneratedActions["skills"];
+    },
+    get storage() {
+      return (namespaces["storage"] ??= {
+        inventory: {
+          read: (input: PublicActionInputById["storage.inventory.read"], options?: ActionExecutionOptions) => execute("storage.inventory.read", input, options),
+        },
+      }) as GeneratedActions["storage"];
+    },
+    get store() {
+      return (namespaces["store"] ??= {
+        creator: {
+          follow: (input: PublicActionInputById["store.creator.follow"], options?: ActionExecutionOptions) => execute("store.creator.follow", input, options),
+        },
+        listing: {
+          appeal: (input: PublicActionInputById["store.listing.appeal"], options?: ActionExecutionOptions) => execute("store.listing.appeal", input, options),
+          like: (input: PublicActionInputById["store.listing.like"], options?: ActionExecutionOptions) => execute("store.listing.like", input, options),
+          publishVersion: (input: PublicActionInputById["store.listing.publish_version"], options?: ActionExecutionOptions) => execute("store.listing.publish_version", input, options),
+          updateMetadata: (input: PublicActionInputById["store.listing.update_metadata"], options?: ActionExecutionOptions) => execute("store.listing.update_metadata", input, options),
+        },
+        publish: (input: PublicActionInputById["store.publish"], options?: ActionExecutionOptions) => execute("store.publish", input, options),
+        use: (input: PublicActionInputById["store.use"], options?: ActionExecutionOptions) => execute("store.use", input, options),
+        withdraw: (input: PublicActionInputById["store.withdraw"], options?: ActionExecutionOptions) => execute("store.withdraw", input, options),
+      }) as GeneratedActions["store"];
+    },
+    get subagents() {
+      return (namespaces["subagents"] ??= {
+        delegate: {
+          start: (input: PublicActionInputById["subagents.delegate.start"], options?: ActionExecutionOptions) => execute("subagents.delegate.start", input, options),
+        },
+        plan: {
+          start: (input: PublicActionInputById["subagents.plan.start"], options?: ActionExecutionOptions) => execute("subagents.plan.start", input, options),
+        },
+        sideQuestion: {
+          start: (input: PublicActionInputById["subagents.side_question.start"], options?: ActionExecutionOptions) => execute("subagents.side_question.start", input, options),
+        },
+      }) as GeneratedActions["subagents"];
+    },
+    get tasks() {
+      return (namespaces["tasks"] ??= {
+        internal: {
+          create: (input: PublicActionInputById["tasks.internal.create"], options?: ActionExecutionOptions) => execute("tasks.internal.create", input, options),
+          delete: (input: PublicActionInputById["tasks.internal.delete"], options?: ActionExecutionOptions) => execute("tasks.internal.delete", input, options),
+          edit: (input: PublicActionInputById["tasks.internal.edit"], options?: ActionExecutionOptions) => execute("tasks.internal.edit", input, options),
+          grants: (input: PublicActionInputById["tasks.internal.grants"], options?: ActionExecutionOptions) => execute("tasks.internal.grants", input, options),
+          labels: {
+            clearColor: (input: PublicActionInputById["tasks.internal.labels.clearColor"], options?: ActionExecutionOptions) => execute("tasks.internal.labels.clearColor", input, options),
+            setColor: (input: PublicActionInputById["tasks.internal.labels.setColor"], options?: ActionExecutionOptions) => execute("tasks.internal.labels.setColor", input, options),
+          },
+          list: (input: PublicActionInputById["tasks.internal.list"], options?: ActionExecutionOptions) => execute("tasks.internal.list", input, options),
+          prepare: (input: PublicActionInputById["tasks.internal.prepare"], options?: ActionExecutionOptions) => execute("tasks.internal.prepare", input, options),
+          read: (input: PublicActionInputById["tasks.internal.read"], options?: ActionExecutionOptions) => execute("tasks.internal.read", input, options),
+          reorder: (input: PublicActionInputById["tasks.internal.reorder"], options?: ActionExecutionOptions) => execute("tasks.internal.reorder", input, options),
+          session: {
+            link: (input: PublicActionInputById["tasks.internal.session.link"], options?: ActionExecutionOptions) => execute("tasks.internal.session.link", input, options),
+          },
+          share: (input: PublicActionInputById["tasks.internal.share"], options?: ActionExecutionOptions) => execute("tasks.internal.share", input, options),
+          transition: (input: PublicActionInputById["tasks.internal.transition"], options?: ActionExecutionOptions) => execute("tasks.internal.transition", input, options),
+          unshare: (input: PublicActionInputById["tasks.internal.unshare"], options?: ActionExecutionOptions) => execute("tasks.internal.unshare", input, options),
+        },
+      }) as GeneratedActions["tasks"];
+    },
+    get teams() {
+      return (namespaces["teams"] ??= {
+        archive: (input: PublicActionInputById["teams.archive"], options?: ActionExecutionOptions) => execute("teams.archive", input, options),
+        billing: {
+          cancel: (input: PublicActionInputById["teams.billing.cancel"], options?: ActionExecutionOptions) => execute("teams.billing.cancel", input, options),
+          checkout: {
+            open: (input: PublicActionInputById["teams.billing.checkout.open"], options?: ActionExecutionOptions) => execute("teams.billing.checkout.open", input, options),
+          },
+        },
+        create: (input: PublicActionInputById["teams.create"], options?: ActionExecutionOptions) => execute("teams.create", input, options),
+        credentials: {
+          activity: {
+            list: (input: PublicActionInputById["teams.credentials.activity.list"], options?: ActionExecutionOptions) => execute("teams.credentials.activity.list", input, options),
+          },
+          audience: {
+            set: (input: PublicActionInputById["teams.credentials.audience.set"], options?: ActionExecutionOptions) => execute("teams.credentials.audience.set", input, options),
+          },
+          create: (input: PublicActionInputById["teams.credentials.create"], options?: ActionExecutionOptions) => execute("teams.credentials.create", input, options),
+          delete: (input: PublicActionInputById["teams.credentials.delete"], options?: ActionExecutionOptions) => execute("teams.credentials.delete", input, options),
+          entitled: {
+            list: (input: PublicActionInputById["teams.credentials.entitled.list"], options?: ActionExecutionOptions) => execute("teams.credentials.entitled.list", input, options),
+          },
+          externalKeys: {
+            authorize: (input: PublicActionInputById["teams.credentials.externalKeys.authorize"], options?: ActionExecutionOptions) => execute("teams.credentials.externalKeys.authorize", input, options),
+            create: (input: PublicActionInputById["teams.credentials.externalKeys.create"], options?: ActionExecutionOptions) => execute("teams.credentials.externalKeys.create", input, options),
+            list: (input: PublicActionInputById["teams.credentials.externalKeys.list"], options?: ActionExecutionOptions) => execute("teams.credentials.externalKeys.list", input, options),
+            revoke: (input: PublicActionInputById["teams.credentials.externalKeys.revoke"], options?: ActionExecutionOptions) => execute("teams.credentials.externalKeys.revoke", input, options),
+            revokeAll: (input: PublicActionInputById["teams.credentials.externalKeys.revokeAll"], options?: ActionExecutionOptions) => execute("teams.credentials.externalKeys.revokeAll", input, options),
+          },
+          get: (input: PublicActionInputById["teams.credentials.get"], options?: ActionExecutionOptions) => execute("teams.credentials.get", input, options),
+          limits: {
+            delete: (input: PublicActionInputById["teams.credentials.limits.delete"], options?: ActionExecutionOptions) => execute("teams.credentials.limits.delete", input, options),
+            list: (input: PublicActionInputById["teams.credentials.limits.list"], options?: ActionExecutionOptions) => execute("teams.credentials.limits.list", input, options),
+            upsert: (input: PublicActionInputById["teams.credentials.limits.upsert"], options?: ActionExecutionOptions) => execute("teams.credentials.limits.upsert", input, options),
+          },
+          list: (input: PublicActionInputById["teams.credentials.list"], options?: ActionExecutionOptions) => execute("teams.credentials.list", input, options),
+          preparation: {
+            get: (input: PublicActionInputById["teams.credentials.preparation.get"], options?: ActionExecutionOptions) => execute("teams.credentials.preparation.get", input, options),
+          },
+          requestPolicySupport: {
+            get: (input: PublicActionInputById["teams.credentials.requestPolicySupport.get"], options?: ActionExecutionOptions) => execute("teams.credentials.requestPolicySupport.get", input, options),
+          },
+          sourceResources: {
+            list: (input: PublicActionInputById["teams.credentials.sourceResources.list"], options?: ActionExecutionOptions) => execute("teams.credentials.sourceResources.list", input, options),
+          },
+          sources: {
+            list: (input: PublicActionInputById["teams.credentials.sources.list"], options?: ActionExecutionOptions) => execute("teams.credentials.sources.list", input, options),
+          },
+          update: (input: PublicActionInputById["teams.credentials.update"], options?: ActionExecutionOptions) => execute("teams.credentials.update", input, options),
+          usage: {
+            export: (input: PublicActionInputById["teams.credentials.usage.export"], options?: ActionExecutionOptions) => execute("teams.credentials.usage.export", input, options),
+            query: (input: PublicActionInputById["teams.credentials.usage.query"], options?: ActionExecutionOptions) => execute("teams.credentials.usage.query", input, options),
+          },
+        },
+        directory: {
+          groups: {
+            list: (input: PublicActionInputById["teams.directory.groups.list"], options?: ActionExecutionOptions) => execute("teams.directory.groups.list", input, options),
+          },
+          people: {
+            list: (input: PublicActionInputById["teams.directory.people.list"], options?: ActionExecutionOptions) => execute("teams.directory.people.list", input, options),
+          },
+          sources: {
+            get: (input: PublicActionInputById["teams.directory.sources.get"], options?: ActionExecutionOptions) => execute("teams.directory.sources.get", input, options),
+            list: (input: PublicActionInputById["teams.directory.sources.list"], options?: ActionExecutionOptions) => execute("teams.directory.sources.list", input, options),
+            remove: {
+              execute: (input: PublicActionInputById["teams.directory.sources.remove"], options?: ActionExecutionOptions) => execute("teams.directory.sources.remove", input, options),
+              preview: (input: PublicActionInputById["teams.directory.sources.remove.preview"], options?: ActionExecutionOptions) => execute("teams.directory.sources.remove.preview", input, options),
+            },
+          },
+          sourceSetup: {
+            list: (input: PublicActionInputById["teams.directory.sourceSetup.list"], options?: ActionExecutionOptions) => execute("teams.directory.sourceSetup.list", input, options),
+          },
+        },
+        externalGroupBindings: {
+          list: (input: PublicActionInputById["teams.externalGroupBindings.list"], options?: ActionExecutionOptions) => execute("teams.externalGroupBindings.list", input, options),
+          remove: (input: PublicActionInputById["teams.externalGroupBindings.remove"], options?: ActionExecutionOptions) => execute("teams.externalGroupBindings.remove", input, options),
+          set: (input: PublicActionInputById["teams.externalGroupBindings.set"], options?: ActionExecutionOptions) => execute("teams.externalGroupBindings.set", input, options),
+        },
+        get: (input: PublicActionInputById["teams.get"], options?: ActionExecutionOptions) => execute("teams.get", input, options),
+        groups: {
+          archive: (input: PublicActionInputById["teams.groups.archive"], options?: ActionExecutionOptions) => execute("teams.groups.archive", input, options),
+          create: (input: PublicActionInputById["teams.groups.create"], options?: ActionExecutionOptions) => execute("teams.groups.create", input, options),
+          get: (input: PublicActionInputById["teams.groups.get"], options?: ActionExecutionOptions) => execute("teams.groups.get", input, options),
+          list: (input: PublicActionInputById["teams.groups.list"], options?: ActionExecutionOptions) => execute("teams.groups.list", input, options),
+          members: {
+            add: (input: PublicActionInputById["teams.groups.members.add"], options?: ActionExecutionOptions) => execute("teams.groups.members.add", input, options),
+            list: (input: PublicActionInputById["teams.groups.members.list"], options?: ActionExecutionOptions) => execute("teams.groups.members.list", input, options),
+            remove: (input: PublicActionInputById["teams.groups.members.remove"], options?: ActionExecutionOptions) => execute("teams.groups.members.remove", input, options),
+          },
+          restore: (input: PublicActionInputById["teams.groups.restore"], options?: ActionExecutionOptions) => execute("teams.groups.restore", input, options),
+          update: (input: PublicActionInputById["teams.groups.update"], options?: ActionExecutionOptions) => execute("teams.groups.update", input, options),
+        },
+        identity: {
+          connections: {
+            list: (input: PublicActionInputById["teams.identity.connections.list"], options?: ActionExecutionOptions) => execute("teams.identity.connections.list", input, options),
+            remove: {
+              preview: (input: PublicActionInputById["teams.identity.connections.remove.preview"], options?: ActionExecutionOptions) => execute("teams.identity.connections.remove.preview", input, options),
+            },
+            test: {
+              consume: (input: PublicActionInputById["teams.identity.connections.test.consume"], options?: ActionExecutionOptions) => execute("teams.identity.connections.test.consume", input, options),
+              start: (input: PublicActionInputById["teams.identity.connections.test.start"], options?: ActionExecutionOptions) => execute("teams.identity.connections.test.start", input, options),
+            },
+          },
+          workos: {
+            adminPortalLink: {
+              create: (input: PublicActionInputById["teams.identity.workos.adminPortalLink.create"], options?: ActionExecutionOptions) => execute("teams.identity.workos.adminPortalLink.create", input, options),
+            },
+          },
+        },
+        invitations: {
+          accept: (input: PublicActionInputById["teams.invitations.accept"], options?: ActionExecutionOptions) => execute("teams.invitations.accept", input, options),
+          list: (input: PublicActionInputById["teams.invitations.list"], options?: ActionExecutionOptions) => execute("teams.invitations.list", input, options),
+          preview: (input: PublicActionInputById["teams.invitations.preview"], options?: ActionExecutionOptions) => execute("teams.invitations.preview", input, options),
+          revoke: (input: PublicActionInputById["teams.invitations.revoke"], options?: ActionExecutionOptions) => execute("teams.invitations.revoke", input, options),
+        },
+        list: (input: PublicActionInputById["teams.list"], options?: ActionExecutionOptions) => execute("teams.list", input, options),
+        logo: {
+          remove: (input: PublicActionInputById["teams.logo.remove"], options?: ActionExecutionOptions) => execute("teams.logo.remove", input, options),
+          set: (input: PublicActionInputById["teams.logo.set"], options?: ActionExecutionOptions) => execute("teams.logo.set", input, options),
+        },
+        members: {
+          add: (input: PublicActionInputById["teams.members.add"], options?: ActionExecutionOptions) => execute("teams.members.add", input, options),
+          get: (input: PublicActionInputById["teams.members.get"], options?: ActionExecutionOptions) => execute("teams.members.get", input, options),
+          groups: {
+            list: (input: PublicActionInputById["teams.members.groups.list"], options?: ActionExecutionOptions) => execute("teams.members.groups.list", input, options),
+          },
+          history: {
+            preparation: {
+              get: (input: PublicActionInputById["teams.members.history.preparation.get"], options?: ActionExecutionOptions) => execute("teams.members.history.preparation.get", input, options),
+            },
+          },
+          leave: (input: PublicActionInputById["teams.members.leave"], options?: ActionExecutionOptions) => execute("teams.members.leave", input, options),
+          list: (input: PublicActionInputById["teams.members.list"], options?: ActionExecutionOptions) => execute("teams.members.list", input, options),
+          management: {
+            set: (input: PublicActionInputById["teams.members.management.set"], options?: ActionExecutionOptions) => execute("teams.members.management.set", input, options),
+          },
+          reactivate: (input: PublicActionInputById["teams.members.reactivate"], options?: ActionExecutionOptions) => execute("teams.members.reactivate", input, options),
+          remove: (input: PublicActionInputById["teams.members.remove"], options?: ActionExecutionOptions) => execute("teams.members.remove", input, options),
+          role: {
+            set: (input: PublicActionInputById["teams.members.role.set"], options?: ActionExecutionOptions) => execute("teams.members.role.set", input, options),
+          },
+          suspend: (input: PublicActionInputById["teams.members.suspend"], options?: ActionExecutionOptions) => execute("teams.members.suspend", input, options),
+        },
+        policy: {
+          set: (input: PublicActionInputById["teams.policy.set"], options?: ActionExecutionOptions) => execute("teams.policy.set", input, options),
+        },
+        restore: (input: PublicActionInputById["teams.restore"], options?: ActionExecutionOptions) => execute("teams.restore", input, options),
+        seatRequests: {
+          decide: (input: PublicActionInputById["teams.seatRequests.decide"], options?: ActionExecutionOptions) => execute("teams.seatRequests.decide", input, options),
+        },
+        seats: {
+          get: (input: PublicActionInputById["teams.seats.get"], options?: ActionExecutionOptions) => execute("teams.seats.get", input, options),
+        },
+        setup: {
+          run: (input: PublicActionInputById["teams.setup.run"], options?: ActionExecutionOptions) => execute("teams.setup.run", input, options),
+        },
+        sharedResources: {
+          summary: (input: PublicActionInputById["teams.sharedResources.summary"], options?: ActionExecutionOptions) => execute("teams.sharedResources.summary", input, options),
+        },
+        update: (input: PublicActionInputById["teams.update"], options?: ActionExecutionOptions) => execute("teams.update", input, options),
+        usage: {
+          get: (input: PublicActionInputById["teams.usage.get"], options?: ActionExecutionOptions) => execute("teams.usage.get", input, options),
+        },
+      }) as GeneratedActions["teams"];
+    },
+    get template() {
+      return (namespaces["template"] ??= {
+        draft: (input: PublicActionInputById["template.draft"], options?: ActionExecutionOptions) => execute("template.draft", input, options),
+        exportFile: (input: PublicActionInputById["template.export_file"], options?: ActionExecutionOptions) => execute("template.export_file", input, options),
+        follow: {
+          stop: (input: PublicActionInputById["template.follow.stop"], options?: ActionExecutionOptions) => execute("template.follow.stop", input, options),
+        },
+        instantiate: (input: PublicActionInputById["template.instantiate"], options?: ActionExecutionOptions) => execute("template.instantiate", input, options),
+        open: (input: PublicActionInputById["template.open"], options?: ActionExecutionOptions) => execute("template.open", input, options),
+        preview: (input: PublicActionInputById["template.preview"], options?: ActionExecutionOptions) => execute("template.preview", input, options),
+        release: (input: PublicActionInputById["template.release"], options?: ActionExecutionOptions) => execute("template.release", input, options),
+        updates: {
+          apply: (input: PublicActionInputById["template.updates.apply"], options?: ActionExecutionOptions) => execute("template.updates.apply", input, options),
+          diff: (input: PublicActionInputById["template.updates.diff"], options?: ActionExecutionOptions) => execute("template.updates.diff", input, options),
+          skip: (input: PublicActionInputById["template.updates.skip"], options?: ActionExecutionOptions) => execute("template.updates.skip", input, options),
+        },
+      }) as GeneratedActions["template"];
+    },
+    get tools() {
+      return (namespaces["tools"] ??= {
+        call: (input: PublicActionInputById["tools.call"], options?: ActionExecutionOptions) => execute("tools.call", input, options),
+        describe: (input: PublicActionInputById["tools.describe"], options?: ActionExecutionOptions) => execute("tools.describe", input, options),
+        search: (input: PublicActionInputById["tools.search"], options?: ActionExecutionOptions) => execute("tools.search", input, options),
+      }) as GeneratedActions["tools"];
+    },
+    get transcript() {
+      return (namespaces["transcript"] ??= {
+        follow: (input: PublicActionInputById["transcript.follow"], options?: ActionExecutionOptions) => execute("transcript.follow", input, options),
+        import: (input: PublicActionInputById["transcript.import"], options?: ActionExecutionOptions) => execute("transcript.import", input, options),
+        page: (input: PublicActionInputById["transcript.page"], options?: ActionExecutionOptions) => execute("transcript.page", input, options),
+        readAfter: (input: PublicActionInputById["transcript.readAfter"], options?: ActionExecutionOptions) => execute("transcript.readAfter", input, options),
+        search: (input: PublicActionInputById["transcript.search"], options?: ActionExecutionOptions) => execute("transcript.search", input, options),
+        unfollow: (input: PublicActionInputById["transcript.unfollow"], options?: ActionExecutionOptions) => execute("transcript.unfollow", input, options),
+      }) as GeneratedActions["transcript"];
+    },
+    get ui() {
+      return (namespaces["ui"] ??= {
+        commandPalette: {
+          invoke: (input: PublicActionInputById["ui.command_palette.invoke"], options?: ActionExecutionOptions) => execute("ui.command_palette.invoke", input, options),
+          list: (input: PublicActionInputById["ui.command_palette.list"], options?: ActionExecutionOptions) => execute("ui.command_palette.list", input, options),
+        },
+        currentContext: {
+          command: {
+            invoke: (input: PublicActionInputById["ui.current_context.command.invoke"], options?: ActionExecutionOptions) => execute("ui.current_context.command.invoke", input, options),
+          },
+          read: (input: PublicActionInputById["ui.current_context.read"], options?: ActionExecutionOptions) => execute("ui.current_context.read", input, options),
+        },
+        find: (input: PublicActionInputById["ui.find"], options?: ActionExecutionOptions) => execute("ui.find", input, options),
+        pet: {
+          choose: (input: PublicActionInputById["ui.pet.choose"], options?: ActionExecutionOptions) => execute("ui.pet.choose", input, options),
+        },
+        prompts: {
+          history: (input: PublicActionInputById["ui.prompts.history"], options?: ActionExecutionOptions) => execute("ui.prompts.history", input, options),
+          picker: {
+            apply: (input: PublicActionInputById["ui.prompts.picker.apply"], options?: ActionExecutionOptions) => execute("ui.prompts.picker.apply", input, options),
+            open: (input: PublicActionInputById["ui.prompts.picker.open"], options?: ActionExecutionOptions) => execute("ui.prompts.picker.open", input, options),
+            select: (input: PublicActionInputById["ui.prompts.picker.select"], options?: ActionExecutionOptions) => execute("ui.prompts.picker.select", input, options),
+          },
+        },
+        sideChat: {
+          close: (input: PublicActionInputById["ui.side_chat.close"], options?: ActionExecutionOptions) => execute("ui.side_chat.close", input, options),
+          focus: (input: PublicActionInputById["ui.side_chat.focus"], options?: ActionExecutionOptions) => execute("ui.side_chat.focus", input, options),
+          list: (input: PublicActionInputById["ui.side_chat.list"], options?: ActionExecutionOptions) => execute("ui.side_chat.list", input, options),
+          open: (input: PublicActionInputById["ui.side_chat.open"], options?: ActionExecutionOptions) => execute("ui.side_chat.open", input, options),
+          switch: (input: PublicActionInputById["ui.side_chat.switch"], options?: ActionExecutionOptions) => execute("ui.side_chat.switch", input, options),
+        },
+        voiceAgent: {
+          teleport: (input: PublicActionInputById["ui.voice_agent.teleport"], options?: ActionExecutionOptions) => execute("ui.voice_agent.teleport", input, options),
+        },
+        voiceGlobal: {
+          brief: {
+            close: (input: PublicActionInputById["ui.voice_global.brief.close"], options?: ActionExecutionOptions) => execute("ui.voice_global.brief.close", input, options),
+            request: (input: PublicActionInputById["ui.voice_global.brief.request"], options?: ActionExecutionOptions) => execute("ui.voice_global.brief.request", input, options),
+            retry: (input: PublicActionInputById["ui.voice_global.brief.retry"], options?: ActionExecutionOptions) => execute("ui.voice_global.brief.retry", input, options),
+            stop: (input: PublicActionInputById["ui.voice_global.brief.stop"], options?: ActionExecutionOptions) => execute("ui.voice_global.brief.stop", input, options),
+          },
+          companion: {
+            reveal: (input: PublicActionInputById["ui.voice_global.companion.reveal"], options?: ActionExecutionOptions) => execute("ui.voice_global.companion.reveal", input, options),
+          },
+          continueConversation: (input: PublicActionInputById["ui.voice_global.continue_conversation"], options?: ActionExecutionOptions) => execute("ui.voice_global.continue_conversation", input, options),
+          conversations: {
+            list: (input: PublicActionInputById["ui.voice_global.conversations.list"], options?: ActionExecutionOptions) => execute("ui.voice_global.conversations.list", input, options),
+            open: (input: PublicActionInputById["ui.voice_global.conversations.open"], options?: ActionExecutionOptions) => execute("ui.voice_global.conversations.open", input, options),
+          },
+          dictation: {
+            cancel: (input: PublicActionInputById["ui.voice_global.dictation.cancel"], options?: ActionExecutionOptions) => execute("ui.voice_global.dictation.cancel", input, options),
+            dismiss: (input: PublicActionInputById["ui.voice_global.dictation.dismiss"], options?: ActionExecutionOptions) => execute("ui.voice_global.dictation.dismiss", input, options),
+            finish: (input: PublicActionInputById["ui.voice_global.dictation.finish"], options?: ActionExecutionOptions) => execute("ui.voice_global.dictation.finish", input, options),
+            retry: (input: PublicActionInputById["ui.voice_global.dictation.retry"], options?: ActionExecutionOptions) => execute("ui.voice_global.dictation.retry", input, options),
+            start: (input: PublicActionInputById["ui.voice_global.dictation.start"], options?: ActionExecutionOptions) => execute("ui.voice_global.dictation.start", input, options),
+          },
+          dismiss: (input: PublicActionInputById["ui.voice_global.dismiss"], options?: ActionExecutionOptions) => execute("ui.voice_global.dismiss", input, options),
+          end: (input: PublicActionInputById["ui.voice_global.end"], options?: ActionExecutionOptions) => execute("ui.voice_global.end", input, options),
+          get: (input: PublicActionInputById["ui.voice_global.get"], options?: ActionExecutionOptions) => execute("ui.voice_global.get", input, options),
+          glance: {
+            close: (input: PublicActionInputById["ui.voice_global.glance.close"], options?: ActionExecutionOptions) => execute("ui.voice_global.glance.close", input, options),
+            open: (input: PublicActionInputById["ui.voice_global.glance.open"], options?: ActionExecutionOptions) => execute("ui.voice_global.glance.open", input, options),
+          },
+          history: {
+            clear: (input: PublicActionInputById["ui.voice_global.history.clear"], options?: ActionExecutionOptions) => execute("ui.voice_global.history.clear", input, options),
+            export: (input: PublicActionInputById["ui.voice_global.history.export"], options?: ActionExecutionOptions) => execute("ui.voice_global.history.export", input, options),
+            loadOlder: (input: PublicActionInputById["ui.voice_global.history.load_older"], options?: ActionExecutionOptions) => execute("ui.voice_global.history.load_older", input, options),
+            search: (input: PublicActionInputById["ui.voice_global.history.search"], options?: ActionExecutionOptions) => execute("ui.voice_global.history.search", input, options),
+          },
+          holdBegin: (input: PublicActionInputById["ui.voice_global.hold_begin"], options?: ActionExecutionOptions) => execute("ui.voice_global.hold_begin", input, options),
+          holdCancel: (input: PublicActionInputById["ui.voice_global.hold_cancel"], options?: ActionExecutionOptions) => execute("ui.voice_global.hold_cancel", input, options),
+          holdRelease: (input: PublicActionInputById["ui.voice_global.hold_release"], options?: ActionExecutionOptions) => execute("ui.voice_global.hold_release", input, options),
+          newConversation: (input: PublicActionInputById["ui.voice_global.new_conversation"], options?: ActionExecutionOptions) => execute("ui.voice_global.new_conversation", input, options),
+          openConversation: (input: PublicActionInputById["ui.voice_global.open_conversation"], options?: ActionExecutionOptions) => execute("ui.voice_global.open_conversation", input, options),
+          position: {
+            set: (input: PublicActionInputById["ui.voice_global.position.set"], options?: ActionExecutionOptions) => execute("ui.voice_global.position.set", input, options),
+          },
+          recover: (input: PublicActionInputById["ui.voice_global.recover"], options?: ActionExecutionOptions) => execute("ui.voice_global.recover", input, options),
+          reset: (input: PublicActionInputById["ui.voice_global.reset"], options?: ActionExecutionOptions) => execute("ui.voice_global.reset", input, options),
+          say: {
+            start: (input: PublicActionInputById["ui.voice_global.say.start"], options?: ActionExecutionOptions) => execute("ui.voice_global.say.start", input, options),
+            stop: (input: PublicActionInputById["ui.voice_global.say.stop"], options?: ActionExecutionOptions) => execute("ui.voice_global.say.stop", input, options),
+          },
+          setMuted: (input: PublicActionInputById["ui.voice_global.set_muted"], options?: ActionExecutionOptions) => execute("ui.voice_global.set_muted", input, options),
+          setup: {
+            close: (input: PublicActionInputById["ui.voice_global.setup.close"], options?: ActionExecutionOptions) => execute("ui.voice_global.setup.close", input, options),
+            microphone: {
+              permission: {
+                request: (input: PublicActionInputById["ui.voice_global.setup.microphone.permission.request"], options?: ActionExecutionOptions) => execute("ui.voice_global.setup.microphone.permission.request", input, options),
+              },
+            },
+            open: (input: PublicActionInputById["ui.voice_global.setup.open"], options?: ActionExecutionOptions) => execute("ui.voice_global.setup.open", input, options),
+            systemSettings: {
+              open: (input: PublicActionInputById["ui.voice_global.setup.system_settings.open"], options?: ActionExecutionOptions) => execute("ui.voice_global.setup.system_settings.open", input, options),
+            },
+          },
+          start: (input: PublicActionInputById["ui.voice_global.start"], options?: ActionExecutionOptions) => execute("ui.voice_global.start", input, options),
+          transcript: {
+            setVisible: (input: PublicActionInputById["ui.voice_global.transcript.set_visible"], options?: ActionExecutionOptions) => execute("ui.voice_global.transcript.set_visible", input, options),
+          },
+          turnControl: (input: PublicActionInputById["ui.voice_global.turn_control"], options?: ActionExecutionOptions) => execute("ui.voice_global.turn_control", input, options),
+        },
+      }) as GeneratedActions["ui"];
+    },
+    get updates() {
+      return (namespaces["updates"] ??= {
+        batch: {
+          start: (input: PublicActionInputById["updates.batch.start"], options?: ActionExecutionOptions) => execute("updates.batch.start", input, options),
+          stop: (input: PublicActionInputById["updates.batch.stop"], options?: ActionExecutionOptions) => execute("updates.batch.stop", input, options),
+        },
+        check: (input: PublicActionInputById["updates.check"], options?: ActionExecutionOptions) => execute("updates.check", input, options),
+        get: (input: PublicActionInputById["updates.get"], options?: ActionExecutionOptions) => execute("updates.get", input, options),
+      }) as GeneratedActions["updates"];
+    },
+    get usage() {
+      return (namespaces["usage"] ??= {
+        calendar: {
+          export: (input: PublicActionInputById["usage.calendar.export"], options?: ActionExecutionOptions) => execute("usage.calendar.export", input, options),
+        },
+        coach: {
+          apply: (input: PublicActionInputById["usage.coach.apply"], options?: ActionExecutionOptions) => execute("usage.coach.apply", input, options),
+          dismiss: (input: PublicActionInputById["usage.coach.dismiss"], options?: ActionExecutionOptions) => execute("usage.coach.dismiss", input, options),
+          snooze: (input: PublicActionInputById["usage.coach.snooze"], options?: ActionExecutionOptions) => execute("usage.coach.snooze", input, options),
+          undo: (input: PublicActionInputById["usage.coach.undo"], options?: ActionExecutionOptions) => execute("usage.coach.undo", input, options),
+        },
+        export: (input: PublicActionInputById["usage.export"], options?: ActionExecutionOptions) => execute("usage.export", input, options),
+        history: {
+          read: (input: PublicActionInputById["usage.history.read"], options?: ActionExecutionOptions) => execute("usage.history.read", input, options),
+        },
+        prices: {
+          get: (input: PublicActionInputById["usage.prices.get"], options?: ActionExecutionOptions) => execute("usage.prices.get", input, options),
+          refresh: (input: PublicActionInputById["usage.prices.refresh"], options?: ActionExecutionOptions) => execute("usage.prices.refresh", input, options),
+        },
+        query: (input: PublicActionInputById["usage.query"], options?: ActionExecutionOptions) => execute("usage.query", input, options),
+        recap: {
+          compose: (input: PublicActionInputById["usage.recap.compose"], options?: ActionExecutionOptions) => execute("usage.recap.compose", input, options),
+          deliver: (input: PublicActionInputById["usage.recap.deliver"], options?: ActionExecutionOptions) => execute("usage.recap.deliver", input, options),
+          export: (input: PublicActionInputById["usage.recap.export"], options?: ActionExecutionOptions) => execute("usage.recap.export", input, options),
+          private: {
+            compose: (input: PublicActionInputById["usage.recap.private.compose"], options?: ActionExecutionOptions) => execute("usage.recap.private.compose", input, options),
+            deliver: (input: PublicActionInputById["usage.recap.private.deliver"], options?: ActionExecutionOptions) => execute("usage.recap.private.deliver", input, options),
+            export: (input: PublicActionInputById["usage.recap.private.export"], options?: ActionExecutionOptions) => execute("usage.recap.private.export", input, options),
+          },
+        },
+        sources: {
+          consent: {
+            set: (input: PublicActionInputById["usage.sources.consent.set"], options?: ActionExecutionOptions) => execute("usage.sources.consent.set", input, options),
+          },
+          discover: (input: PublicActionInputById["usage.sources.discover"], options?: ActionExecutionOptions) => execute("usage.sources.discover", input, options),
+          dismiss: (input: PublicActionInputById["usage.sources.dismiss"], options?: ActionExecutionOptions) => execute("usage.sources.dismiss", input, options),
+          get: (input: PublicActionInputById["usage.sources.get"], options?: ActionExecutionOptions) => execute("usage.sources.get", input, options),
+          history: {
+            delete: (input: PublicActionInputById["usage.sources.history.delete"], options?: ActionExecutionOptions) => execute("usage.sources.history.delete", input, options),
+          },
+          importCoverage: (input: PublicActionInputById["usage.sources.importCoverage"], options?: ActionExecutionOptions) => execute("usage.sources.importCoverage", input, options),
+          root: {
+            set: (input: PublicActionInputById["usage.sources.root.set"], options?: ActionExecutionOptions) => execute("usage.sources.root.set", input, options),
+          },
+          stop: (input: PublicActionInputById["usage.sources.stop"], options?: ActionExecutionOptions) => execute("usage.sources.stop", input, options),
+        },
+      }) as GeneratedActions["usage"];
+    },
+    get voiceAgent() {
+      return (namespaces["voiceAgent"] ??= {
+        start: (input: PublicActionInputById["voice_agent.start"], options?: ActionExecutionOptions) => execute("voice_agent.start", input, options),
+      }) as GeneratedActions["voiceAgent"];
+    },
+    wait: (input: PublicActionInputById["wait"], options?: ActionExecutionOptions) => execute("wait", input, options),
+    get webhooks() {
+      return (namespaces["webhooks"] ??= {
+        call: (input: PublicActionInputById["webhooks.call"], options?: ActionExecutionOptions) => execute("webhooks.call", input, options),
+      }) as GeneratedActions["webhooks"];
+    },
+    get widgets() {
+      return (namespaces["widgets"] ??= {
+        area: {
+          layout: {
+            create: (input: PublicActionInputById["widgets.area.layout.create"], options?: ActionExecutionOptions) => execute("widgets.area.layout.create", input, options),
+            delete: (input: PublicActionInputById["widgets.area.layout.delete"], options?: ActionExecutionOptions) => execute("widgets.area.layout.delete", input, options),
+            list: (input: PublicActionInputById["widgets.area.layout.list"], options?: ActionExecutionOptions) => execute("widgets.area.layout.list", input, options),
+            rename: (input: PublicActionInputById["widgets.area.layout.rename"], options?: ActionExecutionOptions) => execute("widgets.area.layout.rename", input, options),
+            reorder: (input: PublicActionInputById["widgets.area.layout.reorder"], options?: ActionExecutionOptions) => execute("widgets.area.layout.reorder", input, options),
+            reset: (input: PublicActionInputById["widgets.area.layout.reset"], options?: ActionExecutionOptions) => execute("widgets.area.layout.reset", input, options),
+            select: (input: PublicActionInputById["widgets.area.layout.select"], options?: ActionExecutionOptions) => execute("widgets.area.layout.select", input, options),
+            undo: (input: PublicActionInputById["widgets.area.layout.undo"], options?: ActionExecutionOptions) => execute("widgets.area.layout.undo", input, options),
+          },
+        },
+        catalog: {
+          list: (input: PublicActionInputById["widgets.catalog.list"], options?: ActionExecutionOptions) => execute("widgets.catalog.list", input, options),
+        },
+        definition: {
+          create: (input: PublicActionInputById["widgets.definition.create"], options?: ActionExecutionOptions) => execute("widgets.definition.create", input, options),
+          delete: (input: PublicActionInputById["widgets.definition.delete"], options?: ActionExecutionOptions) => execute("widgets.definition.delete", input, options),
+          duplicate: (input: PublicActionInputById["widgets.definition.duplicate"], options?: ActionExecutionOptions) => execute("widgets.definition.duplicate", input, options),
+          get: (input: PublicActionInputById["widgets.definition.get"], options?: ActionExecutionOptions) => execute("widgets.definition.get", input, options),
+          list: (input: PublicActionInputById["widgets.definition.list"], options?: ActionExecutionOptions) => execute("widgets.definition.list", input, options),
+          saveFromSession: (input: PublicActionInputById["widgets.definition.saveFromSession"], options?: ActionExecutionOptions) => execute("widgets.definition.saveFromSession", input, options),
+          update: (input: PublicActionInputById["widgets.definition.update"], options?: ActionExecutionOptions) => execute("widgets.definition.update", input, options),
+        },
+        fragment: {
+          create: (input: PublicActionInputById["widgets.fragment.create"], options?: ActionExecutionOptions) => execute("widgets.fragment.create", input, options),
+          delete: (input: PublicActionInputById["widgets.fragment.delete"], options?: ActionExecutionOptions) => execute("widgets.fragment.delete", input, options),
+          duplicate: (input: PublicActionInputById["widgets.fragment.duplicate"], options?: ActionExecutionOptions) => execute("widgets.fragment.duplicate", input, options),
+          get: (input: PublicActionInputById["widgets.fragment.get"], options?: ActionExecutionOptions) => execute("widgets.fragment.get", input, options),
+          list: (input: PublicActionInputById["widgets.fragment.list"], options?: ActionExecutionOptions) => execute("widgets.fragment.list", input, options),
+          update: (input: PublicActionInputById["widgets.fragment.update"], options?: ActionExecutionOptions) => execute("widgets.fragment.update", input, options),
+        },
+        group: {
+          add: (input: PublicActionInputById["widgets.group.add"], options?: ActionExecutionOptions) => execute("widgets.group.add", input, options),
+          create: (input: PublicActionInputById["widgets.group.create"], options?: ActionExecutionOptions) => execute("widgets.group.create", input, options),
+          inputs: {
+            set: (input: PublicActionInputById["widgets.group.inputs.set"], options?: ActionExecutionOptions) => execute("widgets.group.inputs.set", input, options),
+          },
+          set: (input: PublicActionInputById["widgets.group.set"], options?: ActionExecutionOptions) => execute("widgets.group.set", input, options),
+          ungroup: (input: PublicActionInputById["widgets.group.ungroup"], options?: ActionExecutionOptions) => execute("widgets.group.ungroup", input, options),
+        },
+        item: {
+          add: (input: PublicActionInputById["widgets.item.add"], options?: ActionExecutionOptions) => execute("widgets.item.add", input, options),
+          frame: {
+            set: (input: PublicActionInputById["widgets.item.frame.set"], options?: ActionExecutionOptions) => execute("widgets.item.frame.set", input, options),
+          },
+          inputs: {
+            get: (input: PublicActionInputById["widgets.item.inputs.get"], options?: ActionExecutionOptions) => execute("widgets.item.inputs.get", input, options),
+            reset: (input: PublicActionInputById["widgets.item.inputs.reset"], options?: ActionExecutionOptions) => execute("widgets.item.inputs.reset", input, options),
+            set: (input: PublicActionInputById["widgets.item.inputs.set"], options?: ActionExecutionOptions) => execute("widgets.item.inputs.set", input, options),
+            validate: (input: PublicActionInputById["widgets.item.inputs.validate"], options?: ActionExecutionOptions) => execute("widgets.item.inputs.validate", input, options),
+          },
+          list: (input: PublicActionInputById["widgets.item.list"], options?: ActionExecutionOptions) => execute("widgets.item.list", input, options),
+          move: (input: PublicActionInputById["widgets.item.move"], options?: ActionExecutionOptions) => execute("widgets.item.move", input, options),
+          network: {
+            set: (input: PublicActionInputById["widgets.item.network.set"], options?: ActionExecutionOptions) => execute("widgets.item.network.set", input, options),
+          },
+          refresh: (input: PublicActionInputById["widgets.item.refresh"], options?: ActionExecutionOptions) => execute("widgets.item.refresh", input, options),
+          remove: (input: PublicActionInputById["widgets.item.remove"], options?: ActionExecutionOptions) => execute("widgets.item.remove", input, options),
+          rename: (input: PublicActionInputById["widgets.item.rename"], options?: ActionExecutionOptions) => execute("widgets.item.rename", input, options),
+          size: {
+            set: (input: PublicActionInputById["widgets.item.size.set"], options?: ActionExecutionOptions) => execute("widgets.item.size.set", input, options),
+          },
+        },
+        snapshot: {
+          post: (input: PublicActionInputById["widgets.snapshot.post"], options?: ActionExecutionOptions) => execute("widgets.snapshot.post", input, options),
+        },
+      }) as GeneratedActions["widgets"];
+    },
+    get workflow() {
+      return (namespaces["workflow"] ??= {
+        activity: {
+          list: (input: PublicActionInputById["workflow.activity.list"], options?: ActionExecutionOptions) => execute("workflow.activity.list", input, options),
+        },
+        anomaly: {
+          backtest: (input: PublicActionInputById["workflow.anomaly.backtest"], options?: ActionExecutionOptions) => execute("workflow.anomaly.backtest", input, options),
+        },
+        authoring: {
+          conversation: {
+            bind: (input: PublicActionInputById["workflow.authoring.conversation.bind"], options?: ActionExecutionOptions) => execute("workflow.authoring.conversation.bind", input, options),
+          },
+          draft: {
+            discard: (input: PublicActionInputById["workflow.authoring.draft.discard"], options?: ActionExecutionOptions) => execute("workflow.authoring.draft.discard", input, options),
+            edit: (input: PublicActionInputById["workflow.authoring.draft.edit"], options?: ActionExecutionOptions) => execute("workflow.authoring.draft.edit", input, options),
+            get: (input: PublicActionInputById["workflow.authoring.draft.get"], options?: ActionExecutionOptions) => execute("workflow.authoring.draft.get", input, options),
+            redo: (input: PublicActionInputById["workflow.authoring.draft.redo"], options?: ActionExecutionOptions) => execute("workflow.authoring.draft.redo", input, options),
+            save: (input: PublicActionInputById["workflow.authoring.draft.save"], options?: ActionExecutionOptions) => execute("workflow.authoring.draft.save", input, options),
+            undo: (input: PublicActionInputById["workflow.authoring.draft.undo"], options?: ActionExecutionOptions) => execute("workflow.authoring.draft.undo", input, options),
+          },
+        },
+        definition: {
+          capture: (input: PublicActionInputById["workflow.definition.capture"], options?: ActionExecutionOptions) => execute("workflow.definition.capture", input, options),
+          create: (input: PublicActionInputById["workflow.definition.create"], options?: ActionExecutionOptions) => execute("workflow.definition.create", input, options),
+          delete: (input: PublicActionInputById["workflow.definition.delete"], options?: ActionExecutionOptions) => execute("workflow.definition.delete", input, options),
+          edit: (input: PublicActionInputById["workflow.definition.edit"], options?: ActionExecutionOptions) => execute("workflow.definition.edit", input, options),
+          export: (input: PublicActionInputById["workflow.definition.export"], options?: ActionExecutionOptions) => execute("workflow.definition.export", input, options),
+          get: (input: PublicActionInputById["workflow.definition.get"], options?: ActionExecutionOptions) => execute("workflow.definition.get", input, options),
+          import: (input: PublicActionInputById["workflow.definition.import"], options?: ActionExecutionOptions) => execute("workflow.definition.import", input, options),
+          list: (input: PublicActionInputById["workflow.definition.list"], options?: ActionExecutionOptions) => execute("workflow.definition.list", input, options),
+          update: (input: PublicActionInputById["workflow.definition.update"], options?: ActionExecutionOptions) => execute("workflow.definition.update", input, options),
+        },
+        discussion: {
+          round: {
+            project: (input: PublicActionInputById["workflow.discussion.round.project"], options?: ActionExecutionOptions) => execute("workflow.discussion.round.project", input, options),
+          },
+        },
+        events: {
+          list: (input: PublicActionInputById["workflow.events.list"], options?: ActionExecutionOptions) => execute("workflow.events.list", input, options),
+        },
+        libraryView: {
+          get: (input: PublicActionInputById["workflow.library.view.get"], options?: ActionExecutionOptions) => execute("workflow.library.view.get", input, options),
+          reset: (input: PublicActionInputById["workflow.library.view.reset"], options?: ActionExecutionOptions) => execute("workflow.library.view.reset", input, options),
+          set: (input: PublicActionInputById["workflow.library.view.set"], options?: ActionExecutionOptions) => execute("workflow.library.view.set", input, options),
+        },
+        run: {
+          cancel: (input: PublicActionInputById["workflow.run.cancel"], options?: ActionExecutionOptions) => execute("workflow.run.cancel", input, options),
+          delete: (input: PublicActionInputById["workflow.run.delete"], options?: ActionExecutionOptions) => execute("workflow.run.delete", input, options),
+          get: (input: PublicActionInputById["workflow.run.get"], options?: ActionExecutionOptions) => execute("workflow.run.get", input, options),
+          invocations: {
+            completeReview: (input: PublicActionInputById["workflow.run.invocations.complete_review"], options?: ActionExecutionOptions) => execute("workflow.run.invocations.complete_review", input, options),
+            get: (input: PublicActionInputById["workflow.run.invocations.get"], options?: ActionExecutionOptions) => execute("workflow.run.invocations.get", input, options),
+            list: (input: PublicActionInputById["workflow.run.invocations.list"], options?: ActionExecutionOptions) => execute("workflow.run.invocations.list", input, options),
+            publishDraft: (input: PublicActionInputById["workflow.run.invocations.publish_draft"], options?: ActionExecutionOptions) => execute("workflow.run.invocations.publish_draft", input, options),
+            retry: (input: PublicActionInputById["workflow.run.invocations.retry"], options?: ActionExecutionOptions) => execute("workflow.run.invocations.retry", input, options),
+          },
+          list: (input: PublicActionInputById["workflow.run.list"], options?: ActionExecutionOptions) => execute("workflow.run.list", input, options),
+          pause: (input: PublicActionInputById["workflow.run.pause"], options?: ActionExecutionOptions) => execute("workflow.run.pause", input, options),
+          readState: {
+            set: (input: PublicActionInputById["workflow.run.read_state.set"], options?: ActionExecutionOptions) => execute("workflow.run.read_state.set", input, options),
+          },
+          resume: (input: PublicActionInputById["workflow.run.resume"], options?: ActionExecutionOptions) => execute("workflow.run.resume", input, options),
+          review: {
+            draft: {
+              set: (input: PublicActionInputById["workflow.run.review.draft.set"], options?: ActionExecutionOptions) => execute("workflow.run.review.draft.set", input, options),
+            },
+          },
+          start: (input: PublicActionInputById["workflow.run.start"], options?: ActionExecutionOptions) => execute("workflow.run.start", input, options),
+          summaries: (input: PublicActionInputById["workflow.run.summaries"], options?: ActionExecutionOptions) => execute("workflow.run.summaries", input, options),
+          wait: (input: PublicActionInputById["workflow.run.wait"], options?: ActionExecutionOptions) => execute("workflow.run.wait", input, options),
+        },
+        runView: {
+          get: (input: PublicActionInputById["workflow.run.view.get"], options?: ActionExecutionOptions) => execute("workflow.run.view.get", input, options),
+          reset: (input: PublicActionInputById["workflow.run.view.reset"], options?: ActionExecutionOptions) => execute("workflow.run.view.reset", input, options),
+          set: (input: PublicActionInputById["workflow.run.view.set"], options?: ActionExecutionOptions) => execute("workflow.run.view.set", input, options),
+        },
+        starters: {
+          list: (input: PublicActionInputById["workflow.starters.list"], options?: ActionExecutionOptions) => execute("workflow.starters.list", input, options),
+          resolve: (input: PublicActionInputById["workflow.starters.resolve"], options?: ActionExecutionOptions) => execute("workflow.starters.resolve", input, options),
+        },
+        subjects: {
+          list: (input: PublicActionInputById["workflow.subjects.list"], options?: ActionExecutionOptions) => execute("workflow.subjects.list", input, options),
+        },
+        trigger: {
+          add: (input: PublicActionInputById["workflow.trigger.add"], options?: ActionExecutionOptions) => execute("workflow.trigger.add", input, options),
+          list: (input: PublicActionInputById["workflow.trigger.list"], options?: ActionExecutionOptions) => execute("workflow.trigger.list", input, options),
+          remove: (input: PublicActionInputById["workflow.trigger.remove"], options?: ActionExecutionOptions) => execute("workflow.trigger.remove", input, options),
+          runNow: (input: PublicActionInputById["workflow.trigger.run_now"], options?: ActionExecutionOptions) => execute("workflow.trigger.run_now", input, options),
+          test: (input: PublicActionInputById["workflow.trigger.test"], options?: ActionExecutionOptions) => execute("workflow.trigger.test", input, options),
+          update: (input: PublicActionInputById["workflow.trigger.update"], options?: ActionExecutionOptions) => execute("workflow.trigger.update", input, options),
+        },
+        validate: (input: PublicActionInputById["workflow.validate"], options?: ActionExecutionOptions) => execute("workflow.validate", input, options),
+      }) as GeneratedActions["workflow"];
+    },
+    get workspace() {
+      return (namespaces["workspace"] ??= {
+        files: {
+          exec: (input: PublicActionInputById["workspace.files.exec"], options?: ActionExecutionOptions) => execute("workspace.files.exec", input, options),
+          link: {
+            get: (input: PublicActionInputById["workspace.files.link.get"], options?: ActionExecutionOptions) => execute("workspace.files.link.get", input, options),
+          },
+          replace: {
+            apply: (input: PublicActionInputById["workspace.files.replace"], options?: ActionExecutionOptions) => execute("workspace.files.replace", input, options),
+            preview: (input: PublicActionInputById["workspace.files.replace.preview"], options?: ActionExecutionOptions) => execute("workspace.files.replace.preview", input, options),
+          },
+          search: (input: PublicActionInputById["workspace.files.search"], options?: ActionExecutionOptions) => execute("workspace.files.search", input, options),
+        },
+        groups: {
+          focus: (input: PublicActionInputById["workspace.groups.focus"], options?: ActionExecutionOptions) => execute("workspace.groups.focus", input, options),
+          maximize: (input: PublicActionInputById["workspace.groups.maximize"], options?: ActionExecutionOptions) => execute("workspace.groups.maximize", input, options),
+          restore: (input: PublicActionInputById["workspace.groups.restore"], options?: ActionExecutionOptions) => execute("workspace.groups.restore", input, options),
+        },
+        resize: (input: PublicActionInputById["workspace.resize"], options?: ActionExecutionOptions) => execute("workspace.resize", input, options),
+        split: (input: PublicActionInputById["workspace.split"], options?: ActionExecutionOptions) => execute("workspace.split", input, options),
+        sync: {
+          conflict: {
+            inspect: (input: PublicActionInputById["workspace.sync.conflict.inspect"], options?: ActionExecutionOptions) => execute("workspace.sync.conflict.inspect", input, options),
+            resolve: (input: PublicActionInputById["workspace.sync.conflict.resolve"], options?: ActionExecutionOptions) => execute("workspace.sync.conflict.resolve", input, options),
+          },
+          conflicts: {
+            list: (input: PublicActionInputById["workspace.sync.conflicts.list"], options?: ActionExecutionOptions) => execute("workspace.sync.conflicts.list", input, options),
+          },
+          relationship: {
+            create: (input: PublicActionInputById["workspace.sync.relationship.create"], options?: ActionExecutionOptions) => execute("workspace.sync.relationship.create", input, options),
+            disable: (input: PublicActionInputById["workspace.sync.relationship.disable"], options?: ActionExecutionOptions) => execute("workspace.sync.relationship.disable", input, options),
+            enable: (input: PublicActionInputById["workspace.sync.relationship.enable"], options?: ActionExecutionOptions) => execute("workspace.sync.relationship.enable", input, options),
+            flush: (input: PublicActionInputById["workspace.sync.relationship.flush"], options?: ActionExecutionOptions) => execute("workspace.sync.relationship.flush", input, options),
+            replace: (input: PublicActionInputById["workspace.sync.relationship.replace"], options?: ActionExecutionOptions) => execute("workspace.sync.relationship.replace", input, options),
+            terminate: (input: PublicActionInputById["workspace.sync.relationship.terminate"], options?: ActionExecutionOptions) => execute("workspace.sync.relationship.terminate", input, options),
+          },
+          relationships: {
+            list: (input: PublicActionInputById["workspace.sync.relationships.list"], options?: ActionExecutionOptions) => execute("workspace.sync.relationships.list", input, options),
+          },
+        },
+        tabs: {
+          activate: (input: PublicActionInputById["workspace.tabs.activate"], options?: ActionExecutionOptions) => execute("workspace.tabs.activate", input, options),
+          close: (input: PublicActionInputById["workspace.tabs.close"], options?: ActionExecutionOptions) => execute("workspace.tabs.close", input, options),
+          closeAll: (input: PublicActionInputById["workspace.tabs.close_all"], options?: ActionExecutionOptions) => execute("workspace.tabs.close_all", input, options),
+          closed: {
+            list: (input: PublicActionInputById["workspace.tabs.closed.list"], options?: ActionExecutionOptions) => execute("workspace.tabs.closed.list", input, options),
+          },
+          closeLeft: (input: PublicActionInputById["workspace.tabs.close_left"], options?: ActionExecutionOptions) => execute("workspace.tabs.close_left", input, options),
+          closeOthers: (input: PublicActionInputById["workspace.tabs.close_others"], options?: ActionExecutionOptions) => execute("workspace.tabs.close_others", input, options),
+          closeRight: (input: PublicActionInputById["workspace.tabs.close_right"], options?: ActionExecutionOptions) => execute("workspace.tabs.close_right", input, options),
+          list: (input: PublicActionInputById["workspace.tabs.list"], options?: ActionExecutionOptions) => execute("workspace.tabs.list", input, options),
+          move: (input: PublicActionInputById["workspace.tabs.move"], options?: ActionExecutionOptions) => execute("workspace.tabs.move", input, options),
+          open: (input: PublicActionInputById["workspace.tabs.open"], options?: ActionExecutionOptions) => execute("workspace.tabs.open", input, options),
+          pin: (input: PublicActionInputById["workspace.tabs.pin"], options?: ActionExecutionOptions) => execute("workspace.tabs.pin", input, options),
+          reopen: (input: PublicActionInputById["workspace.tabs.reopen"], options?: ActionExecutionOptions) => execute("workspace.tabs.reopen", input, options),
+          reorder: (input: PublicActionInputById["workspace.tabs.reorder"], options?: ActionExecutionOptions) => execute("workspace.tabs.reorder", input, options),
+        },
+      }) as GeneratedActions["workspace"];
     },
   };
 }

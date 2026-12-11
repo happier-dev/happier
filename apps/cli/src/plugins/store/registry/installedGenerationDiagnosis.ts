@@ -75,8 +75,7 @@ function messageFromError(error: unknown): string {
 async function inspectDeclaredFiles(
   generation: CurrentCommittedPluginGeneration,
 ): Promise<readonly InstalledPluginGenerationDiagnostic[]> {
-  const diagnostics: InstalledPluginGenerationDiagnostic[] = [];
-  for (const file of generation.record.files) {
+  const results = await Promise.all(generation.record.files.map(async (file): Promise<InstalledPluginGenerationDiagnostic | null> => {
     try {
       await assertContainedRegularGenerationFile(
         generation.rootPath,
@@ -84,16 +83,17 @@ async function inspectDeclaredFiles(
         'Installed plugin generation file',
         { expectedByteLength: file.byteLength },
       );
+      return null;
     } catch (error) {
       if (!(error instanceof ContainedGenerationFileError)) throw error;
-      diagnostics.push(Object.freeze({
+      return Object.freeze({
         code: FILE_DIAGNOSTIC_CODE_BY_FAILURE[error.failure],
         message: error.message,
         relativePath: error.relativePath === '' ? file.relativePath : error.relativePath,
-      }));
+      });
     }
-  }
-  return Object.freeze(diagnostics);
+  }));
+  return Object.freeze(results.filter((diagnostic): diagnostic is InstalledPluginGenerationDiagnostic => diagnostic !== null));
 }
 
 async function inspectManifestLoadability(
@@ -149,14 +149,13 @@ export async function diagnoseInstalledPluginGenerations(input: Readonly<{
   const current = await readCurrentCommittedPluginGenerations(input.paths, {
     isolateInvalidInstalledGenerations: true,
   });
-  const reports: InstalledPluginGenerationReport[] = [];
-
-  const committedPluginIds = Object.keys(current?.commit?.pluginOccurrenceIds ?? {}).sort();
-  for (const pluginId of committedPluginIds) {
-    if (input.pluginId !== undefined && input.pluginId !== pluginId) continue;
+  const committedPluginIds = Object.keys(current?.commit?.pluginOccurrenceIds ?? {})
+    .filter((pluginId) => input.pluginId === undefined || input.pluginId === pluginId)
+    .sort();
+  const maybeReports = await Promise.all(committedPluginIds.map(async (pluginId): Promise<InstalledPluginGenerationReport | null> => {
     const rejected = current?.rejectedGenerations.get(pluginId);
     if (rejected) {
-      reports.push(Object.freeze({
+      return Object.freeze({
         pluginId,
         immutableGenerationId: rejected.immutableGenerationId,
         inspectedFileCount: 0,
@@ -166,23 +165,24 @@ export async function diagnoseInstalledPluginGenerations(input: Readonly<{
           ...(rejected.cause ? { details: { cause: rejected.cause } } : {}),
         })]),
         repair: 'reinstall' as const,
-      }));
-      continue;
+      });
     }
     const generation = current?.generations.get(pluginId);
-    if (!generation || !generation.installation) continue;
-    const diagnostics = [
-      ...await inspectDeclaredFiles(generation),
-      ...await inspectManifestLoadability(generation),
-    ];
-    reports.push(Object.freeze({
+    if (!generation || !generation.installation) return null;
+    const [fileDiagnostics, manifestDiagnostics] = await Promise.all([
+      inspectDeclaredFiles(generation),
+      inspectManifestLoadability(generation),
+    ]);
+    const diagnostics = [...fileDiagnostics, ...manifestDiagnostics];
+    return Object.freeze({
       pluginId,
       immutableGenerationId: generation.immutableGenerationId,
       inspectedFileCount: generation.record.files.length,
       diagnostics: Object.freeze(diagnostics),
       ...(diagnostics.length > 0 ? { repair: 'reinstall' as const } : {}),
-    }));
-  }
+    });
+  }));
+  const reports = maybeReports.filter((report): report is InstalledPluginGenerationReport => report !== null);
 
   const unknownPluginId = input.pluginId !== undefined
     && !reports.some((report) => report.pluginId === input.pluginId)

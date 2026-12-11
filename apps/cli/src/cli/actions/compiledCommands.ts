@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { BUNDLED_ACTION_CLI_COMMAND_ROOTS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
-import { actionCliCommandPattern, findActionCliCommandPattern } from './commandPatterns';
+import { actionCliCommandPattern, findActionCliCommandPattern, listActionCliCommandsByRoot } from './commandPatterns';
 import {
   actionCliCommandUsagePath,
   compileActionCliCommandSet as compileActionCliCommandSetFromDeclarations,
@@ -271,7 +271,10 @@ export async function listCompiledActionCliCommandsForRootAsync(
   const { BUNDLED_ACTION_CLI_COMMAND_PATHS } = await import(
     '@/plugins/projection/registry/sources/generatedBundledActionCliCommandPaths'
   );
-  const matchingPaths = BUNDLED_ACTION_CLI_COMMAND_PATHS.filter((entry) => (
+  const scopedPaths = path.length > 0
+    ? listActionCliCommandsByRoot(BUNDLED_ACTION_CLI_COMMAND_PATHS, path[0]!)
+    : BUNDLED_ACTION_CLI_COMMAND_PATHS;
+  const matchingPaths = scopedPaths.filter((entry) => (
     entry.visibility !== 'hidden'
     && entry.path.length >= path.length
     && path.every((segment, index) => entry.path[index] === segment)

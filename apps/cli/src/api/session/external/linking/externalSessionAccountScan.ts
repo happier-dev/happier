@@ -81,19 +81,21 @@ export async function* readExternalSessionAccountRows(params: Readonly<{
         ...(params.stats ? { observeHttp: observeInto(params.stats) } : {}),
       });
       if (params.stats) params.stats.rows += page.sessions.length;
-      const startedAtMs = performance.now();
-      const rows = page.sessions.map((raw): ExternalSessionAccountScanRow => ({
-        sessionId: raw.id,
-        metadata: tryDecryptSessionOwnerMetadataView({
+      for (const raw of page.sessions) {
+        const startedAtMs = params.stats ? performance.now() : 0;
+        const metadata = tryDecryptSessionOwnerMetadataView({
           credentials: params.credentials,
           rawSession: raw,
           accountEncryptionMode: params.accountEncryptionMode,
-        }),
-        currentStorageState: raw.currentStorageState,
-        currentStorageStateWasOmitted: !Object.prototype.hasOwnProperty.call(raw, 'currentStorageState'),
-      }));
-      if (params.stats) params.stats.decryptMs += performance.now() - startedAtMs;
-      yield* rows;
+        });
+        if (params.stats) params.stats.decryptMs += performance.now() - startedAtMs;
+        yield {
+          sessionId: raw.id,
+          metadata,
+          currentStorageState: raw.currentStorageState,
+          currentStorageStateWasOmitted: !Object.prototype.hasOwnProperty.call(raw, 'currentStorageState'),
+        };
+      }
       if (!page.hasNext || !page.nextCursor) break;
       cursor = page.nextCursor;
     }
