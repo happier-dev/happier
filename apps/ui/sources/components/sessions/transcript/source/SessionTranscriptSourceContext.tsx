@@ -3,6 +3,12 @@ import { SessionForkVisualOriginV1Schema, type SessionForkVisualContextV1 } from
 import type { SessionTranscriptSource } from './types';
 
 const SessionTranscriptSourceContext = React.createContext<SessionTranscriptSource | null>(null);
+const SessionReactionHomeContext = React.createContext<string | null>(null);
+
+export function useSessionReactionHome(): string | null {
+    return React.useContext(SessionReactionHomeContext);
+}
+
 const TranscriptVisualContext = React.createContext<SessionForkVisualContextV1 | undefined>(undefined);
 
 export function useTranscriptVisualContext(): SessionForkVisualContextV1 | undefined {
@@ -30,9 +36,15 @@ export class SessionTranscriptSourceMissingError extends Error {
     }
 }
 
-export function SessionTranscriptSourceProvider(props: Readonly<{ source: SessionTranscriptSource | null; children: React.ReactNode }>) {
+export function SessionTranscriptSourceProvider(props: Readonly<{
+    source: SessionTranscriptSource | null;
+    reactionHome?: string | null;
+    children: React.ReactNode;
+}>) {
     const key = props.source ? `${props.source.kind}:${props.source.serverId ?? ''}:${props.source.sessionId}` : 'no-session';
-    return <SessionTranscriptSourceContext.Provider key={key} value={props.source}>{props.children}</SessionTranscriptSourceContext.Provider>;
+    return <SessionTranscriptSourceContext.Provider key={key} value={props.source}>
+        <SessionReactionHomeContext.Provider value={props.reactionHome ?? null}>{props.children}</SessionReactionHomeContext.Provider>
+    </SessionTranscriptSourceContext.Provider>;
 }
 
 export function useSessionTranscriptSource(): SessionTranscriptSource {

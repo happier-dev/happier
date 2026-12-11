@@ -42,6 +42,7 @@ export function SessionMessageReactionsStrip(props: Readonly<{
     serverId?: string | null;
     messageId: string;
     quote?: string;
+    readOnly?: boolean;
     quickReactOpen?: boolean;
     onCloseQuickReact?: () => void;
     reactPickerOpen?: boolean;
@@ -55,6 +56,7 @@ export function SessionMessageReactionsStrip(props: Readonly<{
         serverId,
         messageId,
         quote,
+        readOnly = false,
         quickReactOpen = false,
         onCloseQuickReact,
         reactPickerOpen = false,
@@ -100,8 +102,8 @@ export function SessionMessageReactionsStrip(props: Readonly<{
         mutate,
     });
     const pickReaction = React.useCallback((reaction: MessageReactionV1) => {
-        void toggle(reaction);
-    }, [toggle]);
+        if (!readOnly) void toggle(reaction);
+    }, [readOnly, toggle]);
     // Who reacted opens on a long press or right click, as in a Discussion; its profile reads mount only while open.
     const [reactorsTab, setReactorsTab] = React.useState<Readonly<{ key: string | null }> | null>(null);
     const reactorsAnchorRef = React.useRef<View | null>(null);
@@ -117,7 +119,7 @@ export function SessionMessageReactionsStrip(props: Readonly<{
                         pills={pills}
                         disabled={busy}
                         accountLifetime={binding ?? undefined}
-                        onToggle={toggle}
+                        onToggle={readOnly ? undefined : pickReaction}
                         onOpenReactors={openReactors}
                     />
                 </View>
@@ -130,7 +132,7 @@ export function SessionMessageReactionsStrip(props: Readonly<{
                     initialKey={reactorsTab.key}
                     viewerAccountId={viewerAccountId}
                     binding={binding}
-                    onToggle={pickReaction}
+                    onToggle={readOnly ? undefined : pickReaction}
                     onClose={closeReactors}
                 />
             ) : null}
@@ -166,7 +168,7 @@ function SessionMessageReactorList(props: Readonly<{
     initialKey: string | null;
     viewerAccountId: string;
     binding: ServerCredentialAccountScopeBinding;
-    onToggle: (reaction: MessageReactionV1) => void;
+    onToggle?: (reaction: MessageReactionV1) => void;
     onClose: () => void;
 }>): React.ReactElement {
     const { binding, pills, viewerAccountId } = props;

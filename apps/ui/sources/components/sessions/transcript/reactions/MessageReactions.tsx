@@ -190,7 +190,7 @@ export function MessageReactionPill(
     pill: MessageReactionPillModel;
     disabled?: boolean;
     assetUri?: string | null;
-    onToggle: (reaction: MessageReactionV1) => void | Promise<void>;
+    onToggle?: (reaction: MessageReactionV1) => void | Promise<void>;
     onOpenReactors?: (key: string) => void;
   }>,
 ) {
@@ -209,7 +209,7 @@ export function MessageReactionPill(
       accessibilityValue={{ text: String(pill.count) }}
       selected={pill.mine}
       disabled={props.disabled}
-      onPress={() => props.onToggle(pill.reaction)}
+      onPress={props.onToggle ? () => props.onToggle?.(pill.reaction) : () => props.onOpenReactors?.(pill.key)}
       onLongPress={
         props.onOpenReactors ? () => props.onOpenReactors!(pill.key) : undefined
       }
@@ -290,7 +290,7 @@ export function MessageReactionPills(
     disabled?: boolean;
     accountLifetime?: ServerAccountScopeLifetime;
     resolveAssetUri?: ReactionAssetUriResolver;
-    onToggle: (reaction: MessageReactionV1) => void | Promise<void>;
+    onToggle?: (reaction: MessageReactionV1) => void | Promise<void>;
     onOpenReactors?: (key: string) => void;
   }>,
 ) {

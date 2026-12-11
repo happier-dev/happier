@@ -37,7 +37,7 @@ import { useOptionalSessionTranscriptSource } from '../source/SessionTranscriptS
 
 const executeSpeechAction = createFrontDoorUiActionExecutor();
 
-export type CommittedMessageActionId = 'copy' | 'fork' | 'rollback' | 'select' | 'pin' | 'savePrompt' | 'plugins' | 'makeRepeatable' | 'secondOpinion' | 'discuss' | 'saveDecision' | 'readAloud';
+export type CommittedMessageActionId = 'copy' | 'fork' | 'rollback' | 'select' | 'pin' | 'savePrompt' | 'plugins' | 'makeRepeatable' | 'secondOpinion' | 'discuss' | 'saveDecision' | 'readAloud' | 'react';
 /**
  * Where an action shows on a revealed row: the few a person reaches for on most answers stay visible
  * (owner 05: copy, select, undo, and Read aloud while it can speak; a pin while the message is pinned);
@@ -75,6 +75,7 @@ export type CommittedMessageActionInput = Readonly<{
     messagePins?: readonly PersistedSessionMessagePinV1[];
     onToggleMessagePin?: (pin: PersistedSessionMessagePinV1) => void;
     openSavePrompt: () => void;
+    openReaction?: () => void;
     /** Opens the Save as decision sheet for this exact committed message (C6). */
     openSaveDecision?: (source: SessionMessageRefV1) => void;
     /** The L7 presentation owner opens a prepared draft; entry never grants or asks. */
@@ -219,6 +220,8 @@ export function useCommittedMessageActions(input: CommittedMessageActionInput, p
         { id: 'makeRepeatable', placement: 'overflow', available: makeRepeatable?.available === true,
             icon: 'arrows-clockwise', title: t('workflows.authoring.repeatable'),
             accessibilityHint: t('workflows.authoring.repeatableDescription'), onPress: () => makeRepeatable?.openRepeatable() },
+        { id: 'react', placement: 'row', available: input.openReaction !== undefined,
+            icon: 'smiley', title: t('committedMessageActions.react'), onPress: () => input.openReaction?.() },
         { id: 'plugins', placement: 'overflow', available: settings.transcriptMessagePluginActionsEnabled !== false,
             icon: 'dots-three', title: t('common.moreActions'), onPress: () => undefined,
             menuItems: pluginActions.menuActions.map((action) => ({ id: `plugin:${action.qualifiedActionId}`, title: action.title })) },

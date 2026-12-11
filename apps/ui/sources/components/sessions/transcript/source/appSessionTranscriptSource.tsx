@@ -15,6 +15,9 @@ import { EMPTY_TRANSCRIPT_EVENT_EMPHASIS } from '@/sync/domains/session/input/tr
 import { areSessionValuesDeepEqual } from '@/sync/store/domains/areStoredSessionsEqual';
 import { getForkedTranscriptSnapshotCached, readForkedTranscriptLineage } from '@/sync/domains/sessionFork/forkedTranscriptSnapshot';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { resolveTranscriptMessageServerId } from './resolveTranscriptMessageServerId';
+import { getAppliedActiveServerId, subscribeAppliedActiveServer } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { sync } from '@/sync/sync';
 import { readSessionToolOutput } from '@/sync/api/session/sessionToolOutput';
 import {
@@ -605,7 +608,13 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
         } };
     });
     React.useLayoutEffect(() => { cell.update(props); }, [cell, props.interaction, props.loadOlder]);
-    return <SessionTranscriptSourceProvider source={cell.source}>
+    const readReactionHome = React.useCallback(() => props.readOnly === true ? null
+        : resolveTranscriptMessageServerId(props.sessionId, props.serverId, getAppliedActiveServerId()),
+    [props.readOnly, props.serverId, props.sessionId]);
+    const reactionHome = React.useSyncExternalStore(subscribeAppliedActiveServer, readReactionHome, readReactionHome);
+    const reactionsEnabled = useFeatureEnabled(reactionHome ? 'sessions.reactions' : null,
+        { scopeKind: 'spawn', serverId: reactionHome ?? undefined });
+    return <SessionTranscriptSourceProvider source={cell.source} reactionHome={reactionsEnabled ? reactionHome : null}>
         <TranscriptNicknameReferences source={cell.source}>{props.children}</TranscriptNicknameReferences>
     </SessionTranscriptSourceProvider>;
 }

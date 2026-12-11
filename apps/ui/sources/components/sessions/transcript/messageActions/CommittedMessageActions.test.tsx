@@ -33,6 +33,8 @@ const { getStorage } = await import('@/sync/domains/state/storageStore');
 const featuresClient = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
 const { CommittedMessageActions } = await import('./CommittedMessageActions');
+const { AppSessionTranscriptSourceProvider } = await import('../source/appSessionTranscriptSource');
+const { MessageQuickReactionPopover } = await import('../reactions/MessageReactionPopovers');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { createPluginMessageActionHost, PluginMessageActionHostProvider } = await import('./PluginMessageActions');
@@ -133,12 +135,12 @@ async function nativeTap(target: TestNode) {
     });
 }
 
-function element(kind: 'user-text' | 'agent-text', overrides: Partial<typeof settingsDefaults> = {}, structured = false, id = 'm1', pinned = false, text = 'Useful prompt', unsupported = false, thinking = false, hoverProps?: RowActionHoverHost['hoverProps'], openDiscussionSource?: React.ComponentProps<typeof CommittedMessageActions>['openDiscussionSource'], committedMessageId = id, showActions = true, realID?: string) {
+function element(kind: 'user-text' | 'agent-text', overrides: Partial<typeof settingsDefaults> = {}, structured = false, id = 'm1', pinned = false, text = 'Useful prompt', unsupported = false, thinking = false, hoverProps?: RowActionHoverHost['hoverProps'], openDiscussionSource?: React.ComponentProps<typeof CommittedMessageActions>['openDiscussionSource'], committedMessageId = id, showActions = true, realID?: string, liveSource = false) {
     const message: UserTextMessage | AgentTextMessage = { kind, id, localId: id, text, createdAt: 1, seq: 5, transcriptBlockIndex: 0,
         ...(realID ? { realID } : {}),
         ...(kind === 'agent-text' ? { isThinking: thinking } : {}),
         messageActionReference: { v: 1, sessionId: 's1', messageId: committedMessageId, observedRevision: 'r1' } };
-    return wrapWithSessionTranscriptSource(<InjectedAuthProvider credentials={credentials}><TranscriptMessageSelectionProvider sessionId="s1" eligibleMessageIdsInOrder={[id]}>
+    const content = <InjectedAuthProvider credentials={credentials}><TranscriptMessageSelectionProvider sessionId="s1" eligibleMessageIdsInOrder={[id]}>
         <CommittedMessageActions message={message} sessionId="s1" serverId={serverId}
             selectableText={resolveSelectableMessageText({ message, isStructuredOnly: structured, hasAttachmentBlockToStrip: true })}
             copyText={message.text} isStructuredOnly={structured} hasUnsupportedContent={unsupported}
@@ -152,7 +154,9 @@ function element(kind: 'user-text' | 'agent-text', overrides: Partial<typeof set
             touchRevealKey={platformState.os === 'web' ? webTouchRevealKey : id}>
             {(row) => <MessageBody row={row} />}
         </CommittedMessageActions>
-    </TranscriptMessageSelectionProvider></InjectedAuthProvider>, createTestSessionTranscriptSource({ sessionId: 's1', serverId }));
+    </TranscriptMessageSelectionProvider></InjectedAuthProvider>;
+    return liveSource ? <AppSessionTranscriptSourceProvider sessionId="s1" serverId={serverId}>{content}</AppSessionTranscriptSourceProvider>
+        : wrapWithSessionTranscriptSource(content, createTestSessionTranscriptSource({ sessionId: 's1', serverId }));
 }
 
 /**
@@ -176,6 +180,28 @@ function offered(screen: Screen, testID: string) {
 }
 
 describe('Committed row and native menu availability', () => {
+    it('offers the same reaction action on the row and through native hold only for supported server messages', async () => {
+        const row = (realID?: string) => element('user-text', {}, false, 'reactable', false, 'Answer', false, false,
+            undefined, undefined, 'reactable', true, realID, true);
+        const screen = await renderScreen(row('committed-on-home'));
+        const reactionId = 'transcript-message-react:reactable';
+        expect(offered(screen, reactionId)).toBeNull();
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { reactions: { enabled: true } } } });
+        home.answer(serverId, '/v1/features', { body: features });
+        home.answer(serverId, '/v1/features/authenticated', { body: features });
+        await act(async () => { await featuresClient.getServerFeaturesSnapshot({ serverId, force: true }); });
+        expect(offered(screen, reactionId)).not.toBeNull();
+        const hold = findGestureByKind(screen.findAllByType('GestureDetector')[0].props.gesture, 'longPress');
+        await act(async () => { hold?.__handlers.onStart?.(); });
+        const menu = screen.findByType(ContextMenu);
+        expect(menu.props.items).toContainEqual(expect.objectContaining({ id: 'react', testID: reactionId }));
+        await act(async () => { menu.props.onSelect('react'); });
+        expect(screen.findByType(MessageQuickReactionPopover).props.testID).toBe('session-message-quick-react:committed-on-home');
+        await screen.update(row());
+        expect(offered(screen, reactionId)).toBeNull();
+        expect(screen.findAllByType(MessageQuickReactionPopover)).toEqual([]);
+    });
+
     it('keeps the most-used actions in the row, one glyph control each, and the rest under one ⋯ (owner 04/05)', async () => {
         const { MessageActionIconButton } = await import('./MessageActionIconButton');
         const ownerMetadata = { ...createSessionFixture().metadata!, work: { memoryEnabled: true } };
@@ -188,9 +214,9 @@ describe('Committed row and native menu availability', () => {
             'Quoted answer', false, false, undefined, vi.fn(), 'answer'));
         try {
             const rowIds = screen.findAllByType(MessageActionIconButton).map((button) => button.props.testID);
-            // The test voice runtime is ready, so Read aloud leads the row; React (1224f70e0f4) sits ahead of the ⋯.
+            // The test voice runtime is ready, so Read aloud leads the row.
             expect(rowIds).toEqual(['transcript-message-readAloud:answer', 'transcript-message-copy:answer', 'transcript-message-select:answer',
-                'transcript-message-rollback:answer', 'transcript-message-react:answer', 'plugin-message-actions-overflow']);
+                'transcript-message-rollback:answer', 'plugin-message-actions-overflow']);
             expect(overflowItems(screen).map((item) => item.id)).toEqual(expect.arrayContaining([
                 'fork', 'pin', 'saveDecision', 'discuss', 'secondOpinion']));
             // One menu lists them: no second ⋯ and no action both in the row and under it.
@@ -732,8 +758,12 @@ describe('Committed message reactions', () => {
         const equalityToken = deriveMessageReactionEqualityTokenV1({ targetKind: 'session_message', targetId: 'srv-m1', actorId: 'account-a' }, reaction, null);
         // The transcript page publishes server-loaded reactions under the server row id.
         setSessionMessageReactions('s1', 'srv-m1', [{ targetKind: 'session_message', targetId: 'srv-m1', actorId: 'account-a', equalityToken, reaction }]);
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { reactions: { enabled: true } } } });
+        home.answer(serverId, '/v1/features', { body: features });
+        home.answer(serverId, '/v1/features/authenticated', { body: features });
+        await featuresClient.getServerFeaturesSnapshot({ serverId, force: true });
 
-        const screen = await renderScreen(element('user-text', {}, false, 'local-row-1', false, 'Useful prompt', false, false, undefined, undefined, 'srv-m1', true, 'srv-m1'));
+        const screen = await renderScreen(element('user-text', {}, false, 'local-row-1', false, 'Useful prompt', false, false, undefined, undefined, 'srv-m1', true, 'srv-m1', true));
         const pill = screen.findHostByTestId('session-message-reactions:srv-m1:pill:unicode:👍');
         expect(pill, 'the server-loaded reaction shows on its row').not.toBeNull();
         await act(async () => { await pill!.props.onPress(); });

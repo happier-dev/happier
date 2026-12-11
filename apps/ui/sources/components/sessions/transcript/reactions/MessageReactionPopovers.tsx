@@ -171,7 +171,7 @@ export function MessageReactorListPopover(
     initialKey: string | null;
     viewerAccountId: string;
     resolveActor: (accountId: string) => MessageReactorPresentation;
-    onToggle: (reaction: MessageReactionV1) => void;
+    onToggle?: (reaction: MessageReactionV1) => void;
     onClose: () => void;
   }>,
 ) {
@@ -287,7 +287,7 @@ export function MessageReactorListPopover(
                     <Text variant="body" numberOfLines={1}>
                       {actor.label}
                     </Text>
-                    {you ? (
+                    {you && props.onToggle ? (
                       <Text variant="meta" style={styles.hint}>
                         {t('committedMessageActions.removeOwnReaction')}
                       </Text>
@@ -295,7 +295,7 @@ export function MessageReactorListPopover(
                   </View>
                   <View style={styles.actorGlyphs}>
                     {reacted.map((pill) =>
-                      you ? (
+                      you && props.onToggle ? (
                         <HappierPressable
                           key={pill.key}
                           testID={`${props.testID}:remove:${pill.key}`}
@@ -303,7 +303,7 @@ export function MessageReactorListPopover(
                           accessibilityLabel={t(
                             'committedMessageActions.removeOwnReaction',
                           )}
-                          onPress={() => props.onToggle(pill.reaction)}
+                          onPress={() => props.onToggle?.(pill.reaction)}
                           style={styles.ownGlyph}
                         >
                           <MessageReactionGlyph reaction={pill.reaction} />

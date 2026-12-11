@@ -8,7 +8,7 @@ import { resolveMessageActionNeighbourGapPx } from './messageActionNeighbourGap'
 import { ContextMenu, type ContextMenuItem } from '@/components/ui/forms/dropdown/ContextMenu';
 import { MessageActionIconButton } from './MessageActionIconButton';
 import { SelectMessageButton } from '../messageSelection/SelectMessageButton';
-import { useSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
+import { useSessionReactionHome, useSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
 import { MessageActionRow } from './MessageActionRow';
 import { MessagePinButton } from './MessagePinButton';
 import { PluginMessageActionsView } from './PluginMessageActions';
@@ -31,7 +31,7 @@ import { SessionMessageReactionsStrip } from '../reactions/SessionMessageReactio
 import { buildMessageRouteId, parseStableSessionMessageRouteId } from '@happier-dev/session-core/messages';
 import { TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS, registerTranscriptMessageCursorActions, type TranscriptMessageCursorAction } from '../messageCursor/transcriptMessageCursorStore';
 
-type Props = Omit<CommittedMessageActionInput, 'openSavePrompt' | 'openSaveDecision'> & Readonly<{
+type Props = Omit<CommittedMessageActionInput, 'openSavePrompt' | 'openSaveDecision' | 'openReaction'> & Readonly<{
     showActions: boolean;
     showPinAction: boolean;
     timestampText: string | null;
@@ -73,6 +73,9 @@ function MakeRepeatableSubscription(props: Readonly<{
 export function CommittedMessageActions(props: Props) {
     const { theme } = useUnistyles();
     const source = useSessionTranscriptSource();
+    const reactionHome = useSessionReactionHome();
+    const routeRef = parseStableSessionMessageRouteId(buildMessageRouteId(props.message));
+    const reactableMessageId = reactionHome && routeRef?.kind === 'server' ? routeRef.value : null;
     const anchorRef = React.useRef<View>(null);
     // Save as prompt and Save as decision open from the ⋯ (or the native hold), anchored to it.
     const overflowAnchorRef = React.useRef<View>(null);
@@ -87,8 +90,10 @@ export function CommittedMessageActions(props: Props) {
     const { actions, pinAvailability, pluginActions, makeRepeatableSource, setMakeRepeatableCapability, committedMessage,
         isSelectionMode, observeReadAloudReadiness, setReadAloudReadiness } = useCommittedMessageActions({
         ...props, openSavePrompt: () => setSaveOpen(true), openSaveDecision: setDecisionSeedSource,
+        openReaction: reactableMessageId === null ? undefined : () => setQuickReactOpen(open => !open),
     }, { rowVisible: props.showActions, menuVisible: menuOpen });
-    React.useEffect(() => { setSaveOpen(false); setMenuOpen(false); setQuickReactOpen(false); setReactPickerOpen(false); setSavedArtifactId(null); setDecisionSeedSource(null); setDecisionSaved(false); }, [props.message.id]);
+    React.useEffect(() => { setSaveOpen(false); setMenuOpen(false); setSavedArtifactId(null); setDecisionSeedSource(null); setDecisionSaved(false); }, [props.message.id]);
+    React.useEffect(() => { setQuickReactOpen(false); setReactPickerOpen(false); }, [reactionHome, reactableMessageId]);
     const availableActions = actions.filter((action) => action.available);
     const saveAvailable = availableActions.some((action) => action.id === 'savePrompt');
     React.useEffect(() => { if (!saveAvailable) setSaveOpen(false); }, [saveAvailable]);
@@ -157,7 +162,7 @@ export function CommittedMessageActions(props: Props) {
     React.useEffect(() => {
         if (!cursorFocused) return;
         return registerTranscriptMessageCursorActions(props.message.id, {
-            list: () => cursorActionsRef.current.flatMap((action): TranscriptMessageCursorAction[] => action.id === 'plugins' || action.disabled
+            list: () => cursorActionsRef.current.flatMap((action): TranscriptMessageCursorAction[] => action.id === 'plugins' || action.id === 'react' || action.disabled
                 ? [] : [{ id: action.id, commandId: TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS[action.id], title: action.title,
                     run: () => { void action.onPress(); } }]),
         });
@@ -200,6 +205,11 @@ export function CommittedMessageActions(props: Props) {
                 <Icon name="seal-check" size={ICON_SIZE.xs} color={theme.colors.state.success.foreground} />
                 <Text style={styles.savedText} numberOfLines={1}>{t('memoryContext.memory.savedAsDecision')}</Text>
             </View>;
+            if (action.id === 'react') return <View key={action.id} ref={reactionAnchorRef} collapsable={false}>
+                <MessageActionIconButton testID={`${actionTestIdPrefix(action.id)}:${props.message.id}`}
+                    icon={action.icon} accessibilityLabel={action.title}
+                    invertedActionsLayout={props.invertTimestampAndActions} onPress={action.onPress} onFocusChange={focusChange} />
+            </View>;
             return <MessageActionIconButton key={action.id} testID={`${actionTestIdPrefix(action.id)}:${props.message.id}`}
                 icon={action.icon}
                 stateColor={action.id === 'copy' && action.icon === 'check' ? theme.colors.state.success.foreground : undefined}
@@ -210,34 +220,24 @@ export function CommittedMessageActions(props: Props) {
                 onPress={action.onPress} onFocusChange={focusChange}
                 shortcutCommandId={action.id === 'plugins' ? undefined : TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS[action.id]} />;
         })}
-        <View ref={reactionAnchorRef} collapsable={false}>
-            <MessageActionIconButton
-                testID={`transcript-message-react:${props.message.id}`}
-                icon="smiley"
-                accessibilityLabel={t('committedMessageActions.react')}
-                invertedActionsLayout={props.invertTimestampAndActions}
-                onPress={() => setQuickReactOpen((open) => !open)}
-                onFocusChange={focusChange}
-            />
-        </View>
         <PluginMessageActionsView actions={pluginActions} invertedActionsLayout={props.invertTimestampAndActions}
             hostOverflowItems={overflowItems} onSelectHostOverflow={perform} overflowAnchorRef={overflowAnchorRef} />
     </MessageActionRow>;
     // A Discussion started on this answer (lab T3-D) stays under the answer, ahead of its hover actions.
     const markers = <DiscussionSourceMarkers source={committedMessage} navigate={source.navigate} />;
     // Reactions are server facts keyed by the server row id; the row id is reducer-local.
-    const routeRef = parseStableSessionMessageRouteId(buildMessageRouteId(props.message));
-    const reactionsStrip = routeRef?.kind === 'server' ? <SessionMessageReactionsStrip
+    const reactionsStrip = source.kind === 'app' && routeRef?.kind === 'server' ? <SessionMessageReactionsStrip
         sessionId={props.sessionId}
-        serverId={props.serverId ?? source.serverId}
+        serverId={reactionHome ?? props.serverId ?? source.serverId}
         messageId={routeRef.value}
         quote={props.copyText}
-        quickReactOpen={quickReactOpen}
+        readOnly={reactableMessageId === null}
+        quickReactOpen={reactableMessageId !== null && quickReactOpen}
         onCloseQuickReact={() => setQuickReactOpen(false)}
-        reactPickerOpen={reactPickerOpen}
+        reactPickerOpen={reactableMessageId !== null && reactPickerOpen}
         onOpenReactPicker={() => setReactPickerOpen(true)}
         onCloseReactPicker={() => setReactPickerOpen(false)}
-        reactionAnchorRef={reactionAnchorRef}
+        reactionAnchorRef={Platform.OS === 'web' ? reactionAnchorRef : anchorRef}
     /> : null;
     const contents = <>
         {props.children(<>{markers}{reactionsStrip}{row}</>)}

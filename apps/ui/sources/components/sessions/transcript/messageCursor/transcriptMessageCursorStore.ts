@@ -20,10 +20,10 @@ export type TranscriptMessageCursorTarget = Readonly<{
   routeMessageId: string;
 }>;
 
-/** Every committed action a key can run on the focused message; the row's ⋯ plugin menu is not one action. */
+/** Committed actions with a keyboard command on the focused message. */
 export type TranscriptMessageCursorActionId = Exclude<
   CommittedMessageActionId,
-  'plugins'
+  'plugins' | 'react'
 >;
 
 export const TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS = {
