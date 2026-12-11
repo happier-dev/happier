@@ -1074,7 +1074,7 @@ function CapacityCell(
               above says the state once (C93-15). */}
           {props.lone ? null : <View style={[styles.cellHead, { minHeight: text.title.lineHeight }]}>
             {figureShown ?? (qualifierAsFigure && statusDetail !== null
-              ? <Text style={[styles.cellDetail, text.detail, styles.cellQualifier]} numberOfLines={2}>
+              ? <Text style={[styles.cellDetail, text.detail, styles.cellQualifier]}>
                 {`${statusDetail.charAt(0).toLocaleUpperCase()}${statusDetail.slice(1)}`}</Text>
               : null)}{qualifierAsFigure ? null : rank}</View>}
           {/* The only account is named by the headline above the bar (lab p2pool A6: "Max 20× 36% left · resets"),
