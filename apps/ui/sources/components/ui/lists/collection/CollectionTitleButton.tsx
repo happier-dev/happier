@@ -12,7 +12,9 @@ import {
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useIsTablet, usePresentationWindowDimensions } from '@/utils/platform/responsive';
+import { useIsTablet } from '@/utils/platform/responsive';
+import { VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX } from '@/utils/platform/viewportClass';
+import { usePresentationWindowWidthAtLeast } from '@/utils/platform/useWindowWidth';
 import { shouldUseTouchCompactRow } from './CollectionRowContent';
 
 export { CollectionTitleNaturalWidthContext } from '@happier-dev/plugin-ui/presentation';
@@ -35,8 +37,12 @@ type CollectionTitleButtonProps = Omit<HappierCollectionTitleButtonProps, 'phone
 export const CollectionTitleButton = React.memo(function CollectionTitleButton(props: CollectionTitleButtonProps) {
     const { theme } = useUnistyles();
     const isTablet = useIsTablet();
-    const { width: windowWidth } = usePresentationWindowDimensions();
-    const phone = shouldUseTouchCompactRow({ isTablet, platform: Platform.OS, windowWidth });
+    const isAtLeastTabletWidth = usePresentationWindowWidthAtLeast(VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX.tabletMin);
+    const phone = shouldUseTouchCompactRow({
+        isTablet,
+        platform: Platform.OS,
+        windowWidth: isAtLeastTabletWidth ? VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX.tabletMin : 0,
+    });
     return <HappierCollectionTitleButton {...props} phone={phone} styles={collectionTitleStyles} Text={Text}
         chevron={<Icon name="caret-down" size={12} color={theme.colors.text.secondary} />} />;
 });

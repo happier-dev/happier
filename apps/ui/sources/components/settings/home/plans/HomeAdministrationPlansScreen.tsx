@@ -146,7 +146,7 @@ function PlansEditor(
   // The page reads the latest limits and draft when a cell or the bar acts, without re-keying every cell's handlers.
   const latest = React.useRef({ fields, draft, locale, read });
   latest.current = { fields, draft, locale, read };
-  const inputs = React.useRef(new Map<string, Readonly<{ focus: () => void }>>());
+  const [inputs] = React.useState(() => ({ current: new Map<string, Readonly<{ focus: () => void }>>() }));
   const actions = React.useMemo<HomePlanLimitCellActions>(() => {
     const stage = (path: string, entry: HomePlansDraftEntry | null) => {
       setRejected(null);

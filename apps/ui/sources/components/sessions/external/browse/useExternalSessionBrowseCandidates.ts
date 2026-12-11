@@ -268,7 +268,7 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
     const loadedScopeKeyRef = React.useRef<string | null>(null);
     /** The listing that served the rows in `candidates` (see `currentListingKey`). */
     const candidatesListingKeyRef = React.useRef<string | null>(null);
-    const activePageRequestKeysRef = React.useRef(new Set<string>());
+    const [activePageRequestKeysRef] = React.useState(() => ({ current: new Set<string>() }));
     const activeScopeAbortControllerRef = React.useRef<AbortController | null>(null);
     /**
      * The Account lifetime that owns the in-flight scope request, captured from the

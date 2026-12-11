@@ -165,7 +165,7 @@ export function VoiceQaScreen() {
   const recordedAudioObjectUrlRef = React.useRef<string | null>(null);
   const recordedAudioWebFileRef = React.useRef<File | null>(null);
   const recordedAudioFileInputRef = React.useRef<HTMLInputElement | null>(null);
-  const recordedAudioAbortControllersRef = React.useRef(new Set<AbortController>());
+  const [recordedAudioAbortControllersRef] = React.useState(() => ({ current: new Set<AbortController>() }));
   const recordedAudioSettingsScopeOwnerId = React.useId();
   const routeSessionId = normalizeVoiceQaRouteParam(routeParams.voiceQaSessionId);
   const routeServerId = normalizeVoiceQaRouteParam(routeParams.voiceQaServerId);

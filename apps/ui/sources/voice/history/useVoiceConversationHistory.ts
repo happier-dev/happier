@@ -83,7 +83,7 @@ export function useVoiceConversationHistory(query = '') {
     const transcripts = useStorage(React.useCallback(state => projection.conversations.map(row =>
         readStoredSessionTranscriptForAddress(state, row.address)), [projection.conversations]),
         transcriptsScope, shallow);
-    const summaryCache = React.useRef(new Map<string, CachedSummary>());
+    const [summaryCache] = React.useState(() => ({ current: new Map<string, CachedSummary>() }));
     const summaries = React.useMemo(() => {
         const nextCache = new Map<string, CachedSummary>();
         const summaries = projection.conversations.map((conversation, index) => {

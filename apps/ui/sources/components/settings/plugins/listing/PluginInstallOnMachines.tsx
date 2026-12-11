@@ -220,7 +220,7 @@ export function PluginInstallOnMachinesSheet(
   );
   const [running, setRunning] = React.useState(false);
   const [deciding, setDeciding] = React.useState(false);
-  const controllers = React.useRef(new Map<string, MachineReviewController>());
+  const [controllers] = React.useState(() => ({ current: new Map<string, MachineReviewController>() }));
   const [summary, setSummary] = React.useState({
     approvable: 0,
     open: 0,

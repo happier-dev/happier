@@ -87,7 +87,7 @@ export const GitOutcomeLine = React.memo(function GitOutcomeLine(props: Readonly
     const { operation } = props;
     const runningRemote = operation && (operation.phase === 'running' || operation.phase === 'queued') && (operation.action === 'push' || operation.action === 'pull');
     const elapsedSeconds = useElapsedTime(runningRemote ? operation.at : null);
-    const factsAtStartRef = React.useRef(new Map<string, GitOutcomeFacts>());
+    const [factsAtStartRef] = React.useState(() => ({ current: new Map<string, GitOutcomeFacts>() }));
     const [dismissedId, setDismissedId] = React.useState<string | null>(null);
 
     // Remember what the pane knew when this operation started; its outcome reads it.

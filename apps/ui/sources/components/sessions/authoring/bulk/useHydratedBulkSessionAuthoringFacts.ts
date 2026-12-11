@@ -9,7 +9,7 @@ import { readBulkSessionAuthoringSnapshots } from './bulkSessionAuthoringHydrati
 
 export function useHydratedBulkSessionAuthoringFacts(targets: readonly ActionSessionAddressV1[]) {
     const store = getStorage();
-    const loaded = React.useRef<ReadonlyMap<string, BulkSessionAuthoringHydration>>(new Map());
+    const [loaded] = React.useState<{ current: ReadonlyMap<string, BulkSessionAuthoringHydration> }>(() => ({ current: new Map() }));
     const project = React.useCallback((snapshots: ReadonlyMap<string, BulkSessionAuthoringHydration>) => targets.map(target => {
         const key = sessionAddressKey(target);
         const snapshot = snapshots.get(key);

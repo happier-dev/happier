@@ -1,5 +1,6 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { t } from '@/text';
 import { layout } from '@/components/ui/layout/layout';
@@ -82,7 +83,7 @@ export function useDetailPhoneBarPresentation<T extends PhoneMenuItem>(input: Re
     | Readonly<{ customizer?: never; onCustomize: (preview: DetailPhonePreviewMetrics) => void }>)) {
     const { preferences, placements } = input.placement;
     const [moreOpen, setMoreOpen] = React.useState(false);
-    const width = useWindowDimensions().width;
+    const width = useWindowWidth();
     const tabBarSize = useSetting('tabBarSize');
     const tabBarShowLabels = useSetting('tabBarShowLabels');
     const metrics = React.useMemo(

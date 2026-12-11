@@ -185,7 +185,7 @@ export function useSessionAudienceContext(addresses: readonly SessionAddress[]) 
         return audience.kind === 'group' && name ? [{ scope, id: audience.groupId, name }] : [];
     }), [scopedAudiences, snapshots]);
     const groupDisplayNames = useScopedTeamGroupNameProjectionDisplayNames(groups);
-    const presentationsRef = React.useRef<ReadonlyMap<string, SessionAudiencePresentation | null>>(new Map());
+    const [presentationsRef] = React.useState<{ current: ReadonlyMap<string, SessionAudiencePresentation | null> }>(() => ({ current: new Map() }));
     const presentationsBySessionKey = React.useMemo(() => {
         const byAudience = new Map<string, SessionAudiencePresentation | null>();
         for (const [key, { address, audience, scope }] of scopedAudiences) {

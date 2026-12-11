@@ -1,5 +1,6 @@
+import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_PUBLIC_PROFILE_HERO_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import type {
@@ -160,8 +161,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   const record = read?.kind === 'ready' ? read.record : null;
   const context = read?.context ?? null;
   const encryption = useAccountEncryptionMode();
-  const { width } = useWindowDimensions();
-  const singleColumn = width < HAPPIER_PUBLIC_PROFILE_HERO_METRICS.singleColumnBelowWidthPx;
+  const singleColumn = !useWindowWidthAtLeast(HAPPIER_PUBLIC_PROFILE_HERO_METRICS.singleColumnBelowWidthPx);
   const [privateDraft, setDraft] = React.useState<PublicProfileDraft | null>(null);
   // Placed widgets read the page's own public period, as visitors' numbers do.
   const areaPeriod = privateDraft?.period ?? createPublicProfileDraft(record, { layout: { v: 1, items: [] } }).period;

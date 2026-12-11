@@ -1,5 +1,6 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
-import { Platform, View, useWindowDimensions } from 'react-native';
+import { Platform, View } from 'react-native';
 import { resolveHappierMinimumInteractiveTargetSize } from '@happier-dev/plugin-ui/environment';
 
 import { resolveFloatingTabBarAccessorySlotWidth, resolveFloatingTabBarSlotCount } from '@/components/ui/navigation/FloatingTabBarSurface';
@@ -63,7 +64,7 @@ export const MainAppTabBar = React.memo((props: MainAppTabBarProps) => {
         () => (visitorKey ? allDefinitions.find((tab) => tab.key === visitorKey) ?? null : null),
         [allDefinitions, visitorKey],
     );
-    const windowWidth = useWindowDimensions().width;
+    const windowWidth = useWindowWidth();
     const localChrome = React.useContext(WorkspaceLocalChromeContext);
     const size = useSetting('tabBarSize');
     const showLabels = useSetting('tabBarShowLabels');

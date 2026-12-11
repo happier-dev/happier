@@ -61,7 +61,7 @@ export const McpDetectedServersScreen = React.memo(function McpDetectedServersSc
         () => machineIds.filter((_, index) => presence[index]?.reachability === 'reachable'),
         [machineIds, presence],
     );
-    const scanned = React.useRef(new Set<string>());
+    const [scanned] = React.useState(() => ({ current: new Set<string>() }));
     React.useEffect(() => {
         if (!execution.ready) return;
         for (const machineId of reachableIds) {

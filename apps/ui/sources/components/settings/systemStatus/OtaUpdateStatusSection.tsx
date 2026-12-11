@@ -1,3 +1,12 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+const LOCALE_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+});
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
@@ -26,7 +35,7 @@ function toErrorMessage(error: unknown): string | null {
 }
 
 function formatLastChecked(value: Date | undefined): string {
-    return value instanceof Date ? value.toLocaleString() : t('status.unknown');
+    return value instanceof Date ? formatWithCachedDateTimeFormatter(value, undefined, LOCALE_DATE_TIME_OPTIONS) : t('status.unknown');
 }
 
 function formatDownloadProgress(progress: number | undefined): string | undefined {

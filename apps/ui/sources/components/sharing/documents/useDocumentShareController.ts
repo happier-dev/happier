@@ -182,7 +182,7 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
     const [revision, setRevision] = React.useState(0);
     const [review, setReview] = React.useState<DashboardReview>({ phase: dashboard ? 'initial' : 'ready', choices: NO_PRIVATE_CHOICES });
     const [repairs, setRepairs] = React.useState<Readonly<Record<string, ShareOperationModel>>>({});
-    const lastMutation = React.useRef(new Map<string, Mutation>());
+    const [lastMutation] = React.useState(() => ({ current: new Map<string, Mutation>() }));
     const current = React.useRef<string | null>(identity);
     current.current = identity;
     React.useEffect(() => {

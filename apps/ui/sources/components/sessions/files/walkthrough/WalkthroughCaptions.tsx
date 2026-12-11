@@ -501,8 +501,8 @@ export function WalkthroughCaptionLane(
   const hover = useHoverPreviewPopover<string>({
     enabled: Platform.OS === 'web',
   });
-  const markers = React.useRef(new Map<string, View>());
-  const ends = React.useRef(new Map<string, View>());
+  const [markers] = React.useState(() => ({ current: new Map<string, View>() }));
+  const [ends] = React.useState(() => ({ current: new Map<string, View>() }));
   // The callout hangs from its range's last drawn line, read when the popover measures: a recycled row keeps
   // the anchor current.
   const anchorKey = React.useRef<string | null>(null);

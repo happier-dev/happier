@@ -330,8 +330,11 @@ export function SetupOriginRow(props: Readonly<{
     const all = useMachineListForServer(props.serverId);
     // The composer's usable watchers (21fe08b30ac): choosing another moves the open form there with what was typed.
     const choices = props.watcherChoices;
-    const machines = React.useMemo(() => !choices || choices.length < 2 ? null
-        : (all ?? []).filter(candidate => choices.some(choice => choice.machineId === candidate.id)), [all, choices]);
+    const machines = React.useMemo(() => {
+        if (!choices || choices.length < 2) return null;
+        const choiceMachineIds = new Set(choices.map(choice => choice.machineId));
+        return (all ?? []).filter(candidate => choiceMachineIds.has(candidate.id));
+    }, [all, choices]);
     if (machines && machines.length > 1 && props.serverId) {
         const selected = choices?.find(choice => choice.selected)?.machineId ?? props.machineId;
         // The field's row bleeds to the form's edge, so its label stands where the plugin's labels below it do

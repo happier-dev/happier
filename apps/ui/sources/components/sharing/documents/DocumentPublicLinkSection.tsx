@@ -1,3 +1,12 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+const LOCALE_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+});
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -146,7 +155,7 @@ export function DocumentPublicLinkSection(props: Readonly<{
                 action={auditIssue?.retryable === false ? undefined : { label: t('common.retry'), onPress: readAudit }} /> : null}
             {audit.rows?.length === 0 ? <SurfaceStateCard size="line" kind="empty" title={t('shareSheet.publicLink.auditEmpty')} /> : null}
             {audit.rows?.map(row => <Text key={row.id} testID={`${idPrefix}document-share-public-link-visit:${row.id}`} style={styles.visit}>
-                {[new Date(row.accessedAt).toLocaleString(), row.ipAddress, row.userAgent].filter(Boolean).join(' · ')}
+                {[formatWithCachedDateTimeFormatter(row.accessedAt, undefined, LOCALE_DATE_TIME_OPTIONS), row.ipAddress, row.userAgent].filter(Boolean).join(' · ')}
             </Text>)}
         </View> : null}
     </View>;

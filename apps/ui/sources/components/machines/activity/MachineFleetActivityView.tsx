@@ -381,7 +381,7 @@ const ActivityDays = React.memo(function ActivityDays({
   // The Who filter owns its loaded membership. The rows demand display names for their drawn actors only.
   const itemActors = React.useMemo(() => windowItems.map(activityItemActor), [windowItems]);
   const actorPresentations = useDeploymentActorPresentations({ actors: itemActors, scope, accountLifetime: lifetime, active: readActive });
-  const previousActors = React.useRef<ReadonlyMap<string, ActivityActorView>>(new Map());
+  const [previousActors] = React.useState<{ current: ReadonlyMap<string, ActivityActorView> }>(() => ({ current: new Map() }));
   const actors = React.useMemo(() => new Map(windowItems.map((item, index) => [item.id, retainDeep(previousActors.current.get(item.id),
     activityActorView(itemActors[index] ?? null, actorPresentations[index], lifetime))] as const)),
   [actorPresentations, itemActors, lifetime, windowItems]);

@@ -1,3 +1,12 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+const LOCALE_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+});
 import * as React from 'react';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -127,7 +136,7 @@ export function SessionReminderDateTimeModal(props: Readonly<{
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 18, gap: theme.space.s16 }}>
             {savedReminder ? <Item
                 title={t('sessionsList.reminders.reminderSaved')}
-                subtitle={new Date(savedReminder.remindAt).toLocaleString()}
+                subtitle={formatWithCachedDateTimeFormatter(savedReminder.remindAt, undefined, LOCALE_DATE_TIME_OPTIONS)}
                 mode="info"
                 showChevron={false}
                 showDivider={false}

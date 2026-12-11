@@ -1,5 +1,6 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
-import { View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
+import { View, type LayoutChangeEvent } from 'react-native';
 import { Image } from 'expo-image';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -135,7 +136,7 @@ const stylesheet = StyleSheet.create((theme) => ({
 export function StoryDeckImageCard(props: StoryDeckImageCardProps) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    const { width: viewportWidth } = useWindowDimensions();
+    const viewportWidth = useWindowWidth();
     const [measuredWidth, setMeasuredWidth] = React.useState<number | null>(null);
     const [loaded, setLoaded] = React.useState(false);
     const [sourceIndex, setSourceIndex] = React.useState(0);

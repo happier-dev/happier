@@ -383,7 +383,7 @@ export function WorkflowInvocationList(props: WorkflowInvocationListProps): Reac
         selectedStore.setSelected(props.selectedInvocationId);
     }, [props.selectedInvocationId, selectedStore]);
     const previousEntriesRef = React.useRef<readonly InvocationRowEntry[]>([]);
-    const previousEntriesByIdRef = React.useRef<ReadonlyMap<string, InvocationRowEntry>>(new Map());
+    const [previousEntriesByIdRef] = React.useState<{ current: ReadonlyMap<string, InvocationRowEntry> }>(() => ({ current: new Map() }));
     const rowEntries = React.useMemo(() => {
         const prevArray = previousEntriesRef.current;
         const prevById = previousEntriesByIdRef.current;

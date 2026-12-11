@@ -29,7 +29,7 @@ const unsettled = (outcome: RestoreRecoveryOutcome | undefined): boolean =>
 
 /** Entries as last listed: a restored entry leaves the owner's list, but its success line still names it. */
 export function useRememberedRestoreEntries(entries: readonly RestoreRecoveryEntry[]): readonly RestoreRecoveryEntry[] {
-  const known = React.useRef(new Map<string, RestoreRecoveryEntry>());
+  const [known] = React.useState(() => ({ current: new Map<string, RestoreRecoveryEntry>() }));
   for (const entry of entries) known.current.set(entry.entryId, entry);
   return [...known.current.values()];
 }
@@ -51,7 +51,7 @@ export function useTrackedRestoreRefusals(
 ): Readonly<{ ids: readonly string[]; entries: readonly RestoreRecoveryEntry[]; dismiss: () => void }> {
   const key = options.resetKey ?? null;
   const remembered = useRememberedRestoreEntries(options.entries ?? []);
-  const dismissed = React.useRef(new WeakSet<RestoreRecoveryOutcome>());
+  const [dismissed] = React.useState(() => ({ current: new WeakSet<RestoreRecoveryOutcome>() }));
   const [tracked, setTracked] = React.useState<
     Readonly<{ key: string | null; ids: readonly string[] }>
   >({ key, ids: [] });

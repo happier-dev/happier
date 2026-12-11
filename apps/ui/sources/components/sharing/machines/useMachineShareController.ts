@@ -123,8 +123,8 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
     const [query, setQuery] = React.useState('');
     const [revision, setRevision] = React.useState(0);
     const [notice, setNotice] = React.useState<ShareUiReason>();
-    const intents = React.useRef(new Map<string, Mutation>());
-    const names = React.useRef(new Map<string, string>());
+    const [intents] = React.useState(() => ({ current: new Map<string, Mutation>() }));
+    const [names] = React.useState(() => ({ current: new Map<string, string>() }));
     const responseIdentity = React.useRef<string | null>(null);
     const activeMutationTokenRef = React.useRef<number | null>(null);
     const nextMutationTokenRef = React.useRef(0);

@@ -1,6 +1,7 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import * as React from 'react';
-import { useWindowDimensions, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { resolveSessionListGroupRowGeometry, SESSION_LIST_GROUP_ROW_PROPS, SessionListGroup, SessionListGroupMoreRow } from '@/components/sessions/shell/SessionListGroup';
@@ -191,7 +192,7 @@ const ScheduledRow = React.memo(function ScheduledRow(props: Readonly<{
     // it, and its trailing time never outweighs the title it qualifies.
     // The same row geometry as the group's other rows (Drafts), so a phone draws them at its readable size.
     const isTablet = useIsTablet();
-    const { width: windowWidth } = useWindowDimensions();
+    const windowWidth = useWindowWidth();
     const listRow = listDensity ? (() => {
         const geometry = resolveSessionListGroupRowGeometry(listDensity, { isTablet, windowWidth });
         const identity = resolveSessionListRowIdentityMetrics({ density: listDensity, readableNativePhoneMinimal: geometry.readableNativePhoneMinimal });

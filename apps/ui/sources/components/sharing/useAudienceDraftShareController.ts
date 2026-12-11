@@ -62,7 +62,7 @@ export function useAudienceDraftShareController(input: Readonly<{
 
     // The rows a search returned, by key. Only a chosen row's name enters state, when it is added, so
     // a search never re-renders the sheet.
-    const seen = React.useRef(new Map<string, SharePrincipalPresentation>());
+    const [seen] = React.useState(() => ({ current: new Map<string, SharePrincipalPresentation>() }));
     const sections = React.useMemo(() => directory.sections.map((section) => section.resolveCandidates ? {
         ...section,
         resolveCandidates: async (search: string, signal: AbortSignal) => {

@@ -145,7 +145,8 @@ async function collectAgentInstallables(
     });
     if (relevantKeys.length === 0) return;
 
-    let entries = getInstallablesRegistryEntries().filter((entry) => relevantKeys.includes(entry.key));
+    const relevantKeySet = new Set(relevantKeys);
+    let entries = getInstallablesRegistryEntries().filter((entry) => relevantKeySet.has(entry.key));
     if (entries.length < relevantKeys.length) {
         try {
             const projectionInputs = await deps.loadDaemonMergedProjectionInputs({
@@ -159,7 +160,7 @@ async function collectAgentInstallables(
             if (projectionInputs?.pluginProjectionV2) {
                 entries = getInstallablesRegistryEntries({
                     pluginProjection: projectionInputs.pluginProjectionV2,
-                }).filter((entry) => relevantKeys.includes(entry.key));
+                }).filter((entry) => relevantKeySet.has(entry.key));
             }
         } catch {
             // Best-effort compatibility with older daemons or temporarily unavailable projections.

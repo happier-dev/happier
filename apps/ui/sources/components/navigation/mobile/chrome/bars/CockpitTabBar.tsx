@@ -1,9 +1,10 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import { resolveThemeSurfaceState, useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { tabBarLabelPaint } from '@/components/ui/navigation/tabBarPaint';
-import { Platform, View, useWindowDimensions, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type StyleProp, type ViewStyle } from 'react-native';
 import { HappierPressable, HAPPIER_FOCUS_RING_DELEGATED_STYLE, useHappierTabSelection } from '@happier-dev/plugin-ui/presentation';
 import { ScrollView } from 'react-native-gesture-handler';
 import Animated from 'react-native-reanimated';
@@ -361,7 +362,7 @@ const CockpitTabBarTrack = React.memo(function CockpitTabBarTrack(props: Readonl
     }, [maskOnContentSizeChange, reveal]);
     // The room the track has, measured while it is unconstrained, and the window it was measured on: a constrained
     // track measures only itself, so a new window width lets it take its room again before it is narrowed once more.
-    const windowWidth = useWindowDimensions().width;
+    const windowWidth = useWindowWidth();
     const [room, setRoom] = React.useState<Readonly<{ width: number; window: number }> | null>(null);
     const trackWidth = room !== null && room.window === windowWidth
         ? resolveCockpitTrackViewportWidth({ room: room.width, minWidth: props.tabMinWidth }) : null;

@@ -24,7 +24,7 @@ export function useEndpointReadinessMap(params: Readonly<{
     const [readinessByEndpoint, setReadinessByEndpoint] = React.useState<ReadonlyMap<string, EndpointReadinessState>>(
         () => new Map(),
     );
-    const inFlightByEndpointRef = React.useRef(new Map<string, AbortController>());
+    const [inFlightByEndpointRef] = React.useState(() => ({ current: new Map<string, AbortController>() }));
     const readinessByEndpointRef = React.useRef<ReadonlyMap<string, EndpointReadinessState>>(readinessByEndpoint);
 
     const stableEndpointsKey = React.useMemo(() => {

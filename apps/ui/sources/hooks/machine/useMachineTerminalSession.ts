@@ -195,7 +195,7 @@ export function useMachineTerminalSession(params: Readonly<{
         resume?.();
     }, []);
     const handleWithdrawalRef = React.useRef<(code: string | null) => boolean>(() => false);
-    const pendingWritePreviewBytesRef = React.useRef(new Map<string, Uint8Array>());
+    const [pendingWritePreviewBytesRef] = React.useState(() => ({ current: new Map<string, Uint8Array>() }));
     const replaceCachedPreviewOnReplayRef = React.useRef(false);
     const terminalStreamDoneRef = React.useRef(false);
     const clearActiveTerminalStream = React.useCallback(() => {

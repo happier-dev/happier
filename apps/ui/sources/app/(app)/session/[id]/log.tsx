@@ -1,3 +1,4 @@
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -174,7 +175,7 @@ export function SessionLogScreen() {
                 />
                 <Item
                     title={t('sessionLog.refreshTailTitle')}
-                    subtitle={loading ? t('common.loading') : t('sessionLog.refreshTailSubtitle', { maxBytes: LOG_TAIL_MAX_BYTES.toLocaleString() })}
+                    subtitle={loading ? t('common.loading') : t('sessionLog.refreshTailSubtitle', { maxBytes: formatWithCachedNumberFormatter(LOG_TAIL_MAX_BYTES) })}
                     icon={<Icon name="arrow-clockwise" size={29} color={theme.colors.accent.blue} />}
                     onPress={() => void refreshTail()}
                     showChevron={false}

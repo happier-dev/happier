@@ -1,9 +1,10 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
 import { useWorkflowRunAgentReadiness } from './useWorkflowRunAgentReadiness';
 import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
-import { useWindowDimensions, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierInputField, HappierPageSectionContext, type HappierPageSection } from '@happier-dev/plugin-ui/presentation';
 import type {
@@ -386,7 +387,7 @@ export function WorkflowRunComposer(
     machineName: suppliedMachineName ?? scopedMachineName, machineHomeDir: props.machineHomeDir })
     ?? t('workflows.page.inspector.whereMissing');
   const reviewedExecutionTarget = retained ? retained.input.executionTarget : props.executionTarget;
-  const { width: screenWidth } = useWindowDimensions();
+  const screenWidth = useWindowWidth();
   const column = resolveAgentInputColumn({
     screenWidth,
     ...(props.contentPaddingHorizontal === undefined

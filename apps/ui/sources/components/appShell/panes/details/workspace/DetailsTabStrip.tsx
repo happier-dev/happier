@@ -95,7 +95,7 @@ export const DetailsTabStrip = React.memo((props: DetailsTabStripProps) => {
         key: tab.key, fallbackTitle: tab.title, ref: detailsTabDestinationRef(tab, sessionId, serverId),
     })) : [], [props.group.tabs, serverId, sessionId]);
     const titles = useDestinationInstanceTitles(EMPTY_CATALOG, entries);
-    const previousTitleRows = React.useRef<ReadonlyMap<DetailsTabState, DetailsTabState>>(new Map());
+    const [previousTitleRows] = React.useState<{ current: ReadonlyMap<DetailsTabState, DetailsTabState> }>(() => ({ current: new Map() }));
     const tabs = React.useMemo(() => {
         const nextTitleRows = new Map<DetailsTabState, DetailsTabState>();
         const rows = props.group.tabs.map(tab => {

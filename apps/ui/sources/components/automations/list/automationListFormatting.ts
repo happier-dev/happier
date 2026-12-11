@@ -1,3 +1,12 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+const LOCALE_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+});
 import type {
     AutomationRunCause} from '@happier-dev/protocol/automations/run-cause';
 import type {
@@ -84,7 +93,7 @@ export function formatAutomationSourceStatusWarning(
         t(`settingsPlugins.eventAutomationComposer.sourceStatusState.${status.state}`),
         status.code !== null && hasTranslation(codeKey) ? tLoose(codeKey) : null,
         status.nextRetryAt !== null ? t('settingsPlugins.eventAutomationComposer.sourceStatusNextRetry', {
-            time: new Date(status.nextRetryAt).toLocaleString(),
+            time: formatWithCachedDateTimeFormatter(status.nextRetryAt, undefined, LOCALE_DATE_TIME_OPTIONS),
         }) : null,
     ].filter(Boolean).join(' · ');
 }
@@ -154,7 +163,7 @@ export function formatAutomationNextRun(nextRunAt: number | null): string {
     if (nextRunAt === null) return t('automations.list.noNextRun');
     if (!Number.isFinite(nextRunAt)) return t('automations.list.nextRunPending');
     try {
-        return t('automations.list.nextRun', { time: new Date(nextRunAt).toLocaleString() });
+        return t('automations.list.nextRun', { time: formatWithCachedDateTimeFormatter(nextRunAt, undefined, LOCALE_DATE_TIME_OPTIONS) });
     } catch {
         return t('automations.list.nextRunPending');
     }

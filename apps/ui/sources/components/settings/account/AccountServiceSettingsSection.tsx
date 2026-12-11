@@ -1,3 +1,12 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+const LOCALE_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+});
 import * as React from 'react';
 import { OrganizationPolicyFieldNotice, readOrganizationPolicyFieldState } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { moveAccountCredentialJourneyToMain } from '@/auth/flows/accountCredentialJourney';
@@ -1180,7 +1189,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                         <Item
                             testID="settings-account-service-technical-last-refresh"
                             title={t('common.refresh')}
-                            detail={new Date(directorySnapshot.refreshedAtMs).toLocaleString()}
+                            detail={formatWithCachedDateTimeFormatter(directorySnapshot.refreshedAtMs, undefined, LOCALE_DATE_TIME_OPTIONS)}
                             mode="info"
                             showChevron={false}
                         />

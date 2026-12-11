@@ -90,10 +90,10 @@ export const BoardCanvas = React.memo(function BoardCanvas(props: BoardCanvasPro
     const [width, setWidth] = React.useState(() => props.retainedLayout?.current?.width ?? 0);
     const [viewportHeight, setViewportHeight] = React.useState(() => props.retainedLayout?.current?.viewportHeight ?? 0);
     const [focusedKey, setFocusedKey] = React.useState<string | null>(null);
-    const measured = React.useRef(new Map<string, BoardCanvasRect>());
+    const [measured] = React.useState(() => ({ current: new Map<string, BoardCanvasRect>() }));
     const [heights, setHeights] = React.useState<ReadonlyMap<string, number>>(() => props.retainedLayout?.current?.heights ?? new Map());
     const previousPositions = React.useRef<ReadonlyMap<string, BoardCanvasPoint>>(props.retainedLayout?.current?.positions ?? new Map());
-    const previousSettled = React.useRef<ReadonlySet<string>>(new Set());
+    const [previousSettled] = React.useState<{ current: ReadonlySet<string> }>(() => ({ current: new Set() }));
     const previousMembers = React.useRef<readonly CanvasMember[]>([]);
     const previousFootprints = React.useRef<readonly Pick<CanvasMember, 'key' | 'span' | 'kind'>[]>([]);
     const canvas = useBoardCanvasEntityDrop(props.binding, measured, props.snap);

@@ -1,3 +1,12 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+const LOCALE_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+});
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -234,7 +243,7 @@ export function TemporaryComputerLaunchSurface(props: Readonly<{
                     {packageExpiresAt === null
                         ? t('newSession.temporaryComputer.expiry.noExpiry')
                         : t('newSession.temporaryComputer.expiry.expiresAt', {
-                            date: new Date(packageExpiresAt).toLocaleString(),
+                            date: formatWithCachedDateTimeFormatter(packageExpiresAt, undefined, LOCALE_DATE_TIME_OPTIONS),
                         })}
                 </Text>
             ) : null}

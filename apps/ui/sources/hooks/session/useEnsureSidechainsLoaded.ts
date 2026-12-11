@@ -98,9 +98,9 @@ export function useEnsureSidechainsLoaded(params: Readonly<{
 }>): SidechainHydrationSnapshot {
     const { enabled, sessionId, sidechainIds, loadSidechain } = params;
     const normalizedSessionId = React.useMemo(() => normalizeSessionId(sessionId), [sessionId]);
-    const requestedKeysRef = React.useRef<Set<string>>(new Set());
-    const retryTimeoutsRef = React.useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-    const retryCountsRef = React.useRef<Map<string, number>>(new Map());
+    const [requestedKeysRef] = React.useState<{ current: Set<string> }>(() => ({ current: new Set() }));
+    const [retryTimeoutsRef] = React.useState<{ current: Map<string, ReturnType<typeof setTimeout>> }>(() => ({ current: new Map() }));
+    const [retryCountsRef] = React.useState<{ current: Map<string, number> }>(() => ({ current: new Map() }));
     const [entryState, setEntryState] = React.useState<Record<string, SidechainHydrationEntry>>({});
     const [retryTick, bumpRetryTick] = React.useReducer((value: number) => value + 1, 0);
 

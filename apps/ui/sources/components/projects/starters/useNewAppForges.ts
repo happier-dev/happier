@@ -107,7 +107,7 @@ export function useNewAppForges(
   const [owners, setOwners] = React.useState<
     Readonly<Record<string, ForgeOwnerFact>>
   >({});
-  const probes = React.useRef(new Map<string, number>());
+  const [probes] = React.useState(() => ({ current: new Map<string, number>() }));
   // Facts are per Machine checkout and forge: another Machine describes its own, and switching back reuses them.
   const scopeKey = `${machineId ?? ''}\u0000${homeDir ?? ''}`;
   const keyOf = React.useCallback((providerKind: string) => `${scopeKey}\u0000${providerKind}`, [scopeKey]);

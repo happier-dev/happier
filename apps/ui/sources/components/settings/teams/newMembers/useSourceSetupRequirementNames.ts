@@ -29,7 +29,7 @@ export function useSourceSetupRequirementNames(
     () => new Map(),
   );
   const [attempt, setAttempt] = React.useState(0);
-  const known = React.useRef<Map<string, Entry>>(new Map());
+  const [known] = React.useState<{ current: Map<string, Entry> }>(() => ({ current: new Map() }));
   const requests = React.useRef<AbortController | null>(null);
   const { serverId, accountId } = scope;
 

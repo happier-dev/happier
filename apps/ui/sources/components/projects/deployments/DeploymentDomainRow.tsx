@@ -1,3 +1,5 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+const CERT_EXPIRY_DATE_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ day: 'numeric', month: 'short' });
 import * as React from 'react';
 import { View } from 'react-native';
 import { useStore } from 'zustand';
@@ -460,7 +462,7 @@ function DomainCertificate(props: Readonly<{ item: DomainItem }>) {
   const certificate = health?.certificate;
   const expires = certificate?.expiresAt && (certificate.state === 'valid' || certificate.state === 'expiresSoon')
     ? t('projects.deployments.editors.domainCertificateExpires', {
-      date: new Date(certificate.expiresAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }),
+      date: formatWithCachedDateTimeFormatter(certificate.expiresAt, undefined, CERT_EXPIRY_DATE_OPTIONS),
     }) : null;
   return <Text variant="meta" numberOfLines={1} style={{ color: theme.colors.text.secondary }}>
     {expires ? `${kind} · ${expires}` : kind}

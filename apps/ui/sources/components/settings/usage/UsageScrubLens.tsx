@@ -19,7 +19,8 @@ import {
 } from '@/components/instrument';
 import { Popover } from '@/components/ui/popover';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
-import { useDeviceType, usePresentationWindowDimensions } from '@/utils/platform/responsive';
+import { useDeviceType } from '@/utils/platform/responsive';
+import { usePresentationWindowWidth } from '@/utils/platform/useWindowWidth';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
@@ -284,7 +285,7 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
   // On a phone the lens takes the screen's width inside the page gutters, under the crosshair, so its
   // rows keep their names whole; beside a wide chart it stays a narrow card next to the crosshair.
   const phone = useDeviceType() === 'phone';
-  const windowWidth = usePresentationWindowDimensions().width;
+  const windowWidth = usePresentationWindowWidth();
   const lensWidth = phone
     ? Math.min(HAPPIER_PAGE_METRICS.dialogWidthPx.narrow, windowWidth - 2 * HAPPIER_PAGE_METRICS.sheetInsetPx)
     : LENS_WIDTH;

@@ -195,7 +195,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     const allRows = libraryView.rows;
     const rows = React.useMemo(() => allRows.filter((row): row is LibraryRow => row.group !== 'builtin'), [allRows]);
     const accountEditor = useAccountWorkflowEditor({ read: libraryView.accountWorkflows, titlesEnabled: false });
-    const openers = React.useRef(new Map<string, () => void>());
+    const [openers] = React.useState(() => ({ current: new Map<string, () => void>() }));
     const register = React.useCallback((key: string, open: () => void) => {
         openers.current.set(key, open);
         return () => { if (openers.current.get(key) === open) openers.current.delete(key); };
@@ -733,7 +733,7 @@ function useLibraryRowCommands(deletedDefinitionId: string | null, workflowSecti
     accountLifetime: ServerAccountScopeLifetime | null): LibraryRowCommands {
     const router = useRouter();
     const scope = useActiveServerAccountScope();
-    const admitted = React.useRef(new Set<string>());
+    const [admitted] = React.useState(() => ({ current: new Set<string>() }));
     const retirement = React.useRef<Readonly<{ dispose(): void }> | null>(null);
     const [deleting, setDeleting] = React.useState<ReadonlySet<string>>(() => new Set());
     const [focusRequest, setFocusRequest] = React.useState<Readonly<{ key: string }>>();

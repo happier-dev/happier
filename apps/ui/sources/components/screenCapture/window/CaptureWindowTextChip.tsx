@@ -1,5 +1,6 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
-import { useWindowDimensions, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
@@ -45,7 +46,7 @@ export function CaptureWindowTextChip(props: Readonly<{
     const tint = view.chip === 'amber' ? theme.colors.state.attention.foreground : theme.colors.composer.chipTint;
     const preview = viewing ? view.preview : null;
     // The sheet spans the note it rises from; the stage bounds it, so the popover's default cap must not.
-    const { width: windowWidth } = useWindowDimensions();
+    const windowWidth = useWindowWidth();
     return (
         <>
             <View ref={chipRef} collapsable={false} style={styles.frame}>

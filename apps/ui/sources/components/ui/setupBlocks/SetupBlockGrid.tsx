@@ -115,7 +115,7 @@ export const SetupBlockGrid = React.memo(function SetupBlockGrid(props: Readonly
     );
     const [contentWidth, setContentWidth] = React.useState<number | null>(null);
     const containerRef = React.useRef<View>(null);
-    const slotRefs = React.useRef(new Map<string, View>());
+    const [slotRefs] = React.useState(() => ({ current: new Map<string, View>() }));
 
     const frame = useSharedValue(startOpenId ? 1 : 0);
     const clock = useSharedValue(startOpenId ? 1 : 0);

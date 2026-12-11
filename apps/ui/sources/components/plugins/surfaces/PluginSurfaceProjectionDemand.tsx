@@ -142,7 +142,7 @@ function useHostedDemands<T>(targets: readonly (readonly [string, T])[],
     const targetsKey = targets.map(([key]) => `${question}:${key}`).join('\n');
     // Registration follows the key set by difference, so a key the surface keeps keeps its place (and
     // its host): a changed target set never rotates the Machines it still shares with other surfaces.
-    const registered = React.useRef<ReadonlySet<string>>(new Set());
+    const [registered] = React.useState<{ current: ReadonlySet<string> }>(() => ({ current: new Set() }));
     React.useLayoutEffect(() => {
         const next = new Set(targetsKey ? targetsKey.split('\n') : []);
         let hostChanged = false;

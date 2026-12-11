@@ -83,7 +83,7 @@ export function useScmDiffExpandedKeys(input: Readonly<{
 
     const [collapsedKeys, setCollapsedKeys] = React.useState<Set<string>>(() => new Set(initialCollapsedKeySet));
     const [manualExpandedKeys, setManualExpandedKeys] = React.useState<Set<string>>(() => new Set());
-    const expandedKeysRef = React.useRef<ReadonlySet<string>>(new Set());
+    const [expandedKeysRef] = React.useState<{ current: ReadonlySet<string> }>(() => ({ current: new Set() }));
     const toggleCollapsed = React.useCallback((key: string) => {
         if (!input.tooLarge) {
             setCollapsedKeys((prev) => {

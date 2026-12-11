@@ -66,7 +66,7 @@ export function useStableRecentPathsResolver(params: Readonly<{
     sessionPaths?: ReadonlyArray<string> | null;
     cacheScopeKey?: string | null;
 }>): (machineId: string | null | undefined) => ReadonlyArray<string> {
-    const pathsByScopeAndMachineRef = React.useRef<Map<string, string[]>>(new Map());
+    const [pathsByScopeAndMachineRef] = React.useState<{ current: Map<string, string[]> }>(() => ({ current: new Map() }));
 
     return React.useCallback((rawMachineId: string | null | undefined) => {
         const machineId = typeof rawMachineId === 'string' ? rawMachineId.trim() : '';

@@ -1,4 +1,4 @@
-import { useWindowDimensions } from 'react-native';
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 
 export type UnauthShellLayout = 'desktop' | 'compact';
 
@@ -15,6 +15,6 @@ export function unauthShellLayoutFor(width: number): UnauthShellLayout {
 
 /** Which of the two signed-out compositions the window takes now; it follows the window as it resizes. */
 export function useUnauthShellLayout(frameWidth?: number): UnauthShellLayout {
-    const { width } = useWindowDimensions();
+    const width = useWindowWidth();
     return unauthShellLayoutFor(frameWidth ?? width);
 }

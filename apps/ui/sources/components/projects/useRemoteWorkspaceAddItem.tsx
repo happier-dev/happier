@@ -295,7 +295,7 @@ export function useRemoteWorkspaceAddItem(
 
   const latest = React.useRef(state);
   latest.current = state;
-  const readyWaiters = React.useRef(new Set<() => void>());
+  const [readyWaiters] = React.useState(() => ({ current: new Set<() => void>() }));
   React.useEffect(() => {
     if (state.kind !== 'ready' && state.kind !== 'groups' && state.kind !== 'failed') return;
     for (const wake of [...readyWaiters.current]) wake();

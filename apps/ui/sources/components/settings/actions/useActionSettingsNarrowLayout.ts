@@ -1,8 +1,6 @@
-import { useWindowDimensions } from 'react-native';
+import { useViewportClass } from '@/utils/platform/useViewportClass';
 
-import { resolveViewportClass } from '@/utils/platform/viewportClass';
-
+/** Compact viewports stack action-settings controls instead of pairing them beside row copy. */
 export function useActionSettingsNarrowLayout(): boolean {
-    const { width, height } = useWindowDimensions();
-    return resolveViewportClass({ width, height }) === 'compact';
+    return useViewportClass() === 'compact';
 }

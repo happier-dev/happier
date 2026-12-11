@@ -1,7 +1,8 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 import * as React from 'react';
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { Platform, View, useWindowDimensions } from 'react-native';
+import { Platform, View } from 'react-native';
 import { decodeSessionFilePathParam } from '@/scm/utils/filePathParam';
 import { parseSessionFileDeepLinkAnchor, readWorkspaceFileLinkView } from '@/utils/url/sessionFileDeepLink';
 import { createWorkspaceFileDetailsTab } from '@/components/appShell/panes/details/fileDetailsTab';
@@ -47,7 +48,7 @@ export function FileScreen() {
     const multiPaneEnabled = useLocalSetting('uiMultiPanePanelsEnabled');
     const arrangement = useLocalSetting('paneArrangement');
     const deviceType = useDeviceType();
-    const { width: containerWidthPx } = useWindowDimensions();
+    const containerWidthPx = useWindowWidth();
     const shouldRedirect =
         Boolean(sessionId)
         && Boolean(filePath)

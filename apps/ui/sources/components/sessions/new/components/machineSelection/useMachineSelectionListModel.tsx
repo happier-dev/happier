@@ -1,3 +1,12 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+const LOCALE_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+});
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -1017,7 +1026,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                 // and nothing reads one — a per-row marker there was never shown.
                 resultHint: current === undefined
                     ? t('newSession.temporaryComputer.expiry.never')
-                    : t('newSession.temporaryComputer.expiry.expiresAt', { date: new Date(current).toLocaleString() }),
+                    : t('newSession.temporaryComputer.expiry.expiresAt', { date: formatWithCachedDateTimeFormatter(current, undefined, LOCALE_DATE_TIME_OPTIONS) }),
                 options: [{
                     id: optionId('never'),
                     label: t('newSession.temporaryComputer.expiry.never'),
@@ -1038,7 +1047,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     id: optionId('custom'),
                     label: t('newSession.temporaryComputer.expiry.custom'),
                     subtitle: current !== undefined && pending?.offset == null
-                        ? t('newSession.temporaryComputer.expiry.expiresAt', { date: new Date(current).toLocaleString() })
+                        ? t('newSession.temporaryComputer.expiry.expiresAt', { date: formatWithCachedDateTimeFormatter(current, undefined, LOCALE_DATE_TIME_OPTIONS) })
                         : undefined,
                     icon: <Icon name="calendar" size={24} color={theme.colors.text.secondary} />,
                     onSelect: () => {

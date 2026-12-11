@@ -210,7 +210,7 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
     }, [props.state.root]);
     const leafCount = leavesById.size;
     const hasMultipleLeaves = leafCount > 1;
-    const leafSizesRef = React.useRef<Map<string, MinimumSize>>(new Map());
+    const [leafSizesRef] = React.useState<{ current: Map<string, MinimumSize> }>(() => ({ current: new Map() }));
     const hostSizeRef = React.useRef<MinimumSize | null>(null);
     const [hostSize, setHostSize] = React.useState<MinimumSize | null>(null);
     const [contentSlots, setContentSlots] = React.useState<Readonly<Record<string, Readonly<{ x: number; y: number }>>>>({});

@@ -1,5 +1,6 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
-import { ScrollView, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
+import { ScrollView, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_FIELD_BOX_METRICS, HappierPressable, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -129,7 +130,7 @@ export const HubComposerSuggestionList = React.memo(function HubComposerSuggesti
 
     // Desktop keeps the three-column rhythm; phones keep every suggestion in one swipe row. A lone suggestion takes
     // the whole column, so its title reads on one line instead of wrapping in a third of it.
-    const { width: windowWidth } = useWindowDimensions();
+    const windowWidth = useWindowWidth();
     const [columnWidth, setColumnWidth] = React.useState<number | null>(null);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
         setColumnWidth(event.nativeEvent.layout.width);

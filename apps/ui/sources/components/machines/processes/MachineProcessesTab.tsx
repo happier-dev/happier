@@ -474,7 +474,7 @@ function MachineProcessesTree(
 
   // Only one detail is open; the open one's ref is the watch's detail token (evidence, chain, history).
   const expanded = model.expanded;
-  const lastExpanded = React.useRef<ReadonlySet<string>>(new Set());
+  const [lastExpanded] = React.useState<{ current: ReadonlySet<string> }>(() => ({ current: new Set() }));
   React.useEffect(() => {
     const added = [...expanded].filter((key) => !lastExpanded.current.has(key));
     if (added.length > 0)
@@ -492,7 +492,7 @@ function MachineProcessesTree(
     );
   }, [expanded, model.actions]);
 
-  const revealed = React.useRef<ReadonlySet<string>>(new Set());
+  const [revealed] = React.useState<{ current: ReadonlySet<string> }>(() => ({ current: new Set() }));
   React.useEffect(() => {
 
     OPEN_OWNERS_THIS_SESSION.set(openMemoryKey, [...model.openBranches].filter((key) => !revealed.current.has(key)));

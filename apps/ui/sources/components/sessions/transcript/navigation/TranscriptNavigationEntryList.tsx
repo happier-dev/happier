@@ -925,7 +925,7 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
         visibleSet,
     ]);
 
-    const footer = props.footer ? <View style={styles.footer}>{props.footer}</View> : null;
+    const footer = React.useMemo(() => (props.footer ? <View style={styles.footer}>{props.footer}</View> : null), [props.footer, styles.footer]);
 
     return (
         <KeyboardView

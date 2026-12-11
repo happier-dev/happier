@@ -415,7 +415,7 @@ export function useSessionListRenderModels(input: Readonly<{
         return address ? [address] : [];
     }), [selectionScopeListItems]);
     const audience = useSessionAudienceContext(audienceAddresses);
-    const rowRenderableCacheByKeyRef = React.useRef<SessionListRetainedRenderableCache<SessionListRenderableSession>>(new Map());
+    const [rowRenderableCacheByKeyRef] = React.useState<{ current: SessionListRetainedRenderableCache<SessionListRenderableSession> }>(() => ({ current: new Map() }));
     const rowRetentionByKey = React.useMemo(() => (
         buildSessionListRetentionByRowKey(listItems, audience.credentialBindingsByServerId)
     ), [audience.credentialBindingsByServerId, listItems]);

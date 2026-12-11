@@ -289,7 +289,7 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
     // A bootstrap read can arrive during the credential owner's initial lookup or rebind.
     // Use its next committed disposition before asking the Action executor to admit the read.
     const resolvingStatusScope = !options.actionScope && mountedAction.resolution.kind === 'resolving';
-    const statusStarts = React.useRef(new Set<(start: typeof startTask | null) => void>());
+    const [statusStarts] = React.useState(() => ({ current: new Set<(start: typeof startTask | null) => void>() }));
     const statusStart = isUnavailable ? null : startTask;
     const statusAdmission = React.useRef({ resolving: resolvingStatusScope, start: statusStart });
     React.useLayoutEffect(() => {

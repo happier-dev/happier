@@ -40,7 +40,7 @@ function useMachineClientActionBindings({
     readCurrentSessionId?: () => string | null;
     contributedMachineIds: ReadonlySet<string>;
 }>): void {
-    const bindings = React.useRef(new Map<string, Map<string, () => void>>());
+    const [bindings] = React.useState(() => ({ current: new Map<string, Map<string, () => void>>() }));
     const sessionReader = React.useRef(readCurrentSessionId);
     React.useLayoutEffect(() => { sessionReader.current = readCurrentSessionId; }, [readCurrentSessionId]);
     React.useEffect(() => {

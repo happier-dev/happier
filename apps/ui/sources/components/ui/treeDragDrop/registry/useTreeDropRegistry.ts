@@ -48,8 +48,8 @@ const EMPTY_DROP_ZONES: readonly TreeContentDropZone[] = Object.freeze([]);
 const EMPTY_GEOMETRY: TreeDropContentGeometry = Object.freeze({ rows: EMPTY_ROWS, dropZones: EMPTY_DROP_ZONES });
 
 export function useTreeDropRegistry(onGeometryChange?: () => void): TreeDropGeometryRegistry {
-    const rowsRef = React.useRef(new Map<string, TreeContentRow>());
-    const dropZonesRef = React.useRef(new Map<string, TreeContentDropZone>());
+    const [rowsRef] = React.useState(() => ({ current: new Map<string, TreeContentRow>() }));
+    const [dropZonesRef] = React.useState(() => ({ current: new Map<string, TreeContentDropZone>() }));
     const cachedRowsRef = React.useRef<readonly TreeContentRow[] | null>(EMPTY_ROWS);
     const cachedDropZonesRef = React.useRef<readonly TreeContentDropZone[] | null>(EMPTY_DROP_ZONES);
     const cachedGeometryRef = React.useRef<TreeDropContentGeometry | null>(EMPTY_GEOMETRY);

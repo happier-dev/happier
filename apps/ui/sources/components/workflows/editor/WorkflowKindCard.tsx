@@ -57,7 +57,7 @@ export function WorkflowKindCard(props: Readonly<{
     const { theme } = useUnistyles();
     const grid = useWorkflowDocumentGridStyles();
     const [trackWidth, setTrackWidth] = React.useState<number | null>(null);
-    const reported = React.useRef(new Map<string, number>());
+    const [reported] = React.useState(() => ({ current: new Map<string, number>() }));
     const track = React.useMemo(() => ({
         width: trackWidth,
         report: (rowKey: string, width: number) => {

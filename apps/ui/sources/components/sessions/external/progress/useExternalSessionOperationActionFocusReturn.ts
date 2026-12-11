@@ -32,8 +32,8 @@ export function useExternalSessionOperationActionFocusReturn<TKind extends strin
     const { availableActionKinds } = params;
     const settled = params.settled !== false;
     const pendingKindRef = React.useRef<TKind | null>(null);
-    const nodesRef = React.useRef(new Map<TKind, FocusReturnTarget>());
-    const nodeCallbacksRef = React.useRef(new Map<TKind, (node: FocusReturnTarget) => void>());
+    const [nodesRef] = React.useState(() => ({ current: new Map<TKind, FocusReturnTarget>() }));
+    const [nodeCallbacksRef] = React.useState(() => ({ current: new Map<TKind, (node: FocusReturnTarget) => void>() }));
     const fallbackRef = useFocusReturnFallbackRef<FocusReturnTarget>();
 
     // A stable callback per action keeps its host node attached across the

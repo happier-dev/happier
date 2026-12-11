@@ -78,7 +78,7 @@ export function useAccountSignIns(scope: AccountSettingsScope | null, noticedSig
     }, [includeUpgradeBlockers, ready, refresh, serverId]);
 
     const initialRead = React.useRef<typeof refresh | null>(null);
-    const handledNoticeIds = React.useRef(new Map<string, Set<string>>());
+    const [handledNoticeIds] = React.useState(() => ({ current: new Map<string, Set<string>>() }));
     const [automaticReadPending, setAutomaticReadPending] = React.useState(false);
     React.useEffect(() => {
         if (!ready || scopeKey === null) {

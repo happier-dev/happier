@@ -235,7 +235,7 @@ export function DesktopWebViewEngine(props: Readonly<{
     // identity lets the drain accept generation N AND N-1 during the navigation window instead of
     // dropping those early events as `collector_mismatch`. Reset on a fresh open (no prior window).
     const priorInjectedDiagnosticsRef = React.useRef<BrowserDiagnosticsEngineBridgeConfig | null>(null);
-    const automationMessageListenersRef = React.useRef(new Set<(raw: string) => void>());
+    const [automationMessageListenersRef] = React.useState(() => ({ current: new Set<(raw: string) => void>() }));
     const presentationActive = props.lifecycleState === undefined || props.lifecycleState === 'visible';
     const presentationActiveRef = React.useRef(presentationActive);
     presentationActiveRef.current = presentationActive;

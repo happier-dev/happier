@@ -345,7 +345,7 @@ const NO_SCOPE: ServerAccountScope = Object.freeze({ serverId: '', accountId: ''
  */
 function useAuthoredRows(items: readonly EnvironmentItem[], parts: readonly RowParts[],
   presentations: readonly DeploymentActorPresentation[], accountId: string | null): readonly Row[] {
-  const authored = React.useRef(new WeakMap<RowParts, Row>());
+  const [authored] = React.useState(() => ({ current: new WeakMap<RowParts, Row>() }));
   const previous = React.useRef<readonly Row[]>([]);
   return React.useMemo(() => {
     const rows = parts.map((part, index) => {

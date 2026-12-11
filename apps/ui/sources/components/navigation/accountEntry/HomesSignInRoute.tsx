@@ -1,6 +1,6 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useWindowDimensions } from 'react-native';
 
 import type { AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { useAuth } from '@/auth/context/AuthContext';
@@ -41,7 +41,7 @@ function resolveActiveHomeTransport(request: AuthenticatedAccountEntryRequest): 
  */
 export function HomesSignInRoute() {
     const auth = useAuth();
-    const { width: windowWidth } = useWindowDimensions();
+    const windowWidth = useWindowWidth();
     const params = useLocalSearchParams() as Readonly<Record<string, string | string[] | undefined>>;
     const [hydrationAttempted, setHydrationAttempted] = React.useState(false);
     const request = React.useMemo(

@@ -197,7 +197,7 @@ const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
   );
   const lifetime = useActiveServerAccountScopeLifetime();
   const serverId = props.scope?.serverId;
-  const visibleSessionCountsRef = React.useRef<Map<string, number>>(new Map());
+  const [visibleSessionCountsRef] = React.useState<{ current: Map<string, number> }>(() => ({ current: new Map() }));
   const [visibleSessionIds, setVisibleSessionIds] = React.useState<readonly string[]>(() => []);
   const retainSession = React.useCallback((sessionId: string) => {
     const counts = visibleSessionCountsRef.current;

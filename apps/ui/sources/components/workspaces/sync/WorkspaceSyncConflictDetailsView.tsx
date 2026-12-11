@@ -823,11 +823,59 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
         ),
         [conflictRowCount, selectedPath],
     );
+    const handleContainerLayout = React.useCallback((event: { nativeEvent: { layout: { width: number } } }) => {
+        const width = event.nativeEvent.layout.width;
+        setPaneWidth((previous) => previous === width ? previous : width);
+    }, []);
+    const handleConflictListScroll = React.useCallback((event: { nativeEvent: { contentOffset: { y: number } } }) => {
+        if (showPathList) listScrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+    }, [showPathList]);
+    const listHeaderComponent = React.useMemo(() => (
+        <ItemGroup title={t('workspaceSync.title')}>
+            {summaries.map((summary) => {
+                const mode = resolveWorkspaceSyncModeTranslationKey(summary.relationship.mode);
+                const error = summary.status?.errorCode ? resolveWorkspaceSyncErrorTranslationKey(summary.status.errorCode) : null;
+                // Named and stated exactly as its row on the page that opened it.
+                return <Item key={summary.relationshipId}
+                    title={formatWorkspaceSyncRelationshipTitle({ alphaLabel: summary.alpha.name, betaLabel: summary.beta.name,
+                        mode: summary.relationship.mode })} titleLines={2}
+                    subtitle={[summary.relationshipId === props.resource.initialRelationshipId ? t('workspaceSync.error.needsAttention') : null,
+                        mode ? t(mode) : t('workspaceSync.unknownMode'), t(resolveWorkspaceSyncSummaryStateLabel(summary)),
+                        error ? t(error) : null].filter(Boolean).join(' · ')}
+                    mode="info" />;
+            })}
+        </ItemGroup>
+    ), [props.resource.initialRelationshipId, summaries]);
+    const listFooterComponent = React.useMemo(() => (<>
+        <ItemGroup title={projection.rows.length === 0 ? t('workspaceSync.conflictsTitle') : undefined}>
+            {scopes.length > 0 && projection.coverage.complete && !invalidated && projection.rows.length === 0
+                ? <Item title={t('workspaceSync.noConflicts')} mode="info" /> : null}
+            {scopes.length === 0 || !projection.coverage.complete || invalidated
+                // A sentence, not a name: it is read whole, never clipped at the narrow sheet width.
+                ? <Item title={t('workspaceSync.review.coverageIncomplete')} titleLines={0} mode="info" /> : null}
+            {snapshots.flatMap(({ scope, snapshot }) => snapshot.hasMore ? [<Item key={`more:${scope.relationshipId}`}
+                title={t('workspaceSync.review.moreOnLink', { name: relationshipLabel(scope.relationshipId) })}
+                loading={snapshot.phase === 'loading_more' || snapshot.phase === 'refreshing'}
+                disabled={snapshot.phase === 'loading_more' || snapshot.phase === 'refreshing' || snapshot.phase === 'loading'}
+                onPress={() => void loadMoreWorkspaceSyncConflicts(scope).catch(() => undefined)} />] : [])}
+            <Item title={t('workspaceSync.actions.refresh')} onPress={refresh} />
+        </ItemGroup>
+        <ItemGroup>
+            <ExpandableItem testID="workspace-sync-conflict-diagnostics" expanded={diagnosticsExpanded}
+                onExpandedChange={setDiagnosticsExpanded} showDivider={false}
+                header={({ headerProps }) => <Item {...headerProps} title={t('workspaceSync.diagnostics.title')}
+                    showChevron={false} />}>
+                <View>
+                    <Item title={t('workspaceSync.diagnostics.controllerMachineId')} subtitle={props.resource.controllerMachineId} copy={props.resource.controllerMachineId} showChevron={false} />
+                    {summaries.map((summary) => <Item key={summary.relationshipId}
+                        title={t('workspaceSync.diagnostics.relationshipId')} subtitle={summary.relationshipId}
+                        copy={summary.relationshipId} showChevron={false} />)}
+                </View>
+            </ExpandableItem>
+        </ItemGroup>
+    </>), [diagnosticsExpanded, invalidated, projection.coverage.complete, projection.rows.length, props.resource.controllerMachineId, refresh, relationshipLabel, scopes.length, snapshots, summaries]);
     return <View style={props.embedded ? undefined : { flex: 1, minHeight: 0, flexDirection: splitComparison && selectedPath ? 'row' : 'column' }}
-        onLayout={(event) => {
-            const width = event.nativeEvent.layout.width;
-            setPaneWidth((previous) => previous === width ? previous : width);
-        }}>
+        onLayout={handleContainerLayout}>
       {!props.approvedRequest ? <VirtualizedList
         ref={listRef}
         testID="workspace-sync-conflict-path-list"
@@ -837,52 +885,10 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
         extraData={selectedPath}
         style={showPathList ? (splitComparison && selectedPath ? CONFLICT_SPLIT_LIST_STYLE : CONFLICT_FULL_LIST_STYLE) : CONFLICT_HIDDEN_LIST_STYLE}
         contentContainerStyle={listContentContainerStyle}
-        onScroll={(event) => { if (showPathList) listScrollOffsetRef.current = event.nativeEvent.contentOffset.y; }}
-        ListHeaderComponent={<>
-            <ItemGroup title={t('workspaceSync.title')}>
-                {summaries.map((summary) => {
-                    const mode = resolveWorkspaceSyncModeTranslationKey(summary.relationship.mode);
-                    const error = summary.status?.errorCode ? resolveWorkspaceSyncErrorTranslationKey(summary.status.errorCode) : null;
-                    // Named and stated exactly as its row on the page that opened it.
-                    return <Item key={summary.relationshipId}
-                        title={formatWorkspaceSyncRelationshipTitle({ alphaLabel: summary.alpha.name, betaLabel: summary.beta.name,
-                            mode: summary.relationship.mode })} titleLines={2}
-                        subtitle={[summary.relationshipId === props.resource.initialRelationshipId ? t('workspaceSync.error.needsAttention') : null,
-                            mode ? t(mode) : t('workspaceSync.unknownMode'), t(resolveWorkspaceSyncSummaryStateLabel(summary)),
-                            error ? t(error) : null].filter(Boolean).join(' · ')}
-                        mode="info" />;
-                })}
-            </ItemGroup>
-        </>}
+        onScroll={handleConflictListScroll}
+        ListHeaderComponent={listHeaderComponent}
         renderItem={renderConflictRow}
-        ListFooterComponent={<>
-            <ItemGroup title={projection.rows.length === 0 ? t('workspaceSync.conflictsTitle') : undefined}>
-                {scopes.length > 0 && projection.coverage.complete && !invalidated && projection.rows.length === 0
-                    ? <Item title={t('workspaceSync.noConflicts')} mode="info" /> : null}
-                {scopes.length === 0 || !projection.coverage.complete || invalidated
-                    // A sentence, not a name: it is read whole, never clipped at the narrow sheet width.
-                    ? <Item title={t('workspaceSync.review.coverageIncomplete')} titleLines={0} mode="info" /> : null}
-                {snapshots.flatMap(({ scope, snapshot }) => snapshot.hasMore ? [<Item key={`more:${scope.relationshipId}`}
-                    title={t('workspaceSync.review.moreOnLink', { name: relationshipLabel(scope.relationshipId) })}
-                    loading={snapshot.phase === 'loading_more' || snapshot.phase === 'refreshing'}
-                    disabled={snapshot.phase === 'loading_more' || snapshot.phase === 'refreshing' || snapshot.phase === 'loading'}
-                    onPress={() => void loadMoreWorkspaceSyncConflicts(scope).catch(() => undefined)} />] : [])}
-                <Item title={t('workspaceSync.actions.refresh')} onPress={refresh} />
-            </ItemGroup>
-            <ItemGroup>
-                <ExpandableItem testID="workspace-sync-conflict-diagnostics" expanded={diagnosticsExpanded}
-                    onExpandedChange={setDiagnosticsExpanded} showDivider={false}
-                    header={({ headerProps }) => <Item {...headerProps} title={t('workspaceSync.diagnostics.title')}
-                        showChevron={false} />}>
-                    <View>
-                        <Item title={t('workspaceSync.diagnostics.controllerMachineId')} subtitle={props.resource.controllerMachineId} copy={props.resource.controllerMachineId} showChevron={false} />
-                        {summaries.map((summary) => <Item key={summary.relationshipId}
-                            title={t('workspaceSync.diagnostics.relationshipId')} subtitle={summary.relationshipId}
-                            copy={summary.relationshipId} showChevron={false} />)}
-                    </View>
-                </ExpandableItem>
-            </ItemGroup>
-        </>}
+        ListFooterComponent={listFooterComponent}
       /> : null}
       {selectedDetail}
     </View>;

@@ -1,5 +1,6 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
-import { Platform, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import {
@@ -34,7 +35,7 @@ export function DevicePetSelector(props: DevicePetSelectorProps): React.ReactEle
         onSelectBuiltInPet,
     } = props;
     const [measuredWidth, setMeasuredWidth] = React.useState(0);
-    const { width: windowWidth } = useWindowDimensions();
+    const windowWidth = useWindowWidth();
     const webViewportWidth =
         Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.innerWidth === 'number'
             ? window.innerWidth

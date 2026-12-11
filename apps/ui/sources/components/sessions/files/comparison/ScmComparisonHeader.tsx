@@ -1,3 +1,4 @@
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { View } from 'react-native';
 import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
@@ -179,7 +180,7 @@ export function ScmComparisonFactSentence(props: Readonly<{ sentence: string; co
     const head = props.sentence.slice(0, start);
     const tail = props.sentence.slice(start);
     // Sentences interpolate either the raw number or its locale form; accept both.
-    const wanted = new Set(props.counts.flatMap((count) => [String(count), count.toLocaleString()]));
+    const wanted = new Set(props.counts.flatMap((count) => [String(count), formatWithCachedNumberFormatter(count)]));
     const parts = tail.split(/(\d[\d,.\u202f\u00a0]*)/);
     return (
         <Text style={styles.factText}>

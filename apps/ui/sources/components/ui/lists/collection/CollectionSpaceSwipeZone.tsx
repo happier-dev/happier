@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { usePresentationWindowDimensions } from '@/utils/platform/responsive';
+import { usePresentationWindowWidth } from '@/utils/platform/useWindowWidth';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   Extrapolation,
@@ -49,7 +49,7 @@ type CollectionSpaceSwipeZoneProps = Readonly<{
 
 const CollectionSpaceSwipeZoneActive = React.memo(
   function CollectionSpaceSwipeZoneActive(props: CollectionSpaceSwipeZoneProps) {
-    const { width } = usePresentationWindowDimensions();
+    const width = usePresentationWindowWidth();
     const reducedMotion = useReducedMotionPreference();
     const translateX = props.track;
     const onCommitRef = React.useRef(props.onCommit);

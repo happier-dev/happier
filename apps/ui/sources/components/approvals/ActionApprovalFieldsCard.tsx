@@ -392,6 +392,47 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
  * Whether the folded card's sentence already says this fact's value: its literal value, or the name of the subject
  * the sentence is about, standing as its own words in the sentence. Values the sentence does not name stay.
  */
+const SUMMARY_WORD_CHAR_RE = /[\p{L}\p{N}]/u;
+
+function isWordBoundaryBefore(text: string, index: number): boolean {
+    if (index <= 0) return true;
+    const prevCode = text.charCodeAt(index - 1);
+    if (prevCode >= 0xDC00 && prevCode <= 0xDFFF && index >= 2) {
+        const highCode = text.charCodeAt(index - 2);
+        if (highCode >= 0xD800 && highCode <= 0xDBFF) {
+            return !SUMMARY_WORD_CHAR_RE.test(text.slice(index - 2, index));
+        }
+    }
+    return !SUMMARY_WORD_CHAR_RE.test(text[index - 1]!);
+}
+
+function isWordBoundaryAfter(text: string, index: number): boolean {
+    if (index >= text.length) return true;
+    const nextCode = text.charCodeAt(index);
+    if (nextCode >= 0xD800 && nextCode <= 0xDBFF && index + 1 < text.length) {
+        const lowCode = text.charCodeAt(index + 1);
+        if (lowCode >= 0xDC00 && lowCode <= 0xDFFF) {
+            return !SUMMARY_WORD_CHAR_RE.test(text.slice(index, index + 2));
+        }
+    }
+    return !SUMMARY_WORD_CHAR_RE.test(text[index]!);
+}
+
+export function isValueNamedBySummary(summary: string, value: string): boolean {
+    const trimmed = value.trim();
+    if (!trimmed) return false;
+    let searchFrom = 0;
+    while (searchFrom <= summary.length - trimmed.length) {
+        const index = summary.indexOf(trimmed, searchFrom);
+        if (index < 0) return false;
+        if (isWordBoundaryBefore(summary, index) && isWordBoundaryAfter(summary, index + trimmed.length)) {
+            return true;
+        }
+        searchFrom = index + 1;
+    }
+    return false;
+}
+
 function isNamedBySummary(summary: string, row: HappierApprovalFieldRow<ApprovalValueSource>, source: ApprovalFieldRow,
     subject: Readonly<{ reference: ApprovalReference; name: string }> | null): boolean {
     if (row.kind !== 'value' || source.kind !== 'value') return false;
@@ -399,10 +440,8 @@ function isNamedBySummary(summary: string, row: HappierApprovalFieldRow<Approval
         ? subject !== null && row.source.reference.kind === subject.reference.kind && 'id' in row.source.reference
             && 'id' in subject.reference && row.source.reference.id === subject.reference.id ? subject.name : null
         : row.value;
-    const value = named?.trim();
-    if (!value || !summary.includes(value)) return false;
-    const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}($|[^\\p{L}\\p{N}])`, 'u').test(summary);
+    if (!named) return false;
+    return isValueNamedBySummary(summary, named);
 }
 
 /** Core's inks, steps, faces and `Text` (font scaling) on the shared fields, and its reference reading. */

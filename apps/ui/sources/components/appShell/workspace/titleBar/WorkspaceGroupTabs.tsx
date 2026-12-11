@@ -105,7 +105,7 @@ export const WorkspaceGroupTabs = React.memo(function WorkspaceGroupTabs(props: 
     const titleSources = useDestinationInstanceTitleSources(props.catalog, titleResolutionEntries, overflowOpen ? null : mountedTabKeys);
     const liveTitles = useDestinationInstanceTitles(props.catalog, overflowOpen ? titleResolutionEntries : EMPTY_TITLE_ENTRIES);
     const hasRecentlyClosed = recentlyClosed.length > 0;
-    const previousTabs = React.useRef<ReadonlyMap<string, WorkspaceDocumentTab>>(new Map());
+    const [previousTabs] = React.useState<{ current: ReadonlyMap<string, WorkspaceDocumentTab> }>(() => ({ current: new Map() }));
     const tabs = React.useMemo(() => {
         const byId = new Map<string, WorkspaceDocumentTab>();
         for (const id of group.tabIds) {

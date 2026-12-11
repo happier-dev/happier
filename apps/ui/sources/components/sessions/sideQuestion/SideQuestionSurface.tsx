@@ -1,5 +1,6 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
-import { useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
+import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { Message } from '@happier-dev/session-core/messages';
 
@@ -174,7 +175,7 @@ function SideQuestionRefusalBody({ sideQuestion, frame, serverId, machineId }: R
   machineId: string | null;
 }>) {
   const { theme } = useUnistyles();
-  const { width } = useWindowDimensions();
+  const width = useWindowWidth();
   const insetX = resolveComposerCardContentInsetX(theme, width);
   const root = useSurfaceBodyRoot(sideQuestion, frame);
   const changeRunner = useChangeRunner();
@@ -223,7 +224,7 @@ function SideQuestionAskBody({ sideQuestion, frame }: Readonly<{
   frame: SurfaceFrame;
 }>) {
   const { theme } = useUnistyles();
-  const { width } = useWindowDimensions();
+  const width = useWindowWidth();
   const insetX = resolveComposerCardContentInsetX(theme, width);
   const root = useSurfaceBodyRoot(sideQuestion, frame);
   const [question, setQuestion] = React.useState('');
@@ -296,7 +297,7 @@ function SideQuestionBody(
   props: Pick<SideQuestionSurfaceProps, 'sessionId' | 'serverId'> & Readonly<{ sideQuestion: SessionSideQuestionRun; frame: SurfaceFrame }>,
 ) {
   const { theme } = useUnistyles();
-  const { width: windowWidth } = useWindowDimensions();
+  const windowWidth = useWindowWidth();
   const { sideQuestion, sessionId, serverId, frame } = props;
   const { run, status, runState } = sideQuestion;
   const root = useSurfaceBodyRoot(sideQuestion, frame);

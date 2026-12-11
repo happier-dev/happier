@@ -1,5 +1,6 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
-import { useWindowDimensions, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useOptionalAppPaneScopeLayout } from '@/components/appShell/panes/hooks/useAppPaneScopeLayout';
@@ -220,7 +221,7 @@ function BrowserActionWatchButton(props: Readonly<{
     serverId: string | null;
     testID: string;
 }>): React.ReactElement | null {
-    const { width: windowWidth } = useWindowDimensions();
+    const windowWidth = useWindowWidth();
     const deviceType = useDeviceType();
     const multiPaneEnabled = useLocalSetting('uiMultiPanePanelsEnabled') !== false;
     const serverId = usePreferredServerIdForSession({ sessionId: props.sessionId, serverId: props.serverId });

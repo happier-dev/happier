@@ -62,7 +62,7 @@ export function useDestinationInstanceTabPresentations(entries: readonly Destina
         if (derived.size > sessionEntries.length) for (const key of derived.keys()) if (!(key in selected)) derived.delete(key);
         return selected;
     }), subscriptionScope);
-    const previous = React.useRef<ReadonlyMap<string, DocumentTabPresentation>>(new Map());
+    const [previous] = React.useState<{ current: ReadonlyMap<string, DocumentTabPresentation> }>(() => ({ current: new Map() }));
     const [marks] = React.useState(() => new Map<string, Readonly<{ faceKey: string; mark: React.ReactElement }>>());
     const projection = React.useMemo(() => {
         let nextWakeAtMs: number | null = null;

@@ -45,7 +45,7 @@ export function useSessionFollowing(address: SessionAddress | null, enabled: boo
     const key = JSON.stringify([serverId, sessionId, accountId]);
     const [state, setState] = React.useState<FollowingState>({ key: '', lifetime: null, projection: null, loading: false, error: null });
     const readFlightRef = React.useRef<ReadFlight | null>(null);
-    const sourceIdsRef = React.useRef<ReadonlySet<string>>(new Set());
+    const [sourceIdsRef] = React.useState<{ current: ReadonlySet<string> }>(() => ({ current: new Set() }));
 
     const read = React.useCallback((snapshot: SessionFollowRulesReadResult, force = false): Promise<void> => {
         if (!enabled || !serverId || !sessionId || !lifetime?.isCurrent()) return Promise.resolve();

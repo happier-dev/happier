@@ -33,7 +33,7 @@ export function useDeployHostReadiness(lifetime: ServerAccountScopeLifetime | nu
   const [reviewState, setReviewState] = React.useState<Readonly<{ current: HostCurrentState; pending: boolean;
     prepared: MachineSetupPreparedApply | null }> | null>(null);
   const reviewController = React.useRef<AbortController | null>(null);
-  const settledByLifetime = React.useRef(new WeakMap<ServerAccountScopeLifetime, Map<string, HostCurrentState>>());
+  const [settledByLifetime] = React.useState(() => ({ current: new WeakMap<ServerAccountScopeLifetime, Map<string, HostCurrentState>>() }));
   const readSettled = (targetLifetime: ServerAccountScopeLifetime | null, targetMachineId: string | null) =>
     targetLifetime && targetMachineId ? settledByLifetime.current.get(targetLifetime)?.get(targetMachineId) ?? null : null;
   React.useEffect(() => {

@@ -286,7 +286,7 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
             && (candidate.candidate.availability === 'online' || candidate.candidate.availability === 'offline'
                 || candidate.candidate.availability === 'unknown'))
         .map(candidate => candidate.machine.id), [props.catalog.targetSelection.pickerRows, summaryScope?.serverId]);
-    const previousPublishedInventories = React.useRef<ReadonlyMap<string, MachinePublishedMetadataV1['agentInventory']>>(new Map());
+    const [previousPublishedInventories] = React.useState<{ current: ReadonlyMap<string, MachinePublishedMetadataV1['agentInventory']> }>(() => ({ current: new Map() }));
     const summaryPublishedInventories = React.useMemo(() => {
         const next = new Map(props.catalog.targetSelection.pickerRows
             .filter(candidate => summaryScope && areServerProfileIdentifiersEquivalent(candidate.serverId, summaryScope.serverId))

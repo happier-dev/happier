@@ -26,7 +26,7 @@ export function useSearch<T>(
 ): { results: T[]; isSearching: boolean; error: UseSearchError | null; retry: () => void } {
     const [state, setState] = useState<SearchState<T>>({ scopeKey, results: [], isSearching: false, error: null });
     
-    const cacheRef = useRef<Map<string, T[]>>(new Map());
+    const [cacheRef] = useState<{ current: Map<string, T[]> }>(() => ({ current: new Map() }));
     const requestRef = useRef<AbortController | null>(null);
     const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 

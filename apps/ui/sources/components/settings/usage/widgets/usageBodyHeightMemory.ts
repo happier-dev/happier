@@ -1,5 +1,6 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
-import { useWindowDimensions, type LayoutChangeEvent, type ViewStyle } from 'react-native';
+import { type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import { MMKV } from 'react-native-mmkv';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
@@ -31,7 +32,7 @@ const WIDTH_STEP_PX = 40;
  * measured box, so the remembered room applies in the first frame instead of one layout later (N3b).
  */
 function useLayoutClass(): string {
-  const windowWidth = useWindowDimensions().width;
+  const windowWidth = useWindowWidth();
   const footprint = useWidgetPresentation()?.footprint;
   return `${Math.round(windowWidth / WIDTH_STEP_PX)}:${footprint ? `${footprint.columnSpan}/${footprint.columns}` : '-'}`;
 }

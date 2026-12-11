@@ -1,3 +1,12 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+const LOCALE_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+});
 import { t } from '@/text';
 import { loadLastRegisteredExpoPushToken } from '@/sync/domains/state/pushTokenRegistration';
 
@@ -17,7 +26,7 @@ export function formatPushTokenFingerprint(token: string): string {
 }
 
 export function formatPushTimestamp(timestamp: number): string {
-    return new Date(timestamp).toLocaleString();
+    return formatWithCachedDateTimeFormatter(timestamp, undefined, LOCALE_DATE_TIME_OPTIONS);
 }
 
 /**

@@ -1,5 +1,6 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
-import { Platform, View, useWindowDimensions, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { HeaderLogo } from '@/components/ui/navigation/HeaderLogo';
@@ -126,7 +127,7 @@ const stylesheet = StyleSheet.create((theme) => ({
 export function WizardModalShell(props: WizardModalShellProps) {
     useUnistyles();
     const styles = stylesheet;
-    const { width: windowWidth } = useWindowDimensions();
+    const windowWidth = useWindowWidth();
     const rawInsets = useChromeSafeAreaInsets();
     const isInsideModalBoundary = useIsInsideModalBoundary();
     const layoutPresentation = props.layoutPresentation ?? 'auto';

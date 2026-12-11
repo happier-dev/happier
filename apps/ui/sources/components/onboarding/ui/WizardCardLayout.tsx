@@ -1,5 +1,6 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
-import { Platform, ScrollView, View, useWindowDimensions, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, ScrollView, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useIsFocused } from 'expo-router/build/react-navigation/native/index';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -123,7 +124,7 @@ export function WizardCardLayout(props: WizardCardLayoutProps) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const { blurEnabled: materialBlurEnabled } = useGlassBlurSetting();
-    const { width: windowWidth } = useWindowDimensions();
+    const windowWidth = useWindowWidth();
     const isFocused = useIsFocused();
     const modalPortalTarget = useModalPortalTarget();
     const [portalRetryNonce, bumpPortalRetryNonce] = React.useReducer((value: number) => value + 1, 0);

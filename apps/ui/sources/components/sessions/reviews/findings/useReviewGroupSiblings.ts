@@ -42,7 +42,7 @@ export function useReviewGroupSiblings(params: Readonly<{
     const key = JSON.stringify([scope ? serverAccountScopeKeySuffix(scope) : null, sessionId, groupId, selfRunId]);
     const [snapshot, setSnapshot] = React.useState<{ key: string; siblings: readonly ReviewGroupSibling[] }>({ key, siblings: NO_SIBLINGS });
     // The listed run of each current reviewer: its identity, and its status while a read fails.
-    const listedRef = React.useRef<ReadonlyMap<string, ExecutionRunPublicState>>(new Map());
+    const [listedRef] = React.useState<{ current: ReadonlyMap<string, ExecutionRunPublicState> }>(() => ({ current: new Map() }));
 
     const readSibling = React.useCallback(async (run: ExecutionRunPublicState, readScope: ServerAccountScope,
         options: Readonly<{ keepOnFailure?: boolean }> = {}): Promise<ReviewGroupSibling | null> => {

@@ -183,44 +183,7 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
         storage.getState().markWorkspaceScmCommitSelectionPaths(scope, paths);
     }, [filteredChangedFiles, scmCommitStrategy, scope]);
 
-    if (error && !snapshot) {
-        return (
-            <SourceControlUnavailableState
-                details={error.message}
-                errorCode={error.errorCode}
-                workspaceScope={scope}
-                onRetry={() => {
-                    void refresh();
-                }}
-            />
-        );
-    }
-
-    if (loading && !snapshot) {
-        return <PaneLoadingFallback />;
-    }
-
-    if (snapshot && snapshot.repo.isRepo === false) {
-        return <NotSourceControlRepositoryState />;
-    }
-
-    return (
-        <View style={{ flex: 1, minHeight: 0 }}>
-            {!props.hideOutcomeLine ? (
-                <WorkspaceScmOutcomeLine
-                    scope={scope}
-                    snapshot={snapshot}
-                    selectedCount={repositorySelectedCount}
-                    writeEnabled={scmWriteEnabled}
-                    onRefresh={refresh}
-                    onShowConflicts={props.onOpenReviewAllChanges}
-                />
-            ) : null}
-            <VirtualizedList
-                ref={listRef}
-                data={filteredChangedFiles}
-                keyExtractor={workspaceScmFileKeyExtractor}
-                ListHeaderComponent={(
+    const listHeaderComponent = React.useMemo(() => (
                     <View
                         style={{
                             borderBottomWidth: Platform.select({ ios: 0.33, default: 1 }),
@@ -356,8 +319,39 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
                             </Pressable>
                         </View>
                     </View>
-                )}
-                renderItem={({ item: file, index }) => {
+    ), [
+        branchSummaryDisabled,
+        changedFilesViewMode,
+        filteredChangedFiles.length,
+        props.listHeader,
+        props.machineId,
+        props.onOpenReviewAllChanges,
+        props.onOpenStashDetails,
+        props.onRequestCreateWorktreeFromAnotherBranch,
+        props.onSelectWorkspacePath,
+        props.rootPath,
+        props.scopeAccessory,
+        props.serverId,
+        props.workspace,
+        refresh,
+        scmStatusFiles,
+        scmWriteEnabled,
+        searchQuery,
+        selectedRepositoryChangedFiles.length,
+        snapshot,
+        stashCount,
+        theme,
+    ]);
+
+    const listEmptyComponent = React.useMemo(() => (
+                    <View style={{ paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 }}>
+                        <Text style={{ color: theme.colors.text.secondary, ...Typography.variant('meta'),  }}>
+                            {t('files.noChanges')}
+                        </Text>
+                    </View>
+    ), [theme.colors.text.secondary, theme.space.s12, theme.space.s16]);
+
+    const renderChangedFileItem = React.useCallback(({ item: file, index }: Readonly<{ item: ScmFileStatus; index: number }>) => {
                     const canDiscard = scmWriteEnabled === true && snapshot?.capabilities?.writeDiscard === true;
                     const revealInTree = props.onRevealInFilesTree
                         ? () => props.onRevealInFilesTree?.(file.fullPath)
@@ -423,20 +417,71 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
                             showDivider={index < filteredChangedFiles.length - 1}
                         />
                     );
+    }, [
+        activeReviewFileKey,
+        copyFeedback,
+        filteredChangedFiles.length,
+        isSelectedForCommit,
+        openFile,
+        openFilePinned,
+        props.machineId,
+        props.onRevealInFilesTree,
+        props.rootPath,
+        refresh,
+        scmCommitStrategy,
+        scmWriteEnabled,
+        scope,
+        selectionModeActive,
+        snapshot,
+        theme,
+    ]);
+
+    if (error && !snapshot) {
+        return (
+            <SourceControlUnavailableState
+                details={error.message}
+                errorCode={error.errorCode}
+                workspaceScope={scope}
+                onRetry={() => {
+                    void refresh();
                 }}
+            />
+        );
+    }
+
+    if (loading && !snapshot) {
+        return <PaneLoadingFallback />;
+    }
+
+    if (snapshot && snapshot.repo.isRepo === false) {
+        return <NotSourceControlRepositoryState />;
+    }
+
+    return (
+        <View style={{ flex: 1, minHeight: 0 }}>
+            {!props.hideOutcomeLine ? (
+                <WorkspaceScmOutcomeLine
+                    scope={scope}
+                    snapshot={snapshot}
+                    selectedCount={repositorySelectedCount}
+                    writeEnabled={scmWriteEnabled}
+                    onRefresh={refresh}
+                    onShowConflicts={props.onOpenReviewAllChanges}
+                />
+            ) : null}
+            <VirtualizedList
+                ref={listRef}
+                data={filteredChangedFiles}
+                keyExtractor={workspaceScmFileKeyExtractor}
+                ListHeaderComponent={listHeaderComponent}
+                renderItem={renderChangedFileItem}
                 contentContainerStyle={listContentContainerStyle}
                 ListFooterComponent={props.listFooter ?? null}
                 initialNumToRender={Math.min(WORKSPACE_CHANGED_FILES_INITIAL_RENDER_COUNT, filteredChangedFiles.length)}
                 maxToRenderPerBatch={WORKSPACE_CHANGED_FILES_BATCH_RENDER_COUNT}
                 windowSize={WORKSPACE_CHANGED_FILES_WINDOW_SIZE}
                 removeClippedSubviews={Platform.OS !== 'web'}
-                ListEmptyComponent={(
-                    <View style={{ paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 }}>
-                        <Text style={{ color: theme.colors.text.secondary, ...Typography.variant('meta'),  }}>
-                            {t('files.noChanges')}
-                        </Text>
-                    </View>
-                )}
+                ListEmptyComponent={listEmptyComponent}
             />
 
             {(scmWriteEnabled === true && snapshot?.capabilities?.writeCommit === true) ? (

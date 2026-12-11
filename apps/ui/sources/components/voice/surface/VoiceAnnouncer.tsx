@@ -120,7 +120,7 @@ export const VoiceAnnouncerSurface = React.memo(function VoiceAnnouncerSurface(p
     const initializedRef = React.useRef(false);
     const activeScopeKeyRef = React.useRef<string | null>(null);
     const lastStatusKeyRef = React.useRef<string | null>(null);
-    const lastStateKeysRef = React.useRef<Map<string, string>>(new Map());
+    const [lastStateKeysRef] = React.useState<{ current: Map<string, string> }>(() => ({ current: new Map() }));
     /**
      * Layer one: what *this* announcer has already seen. Kept beside the global
      * claim because a late-mounting owner would otherwise announce a whole

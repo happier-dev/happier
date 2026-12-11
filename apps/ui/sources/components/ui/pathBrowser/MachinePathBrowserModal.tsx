@@ -374,7 +374,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         return () => folderCaller.abort();
     }, [folderCaller]);
     const contextMenuAnchorRef = React.useRef<View | null>(null);
-    const contextMenuAnchorsByPath = React.useRef(new Map<string, View>());
+    const [contextMenuAnchorsByPath] = React.useState(() => ({ current: new Map<string, View>() }));
     const trackContextMenuAnchor = React.useCallback((path: string, anchor: View | null) => {
         if (anchor) contextMenuAnchorsByPath.current.set(path, anchor);
         else contextMenuAnchorsByPath.current.delete(path);

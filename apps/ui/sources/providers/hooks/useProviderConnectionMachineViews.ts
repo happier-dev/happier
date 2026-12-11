@@ -66,7 +66,7 @@ export function useProviderConnectionMachineViews(input: Readonly<{
         loading: false,
     });
     const generation = React.useRef(0);
-    const latestReadByTarget = React.useRef(new Map<string, AbortController>());
+    const [latestReadByTarget] = React.useState(() => ({ current: new Map<string, AbortController>() }));
     const active = input.active !== false && input.open !== false;
     const activeRef = React.useRef(active);
     activeRef.current = active;

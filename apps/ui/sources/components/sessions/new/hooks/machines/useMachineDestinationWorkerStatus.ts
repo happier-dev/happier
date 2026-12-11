@@ -72,7 +72,7 @@ export function useMachineDestinationWorkerStatus(params: Readonly<{
     for (const [id, controller] of controllersById) presenceMachines.set(id, controller);
     const presenceIds = [...presenceMachines.keys()].sort();
     const presenceIdsKey = presenceIds.join('\u0000');
-    const presenceIdSetRef = React.useRef<ReadonlySet<string>>(new Set());
+    const [presenceIdSetRef] = React.useState<{ current: ReadonlySet<string> }>(() => ({ current: new Set() }));
     presenceIdSetRef.current = new Set(presenceIds);
     const subscribePresence = React.useCallback((listener: () => void) => {
         const currentScope = scopeRef.current;

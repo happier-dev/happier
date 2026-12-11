@@ -282,8 +282,8 @@ export function SessionFollowSourcesEditor(props: Readonly<{
     const preparationTargetKeyRef = React.useRef(preparationTargetKey);
     const activeMutationRequestRef = React.useRef<SessionFollowSourceMutationRequest | null>(null);
     const preparationInFlightRef = React.useRef(new Map<string, { sourceSessionId: string; controller: AbortController }>());
-    const committedSourceIdsRef = React.useRef<ReadonlySet<string>>(new Set());
-    const edgeVersionBySourceIdRef = React.useRef(new Map<string, number>());
+    const [committedSourceIdsRef] = React.useState<{ current: ReadonlySet<string> }>(() => ({ current: new Set() }));
+    const [edgeVersionBySourceIdRef] = React.useState(() => ({ current: new Map<string, number>() }));
 
     React.useEffect(() => {
         if (following.projection) {

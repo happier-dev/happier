@@ -1,3 +1,5 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+const PLAN_REFRESH_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ hour: '2-digit', minute: '2-digit' });
 import * as React from 'react';
 import { ActivityIndicator, Platform, Pressable, View, type LayoutChangeEvent } from 'react-native';
 import { useIsFocused, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -422,7 +424,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             {entry.status === 'error' && entry.readAtMs ? (
                 <View style={[styles.staleRow, contentWidth]}>
                     <Text style={styles.staleText}>
-                        {t('planSurface.refreshFailedLine', { time: new Date(entry.readAtMs).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) })}
+                        {t('planSurface.refreshFailedLine', { time: formatWithCachedDateTimeFormatter(entry.readAtMs, undefined, PLAN_REFRESH_TIME_OPTIONS) })}
                     </Text>
                     <RoundButton size="small" display="inverted" title={t('planSurface.retry')} action={refreshAccountPlan} />
                 </View>

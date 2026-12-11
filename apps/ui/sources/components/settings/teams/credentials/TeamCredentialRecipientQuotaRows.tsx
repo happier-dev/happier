@@ -1,3 +1,12 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+const LOCALE_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+});
 import * as React from 'react';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { TeamCredentialQuotaWindowV4Schema, type TeamCredentialQuotaReadResult } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -81,7 +90,7 @@ function ScopedQuotaRows({ scope, resourceId }: Props) {
                 loading={loading} disabled={loading} onPress={read} showChevron={false} />
             {result?.ok === true ? result.windows.map(window => (
                 <Item key={window.meterId} title={window.label} detail={`${Math.round(window.remainingPct)}%`}
-                    subtitle={window.resetsAt === null ? undefined : new Date(window.resetsAt).toLocaleString()} showChevron={false} />
+                    subtitle={window.resetsAt === null ? undefined : formatWithCachedDateTimeFormatter(window.resetsAt, undefined, LOCALE_DATE_TIME_OPTIONS)} showChevron={false} />
             )) : null}
         </ItemGroup>
     );

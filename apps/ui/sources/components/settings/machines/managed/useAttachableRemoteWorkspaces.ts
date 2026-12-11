@@ -242,7 +242,7 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
     accountEntriesRef.current = accountEntries;
     const groupRetryRevisionsRef = React.useRef(groupRetryRevisions);
     groupRetryRevisionsRef.current = groupRetryRevisions;
-    const inFlightGroupsRef = React.useRef<Map<string, InFlightGroupRequest>>(new Map());
+    const [inFlightGroupsRef] = React.useState<{ current: Map<string, InFlightGroupRequest> }>(() => ({ current: new Map() }));
     const abortAllInFlightGroups = React.useCallback(() => {
         for (const entry of inFlightGroupsRef.current.values()) {
             entry.abort.abort();

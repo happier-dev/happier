@@ -77,7 +77,7 @@ export const SkillsFoundScreen = React.memo(function SkillsFoundScreen() {
   );
   const { names } = useWhereItsOnNames({ agentIds, machines: placeMachines });
   const { scan } = found;
-  const scanned = React.useRef(new Set<string>());
+  const [scanned] = React.useState(() => ({ current: new Set<string>() }));
 
   // Only a machine REACH knows to be reachable is read: one whose presence is still unknown is not asked yet.
   const presence = useMachinePresenceSummaries(found.scope?.serverId, machineIds);

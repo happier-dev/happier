@@ -1,3 +1,4 @@
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { NativeCaptureWindowText } from '@/desktop/capture/nativeCapture';
 import { t } from '@/text';
 
@@ -46,7 +47,7 @@ export function resolveCaptureWindowTextView(input: Readonly<{
     if (result.status === 'empty') return { chip: 'empty', label: t('screenCapture.windowText.empty'), preview: null, ask: 'none' };
     const text = readText(result) ?? '';
     const appName = result.source?.appName ?? input.appName ?? t('screenCapture.window.title');
-    const wordCount = countWords(text).toLocaleString();
+    const wordCount = formatWithCachedNumberFormatter(countWords(text));
     return {
         chip: captureDisclosureIsAmber(disclosure) ? 'amber' : 'on',
         // Wayland reads the frontmost window before the system picker, so the label says that window, not the captured one.

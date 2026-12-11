@@ -195,9 +195,9 @@ export function useSelectionListDynamicSections(params: {
 
     // Per-section refs for debounce timer, abort controller, and latest sequence.
     const debounceTimers = React.useRef<Map<string, () => void>>(new Map());
-    const abortControllers = React.useRef<Map<string, AbortController>>(new Map());
-    const sequenceCounters = React.useRef<Map<string, number>>(new Map());
-    const currentRequestIdentityByIdRef = React.useRef<Map<string, string>>(new Map());
+    const [abortControllers] = React.useState<{ current: Map<string, AbortController> }>(() => ({ current: new Map() }));
+    const [sequenceCounters] = React.useState<{ current: Map<string, number> }>(() => ({ current: new Map() }));
+    const [currentRequestIdentityByIdRef] = React.useState<{ current: Map<string, string> }>(() => ({ current: new Map() }));
     const isMountedRef = React.useRef(true);
     // R16a (was R9 blocker 2): track per-section identity inputs that, when
     // they change, MUST invalidate the cached state and trigger a fresh fetch:

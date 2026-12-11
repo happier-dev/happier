@@ -166,7 +166,7 @@ export function useTaskShareController(
   const [notice, setNotice] = React.useState<ShareUiReason | undefined>();
   const [revision, setRevision] = React.useState(0);
   const [sendingKeys, setSendingKeys] = React.useState(false);
-  const lastMutation = React.useRef(new Map<string, Mutation>());
+  const [lastMutation] = React.useState(() => ({ current: new Map<string, Mutation>() }));
   const current = React.useRef<string | null>(identity);
   current.current = identity;
   React.useEffect(() => {

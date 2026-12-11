@@ -138,7 +138,7 @@ export function useChangedFilesReviewDiffLoading(input: {
     }, [diffStateSource, findContext]);
 
     const lastFetchAtMsByPathRef = React.useRef<Record<string, number>>({});
-    const inFlightPathsRef = React.useRef<Set<string>>(new Set());
+    const [inFlightPathsRef] = React.useState<{ current: Set<string> }>(() => ({ current: new Set() }));
     const fileStatusByPath = React.useMemo(() => {
         const map = new Map<string, ScmFileStatus>();
         for (const file of reviewFiles) {

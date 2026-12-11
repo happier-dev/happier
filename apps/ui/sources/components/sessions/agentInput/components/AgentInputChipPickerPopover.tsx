@@ -1,5 +1,6 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import React from 'react';
-import { Platform, useWindowDimensions } from 'react-native';
+import { Platform } from 'react-native';
 
 import { AgentInputSelectionPopover } from '@/components/sessions/agentInput/selection/AgentInputSelectionPopover';
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
@@ -29,7 +30,7 @@ export type AgentInputChipPickerPopoverProps = Readonly<{
 }>;
 
 function OpenAgentInputChipPickerPopover(props: AgentInputChipPickerPopoverProps) {
-    const { width: windowWidth } = useWindowDimensions();
+    const windowWidth = useWindowWidth();
     const portalTopBottomLayout =
         Platform.OS === 'web' && isMobileLayoutWidth(windowWidth)
             ? 'boundary'

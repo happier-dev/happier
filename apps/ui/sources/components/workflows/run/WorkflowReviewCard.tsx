@@ -37,7 +37,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { useWorkflowCardModal } from './useWorkflowCardModal';
 import { readWorkflowResultRows, readWorkflowResultTechnicalLines, readWorkflowValueText } from '../presentation/workflowResultReading';
-import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { describeWorkflowInvocationLifecycle } from '../presentation/workflowLifecyclePresentation';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 
@@ -176,7 +176,7 @@ type ReviewValueProps = Readonly<{ value: JsonValue; contract: WorkflowResultCon
  * inline chip the editor shows, never a separate row.
  */
 function WorkflowAuthoredInputReading({ document, testID }: Readonly<{ document: WorkflowAuthoredInputV1['document']; testID: string }>): React.ReactElement {
-    const preview = projectAuthoringDocumentPreview(document);
+    const preview = React.useMemo(() => projectAuthoringDocumentPreview(document), [document]);
     return <View testID={testID}><AgentInputDocumentPreviewText value={preview.text} references={preview.references} placeholder="" fieldInset={false} /></View>;
 }
 
@@ -185,6 +185,7 @@ function WorkflowAuthoredInputReading({ document, testID }: Readonly<{ document:
  * a settled or stopped attempt's detail reads its answer through the same rows (DESIGN-16 D5).
  */
 const workflowResultRowKey = (row: Readonly<{ key: string }>) => row.key;
+const EMPTY_WORKFLOW_TECHNICAL_LINES: readonly TechnicalDetailsLine[] = Object.freeze([]);
 
 export function WorkflowReviewValue({ value, contract, blockKind, testIDPrefix: prefix, scrollProps }: ReviewValueProps): React.ReactElement {
     const renderResultRow = React.useCallback(
@@ -194,31 +195,52 @@ export function WorkflowReviewValue({ value, contract, blockKind, testIDPrefix: 
         ),
         [prefix],
     );
-    const reading = (content: React.ReactElement) => scrollProps
-        ? <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" {...scrollProps}>{content}</ScrollView> : content;
     // A step's authored input reads as the words it was given, never as its wire envelope (DESIGN-17 R1).
-    const authored = contract === undefined ? WorkflowAuthoredInputV1Schema.safeParse(value) : null;
-    if (authored?.success) {
-        return reading(<SectionContentRow><WorkflowAuthoredInputReading document={authored.data.document} testID={`${prefix}-value`} /></SectionContentRow>);
-    }
-    const plan = contract?.kind === 'json' ? readWorkflowPlanResult(value) : null;
-    if (plan) return reading(<SectionContentRow><MarkdownView testID={`${prefix}-plan-document`} markdown={plan.document} /></SectionContentRow>);
-    // A plain answer is the agent's Markdown: it reads here as it reads in the conversation below it.
-    if (typeof value === 'string' && (contract === undefined || contract.kind === 'text')) {
-        return reading(<SectionContentRow><MarkdownView testID={`${prefix}-value`} markdown={value} /></SectionContentRow>);
-    }
+    const authored = React.useMemo(
+        () => (contract === undefined ? WorkflowAuthoredInputV1Schema.safeParse(value) : null),
+        [contract, value],
+    );
+    const plan = React.useMemo(
+        () => (!authored?.success && contract?.kind === 'json' ? readWorkflowPlanResult(value) : null),
+        [authored, contract, value],
+    );
+    const isPlainMarkdown = !authored?.success && !plan && typeof value === 'string' && (contract === undefined || contract.kind === 'text');
+    const titles = React.useMemo(
+        () => (contract?.kind === 'json'
+            ? Object.fromEntries(Object.entries(contract.schema.properties ?? {}).map(([name, schema]) => [name, schema.title]))
+            : undefined),
+        [contract],
+    );
     // A structured result reads as label/value rows (lab run-A_completed): fields by their human names, a list
     // one row per item. Raw serialization is only ever behind Copy. Values carry the reading role so they grow
     // with the text size beside their labels; an inherited size does not scale on web.
-    const titles = contract?.kind === 'json' ? Object.fromEntries(Object.entries(contract.schema.properties ?? {})
-        .map(([name, schema]) => [name, schema.title])) : undefined;
-    const rows = readWorkflowResultRows(value, titles, blockKind);
+    const rows = React.useMemo(
+        () => (authored?.success || plan || isPlainMarkdown ? null : readWorkflowResultRows(value, titles, blockKind)),
+        [authored, blockKind, isPlainMarkdown, plan, titles, value],
+    );
     // A producer's nested records (ids, hashes, timestamps) wait behind Technical details, one exact value per line,
     // never joined into the page as one paragraph (DESIGN-REVIEW-DEPLOY-2 Move receipt).
-    const technicalLines = rows ? readWorkflowResultTechnicalLines(value) : [];
-    const technical = technicalLines.length === 0 ? null : (
-        <TechnicalDetailsDisclosure testID={`${prefix}-technical`} title={t('workflows.run.technicalDetails')} lines={technicalLines} />
+    const technicalLines = React.useMemo(
+        () => (rows ? readWorkflowResultTechnicalLines(value) : EMPTY_WORKFLOW_TECHNICAL_LINES),
+        [rows, value],
     );
+    const technical = React.useMemo(
+        () => (technicalLines.length === 0 ? null : (
+            <TechnicalDetailsDisclosure testID={`${prefix}-technical`} title={t('workflows.run.technicalDetails')} lines={technicalLines} />
+        )),
+        [prefix, technicalLines],
+    );
+
+    const reading = (content: React.ReactElement) => scrollProps
+        ? <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" {...scrollProps}>{content}</ScrollView> : content;
+    if (authored?.success) {
+        return reading(<SectionContentRow><WorkflowAuthoredInputReading document={authored.data.document} testID={`${prefix}-value`} /></SectionContentRow>);
+    }
+    if (plan) return reading(<SectionContentRow><MarkdownView testID={`${prefix}-plan-document`} markdown={plan.document} /></SectionContentRow>);
+    // A plain answer is the agent's Markdown: it reads here as it reads in the conversation below it.
+    if (isPlainMarkdown) {
+        return reading(<SectionContentRow><MarkdownView testID={`${prefix}-value`} markdown={value} /></SectionContentRow>);
+    }
     // Rows sit at their own height in the page or sheet that scrolls them (lab run-A_completed); only a caller
     // that bounds the reading (the review card's pane, with its edge fades) passes a viewport style.
     if (rows && rows.length === 0 && technical !== null) return technical;

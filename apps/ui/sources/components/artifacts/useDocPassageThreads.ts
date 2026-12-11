@@ -81,7 +81,7 @@ export function useDocPassageThreads(
   const snapshot = useDiscussionDocSnapshot(repository, input.artifactId);
   const snapshotRef = React.useRef(snapshot);
   snapshotRef.current = snapshot;
-  const previousThreadsRef = React.useRef<ReadonlyMap<string, DocPassageThreadsRead['threads'][number]>>(new Map());
+  const [previousThreadsRef] = React.useState<{ current: ReadonlyMap<string, DocPassageThreadsRead['threads'][number]> }>(() => ({ current: new Map() }));
   React.useEffect(() => {
     if (!repository) return;
     const controller = new AbortController();

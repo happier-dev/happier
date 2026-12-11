@@ -817,7 +817,7 @@ function useBoardFacts(membership: BoardMembership, homes: BoardHomes, enabled =
     const machineContext = React.useMemo(() => ({}), [machineCounts, homes.activeServerId, lifetime, machineMembers, machines,
         machineSourceStates, machineScopeBindings, machinesByEnrolledMachineIdByServerId, reachabilityRevision]);
 
-    const workflowEntries = React.useRef(new Map<string, BoardWorkflowEntry>());
+    const [workflowEntries] = React.useState(() => ({ current: new Map<string, BoardWorkflowEntry>() }));
     const workflowById = React.useMemo(() => {
         const definitions = new Map(library.definitions.map(definition => [definition.definitionId, definition] as const));
         const next = new Map<string, BoardWorkflowEntry>();

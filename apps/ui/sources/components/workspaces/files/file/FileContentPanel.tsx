@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { usePaneHeaderScrollSink } from '@/components/appShell/panes/paneHeaderScroll';
 import { Platform, ScrollView, View } from 'react-native';
-import { usePresentationWindowDimensions } from '@/utils/platform/responsive';
+import { usePresentationWindowWidth } from '@/utils/platform/useWindowWidth';
 
 import { Text } from '@/components/ui/text/Text';
 import { CodeLinesView, type CodeLinesViewProps } from '@/components/ui/code/view/CodeLinesView';
@@ -300,7 +300,7 @@ function FileContentPanelInner({
         },
     }), []);
     const intraLineDiff = useIntraLineWordDiffConfig();
-    const { width: viewportWidth } = usePresentationWindowDimensions();
+    const viewportWidth = usePresentationWindowWidth();
     const effectiveWrapLines = wrapLines ?? true;
     const effectiveShowLineNumbers = showLineNumbers ?? true;
     const effectiveShowPrefix = showPrefix ?? effectiveShowLineNumbers;

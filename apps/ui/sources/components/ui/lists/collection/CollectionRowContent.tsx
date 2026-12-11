@@ -14,7 +14,8 @@ import { Text, type AppTextProps } from '@/components/ui/text/Text';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
-import { useIsTablet, usePresentationWindowDimensions } from '@/utils/platform/responsive';
+import { useIsTablet } from '@/utils/platform/responsive';
+import { usePresentationWindowWidthAtLeast } from '@/utils/platform/useWindowWidth';
 import { VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX } from '@/utils/platform/viewportClass';
 
 export type { HappierCollectionRowDensity as CollectionRowDensity };
@@ -68,10 +69,16 @@ export function shouldUseTouchCompactRow(
 /** A compact row on a phone-width window is drawn at the readable touch size, whichever kind of row it is. */
 export function useTouchCompactRow(compact: boolean): boolean {
   const isTablet = useIsTablet();
-  const { width: windowWidth } = usePresentationWindowDimensions();
+  const isAtLeastTabletWidth = usePresentationWindowWidthAtLeast(
+    VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX.tabletMin,
+  );
   return (
     compact &&
-    shouldUseTouchCompactRow({ isTablet, platform: Platform.OS, windowWidth })
+    shouldUseTouchCompactRow({
+      isTablet,
+      platform: Platform.OS,
+      windowWidth: isAtLeastTabletWidth ? VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX.tabletMin : 0,
+    })
   );
 }
 

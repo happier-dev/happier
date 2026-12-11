@@ -1,5 +1,6 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
-import { Pressable, useWindowDimensions, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
@@ -267,7 +268,7 @@ export const WorkflowTriggerRunHistory = React.memo(function WorkflowTriggerRunH
     dispositions?: readonly AutomationTriggerDispositionEntryV1[];
 }>) {
     const { theme } = useUnistyles();
-    const { width } = useWindowDimensions();
+    const width = useWindowWidth();
     const isWide = width >= WIDE_DISPOSITION_ROW_MIN_WIDTH;
     const [dispositionFilter, setDispositionFilter] = React.useState<DispositionFilterKey>('all');
 

@@ -1,6 +1,7 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import { Typography } from '@/constants/Typography';
 import * as React from 'react';
-import { useWindowDimensions, View, type ViewStyle } from 'react-native';
+import { View, type ViewStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { HappierBanner, HappierPressable, isHappierBannerUrgent } from '@happier-dev/plugin-ui/presentation';
 
@@ -113,7 +114,7 @@ export function WarningActionBanner(props: WarningActionBannerProps): React.Reac
     // Neighbouring actions split the gap between them; above and below, the banner's own padding is free.
     const actionHitReach = { left: theme.space.s4 / 2, right: theme.space.s4 / 2 } as const;
     const presentationTheme = usePluginUiTheme(theme);
-    const { width } = useWindowDimensions();
+    const width = useWindowWidth();
     const plain = props.chrome === 'none';
     const [measuredWidth, setMeasuredWidth] = React.useState<number | null>(null);
     const availableWidth = typeof measuredWidth === 'number' && measuredWidth > 0 ? measuredWidth : width;

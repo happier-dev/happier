@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { Platform, View, useWindowDimensions } from 'react-native';
+import { Platform, View } from 'react-native';
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import { StyleSheet } from 'react-native-unistyles';
 import { renderPromptTemplateTextV1, type RenderedPromptTemplateTextV1 } from '@happier-dev/protocol/prompts/library/renderPromptTemplateTextV1';
 import type { PromptInvocationEntryV1 } from '@happier-dev/protocol/prompts/library/promptInvocationsV1';
@@ -129,7 +130,7 @@ export function PromptPickerView(props: PromptPickerViewProps) {
     const [openedAtMs] = React.useState(() => props.nowMs ?? Date.now());
     const detectedKeyboard = useHardwareKeyboard();
     const hardwareKeyboard = props.hardwareKeyboard ?? detectedKeyboard;
-    const { width } = useWindowDimensions();
+    const width = useWindowWidth();
     const isPhone = useDeviceType() === 'phone';
     const builtRows = React.useMemo(() => buildPromptPickerRows({ documents: library.documents, invocations: library.invocations,
         builtIns: BUILT_IN_PROMPTS, history: history.entries, sessionId: props.sessionId, serverId: props.serverId, query }),

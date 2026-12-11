@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { projectDeploymentDomainDnsReadinessV1 } from '@happier-dev/deployments';
 import type { StatusPillVariant } from '@/components/ui/status/StatusPill';
 import { t } from '@/text';
@@ -106,7 +107,7 @@ function healthState(health: DomainItem['health']): DomainAttention | null {
         variant: 'attention',
         label: health?.certificate.expiresAt
           ? t('projects.deployments.editors.certExpiresSoon', {
-              date: new Date(health.certificate.expiresAt).toLocaleDateString(),
+              date: formatWithCachedDateTimeFormatter(health.certificate.expiresAt),
             })
           : t('projects.deployments.editors.certInvalid'),
       };

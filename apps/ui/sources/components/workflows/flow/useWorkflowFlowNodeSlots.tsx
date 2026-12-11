@@ -438,7 +438,7 @@ const FLOW_NODE_INPUT_KEYS: readonly (keyof FlowNodeInputs)[] = [
 /** Retain each node's presentation, rather than coupling every row to the Run's whole state map. */
 export function useWorkflowFlowNodeSlots(inputs: readonly FlowNodeInputs[]): ReadonlyMap<string, FlowNodeSlots> {
     const language = usePreferredLanguage();
-    const previous = React.useRef(new Map<string, RetainedFlowNodeSlots>());
+    const [previous] = React.useState(() => ({ current: new Map<string, RetainedFlowNodeSlots>() }));
     const lastInputs = React.useRef<readonly FlowNodeInputs[] | null>(null);
     const lastLanguage = React.useRef<ReturnType<typeof usePreferredLanguage> | undefined>(undefined);
     if (lastInputs.current === inputs && lastLanguage.current === language) {

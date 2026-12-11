@@ -11,7 +11,7 @@ export function useMachineUpdateFactsBackground(input: Readonly<{
     machineIds: readonly string[];
 }>): void {
     const { serverId, accountLifetime, machineIds } = input;
-    const readers = React.useRef(new Map<string, { dispose(): void }>());
+    const [readers] = React.useState(() => ({ current: new Map<string, { dispose(): void }>() }));
     React.useEffect(() => {
         const clear = () => {
             for (const reader of readers.current.values()) reader.dispose();

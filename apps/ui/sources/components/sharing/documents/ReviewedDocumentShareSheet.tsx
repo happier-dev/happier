@@ -42,7 +42,7 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
     const editable = !pending && !shared;
     const directory = useSessionAccessDirectory({ scope: props.scope, availability: 'available', contextTeams: EMPTY_TEAMS,
         operations: EMPTY_OPERATIONS, revision: 0, enabled: editable });
-    const seen = React.useRef(new Map<string, SharePrincipalPresentation>());
+    const [seen] = React.useState(() => ({ current: new Map<string, SharePrincipalPresentation>() }));
     const sections = React.useMemo(() => directory.sections.map(section => ({ ...section,
         ...(section.resolveCandidates ? { resolveCandidates: async (search: string, signal: AbortSignal) => {
             const candidates = await section.resolveCandidates!(search, signal);

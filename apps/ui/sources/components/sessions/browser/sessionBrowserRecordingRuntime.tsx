@@ -152,7 +152,7 @@ export function useSessionBrowserRecordingRuntime(
     params: SessionBrowserRecordingRuntimeInput,
 ): SessionBrowserRecordingRuntime | null {
     const [state, setState] = React.useState(createBrowserRecordingState);
-    const startInFlightByViewIdRef = React.useRef(new Set<string>());
+    const [startInFlightByViewIdRef] = React.useState(() => ({ current: new Set<string>() }));
     const presented = useLayoutPresentationActive();
     const requestScope = React.useRef<AbortController | null>(null);
     const snapshot = useServerFeaturesSnapshotForServerId(params.serverId ?? null, {

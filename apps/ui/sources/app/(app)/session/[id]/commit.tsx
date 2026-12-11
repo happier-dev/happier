@@ -1,7 +1,8 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 import * as React from 'react';
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { Platform, View, useWindowDimensions } from 'react-native';
+import { Platform, View } from 'react-native';
 import { SessionCommitDetailsView } from '@/components/sessions/files/views/SessionCommitDetailsView';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useLocalSetting } from '@/sync/domains/state/storage';
@@ -48,7 +49,7 @@ export function CommitScreen() {
     const multiPaneEnabled = useLocalSetting('uiMultiPanePanelsEnabled');
     const arrangement = useLocalSetting('paneArrangement');
     const deviceType = useDeviceType();
-    const { width: containerWidthPx } = useWindowDimensions();
+    const containerWidthPx = useWindowWidth();
     const shouldRedirect =
         Boolean(sessionId)
         && Boolean(sha)

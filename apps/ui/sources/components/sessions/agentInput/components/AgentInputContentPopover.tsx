@@ -1,5 +1,6 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
-import { Platform, useWindowDimensions, View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { FloatingOverlayEdgeFades } from '@/components/ui/overlays/FloatingOverlay';
@@ -99,7 +100,7 @@ function renderPopoverContent(
 }
 
 function OpenAgentInputContentPopover(props: AgentInputContentPopoverProps) {
-    const { width: windowWidth } = useWindowDimensions();
+    const windowWidth = useWindowWidth();
     const usesMobileWebBoundaryLayout = Platform.OS === 'web' && isMobileLayoutWidth(windowWidth);
     // A form's picker opened inside a floating form (Run now) spans the form's own column: it covers
     // the form below its chips edge to edge instead of leaving a clipped sliver of the form's footer

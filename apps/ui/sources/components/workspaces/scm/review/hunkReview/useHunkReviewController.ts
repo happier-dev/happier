@@ -288,7 +288,7 @@ export function useHunkReviewController(params: HunkReviewControllerParams) {
         });
     }, [fileViewed, viewedIndex, active]), viewedIndex?.getVersion ?? (() => 0), () => 0);
     const reviewedPaths = viewedIndex?.reviewedPaths ?? summary.reviewedPaths;
-    const publishedFileReviews = React.useRef<ReadonlyMap<string, LocalFileReviewControl>>(new Map());
+    const [publishedFileReviews] = React.useState<{ current: ReadonlyMap<string, LocalFileReviewControl> }>(() => ({ current: new Map() }));
     const fileReviewForPath = React.useMemo(() => {
         const previous = publishedFileReviews.current;
         const published = new Map<string, LocalFileReviewControl>();
@@ -355,7 +355,7 @@ export function useHunkReviewController(params: HunkReviewControllerParams) {
     const [numbering] = React.useState(createHunkNumberingSource);
     numbering.read(navigation, summary.total);
     React.useLayoutEffect(() => { numbering.publish(); }, [numbering, navigation, summary.total]);
-    const publishedHunks = React.useRef<ReadonlyMap<string, PublishedHunks>>(new Map());
+    const [publishedHunks] = React.useState<{ current: ReadonlyMap<string, PublishedHunks> }>(() => ({ current: new Map() }));
     const hunksForPath = React.useMemo(() => {
         const previous = publishedHunks.current;
         const published = new Map<string, PublishedHunks>();

@@ -1,3 +1,4 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { DiscussionPhonePageStrip } from '@/components/navigation/mobile/chrome/bars/DiscussionCockpitTabBar';
 import * as React from 'react';
@@ -6,7 +7,7 @@ import { discussionMessageReferencesRun, projectDiscussionMessageReferences } fr
 import { projectDiscussionMessageLabels, EMPTY_DISCUSSION_MESSAGE_LABELS, type DiscussionMessageLabelProjection } from './discussionTimelineProjection';
 import { prepareDiscussionContentForPassage, readDiscussionContentPassage } from './discussionComposerDocument';
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
-import { Platform, View, useWindowDimensions, type LayoutChangeEvent, type ViewToken } from 'react-native';
+import { Platform, View, type LayoutChangeEvent, type ViewToken } from 'react-native';
 import { useSessionViewContentBottomSpacing } from '@/components/sessions/shell/view/useSessionViewContentBottomSpacing';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -417,7 +418,7 @@ function DiscussionSurfaceFrame(props: DiscussionSurfacePresentation & Readonly<
 }>) {
     // The composer takes a Session composer's seat (its bottom gap at this width), so a Discussion and a Session
     // put their editor in one place and Docked New's folded pill clears both (QA-RERUN-1113 F6).
-    const { width: windowWidth } = useWindowDimensions();
+    const windowWidth = useWindowWidth();
     const [width, setWidth] = React.useState<number | null>(null);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
         const next = Math.trunc(event.nativeEvent.layout.width);
@@ -1161,7 +1162,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     }, [messages, mutation, props.scope.accountId, discussionId, thread?.messageSeq, viewerProfile]);
     const sourceSubagents = props.source?.activity.subagents ?? NO_SOURCE_SUBAGENTS;
     const readSourceExecutionRunEntry = props.source?.activity.readExecutionRunEntry ?? readNoSourceExecutionRunEntry;
-    const previousMessageLabels = React.useRef<ReadonlyMap<string, DiscussionMessageLabelProjection>>(new Map<string, DiscussionMessageLabelProjection>());
+    const [previousMessageLabels] = React.useState<{ current: ReadonlyMap<string, DiscussionMessageLabelProjection> }>(() => ({ current: new Map<string, DiscussionMessageLabelProjection>() }));
     const messageLabels = React.useMemo(() => {
         const next = projectDiscussionMessageLabels(displayMessages, { account: resolveAccountLabel, session: resolveSessionLabel }, previousMessageLabels.current);
         previousMessageLabels.current = next;
@@ -1223,7 +1224,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // C7: a shared Bot's outward request waits in the thread that asked, under the Bot's reply to that
     // ask (or the ask itself while the Bot is blocked on it), joined by the request's admitted cause.
     const requesterApprovals = useDiscussionRequesterApprovals(discussionAddress, mentionedSessionAddresses);
-    const previousApprovalPlacement = React.useRef<ReadonlyMap<string, ReadonlyArray<ReturnType<typeof useDiscussionRequesterApprovals>[number]>>>(new Map());
+    const [previousApprovalPlacement] = React.useState<{ current: ReadonlyMap<string, ReadonlyArray<ReturnType<typeof useDiscussionRequesterApprovals>[number]>> }>(() => ({ current: new Map() }));
     const requesterApprovalsByMessage = React.useMemo(() => {
         const next = placeDiscussionRequesterApprovals(displayMessages, requesterApprovals, previousApprovalPlacement.current);
         previousApprovalPlacement.current = next;

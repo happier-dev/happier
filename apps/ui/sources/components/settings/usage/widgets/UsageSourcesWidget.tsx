@@ -1,7 +1,8 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import { USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
-import { useWindowDimensions, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { isUsageSourceMissing, selectUsageSourceDiscoveryInventory, matchesUsageSourceAccountingScope, USAGE_SOURCE_CONSENT_DISCLOSURE, type UsageSourceImportV1, type UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
 import { UsageSourceInventoryScopeSchema, type UsageSourceInventoryScope } from '@happier-dev/protocol/inputs/usageQuery';
@@ -157,7 +158,7 @@ export function UsageSourcesMachines(
   // itself the frame's width decides, or else the window's (the body is never wider), so a phone draws stacked rows
   // from its first frame instead of wide rows that re-stack 536 px taller one layout later (#6 at 390).
   const frameWidthPx = useWidgetPresentation()?.geometry?.width ?? null;
-  const windowWidthPx = useWindowDimensions().width;
+  const windowWidthPx = useWindowWidth();
   const wide = (widthPx ?? frameWidthPx ?? windowWidthPx) >= HAPPIER_PAGE_METRICS.rowStackBelowWidthPx;
   // Only a derived per-machine state leaves each controller (counted content, nothing found, still
   // looking, or unreadable). Inventory, source state and demand stay at the mounted leaf; the grouped

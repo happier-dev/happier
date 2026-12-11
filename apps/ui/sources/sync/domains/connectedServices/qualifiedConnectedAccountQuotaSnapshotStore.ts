@@ -1,3 +1,12 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+const LOCALE_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+});
 import type {
     ProviderAccountUsageRecordId} from '@happier-dev/protocol/connect/account-usage-primitives';
 import type {
@@ -205,7 +214,7 @@ export function formatQualifiedQuotaRetryAtMs(timestampMs: number): string {
     }
     cachedRetryDateTimeFormatCtor = null;
     cachedRetryDateTimeFormat = null;
-    return new Date(timestampMs).toLocaleString();
+    return formatWithCachedDateTimeFormatter(timestampMs, undefined, LOCALE_DATE_TIME_OPTIONS);
 }
 
 function readProviderBackoffRetryAtMs(snapshot: QualifiedConnectedAccountQuotaSnapshotV4 | null): number | undefined {

@@ -1,5 +1,6 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
-import { Platform, useWindowDimensions } from 'react-native';
+import { Platform } from 'react-native';
 
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { useLocalSetting } from '@/sync/domains/state/storage';
@@ -25,7 +26,7 @@ const sessionListSkeletonRowTestID = (index: number) => `session-list-skeleton-r
  */
 export function SessionListSidebarSkeletonRows() {
     const isTablet = useIsTablet();
-    const { width: windowWidth } = useWindowDimensions();
+    const windowWidth = useWindowWidth();
     const { lanes } = useSessionRowDisplay();
     const uiFontScale = useLocalSetting('uiFontScale');
     // Same resolver and inputs as the list's own rows, so loading → loaded does not shift.

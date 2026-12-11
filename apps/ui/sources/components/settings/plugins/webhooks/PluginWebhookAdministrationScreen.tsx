@@ -116,7 +116,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         pluginId: endpoint.contribution.pluginId,
         classifyRelease: props.classifyRelease,
     });
-    const operationKeys = React.useRef(new Map<string, string>());
+    const [operationKeys] = React.useState(() => ({ current: new Map<string, string>() }));
     const [busyAction, setBusyAction] = React.useState<string | null>(null);
     const [sendersOpen, setSendersOpen] = React.useState(false);
     const writeClipboard = useClipboardWrite(props.scope);

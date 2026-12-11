@@ -29,7 +29,7 @@ export function showLocalHistoryKeepSheet(props: SheetProps): void {
 
 function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
     const [done, setDone] = React.useState(false);
-    const reads = React.useRef(new Map<string, Promise<string | null>>());
+    const [reads] = React.useState(() => ({ current: new Map<string, Promise<string | null>>() }));
     const lifetime = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => {
         lifetime.current?.abort();

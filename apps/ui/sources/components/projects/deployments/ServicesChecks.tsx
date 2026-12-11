@@ -154,7 +154,7 @@ function WatchedList(props: Readonly<{
         : band.read === 'reading' ? { description: t('machineServices.loading') } : {}) })),
     groupOf: groupOfWatched,
   }), [bands]);
-  const refreshers = React.useRef(new Map<string, () => void>());
+  const [refreshers] = React.useState(() => ({ current: new Map<string, () => void>() }));
   const registerRefresh = React.useCallback((machineId: string, refresh: () => void) => {
     refreshers.current.set(machineId, refresh);
   }, []);

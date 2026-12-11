@@ -142,7 +142,7 @@ export function useInstalledAssetPacks(enabled: boolean): readonly InstalledAsse
     const admitted = useInstalledScope(input);
     const demand = React.useMemo<StoreDemand>(() => ({ presented: enabled }), [enabled]);
     const installed = useInstalledAssets(input, demand, admitted);
-    const requestedBodies = React.useRef<Map<string, number | undefined>>(new Map());
+    const [requestedBodies] = React.useState<{ current: Map<string, number | undefined> }>(() => ({ current: new Map() }));
 
     React.useEffect(() => {
         if (!enabled) return;

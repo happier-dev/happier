@@ -1,5 +1,6 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
-import { ScrollView, PanResponder, View, useWindowDimensions, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { ScrollView, PanResponder, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Image as ExpoImage } from 'expo-image';
@@ -73,7 +74,7 @@ function getCardTitleKey(card: StoryDeckCard): string {
 export function StoryDeckSurface(props: StoryDeckSurfaceProps) {
     useUnistyles();
     const styles = stylesheet;
-    const { width: viewportWidth } = useWindowDimensions();
+    const viewportWidth = useWindowWidth();
     const reducedMotion = useReducedMotionPreference();
     const scrollRef = React.useRef<ScrollView | null>(null);
     const [currentIndex, setCurrentIndex] = React.useState(0);

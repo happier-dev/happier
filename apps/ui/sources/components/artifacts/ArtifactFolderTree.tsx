@@ -392,7 +392,7 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
 
   const hostNode = React.useRef<unknown>(null);
   const rootZoneNode = React.useRef<unknown>(null);
-  const rowNodes = React.useRef(new Map<string, unknown>());
+  const [rowNodes] = React.useState(() => ({ current: new Map<string, unknown>() }));
   const cachedGeometryRef = React.useRef<Readonly<{
     tree: typeof tree;
     rows: TreeRow[];

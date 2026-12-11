@@ -83,6 +83,7 @@ describe('formatAutomationTriggerLabel', () => {
     it('formats trigger and next-run labels through the active locale', async () => {
         setPreferredLanguageFromSettings('es');
         await preloadTranslations();
+        vi.spyOn(Intl, 'DateTimeFormat').mockImplementation((() => ({ format: () => 'fecha-localizada' })) as unknown as typeof Intl.DateTimeFormat);
         vi.spyOn(Date.prototype, 'toLocaleString').mockReturnValue('fecha-localizada');
 
         const interval = { kind: 'interval', everyMs: 15 * 60_000, scheduleExpr: null, timezone: null } as const;

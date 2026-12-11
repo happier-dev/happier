@@ -118,7 +118,7 @@ export function useDiscussionStorageExactMessages(
     Readonly<{ scope: ServerAccountScope | null; keys: Set<string> }>
   >({ scope, keys: new Set() });
   // Failed reads a Retry already asked again: pressing it twice before they settle asks nothing more.
-  const retried = React.useRef(new WeakSet<FailedRead>());
+  const [retried] = React.useState(() => ({ current: new WeakSet<FailedRead>() }));
   const read = React.useCallback(
     (readScope: ServerAccountScope, keys: readonly string[]) => {
       const pairs = keys.map((key) => {

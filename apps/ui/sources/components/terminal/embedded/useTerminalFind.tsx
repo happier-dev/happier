@@ -1,3 +1,4 @@
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { Platform, TextInput, View } from 'react-native';
 import type { FindController } from '@happier-dev/plugin-ui/presentation';
@@ -91,6 +92,6 @@ function TerminalFindBar(props: Readonly<{ engine: FindEngine; controller: FindC
             // The retained-lines note is only for incomplete results (Find lab ST).
             note={snapshot.status.kind === 'searching' ? { icon: 'history', text: t('common.loading') }
                 : snapshot.status.kind === 'results' && snapshot.status.coverage === 'limited'
-                ? { icon: 'info', text: t('find.note.terminalKept', { lines: snapshot.retainedLines.toLocaleString() }) } : null} />
+                ? { icon: 'info', text: t('find.note.terminalKept', { lines: formatWithCachedNumberFormatter(snapshot.retainedLines) }) } : null} />
     }</FindBarPlacement>;
 }

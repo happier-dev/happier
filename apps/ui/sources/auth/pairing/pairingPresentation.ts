@@ -1,3 +1,12 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+const LOCALE_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+});
 import { PAIRING_CONTENT_RELINK_REQUIRED, type PairingProvisioningFailure } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 
@@ -400,7 +409,7 @@ export function formatHomeEnrollmentTargetLabel(descriptor: HomeConnectionDescri
 }
 
 export function formatEnrollmentExpiry(expiresAtMs: number): string {
-    return new Date(expiresAtMs).toLocaleString();
+    return formatWithCachedDateTimeFormatter(expiresAtMs, undefined, LOCALE_DATE_TIME_OPTIONS);
 }
 
 /**

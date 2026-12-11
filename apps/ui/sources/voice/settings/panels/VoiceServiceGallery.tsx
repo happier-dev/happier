@@ -1,5 +1,6 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
-import { useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
+import { View, type LayoutChangeEvent } from 'react-native';
 import { HappierPageSheet, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -79,7 +80,7 @@ export function VoiceServiceGallery(props: Readonly<{
 }>) {
   const { theme } = useUnistyles();
   const setup = props.presentation === 'setup';
-  const windowWidth = useWindowDimensions().width;
+  const windowWidth = useWindowWidth();
   // The width the gallery itself gets decides its shape; before layout it assumes the narrow form.
   const [width, setWidth] = React.useState<number | null>(null);
   const onLayout = React.useCallback((event: LayoutChangeEvent) => {

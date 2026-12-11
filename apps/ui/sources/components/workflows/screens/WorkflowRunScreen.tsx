@@ -633,7 +633,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
      * whether announcements have a baseline yet. Both belong to one Run: carried
      * across a Run change they turn B's first load into "these rows just changed".
      */
-    const previousLifecyclesRef = React.useRef<ReadonlyMap<string, string>>(new Map());
+    const [previousLifecyclesRef] = React.useState<{ current: ReadonlyMap<string, string> }>(() => ({ current: new Map() }));
     const [announcementsEnabled, setAnnouncementsEnabled] = React.useState(false);
 
     /**

@@ -316,7 +316,7 @@ export function useBrowserSurfaceHostProps(
     // webview. When no provider is mounted (isolated tests / not-yet-wrapped surfaces) it falls back
     // to a component-local ref, preserving the previous behavior exactly.
     const retentionStore = useOptionalBrowserPresentationRetentionStore();
-    const fallbackRetainedRef = React.useRef<Map<string, BrowserSurfaceLifecycleSnapshot>>(new Map());
+    const [fallbackRetainedRef] = React.useState<{ current: Map<string, BrowserSurfaceLifecycleSnapshot> }>(() => ({ current: new Map() }));
     const onLifecycleChange = React.useCallback((snapshot: BrowserSurfaceLifecycleSnapshot) => {
         if (retentionStore) {
             retentionStore.recordLifecycle(presentationSlotId, snapshot);

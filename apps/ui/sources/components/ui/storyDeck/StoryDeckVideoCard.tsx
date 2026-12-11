@@ -1,5 +1,6 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
-import { useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
+import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Image } from 'expo-image';
 import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
@@ -115,7 +116,7 @@ const stylesheet = StyleSheet.create((theme) => ({
 export function StoryDeckVideoCard(props: StoryDeckVideoCardProps) {
     useUnistyles();
     const styles = stylesheet;
-    const { width: viewportWidth } = useWindowDimensions();
+    const viewportWidth = useWindowWidth();
     const reducedMotion = useReducedMotionPreference();
     const [measuredWidth, setMeasuredWidth] = React.useState<number | null>(null);
     const isWide = props.layout === 'wide';

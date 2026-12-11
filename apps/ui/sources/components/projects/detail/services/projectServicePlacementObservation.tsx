@@ -163,7 +163,7 @@ function ScopedObservationProvider(props: Readonly<{
     }
     return result;
   }, [approvalHeaders, props.binding?.accountId, props.source.serverId]);
-  const cleared = React.useRef(new Set<string>());
+  const [cleared] = React.useState(() => ({ current: new Set<string>() }));
   const received = useProjectServiceActionOperations({ ...props.source, accountId: props.binding?.accountId ?? null });
   const entries = React.useMemo(() => {
       const current = retainedEntries;
@@ -202,10 +202,10 @@ function ScopedObservationProvider(props: Readonly<{
   }, [received, retainedEntries, props.source.machineId, props.source.serverId]);
   const entriesRef = React.useRef(entries);
   entriesRef.current = entries;
-  const requests = React.useRef(new Map<string, AbortController>());
+  const [requests] = React.useState(() => ({ current: new Map<string, AbortController>() }));
   const [pendingRequests, setPendingRequests] = React.useState<ReadonlySet<string>>(() => new Set());
   const [startRequests, setStartRequests] = React.useState<ReadonlyMap<string, ProjectExecutionChoiceV1 | null>>(() => new Map());
-  const observedPlacements = React.useRef(new Map<string, ReadyPlacement>());
+  const [observedPlacements] = React.useState(() => ({ current: new Map<string, ReadyPlacement>() }));
   const observePlacement = React.useCallback((name: string, placement: ReadyPlacement | null) => {
     // Moving between Running/ready groups remounts placement controls. Their
     // initial unread state cannot erase this scope's last observed destination.
@@ -220,7 +220,7 @@ function ScopedObservationProvider(props: Readonly<{
   }, [props.binding]);
   const [managedSelections, setManagedSelections] = React.useState<ReadonlyMap<string, ManagedSelection>>(() => new Map());
   const [managedContinuations, setManagedContinuations] = React.useState<ReadonlyMap<string, ManagedContinuation>>(() => new Map());
-  const consumers = React.useRef(new Map<string, number>());
+  const [consumers] = React.useState(() => ({ current: new Map<string, number>() }));
   const removeManaged = React.useCallback((name: string) => {
     setManagedSelections(current => { if (!current.has(name)) return current; const next = new Map(current); next.delete(name); return next; });
     setManagedContinuations(current => { if (!current.has(name)) return current; const next = new Map(current); next.delete(name); return next; });

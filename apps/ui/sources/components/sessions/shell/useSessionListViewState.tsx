@@ -1,3 +1,4 @@
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import { resolveHappierListMultiSelectionKeyboardIntent } from '@happier-dev/plugin-ui/presentation';
 import type { SessionRowCustomLayout } from '@happier-dev/protocol/account/settings/accountSettings';
 import {
@@ -16,7 +17,7 @@ import { readSessionTurnCompletedAt } from '@/sync/domains/session/sessionLifecy
 import { normalizeSessionListActiveColorMode } from './row/sessionRowTitleColorRole';
 import { buildSessionListCollapseContextKey, buildSessionListCollapseKey, readSessionListCollapsedGroups } from '@/sync/domains/session/listing/sessionListCollapseState';
 import { collapsedGroupsState, useCollapsedGroupKeys } from '@/sync/domains/state/disclosureUiState';
-import { Platform, useWindowDimensions, type ViewToken } from 'react-native';
+import { Platform, type ViewToken } from 'react-native';
 import { usePathname } from '@/components/appShell/workspace/destinationRoute';
 import { EXTERNAL_SESSION_STATUS_DEMAND_MAX_ENTRIES_V1 } from '@happier-dev/protocol/sessions/external/statusDemandV1';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -595,7 +596,7 @@ export function useSessionListViewStateFromPaneState(
     const renderPaneState = sessionListPaneState;
     const setSearchQuery = filterController.setSearchQuery;
     const isTablet = useIsTablet();
-    const { width: windowWidth } = useWindowDimensions();
+    const windowWidth = useWindowWidth();
     const sessionListLayoutChoice = useSessionListLayoutChoice();
     const sessionFolderViewModeV1 = 'tree' as const;
     const sessionTagsEnabled = useSetting('sessionTagsEnabled');

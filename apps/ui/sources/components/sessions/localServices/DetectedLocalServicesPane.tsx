@@ -581,7 +581,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
     const [expandedRowId, setExpandedRowId] = React.useState<string | null>(null);
     const phone = useDeviceType() === 'phone';
     const detailRow = phone && expandedRowId ? rows.find((row) => row.id === expandedRowId) ?? null : null;
-    const rowFocusTargets = React.useRef(new Map<string, FocusReturnTarget>());
+    const [rowFocusTargets] = React.useState(() => ({ current: new Map<string, FocusReturnTarget>() }));
     const returnFocusTarget = React.useRef<FocusReturnTarget>(null);
     const focusReturnPending = React.useRef(false);
     const restoreFocus = useRestoreFocusToTrigger(returnFocusTarget);

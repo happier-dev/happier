@@ -107,7 +107,7 @@ export function useUsageWidgetResource(input: Readonly<{
             return acquired.subscribe(listener, live);
         } });
     }, [context, input.plan.batchKey, input.callerContext, input.callerQuery]);
-    const admitted = React.useRef(new Map<UsageWidgetQueryPlan['batchKey'], () => void>());
+    const [admitted] = React.useState(() => ({ current: new Map<UsageWidgetQueryPlan['batchKey'], () => void>() }));
     React.useLayoutEffect(() => () => {
         for (const release of admitted.current.values()) release();
         admitted.current.clear();
