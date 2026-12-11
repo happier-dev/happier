@@ -2,9 +2,8 @@ import { type ConnectedServiceCredentialHealthV1, type ConnectedServiceCredentia
 import { type ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { type QualifiedConnectedAccountGroupV4, type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
-import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import type { Tx } from "@/storage/inTx";
-import { prismaRuntime } from "@/storage/prisma";
+import { storageSql } from "@/storage/storageSql";
 import { projectGroupPolicyForFeature } from '../connect/qualifiedConnectedAccounts/groupPolicyProjection';
 import { collectLegacyConnectedServiceVendorKeysFromRows } from "../connect/legacyConnectedServiceVendors";
 import {
@@ -127,6 +126,13 @@ function addAuthGroupsToServices(params: Readonly<{
     }
 }
 
+function toSqlPresenceBoolean(value: unknown): boolean | null {
+    if (typeof value === "boolean") return value;
+    if (typeof value === "number") return value !== 0;
+    if (typeof value === "bigint") return value !== 0n;
+    return null;
+}
+
 async function readAccountConnectedServicesRowsInTx(params: Readonly<{
     tx: AccountConnectedServicesProjectionStorage;
     accountId: string;
@@ -136,36 +142,41 @@ async function readAccountConnectedServicesRowsInTx(params: Readonly<{
 }>> {
     let hasTokens = true;
     let hasGroups = true;
-    if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres'
-        && typeof params.tx.$queryRaw === 'function') {
-        const rows = await params.tx.$queryRaw<Array<{ hasTokens: boolean; hasGroups: boolean }>>(
-            prismaRuntime.sql`SELECT
-                EXISTS(SELECT 1 FROM "ServiceAccountToken" WHERE "accountId" = ${params.accountId}) AS "hasTokens",
-                EXISTS(SELECT 1 FROM "ConnectedServiceAuthGroup" WHERE "accountId" = ${params.accountId}) AS "hasGroups"`,
+    if (typeof params.tx.$queryRaw === "function") {
+        const { sql, identifier } = storageSql();
+        const tokenTable = identifier("ServiceAccountToken");
+        const groupTable = identifier("ConnectedServiceAuthGroup");
+        const accountIdCol = identifier("accountId");
+        const hasTokensAlias = identifier("hasTokens");
+        const hasGroupsAlias = identifier("hasGroups");
+        const rows = await params.tx.$queryRaw<Array<{ hasTokens: unknown; hasGroups: unknown }>>(
+            sql.sql`SELECT
+                EXISTS(SELECT 1 FROM ${tokenTable} WHERE ${accountIdCol} = ${params.accountId}) AS ${hasTokensAlias},
+                EXISTS(SELECT 1 FROM ${groupTable} WHERE ${accountIdCol} = ${params.accountId}) AS ${hasGroupsAlias}`,
         );
         const presence = Array.isArray(rows) ? rows[0] : undefined;
-        if (presence && typeof presence.hasTokens === 'boolean' && typeof presence.hasGroups === 'boolean') {
-            hasTokens = presence.hasTokens;
-            hasGroups = presence.hasGroups;
+        const parsedTokens = presence ? toSqlPresenceBoolean(presence.hasTokens) : null;
+        const parsedGroups = presence ? toSqlPresenceBoolean(presence.hasGroups) : null;
+        if (parsedTokens !== null && parsedGroups !== null) {
+            hasTokens = parsedTokens;
+            hasGroups = parsedGroups;
         }
     }
     if (!hasTokens && !hasGroups) {
         return { accountProjections: [], rawGroups: [] };
     }
-    const [accountProjections, rawGroups] = await Promise.all([
-        hasTokens
-            ? listAllQualifiedConnectedAccountsForLegacyProjectionInTx(
-                params.tx,
-                { accountId: params.accountId },
-            )
-            : Promise.resolve([]),
-        hasGroups
-            ? listAllQualifiedConnectedAccountGroupsInTx(
-                params.tx,
-                { accountId: params.accountId },
-            )
-            : Promise.resolve([]),
-    ]);
+    const accountProjections = hasTokens
+        ? await listAllQualifiedConnectedAccountsForLegacyProjectionInTx(
+            params.tx,
+            { accountId: params.accountId },
+        )
+        : [];
+    const rawGroups = hasGroups
+        ? await listAllQualifiedConnectedAccountGroupsInTx(
+            params.tx,
+            { accountId: params.accountId },
+        )
+        : [];
     return { accountProjections, rawGroups };
 }
 

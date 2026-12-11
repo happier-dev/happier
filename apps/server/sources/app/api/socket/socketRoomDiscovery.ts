@@ -163,6 +163,11 @@ export async function readSocketRoomSnapshot(params: Readonly<{
      * streaming reply, so skip the redundant cluster-wide `QUERY_EVENT` broadcast.
      */
     requireComplete?: boolean;
+    /**
+     * When true, the caller already evaluated local room members before calling
+     * `readSocketRoomSnapshot`, avoiding a duplicate initial `acceptPartial` pass.
+     */
+    skipInitialLocalAccept?: boolean;
 }>): Promise<SocketRoomSnapshot> {
     const { io, room } = params;
     const query = io.in(room);
@@ -182,8 +187,11 @@ export async function readSocketRoomSnapshot(params: Readonly<{
     }
 
     const sockets = new Map<string, SocketRoomCarrier>(readLocalSocketRoom(io, room).map(socket => [socket.id, socket]));
-    if (params.acceptPartial && await params.acceptPartial([...sockets.values()])) {
-        return { sockets: [...sockets.values()], complete: false };
+    if (params.acceptPartial && !params.skipInitialLocalAccept && sockets.size > 0) {
+        const localSnapshot = [...sockets.values()];
+        if (await params.acceptPartial(localSnapshot)) {
+            return { sockets: localSnapshot, complete: false };
+        }
     }
     const responseEvent = `${RESPONSE_PREFIX}${randomUUID()}`;
     let pending = Promise.resolve();
@@ -206,8 +214,11 @@ export async function readSocketRoomSnapshot(params: Readonly<{
                 if (!sameRooms) return;
                 for (const details of answer.data.sockets) sockets.set(details.id, remoteCarrier(io, details));
                 pending = pending.then(async () => {
-                    if (!settled && params.acceptPartial && await params.acceptPartial([...sockets.values()])) {
-                        finish({ sockets: [...sockets.values()], complete: false });
+                    if (!settled && params.acceptPartial) {
+                        const currentSnapshot = [...sockets.values()];
+                        if (await params.acceptPartial(currentSnapshot)) {
+                            finish({ sockets: currentSnapshot, complete: false });
+                        }
                     }
                 }).catch(reject);
             };

@@ -163,6 +163,7 @@ export function createMachineSocketOwnershipRegistry(params: Readonly<{
 }>) {
     const localOwners = new Map<string, MachineSocketOwnerSnapshot>();
     const refreshEntries = new Map<string, { socketId: string; nextRefreshAtMs: number }>();
+    let maxScheduledRefreshAtMs = Number.NEGATIVE_INFINITY;
     let sharedRefreshTimer: NodeJS.Timeout | null = null;
     let sharedRefreshTimerAtMs = Number.POSITIVE_INFINITY;
     const ttlSeconds = resolveMachineSocketOwnerTtlSeconds(params.config);
@@ -284,17 +285,34 @@ export function createMachineSocketOwnershipRegistry(params: Readonly<{
         revokeLocalOwnership(key, socketId);
     }
 
+    function scheduleRefreshEntry(key: string, socketId: string, nextRefreshAtMs: number): void {
+        refreshEntries.delete(key);
+        refreshEntries.set(key, { socketId, nextRefreshAtMs });
+        if (nextRefreshAtMs >= maxScheduledRefreshAtMs) {
+            maxScheduledRefreshAtMs = nextRefreshAtMs;
+            return;
+        }
+        // Rare backward system-clock adjustment: restore non-decreasing order by deadline.
+        const sorted = [...refreshEntries.entries()].sort((a, b) => a[1].nextRefreshAtMs - b[1].nextRefreshAtMs);
+        refreshEntries.clear();
+        let maxAt = Number.NEGATIVE_INFINITY;
+        for (const [entryKey, entryVal] of sorted) {
+            refreshEntries.set(entryKey, entryVal);
+            if (entryVal.nextRefreshAtMs > maxAt) maxAt = entryVal.nextRefreshAtMs;
+        }
+        maxScheduledRefreshAtMs = maxAt;
+    }
+
     function armSharedRefreshTimer(): void {
         if (!params.config.enabled || refreshEntries.size === 0) {
+            maxScheduledRefreshAtMs = Number.NEGATIVE_INFINITY;
             clearSharedRefreshTimer();
             return;
         }
-        let earliestAtMs = Number.POSITIVE_INFINITY;
-        for (const entry of refreshEntries.values()) {
-            if (entry.nextRefreshAtMs < earliestAtMs) {
-                earliestAtMs = entry.nextRefreshAtMs;
-            }
-        }
+        // `refreshEntries` is maintained in non-decreasing `nextRefreshAtMs` insertion order,
+        // so the earliest deadline is always the Map head in O(1).
+        const firstEntry = refreshEntries.values().next().value;
+        const earliestAtMs = firstEntry ? firstEntry.nextRefreshAtMs : Number.POSITIVE_INFINITY;
         if (!Number.isFinite(earliestAtMs)) {
             clearSharedRefreshTimer();
             return;
@@ -316,10 +334,12 @@ export function createMachineSocketOwnershipRegistry(params: Readonly<{
         const cutoff = now + refreshCoalesceWindowMs;
         const due: Array<{ key: string; socketId: string }> = [];
         for (const [key, entry] of refreshEntries) {
-            if (entry.nextRefreshAtMs <= cutoff) {
-                due.push({ key, socketId: entry.socketId });
-                entry.nextRefreshAtMs = now + refreshIntervalMs;
-            }
+            if (entry.nextRefreshAtMs > cutoff) break;
+            due.push({ key, socketId: entry.socketId });
+        }
+        const nextAtMs = now + refreshIntervalMs;
+        for (const entry of due) {
+            scheduleRefreshEntry(entry.key, entry.socketId, nextAtMs);
         }
         armSharedRefreshTimer();
         if (due.length === 0) return;
@@ -413,12 +433,15 @@ export function createMachineSocketOwnershipRegistry(params: Readonly<{
 
     function startRefreshLoop(key: string, socketId: string): void {
         if (!params.config.enabled) return;
-        refreshEntries.set(key, { socketId, nextRefreshAtMs: Date.now() + refreshIntervalMs });
+        scheduleRefreshEntry(key, socketId, Date.now() + refreshIntervalMs);
         armSharedRefreshTimer();
     }
 
     function stopRefreshLoop(key: string): void {
         if (!refreshEntries.delete(key)) return;
+        if (refreshEntries.size === 0) {
+            maxScheduledRefreshAtMs = Number.NEGATIVE_INFINITY;
+        }
         armSharedRefreshTimer();
     }
 
@@ -461,7 +484,6 @@ export function createMachineSocketOwnershipRegistry(params: Readonly<{
                             disconnectSocketById(localOwner.socketId);
                         }
                         localOwners.set(key, normalizedOwner);
-                        stopRefreshLoop(key);
                         startRefreshLoop(key, paramsForClaim.socketId);
                         return { result: "already-owned-by-self" };
                     }
@@ -513,7 +535,6 @@ export function createMachineSocketOwnershipRegistry(params: Readonly<{
                         disconnectSocketById(priorSocketId);
                     }
                     localOwners.set(key, normalizedOwner);
-                    stopRefreshLoop(key);
                     startRefreshLoop(key, paramsForClaim.socketId);
                     return { result: "already-owned-by-self" };
                 }
@@ -526,7 +547,6 @@ export function createMachineSocketOwnershipRegistry(params: Readonly<{
                         disconnectSocketById(takeoverTargetSocketId);
                     }
                     localOwners.set(key, normalizedOwner);
-                    stopRefreshLoop(key);
                     startRefreshLoop(key, paramsForClaim.socketId);
                     return { result: "takeover-granted" };
                 }
@@ -535,7 +555,6 @@ export function createMachineSocketOwnershipRegistry(params: Readonly<{
             if (takeoverSocketId) {
                 disconnectSocketById(takeoverSocketId);
                 localOwners.set(key, normalizedOwner);
-                stopRefreshLoop(key);
                 startRefreshLoop(key, paramsForClaim.socketId);
                 return { result: "takeover-granted" };
             }
@@ -545,7 +564,6 @@ export function createMachineSocketOwnershipRegistry(params: Readonly<{
                 disconnectSocketById(localOwner.socketId);
             }
             localOwners.set(key, normalizedOwner);
-            stopRefreshLoop(key);
             startRefreshLoop(key, paramsForClaim.socketId);
             return { result: "granted" };
         },

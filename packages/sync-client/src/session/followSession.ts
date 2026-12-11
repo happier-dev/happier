@@ -77,9 +77,83 @@ export function followSession(params: FollowSessionParams): Readonly<{ lastSeq()
   let gapTarget: number | null = null;
   const controller = new AbortController();
   const messages = new Map<number, SessionMessageV1>();
-  let revisions: SessionMessageV1[] = [];
-  let revisionsHead = 0;
-  let revisionsDirty = false;
+  const pendingMessageSeqHeap: number[] = [];
+  const pushPendingMessageSeq = (seq: number) => {
+    let i = pendingMessageSeqHeap.length;
+    pendingMessageSeqHeap.push(seq);
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (pendingMessageSeqHeap[i]! >= pendingMessageSeqHeap[parent]!) break;
+      const tmp = pendingMessageSeqHeap[parent]!;
+      pendingMessageSeqHeap[parent] = pendingMessageSeqHeap[i]!;
+      pendingMessageSeqHeap[i] = tmp;
+      i = parent;
+    }
+  };
+  const popPendingMessageSeq = (): number | undefined => {
+    const len = pendingMessageSeqHeap.length;
+    if (len === 0) return undefined;
+    const top = pendingMessageSeqHeap[0]!;
+    const last = pendingMessageSeqHeap.pop()!;
+    if (len > 1) {
+      pendingMessageSeqHeap[0] = last;
+      let i = 0;
+      const nextLen = pendingMessageSeqHeap.length;
+      while (true) {
+        const left = i * 2 + 1;
+        const right = left + 1;
+        let smallest = i;
+        if (left < nextLen && pendingMessageSeqHeap[left]! < pendingMessageSeqHeap[smallest]!) smallest = left;
+        if (right < nextLen && pendingMessageSeqHeap[right]! < pendingMessageSeqHeap[smallest]!) smallest = right;
+        if (smallest === i) break;
+        const tmp = pendingMessageSeqHeap[smallest]!;
+        pendingMessageSeqHeap[smallest] = pendingMessageSeqHeap[i]!;
+        pendingMessageSeqHeap[i] = tmp;
+        i = smallest;
+      }
+    }
+    return top;
+  };
+  const revisionHeap: Array<{ seq: number; order: number; message: SessionMessageV1 }> = [];
+  let nextRevisionOrder = 0;
+  const revisionBefore = (a: { seq: number; order: number }, b: { seq: number; order: number }) =>
+    a.seq < b.seq || (a.seq === b.seq && a.order < b.order);
+  const pushRevision = (message: SessionMessageV1) => {
+    let i = revisionHeap.length;
+    revisionHeap.push({ seq: message.seq, order: nextRevisionOrder++, message });
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (!revisionBefore(revisionHeap[i]!, revisionHeap[parent]!)) break;
+      const tmp = revisionHeap[parent]!;
+      revisionHeap[parent] = revisionHeap[i]!;
+      revisionHeap[i] = tmp;
+      i = parent;
+    }
+  };
+  const popRevision = (): SessionMessageV1 | undefined => {
+    const len = revisionHeap.length;
+    if (len === 0) return undefined;
+    const top = revisionHeap[0]!.message;
+    const last = revisionHeap.pop()!;
+    if (len > 1) {
+      revisionHeap[0] = last;
+      let i = 0;
+      const nextLen = revisionHeap.length;
+      while (true) {
+        const left = i * 2 + 1;
+        const right = left + 1;
+        let smallest = i;
+        if (left < nextLen && revisionBefore(revisionHeap[left]!, revisionHeap[smallest]!)) smallest = left;
+        if (right < nextLen && revisionBefore(revisionHeap[right]!, revisionHeap[smallest]!)) smallest = right;
+        if (smallest === i) break;
+        const tmp = revisionHeap[smallest]!;
+        revisionHeap[smallest] = revisionHeap[i]!;
+        revisionHeap[i] = tmp;
+        i = smallest;
+      }
+    }
+    return top;
+  };
   let otherEvents: Array<Readonly<{ kind: 'session'; update: SessionUpdateBody }> | Readonly<{ kind: 'stream'; segment: TranscriptStreamSegmentEphemeralMessage | TranscriptStreamSegmentDeltaEphemeralMessage }>> = [];
   let otherEventsHead = 0;
   let lastOpenedAgentState: Readonly<{ version: number; value: string | null; opened: OpenSessionStoredContentResult }> | null = null;
@@ -90,9 +164,8 @@ export function followSession(params: FollowSessionParams): Readonly<{ lastSeq()
     controller.abort();
     for (const dispose of detach.splice(0)) dispose();
     messages.clear();
-    revisions = [];
-    revisionsHead = 0;
-    revisionsDirty = false;
+    pendingMessageSeqHeap.length = 0;
+    revisionHeap.length = 0;
     otherEvents = [];
     otherEventsHead = 0;
     lastOpenedAgentState = null;
@@ -140,12 +213,19 @@ export function followSession(params: FollowSessionParams): Readonly<{ lastSeq()
             continue;
           }
           let nextSeq: number | null = null;
-          for (const seq of messages.keys()) {
-            if (seq <= lastSeq) {
-              messages.delete(seq);
-            } else if (nextSeq === null || seq < nextSeq) {
-              nextSeq = seq;
+          while (pendingMessageSeqHeap.length > 0) {
+            const candidate = pendingMessageSeqHeap[0]!;
+            if (candidate <= lastSeq) {
+              popPendingMessageSeq();
+              messages.delete(candidate);
+              continue;
             }
+            if (!messages.has(candidate)) {
+              popPendingMessageSeq();
+              continue;
+            }
+            nextSeq = candidate;
+            break;
           }
           if (nextSeq !== null) {
             if (nextSeq !== expectedSeq && nextSeq !== gapTarget) {
@@ -153,6 +233,7 @@ export function followSession(params: FollowSessionParams): Readonly<{ lastSeq()
               needsDrain = true;
               continue;
             }
+            popPendingMessageSeq();
             const message = messages.get(nextSeq)!;
             messages.delete(nextSeq);
             const row = await opened(message);
@@ -163,23 +244,8 @@ export function followSession(params: FollowSessionParams): Readonly<{ lastSeq()
             continue;
           }
         }
-        if (revisionsHead < revisions.length) {
-          if (revisionsDirty) {
-            if (revisionsHead > 0) {
-              revisions = revisions.slice(revisionsHead);
-              revisionsHead = 0;
-            }
-            revisions.sort((left, right) => left.seq - right.seq);
-            revisionsDirty = false;
-          }
-          const message = revisions[revisionsHead++]!;
-          if (revisionsHead === revisions.length) {
-            revisions.length = 0;
-            revisionsHead = 0;
-          } else if (revisionsHead > 64 && revisionsHead * 2 >= revisions.length) {
-            revisions = revisions.slice(revisionsHead);
-            revisionsHead = 0;
-          }
+        if (revisionHeap.length > 0) {
+          const message = popRevision()!;
           const row = await opened(message);
           throwIfAborted(controller.signal);
           emit({ kind: 'message-updated', message: row });
@@ -246,12 +312,12 @@ export function followSession(params: FollowSessionParams): Readonly<{ lastSeq()
       if (body.t === 'new-message' || body.t === 'message-updated') {
         if (body.sid !== params.sessionId) return;
         if (body.delivery !== 'full') { fail(new Error('Session follower requires full message delivery')); return; }
-        if (body.message.seq > lastSeq && !messages.has(body.message.seq)) messages.set(body.message.seq, body.message);
+        if (body.message.seq > lastSeq && !messages.has(body.message.seq)) {
+          messages.set(body.message.seq, body.message);
+          pushPendingMessageSeq(body.message.seq);
+        }
         if (body.t === 'message-updated') {
-          if (revisionsHead < revisions.length && revisions[revisions.length - 1]!.seq > body.message.seq) {
-            revisionsDirty = true;
-          }
-          revisions.push(body.message);
+          pushRevision(body.message);
         }
       } else if (body.t === 'update-session' && body.id === params.sessionId) otherEvents.push({ kind: 'session', update: body });
       wake();

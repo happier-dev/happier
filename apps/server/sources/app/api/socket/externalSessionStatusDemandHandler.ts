@@ -1,6 +1,6 @@
 import { EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1, ExternalSessionStatusDemandReplaceV1Schema, isExternalSessionStatusDemandRevisionNewerV1, type ExternalSessionStatusDemandDaemonMessageV1, type ExternalSessionStatusDemandReplaceV1 } from '@happier-dev/protocol/sessions/external/statusDemandV1';
 
-import { getSocketRooms } from '../socketRooms';
+import { getMachineSocketRoom } from '../socketRooms';
 
 type DemandSocket = Readonly<{
     id: string;
@@ -22,13 +22,28 @@ function compareCodeUnits(left: string, right: string): number {
 }
 
 function machineRoom(userId: string, machineId: string): string {
-    const room = getSocketRooms({
-        userId,
-        clientType: 'machine-scoped',
-        machineId,
-    }).find((candidate) => candidate.startsWith('machine:'));
-    if (!room) throw new Error('Machine-scoped socket room unavailable');
-    return room;
+    return getMachineSocketRoom(userId, machineId);
+}
+
+type NormalizedDemandEntry = Readonly<{
+    sessionId: string;
+    linkGeneration: string;
+    demand: ExternalSessionStatusDemandReplaceV1['entries'][number]['demand'];
+}>;
+
+function areNormalizedEntriesEqual(
+    previous: readonly NormalizedDemandEntry[],
+    next: readonly NormalizedDemandEntry[],
+): boolean {
+    if (previous.length !== next.length) return false;
+    for (let i = 0; i < previous.length; i += 1) {
+        const a = previous[i]!;
+        const b = next[i]!;
+        if (a.sessionId !== b.sessionId || a.linkGeneration !== b.linkGeneration || a.demand !== b.demand) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /**
@@ -43,7 +58,7 @@ export function externalSessionStatusDemandHandler(
     if (socket.data.clientType !== 'user-scoped') return;
 
     let currentRevision: number | null = null;
-    let currentEntriesByMachineId = new Map<string, string>();
+    let currentEntriesByMachineId = new Map<string, NormalizedDemandEntry[]>();
 
     socket.on(EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1, (payload) => {
         const parsed = ExternalSessionStatusDemandReplaceV1Schema.safeParse(payload);
@@ -53,49 +68,42 @@ export function externalSessionStatusDemandHandler(
             return;
         }
 
-        const entriesByMachineId = new Map<
-            string,
-            ExternalSessionStatusDemandReplaceV1['entries']
-        >();
+        const nextEntriesByMachineId = new Map<string, NormalizedDemandEntry[]>();
         for (const entry of message.entries) {
-            const entries = entriesByMachineId.get(entry.machineId) ?? [];
-            entries.push(entry);
-            entriesByMachineId.set(entry.machineId, entries);
+            let entries = nextEntriesByMachineId.get(entry.machineId);
+            if (!entries) {
+                entries = [];
+                nextEntriesByMachineId.set(entry.machineId, entries);
+            }
+            entries.push({
+                sessionId: entry.sessionId,
+                linkGeneration: entry.linkGeneration,
+                demand: entry.demand,
+            });
         }
 
-        const nextEntriesByMachineId = new Map<string, string>();
-        const normalizedEntriesByMachineId = new Map<
-            string,
-            Array<{
-                sessionId: string;
-                linkGeneration: string;
-                demand: ExternalSessionStatusDemandReplaceV1['entries'][number]['demand'];
-            }>
-        >();
-        for (const [machineId, entries] of entriesByMachineId) {
-            const normalized = entries
-                .map((entry) => ({
-                    sessionId: entry.sessionId,
-                    linkGeneration: entry.linkGeneration,
-                    demand: entry.demand,
-                }))
-                .sort((a, b) => compareCodeUnits(a.sessionId, b.sessionId)
+        const changedMachineIds: string[] = [];
+        for (const [machineId, entries] of nextEntriesByMachineId) {
+            if (entries.length > 1) {
+                entries.sort((a, b) => compareCodeUnits(a.sessionId, b.sessionId)
                     || compareCodeUnits(a.linkGeneration, b.linkGeneration)
                     || compareCodeUnits(a.demand, b.demand));
-            normalizedEntriesByMachineId.set(machineId, normalized);
-            nextEntriesByMachineId.set(machineId, JSON.stringify(normalized));
+            }
+            const previous = currentEntriesByMachineId.get(machineId);
+            if (previous === undefined || !areNormalizedEntriesEqual(previous, entries)) {
+                changedMachineIds.push(machineId);
+            }
+        }
+        for (const machineId of currentEntriesByMachineId.keys()) {
+            if (!nextEntriesByMachineId.has(machineId)) {
+                changedMachineIds.push(machineId);
+            }
         }
 
-        const affectedMachineIds = [...new Set([
-            ...currentEntriesByMachineId.keys(),
-            ...nextEntriesByMachineId.keys(),
-        ])].sort();
-        for (const machineId of affectedMachineIds) {
-            const previousKey = currentEntriesByMachineId.get(machineId);
-            const nextKey = nextEntriesByMachineId.get(machineId);
-            if (previousKey !== undefined && previousKey === nextKey) {
-                continue;
-            }
+        if (changedMachineIds.length > 1) {
+            changedMachineIds.sort();
+        }
+        for (const machineId of changedMachineIds) {
             deps.io.to(machineRoom(userId, machineId)).emit(
                 EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1,
                 {
@@ -103,7 +111,7 @@ export function externalSessionStatusDemandHandler(
                     type: 'replace',
                     clientConnectionId: socket.id,
                     revision: message.revision,
-                    entries: normalizedEntriesByMachineId.get(machineId) ?? [],
+                    entries: nextEntriesByMachineId.get(machineId) ?? [],
                 },
             );
         }

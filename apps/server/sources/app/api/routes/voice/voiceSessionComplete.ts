@@ -117,70 +117,49 @@ export async function completeVoiceSession(input: Readonly<{
         const result = await inHostedVoiceWrite(async (tx) => {
             // All rejection/conflict reads must finish before the first mutation. Returning a
             // rejection after a write would commit that write in an interactive transaction.
-            const [currentLease, existingForConversationByKey, legacyExistingForConversation] = await Promise.all([
-                tx.voiceSessionLease.findUnique({
-                    where: { id: lease.id },
-                    select: {
-                        id: true,
-                        accountId: true,
-                        providerId: true,
-                        grantedBy: true,
-                        periodKey: true,
-                        providerBindingNonce: true,
-                        providerConversationId: true,
-                        attestedDurationSeconds: true,
-                        reservedSeconds: true,
-                        packReservedSeconds: true,
-                        purpose: true,
-                        providerUsage: true,
-                        createdAt: true,
-                        claimedAt: true,
-                        endedAt: true,
-                        expiresAt: true,
-                        conversation: { select: completedConversationSelect },
-                    },
-                }),
-                tx.voiceConversation.findUnique({
-                    where: {
-                        providerId_providerConversationKey: {
-                            providerId: providerIdentity.providerId,
-                            providerConversationKey: providerIdentity.providerConversationKey,
-                        },
-                    },
-                    select: {
-                        id: true,
-                        accountId: true,
-                        leaseId: true,
-                        providerId: true,
-                        providerConversationId: true,
-                        providerConversationKey: true,
-                        durationSeconds: true,
-                        grantedBy: true,
-                        grantPeriodKey: true,
-                    },
-                }),
-                // During the rolling migration, old rows can have a null digest. The exact-value
-                // fallback is read-only compatibility and disappears after the backfill gate.
-                // Start it with the digest read; the digest result still wins.
-                tx.voiceConversation.findFirst({
-                    where: {
+            // Execute sequentially on the single transaction connection and skip the legacy
+            // null-digest fallback whenever the keyed conversation row already exists.
+            const currentLease = await tx.voiceSessionLease.findUnique({
+                where: { id: lease.id },
+                select: {
+                    id: true,
+                    accountId: true,
+                    providerId: true,
+                    grantedBy: true,
+                    periodKey: true,
+                    providerBindingNonce: true,
+                    providerConversationId: true,
+                    attestedDurationSeconds: true,
+                    reservedSeconds: true,
+                    packReservedSeconds: true,
+                    purpose: true,
+                    providerUsage: true,
+                    createdAt: true,
+                    claimedAt: true,
+                    endedAt: true,
+                    expiresAt: true,
+                    conversation: { select: completedConversationSelect },
+                },
+            });
+            const existingForConversationByKey = await tx.voiceConversation.findUnique({
+                where: {
+                    providerId_providerConversationKey: {
                         providerId: providerIdentity.providerId,
-                        providerConversationId: providerIdentity.providerConversationId,
-                        providerConversationKey: null,
+                        providerConversationKey: providerIdentity.providerConversationKey,
                     },
-                    select: {
-                        id: true,
-                        accountId: true,
-                        leaseId: true,
-                        providerId: true,
-                        providerConversationId: true,
-                        providerConversationKey: true,
-                        durationSeconds: true,
-                        grantedBy: true,
-                        grantPeriodKey: true,
-                    },
-                }),
-            ]);
+                },
+                select: {
+                    id: true,
+                    accountId: true,
+                    leaseId: true,
+                    providerId: true,
+                    providerConversationId: true,
+                    providerConversationKey: true,
+                    durationSeconds: true,
+                    grantedBy: true,
+                    grantPeriodKey: true,
+                },
+            });
             if (existingForConversationByKey) {
                 assertVoiceProviderConversationIdentityExactMatch({
                     expected: providerIdentity,
@@ -191,8 +170,26 @@ export async function completeVoiceSession(input: Readonly<{
                     },
                 });
             }
-
-            const existingForConversation = existingForConversationByKey ?? legacyExistingForConversation;
+            // During the rolling migration, old rows can have a null digest. The exact-value
+            // fallback is read-only compatibility and disappears after the backfill gate.
+            const existingForConversation = existingForConversationByKey ?? await tx.voiceConversation.findFirst({
+                where: {
+                    providerId: providerIdentity.providerId,
+                    providerConversationId: providerIdentity.providerConversationId,
+                    providerConversationKey: null,
+                },
+                select: {
+                    id: true,
+                    accountId: true,
+                    leaseId: true,
+                    providerId: true,
+                    providerConversationId: true,
+                    providerConversationKey: true,
+                    durationSeconds: true,
+                    grantedBy: true,
+                    grantPeriodKey: true,
+                },
+            });
 
             const existingForLease = currentLease?.conversation;
 

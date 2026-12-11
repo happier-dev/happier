@@ -66,10 +66,12 @@ async function readSlackInstallationConfig(env: NodeJS.ProcessEnv, configure = f
     const opaqueRouteId = env.HAPPIER_ALWAYS_ON_SLACK_WEBHOOK_ROUTE_ID?.trim();
     if (!publicUrl || !appId || !clientId || !clientSecret || !scope || !opaqueRouteId) return null;
     const signingSecret = configure ? env.HAPPIER_ALWAYS_ON_SLACK_SIGNING_SECRET?.trim() : undefined;
-    const route = await inTx((tx) => resolveSignedSharedWebhookRouteInTxV1(tx, {
-        opaqueRouteId, verifierKind: slackSharedWebhook.verifierKind, contribution: slackSharedWebhook,
-        ...(signingSecret ? { initialSecret: signingSecret } : {}),
-    }));
+    const resolveRoute = (tx: Parameters<typeof resolveSignedSharedWebhookRouteInTxV1>[0]) =>
+        resolveSignedSharedWebhookRouteInTxV1(tx, {
+            opaqueRouteId, verifierKind: slackSharedWebhook.verifierKind, contribution: slackSharedWebhook,
+            ...(signingSecret ? { initialSecret: signingSecret } : {}),
+        });
+    const route = signingSecret ? await inTx(resolveRoute) : await inReadSnapshot(resolveRoute);
     return route ? { appId, clientId, clientSecret, scope, routeId: route.id, redirectUri: buildPublicHomeUrl(publicUrl, CALLBACK_PATH).href } : null;
 }
 

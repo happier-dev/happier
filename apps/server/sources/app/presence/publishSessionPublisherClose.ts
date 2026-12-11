@@ -24,41 +24,45 @@ export async function publishSessionPublisherClose(params: Readonly<{
     skipSenderConnection?: ClientConnection;
 }>): Promise<void> {
     const session = await loadSessionTranscriptPublicationRecipientProjection(params.sessionId);
-    if (session) await Promise.all(params.closed.recipientCursors.map(async ({ accountId, cursor }) => {
-        const projection = projectSessionTranscriptPublicationRealtimeProjection(
-            {
-                active: false,
-                activeAt: params.closed.activeAt.getTime(),
-                ...(params.closed.lifecycleStateReason ? { lifecycleStateReason: params.closed.lifecycleStateReason } : {}),
-                ...(params.closed.projection ?? {}),
-                ...(params.closed.turnProjection ?? {}),
-            },
-            session,
-            accountId,
-        );
-        if (projection.kind === "suppress") return;
-        eventRouter.emitUpdate({
-            userId: accountId,
-            payload: buildUpdateSessionUpdate(
-                params.sessionId,
-                cursor,
-                randomKeyNaked(12),
-                undefined,
-                undefined,
-                projection.value,
-            ),
-            recipientFilter: { type: "all-interested-in-session", sessionId: params.sessionId },
-            ...(params.skipSenderConnection && accountId === params.publisherAccountId
-                ? { skipSenderConnection: params.skipSenderConnection }
-                : {}),
-        });
-    }));
+    const activeAtMs = params.closed.activeAt.getTime();
+    if (session) {
+        const realtimePayload = {
+            active: false,
+            activeAt: activeAtMs,
+            ...(params.closed.lifecycleStateReason ? { lifecycleStateReason: params.closed.lifecycleStateReason } : {}),
+            ...(params.closed.projection ?? {}),
+            ...(params.closed.turnProjection ?? {}),
+        };
+        for (const { accountId, cursor } of params.closed.recipientCursors) {
+            const projection = projectSessionTranscriptPublicationRealtimeProjection(
+                realtimePayload,
+                session,
+                accountId,
+            );
+            if (projection.kind === "suppress") continue;
+            eventRouter.emitUpdate({
+                userId: accountId,
+                payload: buildUpdateSessionUpdate(
+                    params.sessionId,
+                    cursor,
+                    randomKeyNaked(12),
+                    undefined,
+                    undefined,
+                    projection.value,
+                ),
+                recipientFilter: { type: "all-interested-in-session", sessionId: params.sessionId },
+                ...(params.skipSenderConnection && accountId === params.publisherAccountId
+                    ? { skipSenderConnection: params.skipSenderConnection }
+                    : {}),
+            });
+        }
+    }
     eventRouter.emitEphemeral({
         userId: session?.accountId ?? params.publisherAccountId,
         payload: buildSessionActivityEphemeral(
             params.sessionId,
             false,
-            params.closed.activeAt.getTime(),
+            activeAtMs,
             false,
         ),
         recipientFilter: { type: "user-scoped-only" },

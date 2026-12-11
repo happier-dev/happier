@@ -8,7 +8,7 @@ import { recordSocketClusterFetchSockets } from "@/app/monitoring/metrics/index"
 import { log } from "@/utils/logging/log";
 import { db } from "@/storage/db";
 import { getMachineSocketRoom } from "../../socketRooms";
-import { readLocalSocketRoom, readSocketRoomSnapshot } from '../socketRoomDiscovery';
+import { readLocalSocketRoom, readSocketRoomSnapshot, type SocketRoomCarrier } from '../socketRoomDiscovery';
 
 import type { RpcAckResponseEmitter, RpcForwardTargetGuard } from "./_types";
 import { buildRpcMethodRoom } from "./rpcMethodRoom";
@@ -111,28 +111,46 @@ export async function discoverRpcTargets(params: Readonly<{
     let observedTargets: RpcAckResponseEmitter[] = [];
 
     const admitTargets = async (targets: RpcAckResponseEmitter[]) =>
-        params.targetGuard ? await params.targetGuard.filterTargets(targets) : targets;
+        params.targetGuard && targets.length > 0 ? await params.targetGuard.filterTargets(targets) : targets;
 
     try {
         // A local room member is positive routing evidence and does not depend on
         // every Redis peer answering. Single-client discovery still needs a global census.
         if (!requiresGlobalUniqueness) {
             const localTargets = readLocalSocketRoom(params.io, room);
-            const admitted = await admitTargets(localTargets);
-            if (selectRpcTarget({ targets: admitted, excludedSocketId: params.excludedSocketId,
-                answeringClient: params.answeringClient }).type === 'target') return { targets: admitted, methodRoomEmpty: false };
+            if (localTargets.length > 0) {
+                const admitted = await admitTargets(localTargets);
+                if (selectRpcTarget({ targets: admitted, excludedSocketId: params.excludedSocketId,
+                    answeringClient: params.answeringClient }).type === 'target') return { targets: admitted, methodRoomEmpty: false };
+            }
         }
         const canUsePartial = !requiresGlobalUniqueness;
+        let acceptedPartialSockets: readonly SocketRoomCarrier[] | null = null;
+        let acceptedPartialAdmitted: RpcAckResponseEmitter[] | null = null;
         const snapshot = await readSocketRoomSnapshot({ io: params.io, room, timeoutMs: params.fetchTimeoutMs,
-            ...(canUsePartial ? { acceptPartial: async sockets => selectRpcTarget({
-                targets: await admitTargets(sockets as RpcAckResponseEmitter[]),
-                excludedSocketId: params.excludedSocketId, answeringClient: params.answeringClient,
-            }).type === 'target' } : { requireComplete: true }),
+            ...(canUsePartial ? {
+                skipInitialLocalAccept: true,
+                acceptPartial: async sockets => {
+                    const admittedPartial = await admitTargets(sockets as RpcAckResponseEmitter[]);
+                    const accepted = selectRpcTarget({
+                        targets: admittedPartial,
+                        excludedSocketId: params.excludedSocketId, answeringClient: params.answeringClient,
+                    }).type === 'target';
+                    if (accepted) {
+                        acceptedPartialSockets = sockets;
+                        acceptedPartialAdmitted = admittedPartial;
+                    }
+                    return accepted;
+                },
+            } : { requireComplete: true }),
         });
         const targets = snapshot.sockets as RpcAckResponseEmitter[];
         observedTargets = targets;
-        const admitted = await admitTargets(targets);
-        if (!snapshot.complete && (!canUsePartial || selectRpcTarget({ targets: admitted,
+        const reusedPartial = !snapshot.complete
+            && acceptedPartialAdmitted !== null
+            && snapshot.sockets === acceptedPartialSockets;
+        const admitted = reusedPartial ? acceptedPartialAdmitted! : await admitTargets(targets);
+        if (!snapshot.complete && !reusedPartial && (!canUsePartial || selectRpcTarget({ targets: admitted,
             excludedSocketId: params.excludedSocketId, answeringClient: params.answeringClient }).type !== 'target')) {
             throw snapshot.error ?? new Error('Incomplete RPC target census');
         }

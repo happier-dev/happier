@@ -29,7 +29,7 @@ import { linkIdentityInTx, ProviderAlreadyLinkedError, unlinkIdentityInTx } from
 import { countActiveHomeOwnersInTx } from "@/app/home/governance/homeCapabilities";
 import { upsertVerifiedMailboxEvidenceInTx } from "@/app/auth/verifiedMailboxEvidence";
 import { db, getDbProviderFromEnv, isPrismaUniqueConstraintError } from "@/storage/db";
-import { afterTx, inTx } from "@/storage/inTx";
+import { afterTx, inReadSnapshot, inTx } from "@/storage/inTx";
 import {
     acquireAccountSessionOwnerMetadataFenceInTx,
     acquireAccountSessionOwnerMetadataFencesInTx,
@@ -133,7 +133,7 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
         if (!account || account.status !== "active") return reply.code(403).send({ error: "account-disabled" });
         const e2eeEnvelope = prepared?.credential.kind === "e2ee_password_envelope" ? prepared.credential.envelope : null;
         if (account.encryptionMode === "e2ee" && e2eeEnvelope
-            && !await inTx(tx => isCurrentE2eePasswordEnvelopeBindingInTx(tx, {
+            && !await inReadSnapshot(tx => isCurrentE2eePasswordEnvelopeBindingInTx(tx, {
                 accountId: request.userId, publicKey: account.publicKey, envelope: e2eeEnvelope,
             }))) {
             return reply.code(409).send({ error: "credential_inconsistent" });

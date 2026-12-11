@@ -166,6 +166,7 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
     relayAdmissionRedis?.on("error", ignoreHandledRedisAdmissionError);
     const ownerRouteId = randomUUID();
     const consumedGrantExpById = new Map<string, number>();
+    const memoryGrantExpiryHeap: Array<{ grantId: string; expiresAt: number }> = [];
     const ownerAttachmentsByTunnelKey = new Map<string, OwnerAttachment>();
     const ownerAttachmentById = new Map<string, OwnerAttachment>();
     const machineAttachmentsById = new Map<string, MachineAttachment>();
@@ -264,9 +265,55 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
         }
     }
 
+    function pushMemoryGrantExpiry(grantId: string, expiresAt: number): void {
+        let i = memoryGrantExpiryHeap.length;
+        memoryGrantExpiryHeap.push({ grantId, expiresAt });
+        while (i > 0) {
+            const parent = (i - 1) >> 1;
+            if (memoryGrantExpiryHeap[i]!.expiresAt >= memoryGrantExpiryHeap[parent]!.expiresAt) break;
+            const tmp = memoryGrantExpiryHeap[parent]!;
+            memoryGrantExpiryHeap[parent] = memoryGrantExpiryHeap[i]!;
+            memoryGrantExpiryHeap[i] = tmp;
+            i = parent;
+        }
+    }
+
+    function popMemoryGrantExpiry(): { grantId: string; expiresAt: number } | undefined {
+        const len = memoryGrantExpiryHeap.length;
+        if (len === 0) return undefined;
+        const top = memoryGrantExpiryHeap[0]!;
+        const last = memoryGrantExpiryHeap.pop()!;
+        if (len > 1) {
+            memoryGrantExpiryHeap[0] = last;
+            let i = 0;
+            const nextLen = memoryGrantExpiryHeap.length;
+            while (true) {
+                const left = i * 2 + 1;
+                const right = left + 1;
+                let smallest = i;
+                if (left < nextLen && memoryGrantExpiryHeap[left]!.expiresAt < memoryGrantExpiryHeap[smallest]!.expiresAt) {
+                    smallest = left;
+                }
+                if (right < nextLen && memoryGrantExpiryHeap[right]!.expiresAt < memoryGrantExpiryHeap[smallest]!.expiresAt) {
+                    smallest = right;
+                }
+                if (smallest === i) break;
+                const tmp = memoryGrantExpiryHeap[smallest]!;
+                memoryGrantExpiryHeap[smallest] = memoryGrantExpiryHeap[i]!;
+                memoryGrantExpiryHeap[i] = tmp;
+                i = smallest;
+            }
+        }
+        return top;
+    }
+
     function cleanupMemoryGrants(nowMs: number): void {
-        for (const [grantId, expiresAt] of consumedGrantExpById) {
-            if (expiresAt <= nowMs) consumedGrantExpById.delete(grantId);
+        while (memoryGrantExpiryHeap.length > 0 && memoryGrantExpiryHeap[0]!.expiresAt <= nowMs) {
+            const expired = popMemoryGrantExpiry()!;
+            const storedExpiresAt = consumedGrantExpById.get(expired.grantId);
+            if (storedExpiresAt !== undefined && storedExpiresAt <= nowMs) {
+                consumedGrantExpById.delete(expired.grantId);
+            }
         }
     }
 
@@ -383,6 +430,7 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
             cleanupMemoryGrants(params.nowMs);
             if (consumedGrantExpById.has(params.grantId)) return "duplicate";
             consumedGrantExpById.set(params.grantId, params.expiresAt);
+            pushMemoryGrantExpiry(params.grantId, params.expiresAt);
             return "consumed";
         }
         const reservation = await reserveRedisGrant(params);
@@ -810,13 +858,6 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
                     });
                 }
             }
-            await Promise.all(remoteOwnerDisconnectRequests.map(async (request) => {
-                try {
-                    await requestExactPeer(DISCONNECT_EVENT, { ...request, targetRouteId: request.ownerRouteId });
-                } catch {
-                    // The existing bounded peer-acknowledgement timeout is the shutdown boundary.
-                }
-            }));
             const remoteDetachRequests: DetachRequest[] = [];
             for (const owner of ownerAttachmentsByTunnelKey.values()) {
                 if (owner.local) {
@@ -831,14 +872,24 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
             }
             ownerAttachmentsByTunnelKey.clear();
             ownerAttachmentById.clear();
-            await Promise.all(remoteDetachRequests.map(async (request) => {
-                try {
-                    await requestExactPeer(DETACH_EVENT, request);
-                } catch {
-                    // The existing bounded peer-acknowledgement timeout is the shutdown boundary.
-                }
-            }));
+            await Promise.allSettled([
+                ...remoteOwnerDisconnectRequests.map(async (request) => {
+                    try {
+                        await requestExactPeer(DISCONNECT_EVENT, { ...request, targetRouteId: request.ownerRouteId });
+                    } catch {
+                        // The existing bounded peer-acknowledgement timeout is the shutdown boundary.
+                    }
+                }),
+                ...remoteDetachRequests.map(async (request) => {
+                    try {
+                        await requestExactPeer(DETACH_EVENT, request);
+                    } catch {
+                        // The existing bounded peer-acknowledgement timeout is the shutdown boundary.
+                    }
+                }),
+            ]);
             consumedGrantExpById.clear();
+            memoryGrantExpiryHeap.length = 0;
             input.io.off(ATTACH_EVENT, handleAttach);
             input.io.off(DETACH_EVENT, handleDetach);
             input.io.off(FRAME_EVENT, handleFrame);

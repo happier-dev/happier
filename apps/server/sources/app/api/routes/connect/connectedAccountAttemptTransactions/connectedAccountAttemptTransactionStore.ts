@@ -251,6 +251,21 @@ function parseRecord(
     });
 }
 
+type ReadCurrentOk = Readonly<{
+    status: "ok";
+    row: Readonly<{ value: string; expiresAt: Date }>;
+    record: ConnectedAccountAttemptTransactionRecord;
+    scope: ConnectedAccountAttemptTransactionScope;
+}>;
+type ReadCurrentFailure = Readonly<{
+    status: "not_found" | "storage_mode_mismatch" | "unreadable";
+}>;
+type ReadCurrentResult = ReadCurrentOk | ReadCurrentFailure;
+type ReadCurrentReadOnlyResult = ReadCurrentOk | ReadCurrentFailure | Readonly<{
+    status: "expired";
+    rowValue: string;
+}>;
+
 async function readCurrent(
     tx: Tx,
     accountId: string,
@@ -260,20 +275,35 @@ async function readCurrent(
         kind?: ConnectedAccountAttemptTransactionKind;
         attemptId: string;
     }>,
-): Promise<
-    | Readonly<{
-        status: "ok";
-        row: Readonly<{ value: string; expiresAt: Date }>;
-        record: ConnectedAccountAttemptTransactionRecord;
-        scope: ConnectedAccountAttemptTransactionScope;
-    }>
-    | Readonly<{
-        status: "not_found" | "storage_mode_mismatch" | "unreadable";
-    }>
-> {
+    options: Readonly<{ readOnly: true }>,
+): Promise<ReadCurrentReadOnlyResult>;
+async function readCurrent(
+    tx: Tx,
+    accountId: string,
+    key: string,
+    nowMs: number,
+    identity: Readonly<{
+        kind?: ConnectedAccountAttemptTransactionKind;
+        attemptId: string;
+    }>,
+): Promise<ReadCurrentResult>;
+async function readCurrent(
+    tx: Tx,
+    accountId: string,
+    key: string,
+    nowMs: number,
+    identity: Readonly<{
+        kind?: ConnectedAccountAttemptTransactionKind;
+        attemptId: string;
+    }>,
+    options?: Readonly<{ readOnly?: boolean }>,
+): Promise<ReadCurrentReadOnlyResult> {
     const row = await tx.repeatKey.findUnique({ where: { key } });
     if (!row) return Object.freeze({ status: "not_found" as const });
     if (row.expiresAt.getTime() <= nowMs) {
+        if (options?.readOnly) {
+            return Object.freeze({ status: "expired" as const, rowValue: row.value });
+        }
         await tx.repeatKey.deleteMany({
             where: { key, value: row.value },
         });
@@ -362,18 +392,26 @@ export async function readConnectedAccountAttemptTransaction(input: Readonly<{
     attemptId: string;
     nowMs: number;
 }>): Promise<ConnectedAccountAttemptTransactionReadResult> {
-    return await inTx(async (tx) => {
-        const current = await readCurrent(
-            tx,
-            input.accountId,
-            transactionKey(input),
-            input.nowMs,
-            input,
-        );
-        return current.status === "ok"
-            ? Object.freeze({ status: "ok" as const, record: current.record })
-            : current;
-    });
+    const key = transactionKey(input);
+    const current = await inReadSnapshot(async (tx) => await readCurrent(
+        tx,
+        input.accountId,
+        key,
+        input.nowMs,
+        input,
+        { readOnly: true },
+    ));
+    if (current.status === "expired") {
+        await inTx(async (tx) => {
+            await tx.repeatKey.deleteMany({
+                where: { key, value: current.rowValue },
+            });
+        });
+        return Object.freeze({ status: "not_found" as const });
+    }
+    return current.status === "ok"
+        ? Object.freeze({ status: "ok" as const, record: current.record })
+        : current;
 }
 
 /** Finds this Account's current transactions, then projects only non-secret resume facts. */

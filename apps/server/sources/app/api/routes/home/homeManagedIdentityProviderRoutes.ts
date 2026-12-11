@@ -123,28 +123,30 @@ async function projectProvidersInTx(tx: Tx, instances: readonly IdentityProvider
     });
     const teamConsumersByProviderId = new Map<string, ManagedIdentityProviderTeamConsumerV1[]>();
     if (owner.kind === "home") {
-        const connections = (await Promise.all(portableQueryChunks({ values: instances.map(instance => instance.id), bindingsPerValue: 1, fixedBindings: 1 }).map(ids => tx.teamIdentityConnection.findMany({
-            where: { providerInstanceId: { in: [...ids] } },
-            orderBy: [{ team: { name: "asc" } }, { teamId: "asc" }, { id: "asc" }],
-            select: {
-                id: true,
-                providerInstanceId: true,
-                enabled: true,
-                team: { select: { id: true, name: true } },
-            },
-        })))).flat();
-        for (const connection of connections) {
-            if (connection.team === null) continue;
-            const consumers = teamConsumersByProviderId.get(connection.providerInstanceId) ?? [];
-            consumers.push({
-                team: connection.team,
-                binding: {
-                    kind: "identity_connection",
-                    id: connection.id,
-                    enabled: connection.enabled,
+        for (const ids of portableQueryChunks({ values: instances.map(instance => instance.id), bindingsPerValue: 1, fixedBindings: 1 })) {
+            const connections = await tx.teamIdentityConnection.findMany({
+                where: { providerInstanceId: { in: [...ids] } },
+                orderBy: [{ team: { name: "asc" } }, { teamId: "asc" }, { id: "asc" }],
+                select: {
+                    id: true,
+                    providerInstanceId: true,
+                    enabled: true,
+                    team: { select: { id: true, name: true } },
                 },
             });
-            teamConsumersByProviderId.set(connection.providerInstanceId, consumers);
+            for (const connection of connections) {
+                if (connection.team === null) continue;
+                const consumers = teamConsumersByProviderId.get(connection.providerInstanceId) ?? [];
+                consumers.push({
+                    team: connection.team,
+                    binding: {
+                        kind: "identity_connection",
+                        id: connection.id,
+                        enabled: connection.enabled,
+                    },
+                });
+                teamConsumersByProviderId.set(connection.providerInstanceId, consumers);
+            }
         }
     }
     // The callback lives at the Home's effective public address, stored or inferred (plan §3.2).

@@ -74,8 +74,102 @@ type RelayAuthorizationTrustRoot = Readonly<{
 const streamStateByKey = new Map<MachineLiveStreamKey, MachineLiveStreamRelayState>();
 const streamKeysByBrowserSessionId = new Map<string, Set<MachineLiveStreamKey>>();
 const streamKeysByViewerSocketId = new Map<string, Set<MachineLiveStreamKey>>();
+const activeStreamCountByUserId = new Map<string, number>();
+const activeStreamCountByUserMachineKey = new Map<string, number>();
+const streamExpiryHeap: Array<{ key: MachineLiveStreamKey; expiresAtMs: number }> = [];
+const streamExpiryHeapIndexByKey = new Map<MachineLiveStreamKey, number>();
 const pendingStartAdmissionsByKey = new Map<MachineLiveStreamKey, Promise<void>>();
 const VIEWER_SOCKET_REQUIRED_REASON = 'viewer_socket_required';
+
+function userMachineCountKey(userId: string, sourceMachineId: string): string {
+    return `${userId.length}:${userId}|${sourceMachineId}`;
+}
+
+function swapExpiryHeapNodes(i: number, j: number): void {
+    const a = streamExpiryHeap[i]!;
+    const b = streamExpiryHeap[j]!;
+    streamExpiryHeap[i] = b;
+    streamExpiryHeap[j] = a;
+    streamExpiryHeapIndexByKey.set(b.key, i);
+    streamExpiryHeapIndexByKey.set(a.key, j);
+}
+
+function siftUpExpiryHeap(index: number): void {
+    let i = index;
+    while (i > 0) {
+        const parent = (i - 1) >> 1;
+        if (streamExpiryHeap[i]!.expiresAtMs >= streamExpiryHeap[parent]!.expiresAtMs) break;
+        swapExpiryHeapNodes(i, parent);
+        i = parent;
+    }
+}
+
+function siftDownExpiryHeap(index: number): void {
+    let i = index;
+    const len = streamExpiryHeap.length;
+    while (true) {
+        const left = i * 2 + 1;
+        const right = left + 1;
+        let smallest = i;
+        if (left < len && streamExpiryHeap[left]!.expiresAtMs < streamExpiryHeap[smallest]!.expiresAtMs) {
+            smallest = left;
+        }
+        if (right < len && streamExpiryHeap[right]!.expiresAtMs < streamExpiryHeap[smallest]!.expiresAtMs) {
+            smallest = right;
+        }
+        if (smallest === i) break;
+        swapExpiryHeapNodes(i, smallest);
+        i = smallest;
+    }
+}
+
+function insertStreamExpiryHeap(key: MachineLiveStreamKey, expiresAtMs: number): void {
+    const existingIdx = streamExpiryHeapIndexByKey.get(key);
+    if (existingIdx !== undefined) {
+        const prev = streamExpiryHeap[existingIdx]!.expiresAtMs;
+        streamExpiryHeap[existingIdx]!.expiresAtMs = expiresAtMs;
+        if (expiresAtMs < prev) siftUpExpiryHeap(existingIdx);
+        else if (expiresAtMs > prev) siftDownExpiryHeap(existingIdx);
+        return;
+    }
+    const idx = streamExpiryHeap.length;
+    streamExpiryHeap.push({ key, expiresAtMs });
+    streamExpiryHeapIndexByKey.set(key, idx);
+    siftUpExpiryHeap(idx);
+}
+
+function removeStreamExpiryHeap(key: MachineLiveStreamKey): void {
+    const idx = streamExpiryHeapIndexByKey.get(key);
+    if (idx === undefined) return;
+    const lastIdx = streamExpiryHeap.length - 1;
+    if (idx !== lastIdx) {
+        const last = streamExpiryHeap[lastIdx]!;
+        const removed = streamExpiryHeap[idx]!;
+        streamExpiryHeap[idx] = last;
+        streamExpiryHeapIndexByKey.set(last.key, idx);
+        streamExpiryHeap.pop();
+        streamExpiryHeapIndexByKey.delete(key);
+        if (last.expiresAtMs < removed.expiresAtMs) siftUpExpiryHeap(idx);
+        else siftDownExpiryHeap(idx);
+    } else {
+        streamExpiryHeap.pop();
+        streamExpiryHeapIndexByKey.delete(key);
+    }
+}
+
+function evictExpiredStreams(
+    nowMs: number,
+    closeExpired: (streamKey: MachineLiveStreamKey, state: MachineLiveStreamRelayState) => void,
+): void {
+    while (streamExpiryHeap.length > 0 && streamExpiryHeap[0]!.expiresAtMs <= nowMs) {
+        const top = streamExpiryHeap[0]!;
+        removeStreamExpiryHeap(top.key);
+        const state = streamStateByKey.get(top.key);
+        if (state && isRelayStateExpired(state, nowMs)) {
+            closeExpired(top.key, state);
+        }
+    }
+}
 
 function readBrowserSessionId(state: MachineLiveStreamRelayState): string | null {
     const payload = state.startRequest.authorization?.payload;
@@ -83,6 +177,10 @@ function readBrowserSessionId(state: MachineLiveStreamRelayState): string | null
 }
 
 function addStreamSecondaryIndexes(key: MachineLiveStreamKey, state: MachineLiveStreamRelayState): void {
+    activeStreamCountByUserId.set(state.userId, (activeStreamCountByUserId.get(state.userId) ?? 0) + 1);
+    const umKey = userMachineCountKey(state.userId, state.sourceMachineId);
+    activeStreamCountByUserMachineKey.set(umKey, (activeStreamCountByUserMachineKey.get(umKey) ?? 0) + 1);
+    insertStreamExpiryHeap(key, state.expiresAtMs);
     const sessionId = readBrowserSessionId(state);
     if (sessionId) {
         let keys = streamKeysByBrowserSessionId.get(sessionId);
@@ -97,6 +195,14 @@ function addStreamSecondaryIndexes(key: MachineLiveStreamKey, state: MachineLive
 }
 
 function removeStreamSecondaryIndexes(key: MachineLiveStreamKey, state: MachineLiveStreamRelayState): void {
+    const userCount = (activeStreamCountByUserId.get(state.userId) ?? 0) - 1;
+    if (userCount <= 0) activeStreamCountByUserId.delete(state.userId);
+    else activeStreamCountByUserId.set(state.userId, userCount);
+    const umKey = userMachineCountKey(state.userId, state.sourceMachineId);
+    const umCount = (activeStreamCountByUserMachineKey.get(umKey) ?? 0) - 1;
+    if (umCount <= 0) activeStreamCountByUserMachineKey.delete(umKey);
+    else activeStreamCountByUserMachineKey.set(umKey, umCount);
+    removeStreamExpiryHeap(key);
     const sessionId = readBrowserSessionId(state);
     if (sessionId) {
         const keys = streamKeysByBrowserSessionId.get(sessionId);
@@ -356,14 +462,6 @@ function findRelayAuthorizationPublicKey(
     return publicKey;
 }
 
-function countActiveStreams(predicate: (state: MachineLiveStreamRelayState) => boolean): number {
-    let count = 0;
-    for (const state of streamStateByKey.values()) {
-        if (predicate(state)) count += 1;
-    }
-    return count;
-}
-
 function canStartStream(input: Readonly<{
     userId: string;
     sourceMachineId: string;
@@ -376,14 +474,14 @@ function canStartStream(input: Readonly<{
     }
     if (
         input.caps.maxConcurrentStreamsPerAccount !== undefined
-        && countActiveStreams((state) => state.userId === input.userId)
+        && (activeStreamCountByUserId.get(input.userId) ?? 0)
         >= input.caps.maxConcurrentStreamsPerAccount
     ) {
         return 'max_concurrent_streams_per_account_exceeded';
     }
     if (
         input.caps.maxConcurrentStreamsPerMachine !== undefined
-        && countActiveStreams((state) => state.userId === input.userId && state.sourceMachineId === input.sourceMachineId)
+        && (activeStreamCountByUserMachineKey.get(userMachineCountKey(input.userId, input.sourceMachineId)) ?? 0)
         >= input.caps.maxConcurrentStreamsPerMachine
     ) {
         return 'max_concurrent_streams_per_machine_exceeded';
@@ -1194,9 +1292,7 @@ export function machineLiveStreamRelayHandler(
                     return;
                 }
 
-                for (const [expiredKey, expiredState] of streamStateByKey) {
-                    if (isRelayStateExpired(expiredState, nowMs)) closeExpiredState(expiredKey, expiredState);
-                }
+                evictExpiredStreams(nowMs, closeExpiredState);
                 pruneInactiveSocketStreamKeys(socketStreamKeys);
                 const currentState = streamStateByKey.get(streamKey);
                 if (currentState && (currentState.viewerSocketId !== viewerSocketId

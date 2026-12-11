@@ -21,7 +21,7 @@ import { retainAutomationRunProducedSession } from "@/app/automations/automation
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { publishManagedSessionStartWakeInTx } from "@/app/machines/managed/managedWake";
 import { workerLeaseActiveWhere } from "@/app/workers/workerLeaseContract";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 
 import { forwardRpcCall, type RpcForwardResult } from "./rpc/forwardRpcCall";
 import { createExactMachineInstallationTargetGuard } from "./rpc/exactMachineTargetGuard";
@@ -82,48 +82,54 @@ function pendingUnknown(): SessionServerStartDispatchResultV1 {
 async function resolveCurrentTargetFromServer(
     request: SessionServerStartDispatchRequestV1,
 ): Promise<SessionServerStartCurrentness> {
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
+        const machine = await tx.machine.findFirst({
+            where: {
+                accountId: request.target.accountId,
+                id: request.target.machineId,
+                installationId: request.target.machineInstallationId,
+            },
+            select: {
+                revokedAt: true,
+                replacedByMachineId: true,
+                operationProtocolCapabilities: true,
+                operationProtocolCapabilitiesRevision: true,
+            },
+        });
+        const machineCurrent = machine !== null
+            && classifyMachineAvailabilityState(machine) === "available"
+            && typeof machine.operationProtocolCapabilitiesRevision === "number"
+            && machine.operationProtocolCapabilitiesRevision >= 1
+            && supportsMachineOperationProtocolCapabilityV1(
+                machine.operationProtocolCapabilities,
+                "sessionSpawn",
+            );
+        if (!machineCurrent) {
+            return { target: false, runClaim: false };
+        }
+        const currentness = await fetchAutomationAccountCurrentnessWitnessTx(tx, request.target.accountId);
+        if (
+            currentness === null
+            || !sameAutomationAccountContentIdentityV1(
+                request.start.accountCurrentness,
+                currentness,
+            )
+        ) {
+            return { target: false, runClaim: false };
+        }
         const now = new Date();
-        const [machine, currentness, runClaim] = await Promise.all([
-            tx.machine.findFirst({
-                where: {
-                    accountId: request.target.accountId,
-                    id: request.target.machineId,
-                    installationId: request.target.machineInstallationId,
-                },
-                select: {
-                    revokedAt: true,
-                    replacedByMachineId: true,
-                    operationProtocolCapabilities: true,
-                    operationProtocolCapabilitiesRevision: true,
-                },
+        const runClaim = await tx.automationRun.findFirst({
+            where: currentAutomationRunClaimWhere({
+                accountId: request.target.accountId,
+                runId: request.start.runId,
+                claimedByMachineId: request.start.claimedByMachineId,
+                attempt: request.start.attempt,
+                now,
             }),
-            fetchAutomationAccountCurrentnessWitnessTx(tx, request.target.accountId),
-            tx.automationRun.findFirst({
-                where: currentAutomationRunClaimWhere({
-                    accountId: request.target.accountId,
-                    runId: request.start.runId,
-                    claimedByMachineId: request.start.claimedByMachineId,
-                    attempt: request.start.attempt,
-                    now,
-                }),
-                select: { id: true },
-            }),
-        ]);
+            select: { id: true },
+        });
         return {
-            target: machine !== null
-                && classifyMachineAvailabilityState(machine) === "available"
-                && typeof machine.operationProtocolCapabilitiesRevision === "number"
-                && machine.operationProtocolCapabilitiesRevision >= 1
-                && supportsMachineOperationProtocolCapabilityV1(
-                    machine.operationProtocolCapabilities,
-                    "sessionSpawn",
-                )
-                && currentness !== null
-                && sameAutomationAccountContentIdentityV1(
-                    request.start.accountCurrentness,
-                    currentness,
-                ),
+            target: true,
             runClaim: runClaim !== null,
         };
     });
@@ -386,30 +392,35 @@ async function resolveSessionServerStartDispatchFromServer(params: Readonly<{
     const request = SessionServerStartIngressRequestV1Schema.safeParse(params.request);
     if (!request.success) return { kind: "unavailable" };
 
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
+        const accountCurrentness = await fetchAutomationAccountCurrentnessWitnessTx(tx, params.accountId);
+        if (accountCurrentness === null) return { kind: "unavailable" };
+        const requestEnvelope = validateAutomationSessionStartRequestEnvelopeOuterForModeV1({
+            mode: accountCurrentness.mode,
+            envelope: request.data.requestEnvelope,
+        });
+        if (requestEnvelope.kind !== "available") return { kind: "unavailable" };
+
         const now = new Date();
-        const [accountCurrentness, run] = await Promise.all([
-            fetchAutomationAccountCurrentnessWitnessTx(tx, params.accountId),
-            tx.automationRun.findFirst({
-                where: currentAutomationRunClaimWhere({
-                    accountId: params.accountId,
-                    runId: request.data.runId,
-                    claimedByMachineId: params.sourceMachineId,
-                    attempt: request.data.attempt,
-                    now,
-                }),
-                select: {
-                    ...automationRunCauseSelect,
-                    automationId: true,
-                    state: true,
-                    claimedByMachineId: true,
-                    attempt: true,
-                    leaseExpiresAt: true,
-                    executionInputEnvelope: true,
-                },
+        const run = await tx.automationRun.findFirst({
+            where: currentAutomationRunClaimWhere({
+                accountId: params.accountId,
+                runId: request.data.runId,
+                claimedByMachineId: params.sourceMachineId,
+                attempt: request.data.attempt,
+                now,
             }),
-        ]);
-        if (accountCurrentness === null || run === null) return { kind: "unavailable" };
+            select: {
+                ...automationRunCauseSelect,
+                automationId: true,
+                state: true,
+                claimedByMachineId: true,
+                attempt: true,
+                leaseExpiresAt: true,
+                executionInputEnvelope: true,
+            },
+        });
+        if (run === null || !isAutomationCauseRow(run)) return { kind: "unavailable" };
 
         const parsedRecipe = parseAutomationRunExecutionRecipeV1(run.executionInputEnvelope);
         const outer = parsedRecipe.kind === "available"
@@ -422,10 +433,11 @@ async function resolveSessionServerStartDispatchFromServer(params: Readonly<{
             return { kind: "unavailable" };
         }
 
+        const expectedMachineId = outer.recipe.target.spawn.executionTarget.machineId;
         const targetMachine = await tx.machine.findFirst({
             where: {
                 accountId: params.accountId,
-                id: outer.recipe.target.spawn.executionTarget.machineId,
+                id: expectedMachineId,
             },
             select: {
                 id: true,
@@ -437,19 +449,47 @@ async function resolveSessionServerStartDispatchFromServer(params: Readonly<{
                 operationProtocolCapabilitiesRevision: true,
             },
         });
-        const dispatch = deriveSessionServerStartDispatchFromIngress({
-            accountId: params.accountId,
-            sourceMachineId: params.sourceMachineId,
-            request: request.data,
-            now,
-            accountCurrentness,
-            run,
-            targetMachine,
-        });
-        if (dispatch !== null) return { kind: "available", dispatch };
+        const installationId = targetMachine?.installationId?.trim() ?? "";
+        if (
+            targetMachine !== null
+            && targetMachine.accountId === params.accountId
+            && targetMachine.id === expectedMachineId
+            && installationId.length > 0
+            && classifyMachineAvailabilityState(targetMachine) === "available"
+            && typeof targetMachine.operationProtocolCapabilitiesRevision === "number"
+            && targetMachine.operationProtocolCapabilitiesRevision >= 1
+            && supportsMachineOperationProtocolCapabilityV1(
+                targetMachine.operationProtocolCapabilities,
+                "sessionSpawn",
+            )
+        ) {
+            const automationCauseRow: AutomationCauseRow = run;
+            const cause = decodeAutomationRunCause(automationCauseRow);
+            return {
+                kind: "available",
+                dispatch: {
+                    v: 1,
+                    kind: "session.serverStart.dispatch",
+                    target: {
+                        accountId: params.accountId,
+                        machineId: targetMachine.id,
+                        machineInstallationId: installationId,
+                    },
+                    start: {
+                        automationId: run.automationId,
+                        runId: request.data.runId,
+                        attempt: run.attempt,
+                        claimedByMachineId: params.sourceMachineId,
+                        cause,
+                        accountCurrentness,
+                        requestEnvelope: requestEnvelope.envelope,
+                    },
+                },
+            };
+        }
         return isIncompatibleSessionServerStartTarget({
             accountId: params.accountId,
-            expectedMachineId: outer.recipe.target.spawn.executionTarget.machineId,
+            expectedMachineId,
             targetMachine,
         })
             ? { kind: "incompatibleTarget" }
