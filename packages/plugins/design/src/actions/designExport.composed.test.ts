@@ -305,6 +305,28 @@ describe('Design export through the registered Actions', () => {
         } finally { await kit.dispose(); }
     });
 
+    it('exports selected layers with their local effect definitions and excludes unrelated artwork', async () => {
+        const snapshot = structuredClone(work);
+        const layerTree = importDesignHtml(
+            '<div style="filter:url(#grade)">Selected</div><div>Unrelated</div>'
+            + '<svg width="0" height="0"><defs><filter id="grade"><feColorMatrix type="saturate" values="0"></feColorMatrix></filter></defs></svg>',
+        );
+        snapshot.frames.frame!.layerTree = layerTree;
+        const { kit } = await startFixture({ snapshot });
+        try {
+            for (const format of ['html-css', 'react-inline', 'react-tailwind', 'vue', 'svelte', 'svg']) {
+                const { code } = await kit.invokeAction(DESIGN_ACTION_IDS.exportCode, {
+                    ref: workRef, frameId: 'frame', nodeId: layerTree.roots[0], format,
+                }, { accountScope, surface: 'ui' }) as { code: string };
+                const reference = /url\(#([\w-]+)\)/u.exec(code)?.[1];
+                expect(reference, format).toBeTruthy();
+                expect(code, format).toMatch(new RegExp(`id=(?:\\{)?"${reference}"`, 'u'));
+                expect(code, format).toContain('feColorMatrix');
+                expect(code, format).not.toContain('Unrelated');
+            }
+        } finally { await kit.dispose(); }
+    });
+
     it('uses the selected placement and mode and preserves vector layers as native SVG', async () => {
         const { kit, reads } = await startFixture();
         try {

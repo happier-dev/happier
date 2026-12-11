@@ -108,12 +108,12 @@ export function serializeDesignSvgDocument(input: FrameExport, css: string, styl
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${styleTag}${scene}</svg>\n`;
 }
 
-export function exportDesignCode(format: DesignCodeExportFormat, input: FrameExport) {
+export function exportDesignCode(format: DesignCodeExportFormat, input: FrameExport & Readonly<{ nodeId?: string }>) {
     if (format === 'react-inline' || format === 'react-tailwind') {
         return { format, ...codeInfo[format], code: generateDesignCode(input.frame, format, input.tokens, input) };
     }
     const { viewport, tokens } = input;
-    const frame = projectDesignFrameReferences(input.frame);
+    const frame = projectDesignFrameReferences(input.frame, undefined, input.nodeId);
     const css = serializeDesignFontFaces(input) + frame.stylesheet;
     const style = serializeDesignInlineStyles({
         width: `${viewport.width}px`, height: `${viewport.height}px`, position: 'relative', 'container-type': 'size',

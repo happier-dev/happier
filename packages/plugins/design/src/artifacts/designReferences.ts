@@ -90,12 +90,14 @@ export function projectDesignFrameReferenceScene(
   frame: DesignFrameV1,
   scope: string,
   maskStylesOf?: (id: string) => DesignStylesV1 | undefined,
+  selection?: DesignLayerTreeV1,
 ): DesignFrameV1 {
-  const { layerTree, stylesheet } = projectReferences(frame.layerTree, scope, frame.stylesheet, maskStylesOf);
+  const { layerTree, stylesheet } = projectReferences(frame.layerTree, scope, frame.stylesheet, maskStylesOf, selection);
   return layerTree === frame.layerTree && stylesheet === frame.stylesheet ? frame : { ...frame, layerTree, stylesheet };
 }
 
-function projectReferences(tree: DesignLayerTreeV1, scope: string, source: string, maskStylesOf?: (id: string) => DesignStylesV1 | undefined) {
+function projectReferences(tree: DesignLayerTreeV1, scope: string, source: string,
+  maskStylesOf?: (id: string) => DesignStylesV1 | undefined, selection?: DesignLayerTreeV1) {
   tree = projectDesignMaskLayers(tree, maskStylesOf);
   const references: Reference[] = [];
   for (const layerId in tree.nodes) {
@@ -124,7 +126,7 @@ function projectReferences(tree: DesignLayerTreeV1, scope: string, source: strin
       for (const id of referencedIds(declaration.value)) wanted.add(id);
     }
   });
-  if (!wanted.size) return { layerTree: tree, stylesheet: source };
+  if (!wanted.size) return { layerTree: selection ?? tree, stylesheet: source };
 
   // Parents and tree order, for "the definition nearest to the reference".
   const parent = new Map<string, string | null>();
@@ -169,7 +171,7 @@ function projectReferences(tree: DesignLayerTreeV1, scope: string, source: strin
     list.push({ layerId, within: new Set(ancestors(layerId)) });
     definitions.set(authored, list);
   }
-  if (!renamed.size) return { layerTree: tree, stylesheet: source };
+  if (!renamed.size) return { layerTree: selection ?? tree, stylesheet: source };
 
   const resolveFrom = (layerId: string) => {
     const chain = ancestors(layerId);
@@ -235,5 +237,62 @@ function projectReferences(tree: DesignLayerTreeV1, scope: string, source: strin
     const projected = selectors.map(group => group.map(rewrite));
     if (changed) rule.selector = stringify(projected);
   });
-  return { layerTree: { roots: tree.roots, nodes }, stylesheet: css?.toString() ?? source };
+  return {
+    layerTree: selection ? selectWithDefinitions(selection, nodes, references, renamed, css?.toString() ?? source)
+      : { roots: tree.roots, nodes },
+    stylesheet: css?.toString() ?? source,
+  };
+}
+
+/** Slice the projected scene, keeping the exact definitions selected in the complete frame. */
+function selectWithDefinitions(
+  selection: DesignLayerTreeV1,
+  nodes: DesignLayerTreeV1['nodes'],
+  references: readonly Reference[],
+  renamed: ReadonlyMap<string, string>,
+  stylesheet: string,
+): DesignLayerTreeV1 {
+  const selected: DesignLayerTreeV1['nodes'] = {};
+  const definitions = new Map([...renamed].map(([layerId, id]) => [id, layerId]));
+  const referencesByLayer = new Map<string, Reference[]>();
+  for (const reference of references) {
+    const list = referencesByLayer.get(reference.layerId) ?? [];
+    list.push(reference);
+    referencesByLayer.set(reference.layerId, list);
+  }
+  const pending = [...Object.keys(selection.nodes)];
+  const definitionRoots: string[] = [];
+  const addDefinition = (id: string) => {
+    const layerId = definitions.get(id);
+    if (!layerId || Object.hasOwn(selection.nodes, layerId)) return;
+    definitions.delete(id);
+    definitionRoots.push(layerId);
+    pending.push(layerId);
+  };
+  for (const id of referencedIds(stylesheet)) addDefinition(id);
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (Object.hasOwn(selected, id)) continue;
+    const layer = nodes[id]!;
+    selected[id] = layer;
+    if (layer.kind !== 'element') continue;
+    pending.push(...layer.children);
+    for (const { where, name } of referencesByLayer.get(id) ?? []) {
+      const value = (where === 'style' ? layer.styles : layer.attributes)[name]!;
+      for (const definition of referencedIds(value)) addDefinition(definition);
+    }
+  }
+  if (!definitionRoots.length) return { roots: selection.roots, nodes: selected };
+
+  const unusedId = (prefix: string) => {
+    let id = prefix;
+    for (let suffix = 2; Object.hasOwn(nodes, id); suffix++) id = `${prefix}-${suffix}`;
+    return id;
+  };
+  const defs = unusedId('selection-defs');
+  const svg = unusedId('selection-svg');
+  selected[defs] = { kind: 'element', namespace: 'svg', tag: 'defs', attributes: {}, styles: {}, children: definitionRoots };
+  selected[svg] = { kind: 'element', namespace: 'svg', tag: 'svg', attributes: { width: '0', height: '0' },
+    styles: { position: 'absolute' }, children: [defs] };
+  return { roots: [svg, ...selection.roots], nodes: selected };
 }

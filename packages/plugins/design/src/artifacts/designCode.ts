@@ -7,7 +7,7 @@ import postcss from 'postcss';
 import { DESIGN_BLOCK_BASE_ATTRIBUTE, type DesignLayerV1, type DesignStylesV1, type DesignLayerTreeV1 } from './designMarkup.js';
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { projectDesignFrameReferenceScene, projectDesignReferences } from './designReferences.js';
-import type { DesignFrameV1 } from './designWorkV1.js';
+import { collectDesignLayerSubtree, type DesignFrameV1 } from './designWorkV1.js';
 
 function designDom(tree: DesignLayerTreeV1) {
     const document = new Document([]);
@@ -350,10 +350,11 @@ export function inlineDesignCascade(frame: DesignFrameV1): ReadonlyMap<string, D
     return applyDesignCascadeRules(frame, getParsedCascadeRules(frame.stylesheet));
 }
 
-export function projectDesignFrameReferences(frame: DesignFrameV1, scope = frame.frameId): DesignFrameV1 {
+export function projectDesignFrameReferences(frame: DesignFrameV1, scope = frame.frameId, nodeId?: string): DesignFrameV1 {
     let cascade: ReadonlyMap<string, DesignStylesV1> | undefined;
     return projectDesignFrameReferenceScene(frame, scope, frame.stylesheet
-        ? id => (cascade ??= inlineDesignCascade(frame)).get(id) : undefined);
+        ? id => (cascade ??= inlineDesignCascade(frame)).get(id) : undefined,
+        nodeId === undefined ? undefined : collectDesignLayerSubtree(frame.layerTree, nodeId));
 }
 
 function computeDesignCascade(frame: DesignFrameV1, stylesheet: postcss.Root): ReadonlyMap<string, DesignStylesV1> {
@@ -547,9 +548,9 @@ export function generateDesignCode(
     frame: DesignFrameV1,
     format: 'react-tailwind' | 'react-inline',
     tokens: DesignStylesV1 = {},
-    options?: Media & Readonly<{ viewport: { width: number; height: number } }>,
+    options?: Media & Readonly<{ viewport: { width: number; height: number }; nodeId?: string }>,
 ): string {
-    frame = projectDesignFrameReferences(frame, options?.referenceScope);
+    frame = projectDesignFrameReferences(frame, options?.referenceScope, options?.nodeId);
     const stylesheet = postcss.parse(frame.stylesheet);
     // Rules that depend on the embedding browser must stay in the cascade.
     const preserveStylesheet = options !== undefined && stylesheet.nodes.some(node =>

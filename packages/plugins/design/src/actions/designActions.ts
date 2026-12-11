@@ -29,7 +29,7 @@ import { exportDesignCode, type DesignCodeExportFormat } from '../artifacts/desi
 import { decodeDesignSystemContent, openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import {
     DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignPageNodeV1Schema, DesignViewportV1Schema,
-    DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, collectDesignLayerSubtree, collectDesignSceneAssetIds, designLayerEditUsesMode, editDesignWorkLayers, restoreDesignWork,
+    DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, collectDesignSceneAssetIds, designLayerEditUsesMode, editDesignWorkLayers, restoreDesignWork,
     setDesignWorkModeTokens, type DesignFrameV1, type DesignLayerEditV1, type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import {
@@ -409,10 +409,9 @@ export async function readDesignFrameCode(input: z.output<z.ZodObject<typeof des
     const scene = resolveDesignRenderScene(work, { ...input, frameRevision: frame.frameRevision }, projection,
         'repoSaveBasis' in basis ? basis.repoTokenModes : undefined);
     if (!scene.ok) fail(scene.code, 'The selected Design viewport or mode is unavailable.');
-    const selected = input.nodeId === undefined ? scene.frame : {
-        ...scene.frame, layerTree: collectDesignLayerSubtree(scene.frame.layerTree, input.nodeId),
-    };
-    return exportDesignCode(input.format, { frame: selected, viewport: scene.viewport, tokens: scene.tokens ?? {}, ...media });
+    return exportDesignCode(input.format, {
+        frame: scene.frame, viewport: scene.viewport, tokens: scene.tokens ?? {}, ...media, nodeId: input.nodeId,
+    });
 }
 
 const accountExecution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
