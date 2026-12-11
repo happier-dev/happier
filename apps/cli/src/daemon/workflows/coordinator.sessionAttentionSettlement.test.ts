@@ -5,12 +5,25 @@ import {
   createActionExecutor,
   projectSessionSummaryV1,
 } from '@happier-dev/protocol';
+import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { setWorkflowStepExecutionField } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { buildWorkflowActionContext } from './workflowActionContext';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
+
+const attentionEvidence = {
+  event: 'userActionRequired',
+  sourceSessionId: 'sess-1',
+  sourceTurnId: 'turn-1',
+  requestId: 'req-1',
+  requestKind: 'user_action',
+  attentionKind: 'decision',
+  policy: { kind: 'everyMatch' },
+} as const;
 
 const attentionCause = AutomationRunCauseSchema.parse({
   kind: 'trigger',
@@ -19,15 +32,7 @@ const attentionCause = AutomationRunCauseSchema.parse({
   triggerKind: 'sessionLifecycle',
   occurrenceKey: 'A'.repeat(43),
   occurredAt: 1000,
-  evidence: {
-    event: 'userActionRequired',
-    sourceSessionId: 'sess-1',
-    sourceTurnId: 'turn-1',
-    requestId: 'req-1',
-    requestKind: 'user_action',
-    attentionKind: 'decision',
-    policy: { kind: 'everyMatch' },
-  },
+  evidence: attentionEvidence,
 });
 
 describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
@@ -151,7 +156,12 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
     });
   });
 
-  it.each(['answer', 'abstain'] as const)('FD3-2: uses the triggering question in the gallery starter (%s)', async (decision) => {
+  it.each([
+    { decision: 'answer', expected: { state: 'succeeded' } },
+    { decision: 'abstain', expected: { state: 'skipped', skippedReason: 'abstain' } },
+    { decision: 'timeout', expected: { state: 'interrupted', reason: 'workflow_step_timeout' } },
+    { decision: 'error', expected: null },
+  ] as const)('FD3-2: uses the triggering question in the gallery starter ($decision)', async ({ decision, expected }) => {
     const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'triage-session-questions')!;
     const definition = setWorkflowStepExecutionField(
       { ...starter.definition, defaults: { ...starter.definition.defaults, agentTarget } }, 'triage', 'roleId', undefined,
@@ -165,6 +175,7 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
     } });
     const session = projectSessionSummaryV1({ row: { id: 'sess-1', active: true, activeAt: 2000, createdAt: 1000, updatedAt: 2000 }, metadata: null, encryption: null });
     const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
       sessionStatusGet: async () => {
         statusReads += 1;
         return { session, pendingRequests: [{ ...triggeringRequest, requestId: 'unrelated', arguments: { question: 'Another question' } }, triggeringRequest] };
@@ -178,6 +189,8 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
       executeStep: async (invocation) => {
         await invocation.beforeInputAdmission();
         classifierInputs.push(invocation.input.values);
+        if (decision === 'timeout') return { kind: 'failed', code: 'workflow_step_timeout' };
+        if (decision === 'error') throw new Error('classifier failed');
         return { kind: 'completed', resultEncoding: 'typed', result: { decision, reason: 'checked', answers: [{ question: 'Continue?', values: ['Yes'] }] } };
       },
       action: {
@@ -190,16 +203,92 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
         }),
       },
     });
-    const outcome = await coordinator.run({ runId: `d3-gallery-${decision}`, definition, automationCause: attentionCause,
+    const outcome = coordinator.run({ runId: `d3-gallery-${decision}`, definition, automationCause: attentionCause,
       inputs: { sourceSessionId: 'sess-1' }, executionTarget: { kind: 'session' },
-      authorization: { principal: { kind: 'host' } },
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
     });
-    expect(outcome, JSON.stringify(outcome)).toMatchObject(decision === 'answer'
-      ? { state: 'succeeded' }
-      : { state: 'skipped', skippedReason: 'abstain' });
+    if (expected) await expect(outcome).resolves.toMatchObject(expected);
+    else await expect(outcome).rejects.toThrow('classifier failed');
     expect(statusReads).toBe(1);
     expect(classifierInputs).toEqual([[triggeringRequest]]);
     expect(answers).toEqual(decision === 'answer' ? [[{ question: 'Continue?', values: ['Yes'] }]] : []);
+  });
+
+  it.each(['deny', 'allow'] as const)('FD3-2: a safe profile may deny a permission but holds a danger allow (%s)', async (decision) => {
+    const cause = AutomationRunCauseSchema.parse({
+      ...attentionCause, evidence: { ...attentionEvidence, requestKind: 'permission', attentionKind: 'approval' },
+    });
+    const pendingPermission = { requestId: 'req-1', turnId: 'turn-1', kind: 'permission' as const, tool: 'Bash', arguments: { command: 'echo hello' } };
+    const sourceSession = { kind: 'input', name: 'sourceSessionId' } as const;
+    const output = (blockId: string, ...path: string[]) => ({ kind: 'result', producer: { blockId, scope: { kind: 'current' } }, path } as const);
+    const definition = {
+      version: 1, inputs: [{ name: 'sourceSessionId', valueType: 'string', required: true }], defaults: { agentTarget },
+      blocks: [
+        { kind: 'action', id: 'status', actionId: 'session.status.get', input: { sessionId: sourceSession, live: { kind: 'literal', value: true } } },
+        { kind: 'step', id: 'classify', execution: { conversation: { kind: 'fresh' } },
+          document: { text: 'Classify the permission request.', references: [], attachments: [] },
+          input: [output('status', 'triggeringPendingRequest')],
+          result: { kind: 'json', schema: { type: 'object', additionalProperties: false, required: ['decision'], properties: { decision: { enum: ['deny', 'allow'] } } } } },
+        { kind: 'action', id: 'respond', actionId: 'session.permission.respond', input: {
+          sessionId: sourceSession, requestId: output('status', 'triggeringPendingRequest', 'requestId'),
+          turnId: output('status', 'triggeringPendingRequest', 'turnId'), decision: output('classify', 'decision'),
+        } },
+      ],
+    } satisfies WorkflowDefinitionV1;
+    const profile = ApprovalProfileV1Schema.parse({ id: 'safe-permissions', name: 'Safe permissions', actions: {
+      'session.permission.respond': { sessionAttention: { allowedAttentionKinds: ['approval'], allowDanger: false } },
+    } });
+    const session = projectSessionSummaryV1({ row: { id: 'sess-1', active: true, activeAt: 2000, createdAt: 1000, updatedAt: 2000 }, metadata: null, encryption: null });
+    const responses: unknown[] = [];
+    let approval: ApprovalRequestV2 | null = null;
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      sessionStatusGet: async () => ({ session, pendingRequests: [pendingPermission] }),
+      sessionPermissionRespond: async (request) => { responses.push(request.decision); return { ok: true }; },
+      approvalsCreate: async ({ request }) => {
+        approval = ApprovalRequestV2Schema.parse(request);
+        return { artifactId: 'permission-approval' };
+      },
+      approvalsGet: async () => approval,
+    });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } }),
+      executeStep: async (invocation) => {
+        await invocation.beforeInputAdmission();
+        expect(invocation.input.values).toEqual([pendingPermission]);
+        return { kind: 'completed', resultEncoding: 'typed', result: { decision } };
+      },
+      action: {
+        executor,
+        observeRun: async () => { throw new Error('unused'); },
+        buildContext: async (execution) => ({
+          ...buildWorkflowActionContext(execution), serverId: 'home', serverIdentityId: 'home',
+          runtimeAccountId: 'requester', expectedAccountId: 'requester',
+          defaultSessionId: 'sess-1', defaultSessionMachineId: 'machine-1',
+          approvalProfileId: profile.id, approvalProfile: { profile, resolution: { status: 'available', requestedId: profile.id } },
+        }),
+      },
+    });
+    const outcome = await coordinator.run({ runId: `d3-permission-${decision}`, definition, automationCause: cause,
+      inputs: { sourceSessionId: 'sess-1' }, executionTarget: { kind: 'session' },
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+      origin: { kind: 'direct', originSessionId: 'sess-1', actionRequestAttributionV1: {
+        requestRef: 'permission-trigger', requester: { serverId: 'home', accountId: 'requester' },
+        persona: { serverId: 'home', sessionId: 'sess-1' }, origin: null,
+      } },
+    });
+    if (decision === 'deny') {
+      expect(outcome).toMatchObject({ state: 'succeeded' });
+      expect(responses).toEqual(['deny']);
+      expect(approval).toBeNull();
+    } else {
+      expect(outcome).toMatchObject({ state: 'paused', reason: 'approval_required' });
+      expect(responses).toEqual([]);
+      expect(approval).toMatchObject({ status: 'open', actionArgs: { sessionId: 'sess-1', requestId: 'req-1', turnId: 'turn-1', decision } });
+      expect(store.list()).toContainEqual(expect.objectContaining({ blockId: 'respond', lifecycle: 'waiting_for_approval' }));
+    }
   });
 
   it('W4: pre-classifier currentness check settles resolved or missing-turnId asks as skipped/stale with zero classifier turns', async () => {

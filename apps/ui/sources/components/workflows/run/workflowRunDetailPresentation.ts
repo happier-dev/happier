@@ -1037,7 +1037,7 @@ export function formatQuietSkippedRunRowSubtitle(params: Readonly<{
         case 'overlap_coalesced':
             return `Coalesced while previous run was active${suffix}`;
         case 'stale':
-            return `Stale request${suffix}`;
+            return `Already answered${suffix}`;
         case 'abstain':
             return `Abstained · left open for you${suffix}`;
         case 'source_unavailable':

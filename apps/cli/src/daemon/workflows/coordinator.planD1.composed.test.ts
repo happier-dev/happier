@@ -12,14 +12,10 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { runWorkflowCodeStep } from '@/codeMode/runWorkflowCodeStep';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
-import {
-  checkSessionAttentionRequestCurrentnessV1,
-  planSessionAttentionResolutionV1,
-} from './sessionAttentionResolution';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
 
-describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step, successExitCodes, sessionAttentionResolution)', () => {
+describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step, successExitCodes)', () => {
   it.each(['passed', 'failed'] as const)('runs the CI gallery starter on a completed GitHub check (%s)', async (state) => {
     const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'check-first-ci-failure')!;
     const event = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-checks-completed-v1' };
@@ -120,36 +116,6 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     if (!result.ok) {
       expect(result.errorCode).toBe('code_step_shared_server_unsupported');
     }
-  });
-
-  it('settles stale session attention requests as skipped/stale and abstained decisions as skipped/abstain', () => {
-    const stale = checkSessionAttentionRequestCurrentnessV1({
-      requestId: 'req-1',
-      sourceTurnId: 'turn-1',
-      pendingRequests: [{ requestId: 'req-other', turnId: 'turn-2' }],
-    });
-    expect(stale).toEqual({
-      current: false,
-      settlement: { state: 'skipped', reason: 'stale', leaveRequestOpen: false },
-    });
-
-    const abstained = planSessionAttentionResolutionV1({
-      stepOutcome: { kind: 'decision', decision: { decision: 'abstain', reason: 'Needs human review' } },
-      requestKind: 'permission',
-      attentionKind: 'permission',
-      requesterAccountId: 'acct-1',
-      sessionOwnerAccountId: 'acct-1',
-      approvalProfile: null,
-    });
-    expect(abstained).toEqual({
-      kind: 'settle',
-      settlement: {
-        state: 'skipped',
-        reason: 'abstain',
-        leaveRequestOpen: true,
-        detail: 'Needs human review',
-      },
-    });
   });
 
   it('D1-01: executes a kind: code block through the canonical store.ensureIntent owner and feeds downstream steps', async () => {

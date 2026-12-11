@@ -1,24 +1,4 @@
-import { z } from 'zod/mini';
-import {
-    evaluateApprovalProfileSessionAttentionAutoDecisionV1,
-    type ApprovalProfileV1,
-} from '@happier-dev/protocol/actions/approvalProfiles';
-import type {
-    AutomationSessionLifecycleAttentionKind,
-    AutomationSessionLifecycleRequestKind,
-} from '@happier-dev/protocol/automations/automationSessionLifecycle';
-
-/**
- * Typed decision output emitted by a deterministic Code/Action or cheap-model
- * session-attention Workflow step. Returning `abstain`, timing out, throwing,
- * or hitting a profile refusal leaves the pending request live for the human.
- */
-export const SessionAttentionDecisionV1Schema = z.strictObject({
-    decision: z.enum(['allow', 'deny', 'answer', 'abstain']),
-    answers: z.optional(z.record(z.string(), z.unknown())),
-    reason: z.optional(z.string()),
-});
-export type SessionAttentionDecisionV1 = z.infer<typeof SessionAttentionDecisionV1Schema>;
+import type { AutomationSessionLifecycleRequestKind } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 
 export type SessionAttentionPlacementValidationV1 =
     | Readonly<{ ok: true; machineId: string }>
@@ -77,7 +57,7 @@ export type SessionAttentionSettlementV1 =
     | Readonly<{ state: 'succeeded'; leaveRequestOpen: false }>
     | Readonly<{
         state: 'skipped';
-        reason: 'stale' | 'abstain' | 'source_unavailable';
+        reason: 'stale' | 'source_unavailable';
         leaveRequestOpen: boolean;
         detail?: string;
     }>
@@ -132,135 +112,6 @@ export function checkSessionAttentionRequestCurrentnessV1<
         };
     }
     return { current: true, request: match };
-}
-
-export type SessionAttentionStepOutcomeV1 =
-    | Readonly<{ kind: 'decision'; decision: SessionAttentionDecisionV1 }>
-    | Readonly<{ kind: 'timeout'; error: string }>
-    | Readonly<{ kind: 'error'; errorCode?: string; error: string }>;
-
-export type SessionAttentionResolutionPlanV1 =
-    | Readonly<{
-        kind: 'execute';
-        actionId: 'session.permission.respond' | 'session.user_action.answer';
-        safety: 'safe' | 'danger';
-        decision: SessionAttentionDecisionV1;
-    }>
-    | Readonly<{
-        kind: 'settle';
-        settlement: SessionAttentionSettlementV1;
-    }>;
-
-/**
- * Pure canonical planner turning a classifier/rule step outcome into either a
- * profile-authorized Action execution plan or a human-safe settlement (`skipped/abstain`
- * or `failed` with `leaveRequestOpen: true` and `fallbackToHuman: true`).
- */
-export function planSessionAttentionResolutionV1(params: Readonly<{
-    stepOutcome: SessionAttentionStepOutcomeV1;
-    requestKind: AutomationSessionLifecycleRequestKind;
-    attentionKind: AutomationSessionLifecycleAttentionKind;
-    requesterAccountId: string;
-    sessionOwnerAccountId: string;
-    approvalProfile: ApprovalProfileV1 | null | undefined;
-}>): SessionAttentionResolutionPlanV1 {
-    if (params.stepOutcome.kind === 'timeout') {
-        return {
-            kind: 'settle',
-            settlement: {
-                state: 'failed',
-                errorCode: 'classifier_timeout',
-                error: params.stepOutcome.error,
-                leaveRequestOpen: true,
-                fallbackToHuman: true,
-            },
-        };
-    }
-    if (params.stepOutcome.kind === 'error') {
-        return {
-            kind: 'settle',
-            settlement: {
-                state: 'failed',
-                errorCode: params.stepOutcome.errorCode ?? 'classifier_error',
-                error: params.stepOutcome.error,
-                leaveRequestOpen: true,
-                fallbackToHuman: true,
-            },
-        };
-    }
-
-    const parsedDecision = SessionAttentionDecisionV1Schema.safeParse(params.stepOutcome.decision);
-    if (!parsedDecision.success) {
-        return {
-            kind: 'settle',
-            settlement: {
-                state: 'failed',
-                errorCode: 'invalid_attention_decision',
-                error: 'Classifier returned an invalid session attention decision',
-                leaveRequestOpen: true,
-                fallbackToHuman: true,
-            },
-        };
-    }
-    const decision = parsedDecision.data;
-
-    if (decision.decision === 'abstain') {
-        return {
-            kind: 'settle',
-            settlement: {
-                state: 'skipped',
-                reason: 'abstain',
-                leaveRequestOpen: true,
-                ...(decision.reason !== undefined ? { detail: decision.reason } : {}),
-            },
-        };
-    }
-
-    // Requester context survives every hop: never fall back to the installed Account.
-    if (params.requesterAccountId !== params.sessionOwnerAccountId) {
-        return {
-            kind: 'settle',
-            settlement: {
-                state: 'failed',
-                errorCode: 'requester_not_authorized',
-                error: 'Session attention requester does not match the Session owner',
-                leaveRequestOpen: true,
-                fallbackToHuman: true,
-            },
-        };
-    }
-
-    const actionId: 'session.permission.respond' | 'session.user_action.answer' =
-        params.requestKind === 'permission' ? 'session.permission.respond' : 'session.user_action.answer';
-    // Matches `safetyForInput` on `session.permission.respond` and `session.user_action.answer`:
-    // `allow` is always `danger`; structured `answer` and `deny` are `safe`.
-    const safety: 'safe' | 'danger' = decision.decision === 'allow' ? 'danger' : 'safe';
-
-    const profileCheck = evaluateApprovalProfileSessionAttentionAutoDecisionV1({
-        profile: params.approvalProfile,
-        actionId,
-        attentionKind: params.attentionKind,
-        safety,
-    });
-    if (!profileCheck.allowed) {
-        return {
-            kind: 'settle',
-            settlement: {
-                state: 'failed',
-                errorCode: 'approval_profile_refused',
-                error: profileCheck.reason,
-                leaveRequestOpen: true,
-                fallbackToHuman: true,
-            },
-        };
-    }
-
-    return {
-        kind: 'execute',
-        actionId,
-        safety,
-        decision,
-    };
 }
 
 /**

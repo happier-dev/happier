@@ -47,16 +47,9 @@ import {
 } from './createWorkflowCodeModeConnection';
 import {
   checkSessionAttentionRequestCurrentnessV1,
-  planSessionAttentionResolutionV1,
   settleSessionAttentionResponseV1,
   type SessionAttentionPendingRequestRefV1,
-  type SessionAttentionStepOutcomeV1,
 } from './sessionAttentionResolution';
-import type { ApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
-import type {
-  AutomationSessionLifecycleAttentionKind,
-  AutomationSessionLifecycleRequestKind,
-} from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readWorkflowActionApprovalSettlement, type WorkflowActionApprovalContext } from './actionApproval';
@@ -4671,75 +4664,4 @@ async function executeLoop(
       }
     }
   }, loopProgress);
-}
-
-/**
- * Canonical session-attention workflow settlement owner: projects stale or abstained
- * attention outcomes cleanly into `WorkflowCoordinatorResult` (`skipped/stale` or
- * `skipped/abstain`) without closing pending human requests on abstain/failure.
- */
-export function settleSessionAttentionWorkflowOutcomeV1<
-  TRequest extends SessionAttentionPendingRequestRefV1,
->(params: Readonly<{
-  requestId: string;
-  sourceTurnId: string;
-  pendingRequests: readonly TRequest[];
-  stepOutcome: SessionAttentionStepOutcomeV1;
-  requestKind: AutomationSessionLifecycleRequestKind;
-  attentionKind: AutomationSessionLifecycleAttentionKind;
-  requesterAccountId: string;
-  sessionOwnerAccountId: string;
-  approvalProfile: ApprovalProfileV1 | null | undefined;
-}>):
-  | Readonly<{ kind: 'execute'; actionId: 'session.permission.respond' | 'session.user_action.answer'; safety: 'safe' | 'danger'; decision: unknown }>
-  | Readonly<{ kind: 'settle'; coordinatorResult: WorkflowCoordinatorResult; leaveRequestOpen: boolean }> {
-  const currentness = checkSessionAttentionRequestCurrentnessV1({
-    requestId: params.requestId,
-    sourceTurnId: params.sourceTurnId,
-    pendingRequests: params.pendingRequests,
-  });
-  if (!currentness.current) {
-    return {
-      kind: 'settle',
-      leaveRequestOpen: false,
-      coordinatorResult: {
-        state: 'skipped',
-        reason: 'stale',
-        skippedReason: 'stale',
-        skippedSummary: 'Session attention request already resolved before automation ran',
-      },
-    };
-  }
-
-  const plan = planSessionAttentionResolutionV1({
-    stepOutcome: params.stepOutcome,
-    requestKind: params.requestKind,
-    attentionKind: params.attentionKind,
-    requesterAccountId: params.requesterAccountId,
-    sessionOwnerAccountId: params.sessionOwnerAccountId,
-    approvalProfile: params.approvalProfile,
-  });
-  if (plan.kind === 'execute') {
-    return plan;
-  }
-  if (plan.settlement.state === 'skipped') {
-    return {
-      kind: 'settle',
-      leaveRequestOpen: plan.settlement.leaveRequestOpen,
-      coordinatorResult: {
-        state: 'skipped',
-        reason: plan.settlement.reason,
-        skippedReason: plan.settlement.reason,
-        ...(plan.settlement.detail ? { skippedSummary: plan.settlement.detail } : {}),
-      },
-    };
-  }
-  return {
-    kind: 'settle',
-    leaveRequestOpen: true,
-    coordinatorResult: {
-      state: 'failed',
-      reason: plan.settlement.errorCode,
-    },
-  };
 }

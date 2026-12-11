@@ -318,30 +318,6 @@ describe('built-in workflow catalog', () => {
     expect(notify).toMatchObject({ triggerSeed: { kind: 'sessionLifecycle', enabled: true,
       events: ['userActionRequired'], policy: { kind: 'everyMatch' } },
       definition: { blocks: [{ kind: 'action', actionId: 'notifications.notify_me' }] } });
-    const triage = examples.find((entry) => entry.key === 'triage-session-questions');
-    expect(triage).toBeDefined();
-    expect(triage?.definition.blocks[0]).toMatchObject({
-      kind: 'action',
-      id: 'status',
-      actionId: 'session.status.get',
-    });
-    expect(triage?.definition.blocks[1]).toMatchObject({
-      kind: 'code',
-      id: 'check',
-    });
-    expect(triage?.definition.blocks.find((block) => block.id === 'gate-source-unavailable')).toMatchObject({
-      kind: 'if',
-      id: 'gate-source-unavailable',
-      then: [expect.objectContaining({ kind: 'finish', id: 'finish-source-unavailable', outcome: 'source_unavailable' })],
-    });
-    const gate = triage?.definition.blocks.find((block) => block.id === 'gate');
-    const act = gate?.kind === 'if' ? gate.otherwise?.[1] : undefined;
-    expect(act?.kind === 'if' ? act.then?.[1] : undefined).toMatchObject({
-      kind: 'finish',
-      id: 'finish-abstain',
-      outcome: 'abstain',
-      runWhen: 'always',
-    });
     expect(tests).toMatchObject({ triggerSeed: { kind: 'sessionLifecycle', enabled: true,
       events: ['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'], policy: { kind: 'everyMatch' } },
       definition: { blocks: [{ kind: 'action', actionId: 'machines.command.run', input: { command: { kind: 'literal' } } }] } });

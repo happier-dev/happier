@@ -74,7 +74,7 @@ describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run
 
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'stale',
-        })).toBe('Stale request');
+        })).toBe('Already answered');
 
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'abstain',
