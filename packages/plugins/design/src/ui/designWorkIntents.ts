@@ -3,6 +3,7 @@ import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/acti
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
 
 import { DESIGN_FRAME_PRESETS } from '../artifacts/designFramePresets.js';
+import type { DesignLintIssueV1 } from '../artifacts/designLint.js';
 import type { DesignFrameV1, DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { inlineDesignCascade } from '../artifacts/designCode.js';
 import type { DesignMarkupStroke } from './editor/designEditorParts.js';
@@ -208,23 +209,24 @@ export function readDesignCaptureReceipt(result: unknown) {
 
 /**
  * Send to Social: each `screenshot` capture saved as an Artifact, with the digest and MIME type the capture reported
- * (`designRenderActions.ts`), and its alt text, as the Posts page's launch input. Social attaches them through
+ * (`designRenderActions.ts`), its alt text, and its preflight warnings as the Posts page's launch input. Social attaches them through
  * `media/prepare` without reading the images again. `null` when a capture is not an exact saved Artifact with its
  * digest, so nothing is handed over that Social would have to download and hash. `text` is the post text Social's
  * Design visual carried in (`readDesignSocialDraft`); the new post opens with it.
  */
 export function designSocialLaunch(
-  captures: readonly Readonly<{ result: unknown; altText?: string }>[],
+  captures: readonly Readonly<{ result: unknown; altText?: string; designChecks?: readonly DesignLintIssueV1[] }>[],
   text?: string,
 ): JsonValue | null {
   const media: JsonValue[] = [];
-  for (const { result, altText } of captures) {
+  for (const { result, altText, designChecks } of captures) {
     const receipt = readDesignCaptureReceipt(result);
     if (!receipt) return null;
     const alt = altText?.trim();
     media.push({
       ...receipt,
       ...(alt ? { altText: alt } : {}),
+      ...(designChecks === undefined ? {} : { designChecks: designChecks.filter(issue => issue.severity === 'warning') }),
     });
   }
   if (!media.length) return null;

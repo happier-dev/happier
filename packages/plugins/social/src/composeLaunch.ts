@@ -1,5 +1,6 @@
 import {
   defineProtocolArray,
+  defineProtocolLiteral,
   defineProtocolObject,
 } from '@happier-dev/plugin-sdk/protocol';
 import {
@@ -9,6 +10,7 @@ import {
   sha256,
   text,
   timestamp,
+  type StoredAttachment,
 } from './postRecords.js';
 
 /**
@@ -31,6 +33,13 @@ export const socialComposeLaunchInput = defineProtocolObject(
               mimeType,
               size: timestamp.optional(),
               altText: text.optional(),
+              designChecks: defineProtocolArray(defineProtocolObject({
+                code: text,
+                severity: defineProtocolLiteral('warning'),
+                frameId: text,
+                nodeId: text,
+                message: text,
+              }, closed)).optional(),
             },
             closed,
           ),
@@ -46,3 +55,6 @@ export const socialComposeLaunchInput = defineProtocolObject(
 export type SocialComposeLaunch = ReturnType<
   typeof socialComposeLaunchInput.parse
 >;
+
+/** Warnings belong to the exact attached capture and stay in the draft UI. */
+export type SocialComposeMedia = StoredAttachment & Pick<SocialComposeLaunch['compose']['media'][number], 'designChecks'>;

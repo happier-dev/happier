@@ -249,11 +249,27 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => { await openSurface.mock.results[0]?.value; });
         expect(openSurface).toHaveBeenCalledWith({ pluginId: 'happier.social', localId: 'posts' }, { compose: {
             text: 'Pricing is live.', media: [{ artifactId: 'saved-png', artifactRevision: revision, sha256: digest,
-                mimeType: 'image/png', size: 64, altText }],
+                mimeType: 'image/png', size: 64, altText, designChecks: [{ code: 'contrast_not_checked', severity: 'warning',
+                    frameId, nodeId: work.frames[frameId]!.layerTree.roots[0]!, message: 'The text backdrop could not be measured.' }] }],
         } }, { signal: lifetime.signal });
         expect(host.textContent).toContain('The text backdrop could not be measured.');
-        const altField = document.querySelector<HTMLInputElement>('[data-testid="social.compose.media.0.altText"]');
-        expect(altField?.value).toBe(altText);
+        const altField = document.querySelector<HTMLInputElement>('[data-testid="social.compose.media.0.altText"]')!;
+        const submit = document.querySelector('[data-testid="social.compose.submit"]')!;
+        const hint = document.querySelector('[data-testid="social.compose.hint"]')!;
+        expect(altField.value).toBe(altText);
+        expect(submit.getAttribute('aria-disabled')).not.toBe('true');
+        async function editAlt(value: string) {
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(Object.getPrototypeOf(altField), 'value')?.set?.call(altField, value);
+                altField.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+        }
+        await editAlt('');
+        expect(submit.getAttribute('aria-disabled')).toBe('true');
+        expect(hint.textContent).toContain('Add alt text');
+        await editAlt('Pricing plans for solo and Team accounts.');
+        expect(submit.getAttribute('aria-disabled')).not.toBe('true');
+        expect(hint.textContent).toContain('The text backdrop could not be measured.');
         expect(effects.persist).toHaveBeenCalledTimes(2);
         expect(storageRead).not.toHaveBeenCalled();
         expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.lint)).toHaveLength(2);

@@ -5,7 +5,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { Constraints } from '../providers/contract.js';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../actionIds.js';
-import { socialComposeLaunchInput } from '../composeLaunch.js';
+import { socialComposeLaunchInput, type SocialComposeMedia } from '../composeLaunch.js';
 import { attachment } from '../postRecords.js';
 import { hostedSecretPurpose } from '../providerRegistry.js';
 import {
@@ -160,10 +160,11 @@ export function useComposeHandoff(host: PluginUiHostApi, launchInput: unknown) {
   const read = useMemo(() => {
     const media = key === null ? [] : socialComposeLaunchInput.parse(JSON.parse(key)).compose.media;
     return async (target: PluginUiHostApi, signal: AbortSignal) => {
-      const settled = await Promise.allSettled(media.map(entry =>
-        target.executeAction(socialRef(SOCIAL_ACTIONS.mediaPrepare), entry, { signal })));
-      const attached = settled.flatMap(result => result.status === 'fulfilled' && attachment.safeParse(result.value).success
-        ? [attachment.parse(result.value)] : []);
+      const settled = await Promise.allSettled(media.map(async ({ designChecks, ...entry }): Promise<SocialComposeMedia> => {
+        const prepared = await target.executeAction(socialRef(SOCIAL_ACTIONS.mediaPrepare), entry, { signal });
+        return { ...attachment.parse(prepared), ...(designChecks === undefined ? {} : { designChecks }) };
+      }));
+      const attached = settled.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
       return { attached, refused: media.length - attached.length };
     };
   }, [key]);

@@ -30,6 +30,7 @@ import {
 } from '../model.js';
 import { SOCIAL_PLUGIN_ID } from '../../actionIds.js';
 import { nativeProvider } from '../../providerRegistry.js';
+import type { SocialComposeMedia } from '../../composeLaunch.js';
 import type { StoredAttachment } from '../../postRecords.js';
 import type { HostedCredentialChoice } from '../surfaceData.js';
 import { fileName, ThreadPreview, type SocialNetworkMark } from './PostDetail.js';
@@ -106,7 +107,7 @@ export type SocialComposerProps = Readonly<{
   seo: SocialOptionalPlugin;
   intents: SocialComposerIntents;
   /** Images handed over with the new post (Happier Design's Send to Social). */
-  initialMedia?: readonly StoredAttachment[];
+  initialMedia?: readonly SocialComposeMedia[];
   /** The post text carried through Design visual and back. */
   initialText?: string;
   /** Projects a scheduled post can be sent from; empty, scheduling is handed to a Session. */
@@ -121,8 +122,8 @@ function mediaKind(attachment: StoredAttachment): string {
 }
 
 /** Alt text and the public link are optional in the stored part, never empty. */
-function sentMedia(attachment: StoredAttachment): StoredAttachment {
-  const { altText, mediaDeliveryUrl, ...rest } = attachment;
+function sentMedia(attachment: SocialComposeMedia): StoredAttachment {
+  const { altText, mediaDeliveryUrl, designChecks: _designChecks, ...rest } = attachment;
   const alt = altText?.trim();
   const link = mediaDeliveryUrl?.trim();
   return { ...rest, ...(alt ? { altText: alt } : {}), ...(link ? { mediaDeliveryUrl: link } : {}) };
@@ -215,7 +216,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const [busy, setBusy] = useState(false);
   const [settled, setSettled] = useState<SocialComposerSubmission['settled']>(() => new Map());
   const [handedOff, setHandedOff] = useState(false);
-  const [media, setMedia] = useState<readonly StoredAttachment[]>(() => props.initialMedia ?? []);
+  const [media, setMedia] = useState<readonly SocialComposeMedia[]>(() => props.initialMedia ?? []);
   const [chosenSource, setSource] = useState<'path' | 'artifact'>('path');
   const [sourceValue, setSourceValue] = useState('');
   const [preparing, setPreparing] = useState(false);
@@ -265,6 +266,8 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const over = chosen.filter((target) => target.state === 'over');
   const missingRequirement = chosen.some((target) => target.requirement !== null);
   const unlinked = chosen.filter((target) => target.needsPublicMediaLink);
+  const missingDesignAlt = media.some(attachment => attachment.designChecks && !attachment.altText?.trim());
+  const designWarning = media.find(attachment => attachment.designChecks?.length)?.designChecks?.[0];
   const preview =
     chosen.find((target) => targetKey(target.account) === previewId) ?? chosen[0];
   const tag = campaign.trim();
@@ -315,6 +318,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     chosen.length > 0 &&
     over.length === 0 &&
     !missingRequirement &&
+    !missingDesignAlt &&
     unlinked.length === 0 &&
     (when !== 'schedule' || sendFrom !== 'cloud' || project !== undefined) &&
     (when !== 'schedule' || sendFrom !== 'cloud' || (cloudSite !== undefined && cloudDisclosureAccepted &&
@@ -325,6 +329,8 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const hint =
     chosen.length === 0
       ? (settled.size === 0 ? t('plugins.social.compose.hint.none', 'Choose at least one account') : null)
+      : missingDesignAlt
+        ? t('plugins.social.compose.hint.designAlt', 'Add alt text to each Design image before posting.')
       : when === 'schedule' && sendFrom === 'cloud' && project === undefined
         ? t('plugins.social.compose.hint.project', 'Choose a Machine project to prepare this scheduled post.')
       : missingRequirement
@@ -344,7 +350,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                 '{network} needs a public image link. Deselect it to post to the others.',
                 { network: networkName(unlinked[0]!.account.network) },
               )
-            : t('plugins.social.compose.hint.ready', '{count} ready', { count: chosen.length });
+            : designWarning?.message ?? t('plugins.social.compose.hint.ready', '{count} ready', { count: chosen.length });
   const primary =
     when === 'now'
       ? settled.size > 0
@@ -899,7 +905,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           /> : null}
           {hint === null ? null : <Text
             variant="meta"
-            tone={over.length > 0 || missingRequirement ? 'danger' : unlinked.length > 0 ? 'warning' : 'secondary'}
+            tone={over.length > 0 || missingRequirement || missingDesignAlt ? 'danger' : unlinked.length > 0 || designWarning ? 'warning' : 'secondary'}
             value={hint}
             testID="social.compose.hint"
           />}
