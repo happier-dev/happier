@@ -1,5 +1,6 @@
 import { SESSION_READ_ACTION_SPECS } from '@happier-dev/protocol/actions/specs/session/reads';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/specs/session/transcript';
+import type { ResolvedCatalogEntry } from '@/plugins/projection/registry/types';
 
 import { buildHappierToolsShellBridgeCommand } from './buildHappierToolsShellBridgeCommand';
 import { resolveAgentToolsDelivery } from './resolveAgentToolsDelivery';
@@ -80,13 +81,14 @@ function buildTranscriptPageInput(sessionId: string, cursorSeq: number | null): 
  */
 export function buildSessionTranscriptRetrievalInvocation(params: Readonly<{
   agentId: string;
+  agentCatalogEntry: ResolvedCatalogEntry | null;
   sessionId: string;
   directory: string;
 }>): ((cursorSeq: number | null) => string) | null {
   const sessionId = params.sessionId.trim();
   if (!sessionId) return null;
 
-  const delivery = resolveAgentToolsDelivery(params.agentId);
+  const delivery = resolveAgentToolsDelivery(params.agentId, params.agentCatalogEntry);
   if (delivery === 'unsupported') return null;
 
   if (delivery === 'native_mcp' || delivery === 'native_extension') {

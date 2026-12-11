@@ -244,6 +244,7 @@ export type SessionLoopLifecycleParams = Readonly<{
   machineId: string;
   memoryRecallGuidanceEnabled: boolean;
   policyAgentId: string;
+  agentCatalogEntry?: import('@/plugins/projection/registry/types').ResolvedCatalogEntry | null;
   /** The Session's own Agent facts (lease or exact admitted Agent); absent → current catalog. */
   sessionAgentCatalog?: Pick<ReturnType<typeof readAgentCatalogSnapshot>, 'agentDefinitionsById'>;
   setActiveAgentCompositionToolSelection: (
@@ -1059,6 +1060,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   const resolveFreshSessionSystemPrompt = params.resolveFreshSessionSystemPrompt
     ?? createSessionPromptPlanResolver({
       opts: params.opts, session: params.session, agentId: params.policyAgentId,
+      agentCatalog: params.agentCatalogEntry,
       machineId: params.machineId, directory: params.runtimeDirectory,
       memoryRecallGuidanceEnabled: params.memoryRecallGuidanceEnabled,
       readNativeSessionId: () => runtimeForPromptLoop.readSessionIdentity().sessionId,
@@ -1815,6 +1817,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             : await resolveAgentCompositionThroughPluginHooks({
                 sessionId: params.session.sessionId,
                 agentId: params.policyAgentId,
+                agentCatalogEntry: params.agentCatalogEntry,
                 runtimeFamily: 'hostSession',
                 machineId: params.machineId,
                 featureIds: executionRunsFeatureEnabled ? ['execution.runs'] : [],

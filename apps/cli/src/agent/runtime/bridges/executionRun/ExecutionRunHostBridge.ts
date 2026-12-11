@@ -3049,9 +3049,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           const settings = replay.strategy === 'summary_plus_recent' ? requesterSettings?.readSnapshot()?.settings : undefined;
           const summaryRunner = settings?.sessionReplaySummaryRunnerV1;
           const cwd = current.cwd ?? this.cwd;
+          const agentId = resolveExecutionRunRuntimeBackendId(current.runnerAgentTarget ?? current.backendTarget);
           const renderInvocation = replay.transcriptAccess && current.permissionMode === 'read_only'
             ? buildSessionTranscriptRetrievalInvocation({
-                agentId: resolveExecutionRunRuntimeBackendId(current.runnerAgentTarget ?? current.backendTarget),
+                agentId,
+                agentCatalogEntry: resolution.engineRegistry?.contributions.agentDefinitionsById.get(agentId)?.catalogEntry ?? null,
                 sessionId: current.sessionId,
                 directory: cwd,
               })

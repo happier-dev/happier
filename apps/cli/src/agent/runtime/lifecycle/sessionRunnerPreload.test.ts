@@ -49,7 +49,7 @@ describe('session host runner preload (New Session intent hold)', () => {
       const selected = ['codex.json', 'kimi.json', 'openai.json'];
       expect.soft(declarations()).toEqual(selected);
       expect(findCatalogEntry('codex')).toBe(codex);
-      expect(resolveAgentToolsDelivery('codex')).toBe(codex?.toolDelivery);
+      expect(resolveAgentToolsDelivery('codex', codex ?? null)).toBe(codex?.toolDelivery);
       expect(resolveAgentSkillsCapability('codex')).toEqual(codex?.skills);
       expect.soft(declarations()).toEqual(selected);
 

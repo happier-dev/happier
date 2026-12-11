@@ -6,6 +6,7 @@ import { ApprovalRequestDecideInputSchema } from '@happier-dev/protocol/actions/
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { projectExternalSessionBackgroundFollowResult } from '@happier-dev/protocol/actions/specs/session/external';
 import { buildSessionTranscriptRetrievalInvocation } from '@/agent/tools/happierTools/runtime/buildSessionTranscriptRetrievalInvocation';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 
 const CLI_SRC = resolve(import.meta.dirname, '../..');
 
@@ -36,6 +37,7 @@ describe('W69 actionSpecs leaf-import elimination cost contract', () => {
     );
     const invoker = buildSessionTranscriptRetrievalInvocation({
       agentId: 'claude',
+      agentCatalogEntry: readAgentCatalogSnapshot({ agentId: 'claude' }).catalogEntriesById.claude ?? null,
       sessionId: 'sess-1',
       directory: '/tmp/work',
     });

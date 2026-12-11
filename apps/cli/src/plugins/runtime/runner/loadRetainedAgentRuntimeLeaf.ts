@@ -93,7 +93,7 @@ export type RetainedAgentRuntimePreparation = Readonly<{
 /** Source proof shared by daemon services after exact runner admission. */
 export type RetainedRunnerAgentServiceBinding = Pick<
     Awaited<ReturnType<typeof verifyRunnerAgentBindingAgainstGeneration>>,
-    'binding' | 'manifest' | 'assertStillAvailable'
+    'binding' | 'manifest' | 'manifestAuthority' | 'declaredAgent' | 'assertStillAvailable'
 >;
 
 export async function loadRetainedAgentRuntimeLeaf(params: Readonly<{

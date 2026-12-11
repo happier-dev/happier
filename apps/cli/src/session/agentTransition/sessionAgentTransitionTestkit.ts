@@ -4,6 +4,7 @@ import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happie
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type { SessionAgentTransitionRequestV1 } from '@happier-dev/protocol';
 
+import { readCatalogEntriesSnapshot } from '@/agent/catalog/registry';
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import type { StoredCredentials } from '@/persistence';
 
@@ -119,6 +120,7 @@ export function buildAgentCatalogContribution(params: Readonly<{
   const primary = params.primary ?? 'sessions';
   return {
     id: params.id,
+    catalogEntry: readCatalogEntriesSnapshot()[params.id],
     identity: isBundledAgentId(params.id)
       ? BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[params.id]
       : { pluginId: params.id, localId: params.id },

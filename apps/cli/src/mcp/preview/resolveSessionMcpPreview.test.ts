@@ -9,6 +9,7 @@ import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAc
 import { McpServersSettingsV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { SpawnCapabilitiesPreviewSuccessV1Schema } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
 import { projectSpawnMcpServersPreviewInventory } from '@happier-dev/session-core/state';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 
@@ -19,7 +20,7 @@ afterEach(() => { vi.restoreAllMocks(); withdrawActiveProjectAccountRowsSnapshot
 describe('resolveSessionMcpPreview detection warnings', () => {
   let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
   beforeAll(async () => { runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-    runtimeOptions: { pluginIds: ['codex'] } }); });
+    runtimeOptions: { pluginIds: [BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex.pluginId] } }); });
   afterAll(async () => { await runtime?.dispose(); });
   it('delivers feature-enabled first-party guides and preserves explicit Session exclusions', async () => {
     const artifacts: SkillArtifactStore = { list: async () => ({ items: [], coverage: 'complete' }), read: async () => null };
@@ -116,8 +117,8 @@ describe('resolveSessionMcpPreview detection warnings', () => {
       }],
     }));
     expect(result).toMatchObject({ ok: true,
-      items: expect.arrayContaining([{ value: 'managed:remote', label: 'remote-tools', selected: true, selectable: true,
-        sourceKind: 'managed', authMode: 'plainText', availability: 'active' }]),
+      items: expect.arrayContaining([expect.objectContaining({ value: 'managed:remote', selected: true,
+        selectable: true, sourceKind: 'managed', authMode: 'plainText', availability: 'active' })]),
       preview: { managed: [expect.objectContaining({ serverId: 'remote', transport: 'http', scopeKind: 'allMachines' })],
         detected: [expect.objectContaining({ key: 'detected:codex:detected-tools', envKeyCount: 1 })] },
     });

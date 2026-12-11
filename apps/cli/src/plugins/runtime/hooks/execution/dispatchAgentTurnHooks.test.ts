@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { PromptBlockV1 } from '@happier-dev/protocol';
+import { PluginAgentContributionV2Schema, type PromptBlockV1 } from '@happier-dev/protocol';
 
 import type { ResolvedActivatedHookRegistration } from '@/plugins/projection/registry/types';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -8,12 +8,18 @@ import type { ResolvedPluginHookHandler } from '@/plugins/runtime/types';
 import type { PluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { logger } from '@/ui/logger';
 import { resolvePromptAssetContributionBlocks } from '@/agent/prompting/contributions/resolvePromptAssetContributionBlocks';
+import { createSessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { createTargetActionInvocationRegistry } from '@/plugins/runtime/invocation/targetActionRegistry';
 import { createTargetActionHostBindingResolver } from '@/plugins/runtime/hostAccess/resolve';
 import { createUnavailablePluginServicesFactory } from '@/plugins/runtime/invocation/services/factory';
 import { evaluateTargetActionCatalogPolicy } from '@/plugins/runtime/policy/evaluate';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { buildPluginContributionRegistry } from '@/plugins/projection/registry/normalize/package';
+import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
+import { createApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
 
 import {
   resolveAgentCompositionThroughRuntimeRegistry,
@@ -141,6 +147,7 @@ function createInstructionOnlyCompositionRuntimeRegistry(
       }))],
     ]),
     contributes: {
+      catalogEntriesById: {},
       agents: [],
       actions: [],
       promptAssets: [],
@@ -249,6 +256,10 @@ describe('agent turn hook dispatch bridge', () => {
         ])],
       ]),
       contributes: {
+        catalogEntriesById: {
+          claude: readAgentCatalogSnapshot({ agentId: 'claude' }).catalogEntriesById.claude,
+          codex: readAgentCatalogSnapshot({ agentId: 'codex' }).catalogEntriesById.codex,
+        },
         agents: [{
           id: 'claude',
           pluginId: 'companion.plugin',
@@ -375,6 +386,75 @@ describe('agent turn hook dispatch bridge', () => {
         expectedContributorOccurrenceId: 'occurrence-companion.plugin',
       }),
     ]);
+    const externalAgent = projectManifestAgentContribution({
+      pluginId: 'companion.plugin',
+      provenance: 'external',
+      source: { kind: 'path' },
+      admittedAgentId: 'companion.plugin.external-session',
+      definition: PluginAgentContributionV2Schema.parse({
+        id: 'external-session',
+        title: 'External Session',
+        primary: 'sessions',
+        runtime: { kind: 'custom' },
+        capabilities: {
+          sessions: { open: ['create'], delivery: ['newTurn'], cancel: false },
+          tools: { delivery: 'native_mcp' },
+        },
+      }),
+    });
+    const externalRegistry = {
+      ...runtimeRegistry,
+      contributes: {
+        ...runtimeRegistry.contributes,
+        agents: [...runtimeRegistry.contributes.agents, externalAgent],
+        catalogEntriesById: { [externalAgent.id]: externalAgent.catalogEntry },
+      },
+    };
+    const externalComposition = await resolveAgentCompositionThroughRuntimeRegistry(
+      externalRegistry as unknown as Parameters<typeof resolveAgentCompositionThroughRuntimeRegistry>[0],
+      { sessionId: 'external-session', agentId: externalAgent.id, runtimeFamily: 'hostSession' },
+    );
+    expect(externalComposition.selectedToolBindings).toMatchObject([
+      { tool: { name: 'companion_tool' } },
+    ]);
+
+    const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
+    try {
+      const unexpectedRequest = async () => { throw new Error('Unexpected request in Session prompt preparation'); };
+      const resolvePrompt = createSessionPromptPlanResolver({
+        opts: { credentials: { token: 'external-session-test', encryption: null } },
+        session: Object.assign(createApiSessionClientFixture(), {
+          sessionId: 'external-session',
+          getMetadataSnapshot: () => createTestMetadata(),
+        }),
+        agentId: externalAgent.id,
+        agentCatalog: externalAgent.catalogEntry ?? null,
+        machineId: 'machine-1',
+        directory: '/repo',
+        memoryRecallGuidanceEnabled: false,
+        readNativeSessionId: () => 'native-session',
+        daemonBridge: {
+          resolvePrompt: async () => ({
+            kind: 'prompt',
+            promptAssetBlocks: externalComposition.promptAssetBlocks,
+            toolPromptContributions: externalComposition.toolPromptContributions,
+          }),
+          resolveAgentComposition: unexpectedRequest,
+          resolveComposerReference: unexpectedRequest,
+          resolveComposerAttachment: unexpectedRequest,
+          afterComposerAttachmentMessageAccepted: unexpectedRequest,
+          transformAgentContext: unexpectedRequest,
+          transformSessionInput: unexpectedRequest,
+          transformAgentRequest: unexpectedRequest,
+        },
+      });
+      const prompt = await resolvePrompt({ baseOverride: 'Base instructions' });
+      expect(prompt).toContain('Use the companion tool when the review needs context.');
+      expect(prompt).toContain('through `action_execute`');
+    } finally {
+      restoreHttp();
+    }
+
     const selectedBinding = nativeMcpComposition.selectedToolBindings[0];
     if (!selectedBinding) throw new Error('missing_selected_tool_binding');
     runtimeRegistry.contributes.actions[0]!.admittedTarget.declaration.tool!.name = 'mutated_after_turn_admission';
@@ -442,6 +522,7 @@ describe('agent turn hook dispatch bridge', () => {
           ])],
         ]),
         contributes: {
+          catalogEntriesById: readAgentCatalogSnapshot({ agentId: 'claude' }).catalogEntriesById,
           agents: [{
             id: 'review-agent',
             pluginId: 'fast.plugin',

@@ -14441,12 +14441,31 @@ export async function startDaemonSessionControlRuntime(
                   }) } };
               }
               if (operationRequest.kind === 'composition') {
+                const retainedDeclaration = runSnapshot ? undefined
+                  : await lease.registry.attestRetainedRunnerAgentServiceBinding?.({
+                    binding: retainedAgent,
+                    runnerSnapshotIdentity: runner.snapshotIdentity,
+                  });
+                const provenance = retainedDeclaration?.manifestAuthority === 'bundled_first_party'
+                  ? 'first_party' : 'external';
+                const agentCatalogEntry = retainedDeclaration
+                  ? projectManifestAgentContribution({
+                    definition: retainedDeclaration.declaredAgent,
+                    pluginId: retainedAgent.pluginId,
+                    admittedAgentId: retainedAgent.agentId,
+                    provenance,
+                    source: { kind: provenance === 'first_party' ? 'bundled' : 'package' },
+                    systemTools: retainedDeclaration.manifest.contributes.systemTools,
+                    hostAccess: retainedDeclaration.manifest.hostAccess,
+                  }).catalogEntry
+                  : runSnapshot?.snapshot.runtimeRegistry.contributes.catalogEntriesById[retainedAgent.agentId];
                 const composition =
                   await resolveAgentCompositionThroughRuntimeRegistry(
                     lease.registry,
                     {
                       sessionId,
                       agentId: retainedAgent.agentId,
+                      agentCatalogEntry: agentCatalogEntry ?? null,
                       runtimeFamily: operationRequest.runtimeFamily,
                       ...(operationRequest.machineId
                         ? {

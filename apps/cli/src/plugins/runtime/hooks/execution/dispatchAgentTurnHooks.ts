@@ -12,6 +12,7 @@ import { resolvePluginLocalizedStringV2Text as readLocalizedString } from '@happ
 
 import { logger } from '@/ui/logger';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
+import type { ResolvedCatalogEntry } from '@/plugins/projection/registry/types';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { projectExecutablePluginToolCatalog } from '@/plugins/runtime/toolCatalog';
@@ -371,9 +372,9 @@ function qualifiedContributionKey(pluginId: string, localId: string): string {
 function resolveAvailableAgentToolIds(params: Readonly<{
   runtimeRegistry: AgentCompositionRuntimeRegistry;
   pluginId: string;
-  agentId: string;
+  toolDelivery: ReturnType<typeof resolveAgentToolsDelivery>;
 }>): readonly string[] {
-  if (resolveAgentToolsDelivery(params.agentId) !== 'native_mcp') {
+  if (params.toolDelivery !== 'native_mcp') {
     return Object.freeze([]);
   }
   const availableToolIds = new Set(
@@ -457,6 +458,7 @@ function buildHandlerScopedCompositionEnvelope(params: Readonly<{
   handler: ResolvedPluginHookHandler;
   envelope: HookEventEnvelopeV1;
   runtimeRegistry: AgentCompositionRuntimeRegistry;
+  toolDelivery: ReturnType<typeof resolveAgentToolsDelivery>;
 }>): HookEventEnvelopeV1 {
   const payload = isRecord(params.envelope.payload) ? params.envelope.payload : {};
   const agentId = readOptionalString(payload.agentId);
@@ -469,7 +471,7 @@ function buildHandlerScopedCompositionEnvelope(params: Readonly<{
       declaredToolIds: resolveAvailableAgentToolIds({
         runtimeRegistry: params.runtimeRegistry,
         pluginId: params.handler.pluginId,
-        agentId: agentId ?? '',
+        toolDelivery: params.toolDelivery,
       }),
       declaredPromptAssetIds: agentId ? resolveApplicablePromptAssetIds({
         runtimeRegistry: params.runtimeRegistry,
@@ -542,6 +544,7 @@ export async function resolveAgentCompositionThroughRuntimeRegistry(
   params: Readonly<{
     sessionId: string;
     agentId: string;
+    agentCatalogEntry?: ResolvedCatalogEntry | null;
     runtimeFamily: 'hostSession' | 'acpSession';
     machineId?: string;
     featureIds?: readonly string[];
@@ -549,6 +552,10 @@ export async function resolveAgentCompositionThroughRuntimeRegistry(
     signal?: AbortSignal;
   }>,
 ): Promise<AgentCompositionResolution> {
+  const toolDelivery = resolveAgentToolsDelivery(
+    params.agentId,
+    params.agentCatalogEntry === undefined ? runtimeRegistry.contributes : params.agentCatalogEntry,
+  );
   const envelope = buildAgentCompositionEnvelope(params);
   let dispatch: Awaited<ReturnType<typeof dispatchPluginHookEvent>>;
   try {
@@ -563,6 +570,7 @@ export async function resolveAgentCompositionThroughRuntimeRegistry(
         handler,
         envelope: event,
         runtimeRegistry,
+        toolDelivery,
       }),
     });
   } catch (error) {
@@ -593,7 +601,7 @@ export async function resolveAgentCompositionThroughRuntimeRegistry(
     const declaredToolIds = resolveAvailableAgentToolIds({
       runtimeRegistry,
       pluginId: handler.pluginId,
-      agentId: params.agentId,
+      toolDelivery,
     });
     const declaredPromptAssetIds = resolveApplicablePromptAssetIds({
       runtimeRegistry,
@@ -724,6 +732,7 @@ function emptyAgentCompositionResolution(): AgentCompositionResolution {
 export async function resolveAgentCompositionThroughPluginHooks(params: Readonly<{
   sessionId: string;
   agentId: string;
+  agentCatalogEntry?: ResolvedCatalogEntry | null;
   runtimeFamily: 'hostSession' | 'acpSession';
   machineId?: string;
   featureIds?: readonly string[];

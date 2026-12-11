@@ -711,7 +711,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           });
           // Finite previews observe current destinations without starting retained-source
           // maintenance. Their independent inventories share only this request's lifetime.
-          const [ruleCatalog, inventory, mcpPluginItems, pluginSkills, detected, featureEnabled] = await Promise.all([
+          const [ruleCatalog, inventory, pluginMcp, pluginSkills, detected, featureEnabled] = await Promise.all([
             createCliPromptLibraryStore({ credentials, operationContext, signal: context?.signal })
               .readCatalog(context?.signal, 'skill-rules'),
             inventoryRead,
@@ -719,7 +719,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
               const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
               try {
                 await assertCurrent();
-                const { mcpServers, pluginEnablementById } = lease.registry.contributes;
+                const { mcpServers, pluginEnablementById, catalogEntriesById } = lease.registry.contributes;
                 const pluginIds = new Set(mcpServers?.map(entry => entry.pluginId));
                 const scopesByPluginId = [...pluginIds].flatMap(pluginId => {
                   const fact = pluginId ? pluginEnablementById?.[pluginId] : undefined;
@@ -737,7 +737,10 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
                     }
                   },
                 });
-                return await lease.registry.projectMcpServerItems?.(accountMcpSettings, refusals) ?? [];
+                return {
+                  items: await lease.registry.projectMcpServerItems?.(accountMcpSettings, refusals) ?? [],
+                  agentCatalogEntry: catalogEntriesById[agentId] ?? null,
+                };
               }
               finally { await lease.release(); }
             })(),
@@ -758,13 +761,15 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             machineId: parsed.data.machineId,
             directory,
             agentId,
+            agentCatalogEntry: pluginMcp.agentCatalogEntry,
             ...(parsed.data.projectKey !== undefined ? { projectKey: parsed.data.projectKey } : {}),
             sessionProject: { ...sessionProjectInput, readAssociation },
             capabilitySelection,
             isFeatureEnabled: featureId => featureEnabled[featureId] === true,
             sessionMetadata: metadata, sessionRunning,
             signal: context?.signal,
-            skillLibrary: { inventory, artifacts, rules: rules.record.value.rules, pluginSkills }, mcpPluginItems,
+            skillLibrary: { inventory, artifacts, rules: rules.record.value.rules, pluginSkills },
+            mcpPluginItems: pluginMcp.items,
             assertCurrent: async () => { await assertCurrent();
               if (!await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
               context?.signal?.throwIfAborted(); },

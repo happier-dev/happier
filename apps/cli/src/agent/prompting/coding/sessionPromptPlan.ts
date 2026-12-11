@@ -7,6 +7,7 @@ import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { HostSessionRuntimeRunOptions } from '@/agent/runtime/session/loop/runHostSessionRuntime';
 import type { DaemonAgentRuntimeTurnContributionsBridge } from '@/agent/runtime/session/process/agentRuntimeDaemonTurnContributionsBridge';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { renderSkillIndexV1, renderSkillReadGuidanceV1 } from '@happier-dev/protocol/prompts/library/skills/skillIndexV1';
 import { readReadOnlySkillContentV1 } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
 import type { SkillLibraryItemV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
@@ -141,7 +142,9 @@ export function createSessionPromptPlanResolver(params: Readonly<{
   /** Captures fresh material from the same admitted Home/Account for one preparation. */
   readOperationContext?: () => SavedSecretOperationContextV1 | undefined;
 }>): SessionPromptPlanResolver {
-  const toolDelivery = resolveAgentToolsDelivery(params.agentId, params.agentCatalog);
+  const toolDelivery = resolveAgentToolsDelivery(params.agentId, params.agentCatalog === undefined
+    ? readAgentCatalogSnapshot({ agentId: params.agentId })
+    : params.agentCatalog);
   let resolvedText: string | null = null;
   let projectDesignPrompt: string | null | undefined;
   let optionalLibraryUnavailable = false;

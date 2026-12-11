@@ -46,6 +46,7 @@ export type InspectSessionContinuationParams = Readonly<{
 
 export type SessionContinuationTargetAgent = Readonly<{
   agentId: AgentId;
+  catalogEntry: import('@/plugins/projection/registry/types').ResolvedCatalogEntry | null;
   backendTargetKey: string;
   configuredBackend?: Readonly<{ backendId: string; title: string }>;
 }>;
@@ -110,6 +111,7 @@ export async function resolveSessionContinuationTargetAgent(params: Readonly<{
       || isBackendTargetDisabledByAccountSettings(currentSnapshot.settings, backendTarget)) return null;
     return {
       agentId: params.agentId,
+      catalogEntry: contribution.catalogEntry ?? null,
       backendTargetKey: buildBackendTargetKeyV2(backendTarget),
       configuredBackend: { backendId: configuredBackendId, title: launch.configuredBackend.title },
     };
@@ -123,6 +125,7 @@ export async function resolveSessionContinuationTargetAgent(params: Readonly<{
   try {
     return {
       agentId: contribution.id as AgentId,
+      catalogEntry: contribution.catalogEntry ?? null,
       backendTargetKey: buildBackendTargetKeyV2(
         readBackendTargetRefV2({ kind: 'backend', backendId: contribution.id, sourceKind: 'built_in' }),
       ),

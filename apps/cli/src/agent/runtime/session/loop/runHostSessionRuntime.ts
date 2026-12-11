@@ -1554,12 +1554,14 @@ async function runHostedSessionRuntime(
     runtimeSelection: runtimeOpts.modelSelection,
     lifecycleSelection: initialModelSelection ?? undefined,
   });
-  // The Session's Agent facts come from its lease or its exact admitted Agent. Only a
-  // runtime with neither reads the current catalog (a full built-in registry build).
+  const admittedSessionAgent = config.readSessionAgent?.();
   const sessionAgentCatalog = config.pluginRuntimeRegistryLease?.registry.contributes
-    ?? (config.readSessionAgent ? createResolvedContributionRegistry({ agents: [config.readSessionAgent()] }) : undefined);
-  const permissionAgent = (sessionAgentCatalog ?? readAgentCatalogSnapshot({ agentId: policyAgentId }))
-    .agentDefinitionsById.get(policyAgentId);
+    ?? (admittedSessionAgent ? createResolvedContributionRegistry({ agents: [admittedSessionAgent] }) : undefined);
+  const policyCatalog = sessionAgentCatalog ?? readAgentCatalogSnapshot({ agentId: policyAgentId });
+  const permissionAgent = admittedSessionAgent ?? policyCatalog.agentDefinitionsById.get(policyAgentId);
+  const agentToolCapabilities = admittedSessionAgent
+    ? admittedSessionAgent.catalogEntry ?? null
+    : policyCatalog.catalogEntriesById[policyAgentId] ?? null;
   const permissionModeSeed = resolvePermissionModeSeedForAgentStart({
     agentId: policyAgentId,
     sessionModeDescriptor: permissionAgent
@@ -2802,7 +2804,7 @@ async function runHostedSessionRuntime(
     unsubscribePendingQueueDeliveryTiming;
   const agentToolsDelivery = resolveAgentToolsDelivery(
     policyAgentId,
-    sessionAgentCatalog,
+    agentToolCapabilities,
   );
   const receivesUserMcpServers = agentReceivesUserMcpServersV1(agentToolsDelivery);
   const managedMcpExplicitlyEmpty = Object.keys(config.resolvedMcpServers ?? {}).length === 0
@@ -3244,7 +3246,7 @@ async function runHostedSessionRuntime(
   };
   resolveFreshSessionSystemPrompt = createSessionPromptPlanResolver({
     opts: runtimeOpts, session: currentLifecycleSession, agentId: policyAgentId,
-    ...(sessionAgentCatalog ? { agentCatalog: sessionAgentCatalog } : {}),
+    agentCatalog: agentToolCapabilities,
     serverId: sessionOpenContext.home.serverId,
     machineId, directory: runtimeDirectory, memoryRecallGuidanceEnabled,
     codeMode: 'codeMode' in mcpProfile ? mcpProfile.codeMode : undefined,
@@ -4088,7 +4090,7 @@ async function runHostedSessionRuntime(
   runtimeForSessionRollback = nativeRuntime;
   const capabilitySelectionAgentFacts = await resolveCapabilityApplyAgentFacts({ agentId: policyAgentId,
     registry: config.pluginRuntimeRegistryLease?.registry,
-    ...(config.readSessionAgent ? { catalogEntry: config.readSessionAgent().catalogEntry ?? null } : {}),
+    ...(admittedSessionAgent ? { catalogEntry: agentToolCapabilities } : {}),
     metadata: { runtimeDescriptorV1: openedRuntimeDescriptor ?? runtimeOpts.runtimeDescriptorV1 }, sessionRunning: true });
   const unsubscribeRuntimePublication = subscribeSessionRuntimePublicationToMetadata({
     session: currentLifecycleSession,
@@ -4099,7 +4101,7 @@ async function runHostedSessionRuntime(
     capabilitySelection: capabilitySelectionAgentFacts,
     resolveCapabilitySelectionForDescriptor: descriptor => resolveCapabilityApplyAgentFacts({ agentId: policyAgentId,
       registry: config.pluginRuntimeRegistryLease?.registry,
-      ...(config.readSessionAgent ? { catalogEntry: config.readSessionAgent().catalogEntry ?? null } : {}),
+      ...(admittedSessionAgent ? { catalogEntry: agentToolCapabilities } : {}),
       metadata: { runtimeDescriptorV1: descriptor }, sessionRunning: true }),
   });
   runtimePublicationMetadata = unsubscribeRuntimePublication;
@@ -4454,6 +4456,7 @@ async function runHostedSessionRuntime(
       machineId,
       memoryRecallGuidanceEnabled,
       policyAgentId,
+      agentCatalogEntry: agentToolCapabilities,
       ...(sessionAgentCatalog ? { sessionAgentCatalog } : {}),
       setActiveAgentCompositionToolSelection: (selection) => {
         activeAgentCompositionToolSelection = selection;

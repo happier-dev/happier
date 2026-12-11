@@ -3,6 +3,8 @@ import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessio
 
 import { buildSessionTranscriptRetrievalInvocation } from '@/agent/tools/happierTools/runtime/buildSessionTranscriptRetrievalInvocation';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import type { ResolvedCatalogEntry } from '@/plugins/projection/registry/types';
 import type { ReplaySeedV1 } from '@/agent/runtime/replaySeed/replaySeedV1';
 import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
@@ -113,6 +115,7 @@ export type BuildSessionAgentTransitionActivationBrief = (
      * name; the seed then carries no retrieval pointer rather than a guessed one.
      */
     targetAgentId?: string | null;
+    targetAgentCatalogEntry?: ResolvedCatalogEntry | null;
     /**
      * The Agent that was RUNNING the Session, whose own session log the brief may
      * point at. Read through the catalog-declared log-path slot, and only out of
@@ -175,6 +178,9 @@ export const buildBoundedActivationBrief: BuildSessionAgentTransitionActivationB
     ? null
     : buildSessionTranscriptRetrievalInvocation({
       agentId: targetAgentId,
+      agentCatalogEntry: input.targetAgentCatalogEntry === undefined
+        ? readAgentCatalogSnapshot({ agentId: targetAgentId }).catalogEntriesById[targetAgentId] ?? null
+        : input.targetAgentCatalogEntry,
       sessionId: input.sessionId,
       directory: cwd,
     });

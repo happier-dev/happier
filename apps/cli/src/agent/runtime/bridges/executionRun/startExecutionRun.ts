@@ -35,6 +35,7 @@ import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePro
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveEffectiveCodingPromptPlan } from '@/agent/prompting/coding/resolveEffectiveCodingPrompt';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { prepareSessionMemoryInheritance } from '@/agent/prompting/coding/sessionPromptStack';
 import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
 import { runScmCommand } from '@/scm/runtime';
@@ -513,8 +514,11 @@ async function startAdmittedExecutionRunInWorkspace(
         credentials: args.params.promptCredentials })
       : null;
     if (args.params.launchProfileId || role || inheritedMemory?.promptStack.length) {
+      const agentId = resolveExecutionRunRuntimeBackendId(args.params.runnerAgentTarget ?? args.params.backendTarget);
+      const agentCatalog = args.contributions?.agentDefinitionsById
+        ?? readAgentCatalogSnapshot({ agentId }).agentDefinitionsById;
       const plan = await resolveEffectiveCodingPromptPlan({
-        toolDelivery: resolveAgentToolsDelivery(resolveExecutionRunRuntimeBackendId(args.params.backendTarget)),
+        toolDelivery: resolveAgentToolsDelivery(agentId, agentCatalog.get(agentId)?.catalogEntry ?? null),
         credentials: args.params.promptCredentials,
         settings: args.params.accountSettings,
         profileId: args.params.launchProfileId ?? role?.profileId,

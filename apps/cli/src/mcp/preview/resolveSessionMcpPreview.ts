@@ -10,6 +10,8 @@ import type {
 import { resolveSessionCapabilitiesForDirectory, type DirectoryCapabilitySessionProject } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/agentContributionV2';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import type { ResolvedCatalogEntry } from '@/plugins/projection/registry/types';
 import type { McpPluginItemV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import type { SkillRuleV1 } from '@happier-dev/protocol/reach/reachRuleV1';
 import type { AccountArtifactHeader } from '@/api/artifacts/accountArtifactStore';
@@ -52,6 +54,7 @@ export async function resolveSessionMcpPreview(params: Readonly<{
   machineId: string;
   directory: string | null;
   agentId: string;
+  agentCatalogEntry?: ResolvedCatalogEntry | null;
   projectKey?: string | null;
   sessionProject?: DirectoryCapabilitySessionProject;
   capabilitySelection?: SessionCapabilitySelectionV1 | null;
@@ -69,6 +72,9 @@ export async function resolveSessionMcpPreview(params: Readonly<{
 }>): Promise<Extract<DaemonMcpServersPreviewResponse, { ok: true }> & Extract<SpawnCapabilitiesPreviewOutputV1, { ok: true }>> {
   const machinePlatform = process.platform === 'win32' ? 'win32' as const : 'posix' as const;
   const agentSkills = params.agentSkills ?? resolveAgentSkillsCapability(params.agentId);
+  const toolDelivery = resolveAgentToolsDelivery(params.agentId, params.agentCatalogEntry === undefined
+    ? readAgentCatalogSnapshot({ agentId: params.agentId })
+    : params.agentCatalogEntry);
   const assertCurrent = params.assertCurrent ?? (async () => undefined);
   const context = {
     settings: params.settings,
@@ -85,7 +91,7 @@ export async function resolveSessionMcpPreview(params: Readonly<{
           name: readReadOnlySkillContentV1(skill.skillId, params.skillLibrary?.pluginSkills)!.frontmatter.name }))] } : null,
     nativeServerNames: readLoadedMcpNativeServerNames({ servers: params.detectedServers, agentId: params.agentId }),
     ...(params.projectKey !== undefined ? { projectKey: params.projectKey } : params.directory === null ? { projectKey: null } : {}),
-    agentAcceptsUserMcp: agentReceivesUserMcpServersV1(resolveAgentToolsDelivery(params.agentId)),
+    agentAcceptsUserMcp: agentReceivesUserMcpServersV1(toolDelivery),
   };
   const [managedSelection, additionalProjectDirectories, agentApplyFacts] = await Promise.all([
     params.sessionProject
@@ -110,7 +116,7 @@ export async function resolveSessionMcpPreview(params: Readonly<{
   });
   const warnings = (params.detectedWarnings ?? []).map(formatWarning).filter((value) => value.length > 0);
   const prepared = params.skillLibrary ? await prepareSessionSkillPlan({ ...params.skillLibrary, selected: managedSelection.skills,
-    agentSkills, agentHasActionChannel: resolveAgentToolsDelivery(params.agentId) !== 'unsupported',
+    agentSkills, agentHasActionChannel: toolDelivery !== 'unsupported',
     additionalProjectDirectories,
     directory: params.directory, home: params.home, signal: params.signal, assertCurrent }) : null;
   const plan = prepared?.plan ?? { plan: 'none' as const, items: [], nativeDisables: [], diagnostics: [] };

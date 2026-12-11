@@ -1443,6 +1443,7 @@ export async function runSessionAgentTransition(
     // decides which tool channel the seed may name, and the source names the
     // native log the seed may point at.
     targetAgentId: target.agentId,
+    targetAgentCatalogEntry: target.catalogEntry,
     sourceAgentId,
   })).catch((): SessionAgentTransitionActivationBriefV1 => ({ status: 'unavailable' }));
   if (brief.status !== 'available') {

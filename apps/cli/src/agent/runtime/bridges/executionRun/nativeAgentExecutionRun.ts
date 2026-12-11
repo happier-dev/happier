@@ -499,9 +499,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                 if (!snapshot) throw new McpServerCatalogUnavailableError('catalog-unobserved');
                 const pluginItems = await params.runtimeRegistry?.projectMcpServerItems?.(readMcpServersSettingsFromAccountSettings(snapshot)) ?? [];
                 const agentCatalogEntry = params.agent?.catalogEntry;
-                const agentToolsDelivery = resolveAgentToolsDelivery(params.lease.agentId, {
-                    catalogEntriesById: agentCatalogEntry ? { [params.lease.agentId]: agentCatalogEntry } : {},
-                });
+                const agentToolsDelivery = resolveAgentToolsDelivery(params.lease.agentId, agentCatalogEntry ?? null);
                 const select = (admitted: NonNullable<typeof snapshot>) => resolveSessionCapabilitiesForDirectory({
                     settings: readMcpServersSettingsFromAccountSettings(admitted),
                     machineId: params.machineId, directory: params.directory, selection: params.capabilitySelection,

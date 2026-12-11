@@ -600,9 +600,7 @@ export function registerSessionClientRuntimeHandlers(
                     }),
                 });
                 const agentToolCapabilities = request.agentCatalogEntry;
-                const agentToolsDelivery = resolveAgentToolsDelivery(request.agentId, {
-                    catalogEntriesById: agentToolCapabilities ? { [request.agentId]: agentToolCapabilities } : {},
-                });
+                const agentToolsDelivery = resolveAgentToolsDelivery(request.agentId, agentToolCapabilities ?? null);
                 const resolved = await resolveRunnerMcpServers({
                     mcpToolCallIdMetaKey: agentToolCapabilities?.mcpToolCallIdMetaKey,
                     session: parentMcpSession,
