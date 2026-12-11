@@ -5,7 +5,9 @@ import {
 import { machinePluginCollectionHostReferenceAdapter } from "@/app/machines/pluginCollectionHostReferenceAdapter";
 import {
     messagePluginCollectionHostReferenceAdapter,
+    resolveMessageHostReferencesInTx,
     resolveSessionHostReferenceForAuthenticationInTx,
+    resolveSessionHostReferencesForAuthenticationInTx,
     sessionPluginCollectionHostReferenceAdapter,
 } from "@/app/session/pluginCollectionHostReferenceAdapter";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
@@ -49,4 +51,59 @@ export async function resolvePluginCollectionHostReferenceForAuthenticationInTx(
         });
     }
     return await pluginCollectionHostReferenceResolver.resolveInTx(input);
+}
+
+/** Batched request-bound resolver across host-reference kinds without Promise.all inside Prisma tx. */
+export async function resolvePluginCollectionHostReferencesForAuthenticationInTx(input: Readonly<{
+    tx: Tx;
+    accountId: string;
+    references: readonly Readonly<{
+        hostKind: PluginCollectionHostReferenceKind;
+        targetId: string;
+    }>[];
+    authentication: SessionAccessAuthentication;
+}>): Promise<ReadonlyMap<string, Awaited<ReturnType<typeof resolvePluginCollectionHostReferenceForAuthenticationInTx>>>> {
+    const results = new Map<string, Awaited<ReturnType<typeof resolvePluginCollectionHostReferenceForAuthenticationInTx>>>();
+    if (input.references.length === 0) return results;
+    const idsByKind = new Map<PluginCollectionHostReferenceKind, Set<string>>();
+    for (const ref of input.references) {
+        const set = idsByKind.get(ref.hostKind);
+        if (set) set.add(ref.targetId);
+        else idsByKind.set(ref.hostKind, new Set([ref.targetId]));
+    }
+    const keyOf = (hostKind: PluginCollectionHostReferenceKind, targetId: string) => `${hostKind}:${targetId}`;
+    for (const [hostKind, idSet] of idsByKind) {
+        const targetIds = [...idSet];
+        if (hostKind === "session") {
+            const resolved = await resolveSessionHostReferencesForAuthenticationInTx({
+                tx: input.tx,
+                accountId: input.accountId,
+                targetIds,
+                authentication: input.authentication,
+            });
+            for (const targetId of targetIds) {
+                results.set(keyOf(hostKind, targetId), resolved.get(targetId) ?? { status: "unavailable" });
+            }
+        } else if (hostKind === "message") {
+            const resolved = await resolveMessageHostReferencesInTx({
+                tx: input.tx,
+                accountId: input.accountId,
+                targetIds,
+            });
+            for (const targetId of targetIds) {
+                results.set(keyOf(hostKind, targetId), resolved.get(targetId) ?? { status: "unavailable" });
+            }
+        } else {
+            for (const targetId of targetIds) {
+                const resolved = await pluginCollectionHostReferenceResolver.resolveInTx({
+                    tx: input.tx,
+                    accountId: input.accountId,
+                    hostKind,
+                    targetId,
+                });
+                results.set(keyOf(hostKind, targetId), resolved);
+            }
+        }
+    }
+    return results;
 }

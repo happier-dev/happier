@@ -150,7 +150,7 @@ import { SessionTeamCredentialBindingMetadataPatchV1Schema, type SessionTeamCred
 import { TEAM_CREDENTIAL_ROUTES_V1, type TeamCredentialRouteV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import {
     readSessionTeamCredentialBindingsForSlotInTx,
-    isSessionTeamCredentialBindingIntentCurrentInTx,
+    areSessionTeamCredentialBindingIntentsCurrentInTx,
     validateExistingSessionTeamCredentialResourceInTx,
     writeSessionTeamCredentialBindingsInTx,
 } from "@/app/teams/credentials/sessionBinding";
@@ -5696,11 +5696,10 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         isExactMetadataEnvelopeTupleRetry(current, params)
         && (
             params.mode !== "owner_team_credential_binding"
-            || (await Promise.all(params.teamCredentialBindings.map((intent) =>
-                isSessionTeamCredentialBindingIntentCurrentInTx(tx, {
-                    sessionId: params.sessionId,
-                    intent,
-                })))).every(Boolean)
+            || await areSessionTeamCredentialBindingIntentsCurrentInTx(tx, {
+                sessionId: params.sessionId,
+                intents: params.teamCredentialBindings,
+            })
         )
     ) {
         return toMetadataEnvelopeTupleSuccess(
@@ -5864,11 +5863,10 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             isExactMetadataEnvelopeTupleRetry(fresh, params)
             && (
                 params.mode !== "owner_team_credential_binding"
-                || (await Promise.all(params.teamCredentialBindings.map((intent) =>
-                    isSessionTeamCredentialBindingIntentCurrentInTx(tx, {
-                        sessionId: params.sessionId,
-                        intent,
-                    })))).every(Boolean)
+                || await areSessionTeamCredentialBindingIntentsCurrentInTx(tx, {
+                    sessionId: params.sessionId,
+                    intents: params.teamCredentialBindings,
+                })
             )
         ) {
             return toMetadataEnvelopeTupleSuccess(

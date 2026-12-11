@@ -6,12 +6,12 @@ import type { SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/p
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { parseSessionFollowRulePhysicalKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { readAccountFollowRuleProjectionRowsInTx, type AccountFollowRuleProjectionRows } from '@/app/session/follow/accountFollowRuleService';
-import { readSessionMessageSeqBeforeInTx } from '@/app/session/messages/readSessionMessageSeqBeforeInTx';
+import { readSessionMessageSeqBeforeCutoffsInTx } from '@/app/session/messages/readSessionMessageSeqBeforeInTx';
 
 import { db } from "@/storage/db";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { inReadSnapshot, inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
-import type { AccountChangePublication } from "@/app/changes/markAccountChanged";
+import { markAccountProjectionChanges, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { AccountStatus, getDbProviderFromEnv } from "@/storage/prisma";
 import {
@@ -21,6 +21,7 @@ import {
     parsePostgresSessionAccessRawRow,
     POSTGRES_SESSION_ACCESS_PROJECTION_SQL,
     readSessionAccessProjectionContextInTx,
+    resolveSessionAccessForRowsInTx,
     type PostgresSessionAccessRawRow,
 } from "@/app/session/access/sessionAccess";
 import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
@@ -135,11 +136,12 @@ export async function loadSessionRuleReadBoundariesInTx(tx: Tx, input: Readonly<
         group.push(rule);
         rulesByInception.set(rule.createdAt, group);
     }
+    const beforeByCutoff = await readSessionMessageSeqBeforeCutoffsInTx(tx, sessionIds, [...rulesByInception.keys()]);
     for (const [createdAt, inceptionRules] of rulesByInception) {
-        const beforeBySession = await readSessionMessageSeqBeforeInTx(tx, sessionIds, new Date(createdAt));
+        const beforeBySession = beforeByCutoff.get(createdAt);
         for (const sessionId of sessionIds) {
             result.set(sessionId, [...result.get(sessionId) ?? [], ...inceptionRules.map(rule => ({
-                ...rule, beforeInceptionSeq: beforeBySession.get(sessionId) ?? 0,
+                ...rule, beforeInceptionSeq: beforeBySession?.get(sessionId) ?? 0,
             }))]);
         }
     }
@@ -1024,4 +1026,216 @@ async function applyReadCursorOperationInTx(
         true,
         await markActorChanged(nextCursor),
     );
+}
+
+/**
+ * Batched mark-read sibling of `applyViewerReadCursorOperationInTx` for composed
+ * multi-Session mutations (such as bulk reminder placement). Preserves the exact
+ * admission, tracking, follow-once clearing, monotonic CAS, and actor-private
+ * change publication contracts while collapsing per-Session reads and updates to O(1).
+ */
+export async function applyViewerMarkReadBatchInTx(
+    tx: Tx,
+    params: Readonly<{
+        accountId: string;
+        sessionIds: readonly string[];
+        authentication: SessionAccessAuthentication;
+    }>,
+): Promise<ReadonlyMap<string, Readonly<{ ok: true } | { ok: false; error: ViewerReadCursorOperationError }>>> {
+    const uniqueIds = [...new Set(params.sessionIds)];
+    const results = new Map<string, Readonly<{ ok: true } | { ok: false; error: ViewerReadCursorOperationError }>>();
+    if (uniqueIds.length === 0) return results;
+    if (uniqueIds.length === 1) {
+        const sid = uniqueIds[0]!;
+        const single = await applyViewerReadCursorOperationInTx(tx, {
+            accountId: params.accountId,
+            sessionId: sid,
+            operation: { kind: "mark-read" },
+            authentication: params.authentication,
+        });
+        results.set(sid, single.ok ? { ok: true } : { ok: false, error: single.error });
+        return results;
+    }
+
+    const account = await tx.account.findUnique({
+        where: { id: params.accountId },
+        select: { status: true },
+    });
+    if (!account || account.status !== AccountStatus.active) {
+        for (const sid of uniqueIds) results.set(sid, { ok: false, error: "forbidden" });
+        return results;
+    }
+
+    const projectionContext = await readSessionAccessProjectionContextInTx(tx, [params.accountId]);
+    const sessionSelect = withSessionContentSelect({
+        ...buildSessionAccessProjectionSelect(params.accountId, projectionContext),
+        latestReadyEventSeq: true,
+        latestTurnStatus: true,
+    });
+    const sessionRows: Array<Awaited<ReturnType<typeof decodeSessionStoredContent<any>>>[number]> = [];
+    for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 10 })) {
+        const loaded = await tx.session.findMany({
+            where: { id: { in: [...chunk] } },
+            select: sessionSelect,
+        }).then(decodeSessionStoredContent);
+        sessionRows.push(...loaded);
+    }
+    const rowById = new Map(sessionRows.map((row) => [row.id as string, row]));
+    const accessDecisions = sessionRows.length > 0
+        ? await resolveSessionAccessForRowsInTx(tx, {
+            accountId: params.accountId,
+            authentication: params.authentication,
+            capability: "readTranscript",
+        }, sessionRows)
+        : new Map();
+
+    const allowedIds: string[] = [];
+    for (const sid of uniqueIds) {
+        const decision = accessDecisions.get(sid);
+        if (!rowById.has(sid) || decision?.status !== "allowed") {
+            results.set(sid, { ok: false, error: "forbidden" });
+        } else {
+            allowedIds.push(sid);
+        }
+    }
+    if (allowedIds.length === 0) return results;
+
+    const followBySessionId = new Map<string, Readonly<{
+        following: boolean;
+        followPolicy: string | null;
+        notifyOnce: string | null;
+        hasPersistentFollow: boolean;
+    }>>();
+    for (const chunk of portableQueryChunks({ values: allowedIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.accountSessionFollow.findMany({
+            where: { accountId: params.accountId, sessionId: { in: [...chunk] } },
+            select: { sessionId: true, following: true, followPolicy: true, notifyOnce: true, hasPersistentFollow: true },
+        });
+        for (const row of rows) if (row.sessionId !== null) followBySessionId.set(row.sessionId, row);
+    }
+
+    const readStateBySessionId = new Map<string, ViewerReadStateRow>();
+    for (const chunk of portableQueryChunks({ values: allowedIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.accountSessionReadState.findMany({
+            where: { accountId: params.accountId, sessionId: { in: [...chunk] } },
+            select: { sessionId: true, lastViewedSessionSeq: true, unreadSince: true },
+        });
+        for (const row of rows) {
+            readStateBySessionId.set(row.sessionId, {
+                lastViewedSessionSeq: row.lastViewedSessionSeq,
+                unreadSince: row.unreadSince,
+            });
+        }
+    }
+
+    const toAdvance: Array<Readonly<{ sessionId: string; nextCursor: number }>> = [];
+    for (const sid of allowedIds) {
+        const session = rowById.get(sid)!;
+        const followRow = followBySessionId.get(sid) ?? null;
+        const tracked = session.accountId === params.accountId
+            ? true
+            : isSessionPersonallyTrackedV1({
+                ownerAccountId: session.accountId,
+                viewerAccountId: params.accountId,
+                followFacts: projectSessionFollowFacts(followRow),
+            });
+        const current = readStateBySessionId.get(sid) ?? null;
+        if (current === null) {
+            results.set(sid, { ok: false, error: tracked ? "internal" : "session-not-tracked" });
+            continue;
+        }
+        results.set(sid, { ok: true });
+        if (followRow && followRow.notifyOnce !== null) {
+            await clearFulfilledAccountSessionFollowOnceInTx(tx, { accountId: params.accountId, sessionId: sid });
+        }
+        const visibleSessionSeq = resolveVisibleSessionSeq(session);
+        const currentCursor = Math.min(current.lastViewedSessionSeq, visibleSessionSeq);
+        const resolved = resolveSessionReadCursorOperation({
+            sessionSeq: visibleSessionSeq,
+            currentLastViewedSessionSeq: currentCursor,
+            operation: { kind: "mark-read" },
+        });
+        if (resolved.didChange && typeof resolved.nextLastViewedSessionSeq === "number") {
+            toAdvance.push({ sessionId: sid, nextCursor: resolved.nextLastViewedSessionSeq });
+        }
+    }
+
+    if (toAdvance.length === 0) return results;
+
+    const advanced: Array<Readonly<{ sessionId: string; nextCursor: number }>> = [];
+    const rawTx = tx as Partial<Pick<Tx, "$executeRaw">>;
+    if (toAdvance.length > 1 && typeof rawTx.$executeRaw === "function") {
+        const { sql, identifier } = storageSql();
+        const table = identifier("AccountSessionReadState");
+        const accountIdCol = identifier("accountId");
+        const sessionIdCol = identifier("sessionId");
+        const lastViewedCol = identifier("lastViewedSessionSeq");
+        const unreadSinceCol = identifier("unreadSince");
+        // 2 CASE binds + 2 WHERE CAS binds = 4 binds/row; 1 fixed bind (accountId).
+        for (const chunk of portableQueryChunks({ values: toAdvance, bindingsPerValue: 4, fixedBindings: 1 })) {
+            const cases = sql.join(
+                chunk.map((item) => sql.sql`WHEN ${item.sessionId} THEN ${item.nextCursor}`),
+                " ",
+            );
+            const predicates = sql.join(
+                chunk.map((item) => sql.sql`(${sessionIdCol} = ${item.sessionId} AND ${lastViewedCol} < ${item.nextCursor})`),
+                " OR ",
+            );
+            const affected = Number(await rawTx.$executeRaw(sql.sql`
+                UPDATE ${table}
+                SET ${lastViewedCol} = CASE ${sessionIdCol} ${cases} ELSE ${lastViewedCol} END,
+                    ${unreadSinceCol} = NULL
+                WHERE ${accountIdCol} = ${params.accountId}
+                    AND (${predicates})
+            `));
+            if (affected === chunk.length) {
+                advanced.push(...chunk);
+            } else if (affected > 0) {
+                const refreshed = await tx.accountSessionReadState.findMany({
+                    where: { accountId: params.accountId, sessionId: { in: chunk.map((item) => item.sessionId) } },
+                    select: { sessionId: true, lastViewedSessionSeq: true },
+                });
+                const seqById = new Map(refreshed.map((r) => [r.sessionId, r.lastViewedSessionSeq]));
+                for (const item of chunk) {
+                    if (seqById.get(item.sessionId) === item.nextCursor) advanced.push(item);
+                }
+            }
+        }
+    } else {
+        for (const item of toAdvance) {
+            const { count } = await tx.accountSessionReadState.updateMany({
+                where: { accountId: params.accountId, sessionId: item.sessionId, lastViewedSessionSeq: { lt: item.nextCursor } },
+                data: { lastViewedSessionSeq: item.nextCursor, unreadSince: null },
+            });
+            if (count === 1) advanced.push(item);
+        }
+    }
+
+    if (advanced.length > 0) {
+        const sessionIdsByNextCursor = new Map<number, string[]>();
+        for (const item of advanced) {
+            const list = sessionIdsByNextCursor.get(item.nextCursor);
+            if (list) list.push(item.sessionId);
+            else sessionIdsByNextCursor.set(item.nextCursor, [item.sessionId]);
+        }
+        for (const [nextCursor, sids] of sessionIdsByNextCursor) {
+            const hint = { lastViewedSessionSeq: nextCursor, teamSharedResourcesAffect: false };
+            if (sids.length === 1) {
+                await markAccountChangesForSessionAccounts({
+                    tx,
+                    sessionId: sids[0]!,
+                    accountIds: [params.accountId],
+                    hint,
+                });
+            } else {
+                await markAccountProjectionChanges(
+                    tx,
+                    "session",
+                    new Map(sids.map((sid) => [sid, [params.accountId]] as const)),
+                    hint,
+                );
+            }
+        }
+    }
+    return results;
 }

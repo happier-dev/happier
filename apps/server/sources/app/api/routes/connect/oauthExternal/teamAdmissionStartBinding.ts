@@ -1,5 +1,5 @@
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot } from "@/storage/inTx";
 import { resolveTeamInvitationFreshAccountAdmissionReferenceInTx } from "@/app/teams/invitations/freshAccountAdmission";
 import type { TeamOAuthAdmissionSource } from "@/app/teams/memberships/teamOAuthAdmissionSource";
 
@@ -62,7 +62,7 @@ export async function resolveTeamAdmissionStartBinding(input: Readonly<{
         });
         if (!connection || !connection.enabled || !connection.team || connection.team.archivedAt !== null) return null;
         if (invitationToken) {
-            const invitation = await inTx((tx) => resolveTeamInvitationFreshAccountAdmissionReferenceInTx(tx, {
+            const invitation = await inReadSnapshot((tx) => resolveTeamInvitationFreshAccountAdmissionReferenceInTx(tx, {
                 token: invitationToken,
             }));
             if (!invitation || invitation.teamId !== teamId) return null;
@@ -98,16 +98,11 @@ export async function resolveTeamAdmissionStartBinding(input: Readonly<{
         return { connection: { id: connection.id, revision: connection.revision }, admission: null };
     }
 
-    const admission = invitationToken ? await inTx(async (tx) => {
-        const [invitation, team] = await Promise.all([
-            resolveTeamInvitationFreshAccountAdmissionReferenceInTx(tx, { token: invitationToken }),
-            tx.team.findUnique({ where: { id: teamId }, select: { admissionMode: true } }),
-        ]);
-        return invitation
-            && invitation.teamId === teamId
-            && team?.admissionMode === "invite_only"
-            ? invitation
-            : null;
+    const admission = invitationToken ? await inReadSnapshot(async (tx) => {
+        const invitation = await resolveTeamInvitationFreshAccountAdmissionReferenceInTx(tx, { token: invitationToken });
+        if (!invitation || invitation.teamId !== teamId) return null;
+        const team = await tx.team.findUnique({ where: { id: teamId }, select: { admissionMode: true } });
+        return team?.admissionMode === "invite_only" ? invitation : null;
     }) : null;
     if (!admission) return null;
     return {

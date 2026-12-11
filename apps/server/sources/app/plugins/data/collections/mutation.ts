@@ -31,7 +31,7 @@ import {
     readMaterializedPluginCollectionContract,
 } from "./contracts";
 import { retirePluginCollectionCandidatePreparationStagesTx } from "./candidatePreparationLifecycle";
-import { resolvePluginCollectionHostReferenceForAuthenticationInTx } from "./hostReferenceResolver";
+import { resolvePluginCollectionHostReferencesForAuthenticationInTx } from "./hostReferenceResolver";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import type { PluginCollectionHostReferenceKind } from "./hostReferences";
 import {
@@ -1077,24 +1077,30 @@ async function validateHostRelationTargetsInTx(input: Readonly<{
     maximumBatchRows: number;
     authentication: SessionAccessAuthentication | undefined;
 }>): Promise<void> {
-    const hostEdges = input.edges.filter((edge) => edge.relation.kind === "host");
-    if (hostEdges.length > 0 && !input.authentication) {
+    const hostReferences: Array<Readonly<{
+        hostKind: Extract<PluginCollectionPreparedRelationEdge["relation"], { kind: "host" }>["hostKind"];
+        targetId: string;
+    }>> = [];
+    for (const edge of input.edges) {
+        if (edge.relation.kind === "host") {
+            hostReferences.push({ hostKind: edge.relation.hostKind, targetId: edge.targetRowId });
+        }
+    }
+    if (hostReferences.length === 0) return;
+    if (!input.authentication) {
         throw new PluginCollectionMutationOperationError("collection_relation_unavailable");
     }
-    for (const batch of boundedChunks(hostEdges, input.maximumBatchRows)) {
-        await Promise.all(batch.map(async (edge) => {
-            if (edge.relation.kind !== "host") return;
-            const resolution = await resolvePluginCollectionHostReferenceForAuthenticationInTx({
-                tx: input.tx,
-                accountId: input.accountId,
-                hostKind: edge.relation.hostKind,
-                targetId: edge.targetRowId,
-                authentication: input.authentication!,
-            });
-            if (resolution.status !== "available") {
-                throw new PluginCollectionMutationOperationError("collection_relation_unavailable");
-            }
-        }));
+    const resolved = await resolvePluginCollectionHostReferencesForAuthenticationInTx({
+        tx: input.tx,
+        accountId: input.accountId,
+        references: hostReferences,
+        authentication: input.authentication,
+    });
+    for (const ref of hostReferences) {
+        const resolution = resolved.get(`${ref.hostKind}:${ref.targetId}`);
+        if (resolution?.status !== "available") {
+            throw new PluginCollectionMutationOperationError("collection_relation_unavailable");
+        }
     }
 }
 
@@ -1962,6 +1968,7 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
         rowRevision: number;
     }> = [];
     const indexDeleteRowIds: string[] = [];
+    let cachedSealRecipient: Awaited<ReturnType<typeof readAccountSealRecipientInTx>> | undefined;
 
     for (const operation of operations) {
         if (operation.kind === "assert") continue;
@@ -2001,7 +2008,7 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
             const rowDbId = existing ? existing.id : randomBytes(16).toString('base64url');
             if (firstWriteKey) {
                 const content = operation.content;
-                const recipient = await readAccountSealRecipientInTx(input.tx, input.accountId);
+                const recipient = cachedSealRecipient ?? (cachedSealRecipient = await readAccountSealRecipientInTx(input.tx, input.accountId));
                 if (content.t !== 'encrypted' || (recipient.kind !== 'legacy' && recipient.kind !== 'other')
                     || !openPluginCollectionPrivatePayloadV1({ material: { type: 'dataKey', machineKey: firstWriteKey },
                         ciphertext: content.c })) {

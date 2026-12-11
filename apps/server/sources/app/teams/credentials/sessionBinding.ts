@@ -1136,6 +1136,72 @@ export async function isSessionTeamCredentialBindingIntentCurrentInTx(
             && current.resourceRevision === input.intent.expectedResourceRevision;
 }
 
+/** Batched currency check across all Session credential binding intents without Promise.all inside Prisma tx. */
+export async function areSessionTeamCredentialBindingIntentsCurrentInTx(
+    tx: Tx,
+    input: Readonly<{
+        sessionId: string;
+        intents: SessionTeamCredentialBindingIntentListV1;
+    }>,
+): Promise<boolean> {
+    if (input.intents.length === 0) return true;
+    if (input.intents.length === 1) {
+        return await isSessionTeamCredentialBindingIntentCurrentInTx(tx, {
+            sessionId: input.sessionId,
+            intent: input.intents[0]!,
+        });
+    }
+    const slotKeyByHex = new Map<string, Uint8Array<ArrayBuffer>>();
+    const intentSlotHexes: string[] = [];
+    for (const intent of input.intents) {
+        const buf = Buffer.from(key(intent.slot));
+        const hex = buf.toString("hex");
+        intentSlotHexes.push(hex);
+        if (!slotKeyByHex.has(hex)) slotKeyByHex.set(hex, Uint8Array.from(buf));
+    }
+    const rowsBySlotHex = new Map<string, Array<Readonly<{
+        slotKind: string;
+        resourceId: string;
+        resourceRevision: number;
+    }>>>();
+    const uniqueBuffers = [...slotKeyByHex.values()];
+    for (const chunk of portableQueryChunks({ values: uniqueBuffers, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.sessionTeamCredentialBinding.findMany({
+            where: {
+                sessionId: input.sessionId,
+                slotKey: { in: [...chunk] },
+            },
+            select: {
+                slotKind: true,
+                slotKey: true,
+                resourceId: true,
+                resourceRevision: true,
+            },
+        });
+        for (const row of rows) {
+            const hex = Buffer.from(row.slotKey).toString("hex");
+            const list = rowsBySlotHex.get(hex);
+            const entry = { slotKind: row.slotKind, resourceId: row.resourceId, resourceRevision: row.resourceRevision };
+            if (list) list.push(entry);
+            else rowsBySlotHex.set(hex, [entry]);
+        }
+    }
+    for (let i = 0; i < input.intents.length; i++) {
+        const intent = input.intents[i]!;
+        const rows = rowsBySlotHex.get(intentSlotHexes[i]!) ?? [];
+        if (intent.resourceId === null) {
+            if (rows.length !== 0) return false;
+            continue;
+        }
+        const expectedSlotKind = persistedSlotKind(intent.slot, intent.deliveryMode);
+        const match = rows.find((row) => row.slotKind === expectedSlotKind);
+        if (!match || match.resourceId !== intent.resourceId || match.resourceRevision !== intent.expectedResourceRevision) {
+            return false;
+        }
+    }
+    return true;
+}
+
 export async function validateSessionTeamCredentialBindingIntentInTx(
     tx: Tx,
     input: Readonly<{

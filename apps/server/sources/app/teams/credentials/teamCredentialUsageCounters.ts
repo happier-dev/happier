@@ -38,39 +38,35 @@ function teamCredentialUsageCounterKey(identity: TeamCredentialUsageCounterIdent
 async function readTeamCredentialUsageCountersInTx(tx: Tx,
     identities: readonly TeamCredentialUsageCounterIdentity[]): Promise<Map<string, TeamCredentialUsageCounterValue>> {
     if (identities.length === 0) return new Map();
-    const keysByAccountId = new Map<string, string[]>();
-    for (const identity of identities) {
-        const list = keysByAccountId.get(identity.custodianAccountId);
-        const key = teamCredentialUsageCounterKey(identity);
-        if (list) list.push(key);
-        else keysByAccountId.set(identity.custodianAccountId, [key]);
-    }
+    const uniqueKeys = [...new Set(identities.map((identity) => teamCredentialUsageCounterKey(identity)))];
     const result = new Map<string, TeamCredentialUsageCounterValue>();
-    for (const [accountId, keys] of keysByAccountId) {
-        const uniqueKeys = [...new Set(keys)];
-        for (const chunk of portableQueryChunks({ values: uniqueKeys, bindingsPerValue: 1, fixedBindings: 4 })) {
-            const rows = await tx.usageAccountingProjection.findMany({
-                where: { accountId, recordKey: { in: [...chunk] }, kind },
-                select: { recordKey: true, payload: true },
-            });
-            for (const row of rows) {
-                if (row.payload !== 'null') {
-                    result.set(row.recordKey, payloadSchema.parse(JSON.parse(row.payload)));
-                }
+    for (const chunk of portableQueryChunks({ values: uniqueKeys, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.usageAccountingProjection.findMany({
+            where: { recordKey: { in: [...chunk] }, kind },
+            select: { recordKey: true, payload: true },
+        });
+        for (const row of rows) {
+            if (row.payload !== 'null') {
+                result.set(row.recordKey, payloadSchema.parse(JSON.parse(row.payload)));
             }
         }
     }
     return result;
 }
 
-/** Serialize reconstruction with source corrections on the existing resource row. */
+/** Serialize reconstruction with source corrections on the existing resource rows in deterministic id order. */
 async function lockResourcesInTx(tx: Tx, resourceIds: readonly string[]): Promise<void> {
+    const uniqueIds = [...new Set(resourceIds)].sort();
+    if (uniqueIds.length === 0) return;
     const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+    // SQLite write transactions already hold BEGIN IMMEDIATE database-wide writer exclusion.
+    if (dialect === 'sqlite') return;
     const table = prismaRuntime.raw(dialect === 'mysql' ? '`TeamCredentialResource`' : '"TeamCredentialResource"');
     const id = prismaRuntime.raw(dialect === 'mysql' ? '`id`' : '"id"');
-    const revision = prismaRuntime.raw(dialect === 'mysql' ? '`revision`' : '"revision"');
-    for (const resourceId of [...new Set(resourceIds)].sort()) {
-        await tx.$executeRaw(prismaRuntime.sql`UPDATE ${table} SET ${revision} = ${revision} WHERE ${id} = ${resourceId}`);
+    for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 0 })) {
+        await tx.$queryRaw(
+            prismaRuntime.sql`SELECT ${id} FROM ${table} WHERE ${id} IN (${prismaRuntime.join(chunk.map((resourceId) => prismaRuntime.sql`${resourceId}`))}) ORDER BY ${id} ASC FOR UPDATE`,
+        );
     }
 }
 

@@ -3,7 +3,7 @@ import {
     resolveRuntimeInTx,
 } from "@/app/auth/providers/identityProviderCatalog";
 import type { OAuthFlowProvider } from "@/app/oauth/providers/types";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import type { OAuthSecurityBinding } from "./oauthExternalSchemas";
 import { OAuthProviderConfigurationChangedError } from "./oauthExternalErrors";
 import { readTeamIdentityConnectionInTx } from "@/app/teams/identity/teamIdentityConnectionLifecycle";
@@ -31,7 +31,7 @@ export async function resolveOAuthSecurityBinding(input: Readonly<{
     purpose: OAuthSecurityBinding["purpose"];
     stage: "oauth_start" | "oauth_callback" | "oauth_finalize";
 }>): Promise<Readonly<{ provider: OAuthFlowProvider; securityBinding: OAuthSecurityBinding }> | null> {
-    return await inTx(async (tx) => await resolveOAuthSecurityBindingInTx(tx, input));
+    return await inReadSnapshot(async (tx) => await resolveOAuthSecurityBindingInTx(tx, input));
 }
 
 export async function resolveOAuthSecurityBindingInTx(tx: Tx, input: Readonly<{

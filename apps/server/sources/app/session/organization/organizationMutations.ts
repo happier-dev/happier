@@ -12,7 +12,7 @@ import type { SessionOrganizationBatchRequestV1, SessionOrganizationBatchRespons
 import type { Prisma } from "@prisma/client";
 import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
 import { scheduleAccountActivityBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
-import { applyViewerReadCursorOperationInTx } from "@/app/session/personal/readState";
+import { applyViewerMarkReadBatchInTx } from "@/app/session/personal/readState";
 import { afterTx, inTx } from "@/storage/inTx";
 import {
     areSessionOrganizationDisplayEnvelopesAllowedForAccount,
@@ -605,17 +605,17 @@ export async function setSessionAttentionStandingsInTx(tx: SessionOrganizationTx
         const toUpdateTrue: string[] = [];
         const toUpdateFalse: string[] = [];
         const changed: string[] = [];
+        const readOutcomes = await applyViewerMarkReadBatchInTx(tx, {
+            accountId: params.accountId,
+            sessionIds: eligibleIds,
+            authentication: params.authentication,
+        });
         for (const sessionId of eligibleIds) {
             // The read-state owner, rather than cursor-row existence, decides whether
             // this Account is currently tracked. An unfollowed collaborator may
             // retain an inert historical row; setting a reminder is still valid and
             // must not turn that row back into tracking.
-            const read = await applyViewerReadCursorOperationInTx(tx, {
-                accountId: params.accountId,
-                sessionId,
-                operation: { kind: "mark-read" },
-                authentication: params.authentication,
-            });
+            const read = readOutcomes.get(sessionId) ?? { ok: false as const, error: "forbidden" as const };
             if (!read.ok && read.error !== "session-not-tracked") {
                 errorOutcomes.set(sessionId, { error: "session-not-found" });
                 continue;

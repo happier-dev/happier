@@ -332,6 +332,61 @@ async function readInitialTeamGroupPagesInTx(
     return byTeam;
 }
 
+async function readCursorTeamGroupPagesInTx(
+    tx: Tx,
+    input: Readonly<{
+        entries: readonly Readonly<{ teamId: string; afterId: string }>[];
+        archived: "active" | "archived";
+        maxTake: number;
+    }>,
+): Promise<Map<string, TeamGroupRow[]>> {
+    const byTeam = new Map<string, TeamGroupRow[]>();
+    if (input.entries.length === 0) return byTeam;
+    const { sql, identifier: id } = storageSql();
+    const archivedPredicate = input.archived === "archived"
+        ? sql.sql`g.${id("archivedAt")} IS NOT NULL`
+        : sql.sql`g.${id("archivedAt")} IS NULL`;
+    for (const chunk of portableQueryChunks({ values: input.entries, bindingsPerValue: 2, fixedBindings: 50 })) {
+        const predicates = sql.join(
+            chunk.map((entry) => sql.sql`(g.${id("teamId")} = ${entry.teamId} AND g.${id("id")} > ${entry.afterId})`),
+            " OR ",
+        );
+        const rows = await tx.$queryRaw<Array<{
+            id: string;
+            teamId: string;
+            name: string;
+            description: string | null;
+            archivedAt: Date | bigint | number | string | null;
+        }>>(sql.sql`
+            SELECT ranked.${id("id")}, ranked.${id("teamId")}, ranked.${id("name")},
+                ranked.${id("description")}, ranked.${id("archivedAt")}
+            FROM (
+                SELECT g.${id("id")}, g.${id("teamId")}, g.${id("name")},
+                    g.${id("description")}, g.${id("archivedAt")},
+                    ROW_NUMBER() OVER (PARTITION BY g.${id("teamId")} ORDER BY g.${id("id")} ASC) AS ${id("rn")}
+                FROM ${id("TeamGroup")} g
+                WHERE (${predicates})
+                  AND ${archivedPredicate}
+            ) ranked
+            WHERE ranked.${id("rn")} <= ${input.maxTake}
+            ORDER BY ranked.${id("teamId")} ASC, ranked.${id("id")} ASC
+        `);
+        for (const row of rows) {
+            const projected: TeamGroupRow = {
+                id: row.id,
+                teamId: row.teamId,
+                name: row.name,
+                description: row.description,
+                archivedAt: row.archivedAt === null ? null : new Date(storedDateTimestamp(row.archivedAt)),
+            };
+            const list = byTeam.get(row.teamId);
+            if (list) list.push(projected);
+            else byTeam.set(row.teamId, [projected]);
+        }
+    }
+    return byTeam;
+}
+
 async function projectGroupPageInTx(
     tx: Tx,
     input: Readonly<{ context: TeamActorContext; rows: readonly TeamGroupRow[] }>,
@@ -492,31 +547,52 @@ export async function listTeamGroupsBatchForActorInTx(
         })
         : null;
 
-    const fetched = await Promise.all(ready.map(async (entry) => {
+    const cursorTeamCounts = new Map<string, number>();
+    for (const entry of ready) {
+        if (entry.after !== null) {
+            cursorTeamCounts.set(entry.teamId, (cursorTeamCounts.get(entry.teamId) ?? 0) + 1);
+        }
+    }
+    const batchableCursorEntries = ready.filter(
+        (entry): entry is ReadyItem & Readonly<{ after: Readonly<{ id: string }> }> =>
+            entry.after !== null && cursorTeamCounts.get(entry.teamId) === 1,
+    );
+    const cursorByTeam = batchableCursorEntries.length > 1
+        ? await readCursorTeamGroupPagesInTx(tx, {
+            entries: batchableCursorEntries.map((entry) => ({ teamId: entry.teamId, afterId: entry.after.id })),
+            archived: input.archived,
+            maxTake: Math.max(...batchableCursorEntries.map((entry) => entry.limit)) + 1,
+        })
+        : null;
+
+    const fetched: Array<{ entry: ReadyItem; page: TeamGroupRow[]; nextCursor: string | null }> = [];
+    for (const entry of ready) {
         const rows = entry.after === null && initialByTeam !== null
             ? (initialByTeam.get(entry.teamId) ?? []).slice(0, entry.limit + 1)
-            : await tx.teamGroup.findMany({
-                where: {
-                    teamId: entry.teamId,
-                    archivedAt: input.archived === "archived" ? { not: null } : null,
-                    ...(entry.after ? { id: { gt: entry.after.id } } : {}),
-                },
-                orderBy: { id: "asc" },
-                take: entry.limit + 1,
-                select: TEAM_GROUP_ROW_SELECT,
-            });
+            : entry.after !== null && cursorByTeam !== null && cursorTeamCounts.get(entry.teamId) === 1
+                ? (cursorByTeam.get(entry.teamId) ?? []).slice(0, entry.limit + 1)
+                : await tx.teamGroup.findMany({
+                    where: {
+                        teamId: entry.teamId,
+                        archivedAt: input.archived === "archived" ? { not: null } : null,
+                        ...(entry.after ? { id: { gt: entry.after.id } } : {}),
+                    },
+                    orderBy: { id: "asc" },
+                    take: entry.limit + 1,
+                    select: TEAM_GROUP_ROW_SELECT,
+                });
         const page = rows.slice(0, entry.limit);
         const last = rows.length > entry.limit ? page[page.length - 1] : undefined;
-        return { entry, page, nextCursor: last ? encodeTeamGroupsCursorV1({ queryKey: entry.queryKey, id: last.id }) : null };
-    }));
+        fetched.push({ entry, page, nextCursor: last ? encodeTeamGroupsCursorV1({ queryKey: entry.queryKey, id: last.id }) : null });
+    }
 
     const allGroupIds = [...new Set(fetched.flatMap((entry) => entry.page.map((row) => row.id)))];
-    const [countByGroup, bindingsByGroup] = allGroupIds.length > 0
-        ? await Promise.all([
-            readTeamGroupMemberCountsInTx(tx, allGroupIds),
-            readTeamGroupBindingsForPageInTx(tx, { teamGroupIds: allGroupIds }),
-        ])
-        : [new Map<string, number>(), new Map<string, readonly never[]>()];
+    const countByGroup = allGroupIds.length > 0
+        ? await readTeamGroupMemberCountsInTx(tx, allGroupIds)
+        : new Map<string, number>();
+    const bindingsByGroup = allGroupIds.length > 0
+        ? await readTeamGroupBindingsForPageInTx(tx, { teamGroupIds: allGroupIds })
+        : new Map<string, readonly never[]>();
 
     for (const { entry, page, nextCursor } of fetched) {
         results[entry.index] = {

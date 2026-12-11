@@ -146,3 +146,27 @@ export const messagePluginCollectionHostReferenceAdapter = {
         return message ? AVAILABLE : UNAVAILABLE;
     },
 } satisfies PluginCollectionHostReferenceAdapter;
+
+/** Batched Account-scoped Message identity lookup for plugin Collection relation validation. */
+export async function resolveMessageHostReferencesInTx(input: Readonly<{
+    tx: Tx;
+    accountId: string;
+    targetIds: readonly string[];
+}>): Promise<ReadonlyMap<string, PluginCollectionHostReferenceResolution>> {
+    const targetIds = [...new Set(input.targetIds)];
+    const result = new Map<string, PluginCollectionHostReferenceResolution>();
+    if (targetIds.length === 0) return result;
+    const available = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: targetIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const messages = await input.tx.sessionMessage.findMany({
+            where: {
+                id: { in: [...chunk] },
+                session: { is: { accountId: input.accountId } },
+            },
+            select: { id: true },
+        });
+        for (const message of messages) available.add(message.id);
+    }
+    for (const id of targetIds) result.set(id, available.has(id) ? AVAILABLE : UNAVAILABLE);
+    return result;
+}

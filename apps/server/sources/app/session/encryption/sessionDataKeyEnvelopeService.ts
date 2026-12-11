@@ -20,12 +20,15 @@ import {
     resolveStructuralSessionAccessForSessionsInTx,
 } from "@/app/session/access/sessionAccess";
 import { readCollectiveSessionGrantIdsForAccountInTx } from "@/app/session/access/sessionAccessMembershipImpact";
-import { inTx, type Tx } from "@/storage/inTx";
+import { afterTx, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
-import { markAccountChanged } from "@/app/changes/markAccountChanged";
+import { enqueueAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
+import { buildAccountChangeWakeUpdate } from "@/app/events/eventPayloadBuilders";
+import { eventRouter } from "@/app/events/eventRouter";
+import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 
 /**
  * The canonical per-Session recipient data-key envelope collection.
@@ -95,6 +98,8 @@ export async function publishSessionRecipientReadinessWake(accountId: string): P
         if (sessionIds.length === 0) return;
         const currentRecipient = (await readCurrentAccountResourceRecipientsInTx(tx, [accountId])).get(accountId);
         if (!currentRecipient) return;
+        const owedByOwner = new Map<string, Set<string>>();
+        let totalOwed = 0;
         for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
             const candidates = await tx.session.findMany({
                 where: { id: { in: [...ids] }, accountId: { not: accountId }, encryptionMode: "e2ee",
@@ -106,6 +111,7 @@ export async function publishSessionRecipientReadinessWake(accountId: string): P
             const owed = candidates.filter(row => projectStoredSessionRecipientEnvelope(
                 row.dataKeyEnvelopes[0] ?? null, currentRecipient?.recipient.bindingFingerprint,
             ) !== "prepared");
+            if (owed.length === 0) continue;
             const access = await resolveStructuralSessionAccessForSessionsInTx(tx, {
                 sessionIds: owed.map(row => row.id), accountIds: [accountId],
             });
@@ -113,10 +119,113 @@ export async function publishSessionRecipientReadinessWake(accountId: string): P
                 const recipient = access.get(row.id)?.get(accountId);
                 if (recipient?.capabilities.readTranscript
                     && recipient.sources.some(source => source.kind === "team" || source.kind === "group")) {
-                    await markAccountChanged(tx, { accountId: row.accountId, kind: "share", entityId: row.id });
+                    let set = owedByOwner.get(row.accountId);
+                    if (!set) {
+                        set = new Set<string>();
+                        owedByOwner.set(row.accountId, set);
+                    }
+                    if (!set.has(row.id)) {
+                        set.add(row.id);
+                        totalOwed += 1;
+                    }
                 }
             }
         }
+        if (totalOwed === 0) return;
+        if (totalOwed === 1) {
+            const [[ownerId, sids]] = [...owedByOwner.entries()];
+            const [onlySessionId] = [...sids];
+            await markAccountChanged(tx, { accountId: ownerId, kind: "share", entityId: onlySessionId! });
+            return;
+        }
+        const ownerIds = [...owedByOwner.keys()].sort();
+        enqueueAccountChangePublication(tx, ownerIds, async (transaction) => {
+            const changedAt = new Date();
+            const ownerIdsByCount = new Map<number, string[]>();
+            for (const ownerId of ownerIds) {
+                const count = owedByOwner.get(ownerId)!.size;
+                const bucket = ownerIdsByCount.get(count);
+                if (bucket) bucket.push(ownerId);
+                else ownerIdsByCount.set(count, [ownerId]);
+            }
+            for (const [increment, ids] of ownerIdsByCount) {
+                for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 10 })) {
+                    await transaction.account.updateMany({
+                        where: { id: { in: [...chunk] } },
+                        data: { seq: { increment } },
+                    });
+                }
+            }
+            const finalSeqByOwner = new Map<string, number>();
+            for (const chunk of portableQueryChunks({ values: ownerIds, bindingsPerValue: 1, fixedBindings: 10 })) {
+                const rows = await transaction.account.findMany({
+                    where: { id: { in: [...chunk] } },
+                    select: { id: true, seq: true },
+                });
+                for (const row of rows) finalSeqByOwner.set(row.id, row.seq);
+            }
+            const allPairs: Array<{ ownerId: string; sessionId: string }> = [];
+            for (const ownerId of ownerIds) {
+                for (const sid of [...owedByOwner.get(ownerId)!].sort()) {
+                    allPairs.push({ ownerId, sessionId: sid });
+                }
+            }
+            for (const chunk of portableQueryChunks({ values: allPairs, bindingsPerValue: 2, fixedBindings: 5 })) {
+                await transaction.accountChange.deleteMany({
+                    where: {
+                        kind: "share",
+                        OR: chunk.map(({ ownerId, sessionId }) => ({ accountId: ownerId, entityId: sessionId })),
+                    },
+                });
+            }
+            const createRows: Array<{
+                accountId: string;
+                kind: "share";
+                entityId: string;
+                sessionId: string;
+                cursor: number;
+                changedAt: Date;
+            }> = [];
+            const wakes: Array<{
+                accountId: string;
+                fromCursor: number;
+                toCursor: number;
+                entityIds: string[];
+                rows: Array<{ cursor: number; kind: "share"; entityId: string; changedAt: Date; hint: null }>;
+            }> = [];
+            for (const ownerId of ownerIds) {
+                const sids = [...owedByOwner.get(ownerId)!].sort();
+                const finalSeq = finalSeqByOwner.get(ownerId);
+                if (finalSeq === undefined) continue;
+                const firstCursor = finalSeq - sids.length + 1;
+                const wakeRows: Array<{ cursor: number; kind: "share"; entityId: string; changedAt: Date; hint: null }> = [];
+                for (let idx = 0; idx < sids.length; idx++) {
+                    const cursor = firstCursor + idx;
+                    const sid = sids[idx]!;
+                    createRows.push({ accountId: ownerId, kind: "share", entityId: sid, sessionId: sid, cursor, changedAt });
+                    wakeRows.push({ cursor, kind: "share", entityId: sid, changedAt, hint: null });
+                }
+                wakes.push({ accountId: ownerId, fromCursor: firstCursor, toCursor: finalSeq, entityIds: sids, rows: wakeRows });
+            }
+            for (const chunk of portableQueryChunks({ values: createRows, bindingsPerValue: 6, fixedBindings: 10 })) {
+                await transaction.accountChange.createMany({ data: [...chunk] });
+            }
+            afterTx(transaction, () => {
+                for (const wake of wakes) {
+                    eventRouter.emitUpdate({
+                        userId: wake.accountId,
+                        accountChangeFromCursor: wake.fromCursor,
+                        accountChangeRows: wake.rows,
+                        payload: buildAccountChangeWakeUpdate(wake.toCursor, randomKeyNaked(12), {
+                            changeKinds: ["share"],
+                            entityIds: wake.entityIds,
+                            sessionSystemRecords: wake.entityIds.map((sessionId) => ({ sessionId })),
+                        }),
+                        recipientFilter: { type: "account-stored-content-v3" },
+                    });
+                }
+            });
+        });
     });
 }
 

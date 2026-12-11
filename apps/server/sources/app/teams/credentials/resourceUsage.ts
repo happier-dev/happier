@@ -325,25 +325,28 @@ export async function queryTeamCredentialUsage(
             observedAt: { gte: new Date(input.startMs), lte: new Date(input.endMs) },
             ...(auth.manager ? {} : { teamCredentialActorAccountId: accountId }),
         } satisfies Prisma.UsageEventWhereInput));
-        const [rangeBatches, histories] = await Promise.all([
-            Promise.all(resourceWheres.map(where => tx.usageEvent.findMany({
+        const rangeRows = [];
+        for (const where of resourceWheres) {
+            rangeRows.push(...await tx.usageEvent.findMany({
                 where: { ...where, sessionId: null },
                 select: SCOPED_USAGE_EVENT_DB_ROW_SELECT,
                 orderBy: [{ observedAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-            }))),
-            // Relational Session selection keeps the parameter set independent of
-            // the number of Sessions. Its own read has no competing range OR arm.
-            Promise.all(resourceWheres.map(resourceWhere => tx.usageEvent.findMany({
+            }));
+        }
+        // Relational Session selection keeps the parameter set independent of
+        // the number of Sessions. Its own read has no competing range OR arm.
+        const historyRows = [];
+        for (const resourceWhere of resourceWheres) {
+            historyRows.push(...await tx.usageEvent.findMany({
                 where: { session: { usageEvents: { some: resourceWhere } },
                     observedAt: { lte: new Date(input.endMs) } },
                 select: SCOPED_USAGE_EVENT_DB_ROW_SELECT,
                 orderBy: [{ observedAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-            }))),
-        ]);
-        const rangeRows = rangeBatches.flat();
+            }));
+        }
         // The scoped contribution owner decides replay order, including equal-
         // clock runtime witnesses. This layer only removes repeated DB rows.
-        const corridorRows = [...new Map([...rangeRows, ...histories.flat()].map(row => [row.id, row] as const)).values()];
+        const corridorRows = [...new Map([...rangeRows, ...historyRows].map(row => [row.id, row] as const)).values()];
         const inRange = (row: Pick<ScopedUsageEventRow,
             'teamCredentialResourceId' | 'observedAt' | 'teamCredentialActorAccountId'>) => inSubject(row.teamCredentialResourceId)
             && row.observedAt.getTime() >= input.startMs && row.observedAt.getTime() <= input.endMs
@@ -372,10 +375,13 @@ export async function queryTeamCredentialUsage(
                     authenticationEvidence: authentication.authenticationEvidence,
                 },
             });
-            const readable = (await Promise.all(resourceWheres.map(resourceWhere => tx.session.findMany({
-                where: { AND: [{ usageEvents: { some: resourceWhere } }, access.where] },
-                select: withSessionContentSelect({ id: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT }),
-            }).then(decodeSessionStoredContent)))).flat();
+            const readable = [];
+            for (const resourceWhere of resourceWheres) {
+                readable.push(...await tx.session.findMany({
+                    where: { AND: [{ usageEvents: { some: resourceWhere } }, access.where] },
+                    select: withSessionContentSelect({ id: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT }),
+                }).then(decodeSessionStoredContent));
+            }
             for (const session of readable) {
                 // The portable database predicate is deliberately broader than
                 // publication admission; retain its canonical runtime guard.

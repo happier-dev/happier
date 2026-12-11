@@ -10,7 +10,7 @@ import { resolveTeamCredentialExternalApiAvailability } from '@happier-dev/proto
 import type { Fastify } from "@/app/api/types";
 import { readHomeEffectiveEnv, resolveServerFeaturesForGating } from "@/app/features/catalog/serverFeatureGate";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot } from "@/storage/inTx";
 import { getMachineDaemonPresenceInventory } from "@/app/machines/machineDaemonPresence";
 import {
     readTeamCredentialExternalBrokerOpenInTx,
@@ -197,7 +197,7 @@ export function registerExternalProviderApiRoutes(
                 reply.header("cache-control", "no-store");
                 const token = readExternalProviderApiCredential(request.headers, request.raw.rawHeaders);
                 if (!token) return sendError(reply, "invalid_api_key");
-                const verified = await inTx(tx => readTeamCredentialExternalBrokerOpenInTx(tx, token));
+                const verified = await inReadSnapshot(tx => readTeamCredentialExternalBrokerOpenInTx(tx, token));
                 if (!verified.ok) return sendError(reply, "invalid_api_key");
                 const { authority } = verified;
                 const headers = forwardHeaders(request.headers, request.raw.rawHeaders);
