@@ -16,6 +16,7 @@ import {
     retainShikiWorker,
     shikiTokenizeLines,
 } from '@/components/ui/code/highlighting/shiki/shikiTokenize.web';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveCodeMonoFontFamily } from '../codeTypography';
 import { FindHighlightedText, sliceFindRanges } from '@/components/ui/text/FindHighlightedText';
@@ -99,10 +100,11 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
         : null;
     const tokensByLine = readyTokensByLine ?? loadedTokensByLine;
 
+    const presentationSignal = useLayoutPresentationSignal();
     React.useEffect(() => {
         if (!shikiEnabled) return;
-        return retainShikiWorker();
-    }, [shikiEnabled]);
+        return followSignal(presentationSignal, (presented) => (presented ? retainShikiWorker() : undefined));
+    }, [presentationSignal, shikiEnabled]);
     const hasFindRanges = Boolean(findRanges?.length);
     // Shiki consumes normalized lines; Find's ranges retain the original UTF-16 source offsets.
     const sourceLineOffsets = React.useMemo(() => {
@@ -127,22 +129,30 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
         }
         if (readyTokensByLine) return;
 
-        let cancelled = false;
-        fireAndForget((async () => {
-            try {
-                const { tokensByLine: out } = await shikiTokenizeLines({ isDark, language: lang, lines, colors: theme.colors });
-                if (cancelled) return;
-                setLoadedTokensState({ key: shikiRequestKey, tokensByLine: out });
-            } catch {
-                if (cancelled) return;
-                setLoadedTokensState((prev) => (prev?.key === shikiRequestKey ? null : prev));
+        return followSignal(presentationSignal, (presented) => {
+            if (!presented) return undefined;
+            const cached = readShikiTokenizedLines({ isDark, language: lang, lines, colors: theme.colors });
+            if (cached) {
+                setLoadedTokensState((prev) => (prev?.key === shikiRequestKey ? prev : { key: shikiRequestKey, tokensByLine: cached.tokensByLine }));
+                return undefined;
             }
-        })());
+            let cancelled = false;
+            fireAndForget((async () => {
+                try {
+                    const { tokensByLine: out } = await shikiTokenizeLines({ isDark, language: lang, lines, colors: theme.colors });
+                    if (cancelled) return;
+                    setLoadedTokensState({ key: shikiRequestKey, tokensByLine: out });
+                } catch {
+                    if (cancelled) return;
+                    setLoadedTokensState((prev) => (prev?.key === shikiRequestKey ? null : prev));
+                }
+            })());
 
-        return () => {
-            cancelled = true;
-        };
-    }, [isDark, lines, readyTokensByLine, shikiEnabled, shikiRequestKey, syntax.language, theme.colors]);
+            return () => {
+                cancelled = true;
+            };
+        });
+    }, [isDark, lines, presentationSignal, readyTokensByLine, shikiEnabled, shikiRequestKey, syntax.language, theme.colors]);
 
     const webWhitespaceStyle: TextStyle | null = React.useMemo(() => {
         // React Native Web supports CSS `white-space` and `word-break`, but React Native's `TextStyle` typing does not.

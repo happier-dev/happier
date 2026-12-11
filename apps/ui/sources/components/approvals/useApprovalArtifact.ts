@@ -87,46 +87,71 @@ export function useApprovalArtifact(input: Readonly<{
     const hasApproval = input.artifactId !== null;
     const requestedServerIdentifier = input.serverId?.trim() || null;
     const serverProfilesGeneration = useServerProfilesGeneration(hasApproval);
+    const lastResolvedServerTargetRef = React.useRef<Readonly<{
+        identifier: string;
+        serverId: string | null;
+        serverIdentityId: string | null;
+        portable: boolean;
+        unresolved: boolean;
+    }> | null>(null);
     // Refresh the mapping on the first demanded render, before the subscription resumes.
     const requestedServerTarget = React.useMemo(() => {
         if (!requestedServerIdentifier) return null;
+        if (!hasApproval) {
+            const retained = lastResolvedServerTargetRef.current;
+            if (retained && retained.identifier === requestedServerIdentifier) {
+                return retained;
+            }
+            return null;
+        }
 
         // Current V2 links carry the portable Home identity so another device
         // can resolve its own local profile before the encrypted body is read.
         const portable = resolveServerProfileForPortableIdentity(requestedServerIdentifier);
         if (portable.kind === 'resolved') {
-            return {
+            const resolved = {
+                identifier: requestedServerIdentifier,
                 serverId: portable.profile.id,
                 serverIdentityId: portable.serverIdentityId,
                 portable: true,
                 unresolved: false,
             } as const;
+            lastResolvedServerTargetRef.current = resolved;
+            return resolved;
         }
 
         // Retained links may carry a pre-adoption local id. The profile owner
         // resolves its established aliases without treating unknown ids as Home identities.
         const local = getServerProfileById(requestedServerIdentifier);
         if (!local) {
-            return {
+            const resolved = {
+                identifier: requestedServerIdentifier,
                 serverId: null,
                 serverIdentityId: null,
                 portable: false,
                 unresolved: true,
             } as const;
+            lastResolvedServerTargetRef.current = resolved;
+            return resolved;
         }
-        return {
+        const resolved = {
+            identifier: requestedServerIdentifier,
             serverId: local.id,
             serverIdentityId: local.serverIdentityId?.trim() || null,
             portable: false,
             unresolved: false,
         } as const;
+        lastResolvedServerTargetRef.current = resolved;
+        return resolved;
     }, [requestedServerIdentifier, serverProfilesGeneration, hasApproval]);
     const requestedServerIdentityId = requestedServerTarget?.serverIdentityId ?? null;
     const unresolvedServer = requestedServerTarget?.unresolved === true;
     const activeScope = useActiveServerAccountScope(undefined, hasApproval);
     // Fetch, retained result and receipt observation share this exact Home.
     // An unresolved explicit link must never fall back to the active Home.
-    const serverId = unresolvedServer ? null : requestedServerTarget?.serverId ?? activeScope?.serverId ?? null;
+    const serverId = unresolvedServer
+        ? null
+        : requestedServerTarget?.serverId ?? (!hasApproval ? requestedServerIdentifier : null) ?? activeScope?.serverId ?? null;
     const { artifactId, onArtifactRead } = input;
     // Only a requested approval follows focus. Every mounted Action writer holds this reader with no
     // approval, so it must not render when its screen is covered or shown.

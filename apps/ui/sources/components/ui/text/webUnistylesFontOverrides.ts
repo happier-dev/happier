@@ -53,10 +53,16 @@ function pickMetricFromRule(rule: CSSStyleRule): UnistylesFontMetric | null {
     };
 }
 
+type IncrementalPublishBuffer = {
+    pendingAppends: string[];
+    needsFullRebuild: boolean;
+};
+
 function collectRuleFontMetrics(
     rule: CSSRule,
     cache: Map<string, UnistylesFontRule>,
     observeRule?: (rule: CSSRule) => void,
+    publishBuffer?: IncrementalPublishBuffer,
 ): number {
     observeRule?.(rule);
     let added = 0;
@@ -77,23 +83,35 @@ function collectRuleFontMetrics(
             || previous.letterSpacing !== metric.letterSpacing) {
             const overrideCss = buildOverrideRule({ selectorText, media, metric });
             cache.set(key, { selectorText, media, metric, overrideCss });
+            if (publishBuffer) {
+                if (previous) {
+                    publishBuffer.needsFullRebuild = true;
+                } else if (overrideCss) {
+                    publishBuffer.pendingAppends.push(overrideCss);
+                }
+            }
             added++;
         }
     } else if (isCssGroupingRule(rule)) {
         const children = rule.cssRules;
         for (let i = 0; i < children.length; i += 1) {
-            added += collectRuleFontMetrics(children[i]!, cache, observeRule);
+            added += collectRuleFontMetrics(children[i]!, cache, observeRule, publishBuffer);
         }
     }
     return added;
 }
 
-function collectSheetFontMetrics(sheet: CSSStyleSheet, cache: Map<string, UnistylesFontRule>, observeRule?: (rule: CSSRule) => void): number {
+function collectSheetFontMetrics(
+    sheet: CSSStyleSheet,
+    cache: Map<string, UnistylesFontRule>,
+    observeRule?: (rule: CSSRule) => void,
+    publishBuffer?: IncrementalPublishBuffer,
+): number {
     try {
         const rules = sheet.cssRules;
         let added = 0;
         for (let i = 0; i < rules.length; i += 1) {
-            added += collectRuleFontMetrics(rules[i]!, cache, observeRule);
+            added += collectRuleFontMetrics(rules[i]!, cache, observeRule, publishBuffer);
         }
         return added;
     } catch {
@@ -207,6 +225,28 @@ export function observeDocumentUnistylesFontMetrics(document: Document): () => v
         const override = ensureOverrideStyleElement(document);
         let active = true;
         let publicationPending = false;
+        const publishBuffer: IncrementalPublishBuffer = {
+            pendingAppends: [],
+            needsFullRebuild: false,
+        };
+        const flushPublishedOverrides = () => {
+            if (publishBuffer.needsFullRebuild) {
+                publishBuffer.needsFullRebuild = false;
+                publishBuffer.pendingAppends.length = 0;
+                syncOverrideStyleElement(override, cache);
+                return;
+            }
+            const pendingCount = publishBuffer.pendingAppends.length;
+            if (pendingCount === 0) return;
+            const chunk = pendingCount === 1 ? publishBuffer.pendingAppends[0]! : publishBuffer.pendingAppends.join('');
+            publishBuffer.pendingAppends.length = 0;
+            if (!chunk) return;
+            if (typeof override.appendChild === 'function' && typeof document.createTextNode === 'function') {
+                override.appendChild(document.createTextNode(chunk));
+            } else {
+                syncOverrideStyleElement(override, cache);
+            }
+        };
         const publishAdded = (added: number) => {
             if (added === 0 || publicationPending) return;
             publicationPending = true;
@@ -214,14 +254,14 @@ export function observeDocumentUnistylesFontMetrics(document: Document): () => v
             // without allocating a frame or rescanning unrelated stylesheets.
             queueMicrotask(() => {
                 publicationPending = false;
-                if (active) syncOverrideStyleElement(override, cache);
+                if (active) flushPublishedOverrides();
             });
         };
         const refreshElement = (element: Element) => {
             if (element === override) return;
             if (element.tagName === 'STYLE' || element.tagName === 'LINK') {
                 const sheet = (element as HTMLStyleElement | HTMLLinkElement).sheet;
-                if (sheet) publishAdded(collectSheetFontMetrics(sheet, cache, observeRule));
+                if (sheet) publishAdded(collectSheetFontMetrics(sheet, cache, observeRule, publishBuffer));
             }
         };
         const restorers: (() => void)[] = [];
@@ -260,7 +300,7 @@ export function observeDocumentUnistylesFontMetrics(document: Document): () => v
             ...descriptor,
             value: function (this: CSSStyleSheet | CSSGroupingRule, rule: string, index = 0) {
                 const result = (descriptor.value as CSSStyleSheet['insertRule']).call(this, rule, index);
-                if (active) publishAdded(collectRuleFontMetrics(this.cssRules[result]!, cache, observeRule));
+                if (active) publishAdded(collectRuleFontMetrics(this.cssRules[result]!, cache, observeRule, publishBuffer));
                 return result;
             },
         });
@@ -270,7 +310,7 @@ export function observeDocumentUnistylesFontMetrics(document: Document): () => v
                 descriptor.set!.call(this, value);
                 if (!active) return;
                 if (typeof value === 'string' && !FONT_METRIC_CSS_TEXT_RE.test(value)) return;
-                if (this.parentRule) publishAdded(collectRuleFontMetrics(this.parentRule, cache));
+                if (this.parentRule) publishAdded(collectRuleFontMetrics(this.parentRule, cache, undefined, publishBuffer));
             },
         });
         const observeInsertions = (target: object) => patchProperty(target, 'insertRule', patchedInsertRuleProtos, wrapInsertRule);

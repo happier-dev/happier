@@ -1652,7 +1652,8 @@ function indexReactNativeArtifactGraphsByArtifactAndExport(
     for (let i = 0; i < graphs.length; i += 1) {
         const graph = graphs[i]!;
         if (graph.tier !== 'reactNative') continue;
-        const exportsList = graph.executable.exports;
+        const exportsList = (graph as Readonly<{ executable?: Readonly<{ exports?: readonly string[] }> }>).executable?.exports;
+        if (!Array.isArray(exportsList) || exportsList.length === 0) continue;
         for (let e = 0; e < exportsList.length; e += 1) {
             const key = `${graph.artifactId}\u0000${exportsList[e]!}`;
             let list = byArtifactAndExport.get(key);

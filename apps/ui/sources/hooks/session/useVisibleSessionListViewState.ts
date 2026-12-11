@@ -738,11 +738,19 @@ export function useVisibleSessionListViewState(
     const collapsedGroupKeysV1 = React.useMemo(() => options.collapseContextKey === undefined
         ? EMPTY_COLLAPSED_GROUPS : readSessionListCollapsedGroups(storedCollapsedGroupKeysV1, options.collapseContextKey),
     [options.collapseContextKey, storedCollapsedGroupKeysV1]);
-    const organizationServerIds = React.useMemo(() => resolveSessionListOrganizationServerIds({
-        queryHomeServerIds: options.queryHomes?.map((home) => home.serverId),
-        allowedServerIds: selection.allowedServerIds,
-        activeServerId: selection.activeServerId,
-    }), [options.queryHomes, selection.activeServerId, selection.allowedServerIds]);
+    const previousOrganizationServerIdsRef = React.useRef<readonly string[]>(EMPTY_SERVER_IDS);
+    const organizationServerIds = React.useMemo(() => {
+        const next = resolveSessionListOrganizationServerIds({
+            queryHomeServerIds: options.queryHomes?.map((home) => home.serverId),
+            allowedServerIds: selection.allowedServerIds,
+            activeServerId: selection.activeServerId,
+        });
+        if (areStringListsEqual(previousOrganizationServerIdsRef.current, next)) {
+            return previousOrganizationServerIdsRef.current;
+        }
+        previousOrganizationServerIdsRef.current = next;
+        return next;
+    }, [options.queryHomes, selection.activeServerId, selection.allowedServerIds]);
     const activeOrganizationServerIds = surfaceDataActive ? organizationServerIds : EMPTY_SERVER_IDS;
     const organizationProjectionsByServerId = useSessionOrganizationProjections(activeOrganizationServerIds);
     const folderFeatureSupportByServerId = useSessionListFeatureHomeSupportByServerId(
@@ -750,19 +758,33 @@ export function useVisibleSessionListViewState(
         activeOrganizationServerIds,
         surfaceDataActive,
     );
-    const folderFeatureEnabledServerIds = React.useMemo(
-        () => activeOrganizationServerIds.filter((serverId) => folderFeatureSupportByServerId[serverId] === true),
-        [activeOrganizationServerIds, folderFeatureSupportByServerId],
-    );
+    const folderFeatureEnabledServerIds = React.useMemo(() => {
+        if (activeOrganizationServerIds.length === 0) return EMPTY_SERVER_IDS;
+        let allEnabled = true;
+        for (let i = 0; i < activeOrganizationServerIds.length; i += 1) {
+            if (folderFeatureSupportByServerId[activeOrganizationServerIds[i]!] !== true) {
+                allEnabled = false;
+                break;
+            }
+        }
+        if (allEnabled) return activeOrganizationServerIds;
+        const filtered = activeOrganizationServerIds.filter((serverId) => folderFeatureSupportByServerId[serverId] === true);
+        return filtered.length === 0 ? EMPTY_SERVER_IDS : filtered;
+    }, [activeOrganizationServerIds, folderFeatureSupportByServerId]);
     const sessionFoldersFeatureEnabled = folderFeatureEnabledServerIds.length > 0;
     const organizationListViewState = React.useMemo(() => buildSessionOrganizationListViewStateForServers({
         serverIds: activeOrganizationServerIds,
         projectionsByServerId: organizationProjectionsByServerId,
     }), [activeOrganizationServerIds, organizationProjectionsByServerId]);
-    const folderOrganizationListViewState = React.useMemo(() => buildSessionOrganizationListViewStateForServers({
-        serverIds: folderFeatureEnabledServerIds,
-        projectionsByServerId: organizationProjectionsByServerId,
-    }), [folderFeatureEnabledServerIds, organizationProjectionsByServerId]);
+    const folderOrganizationListViewState = React.useMemo(() => (
+        folderFeatureEnabledServerIds === activeOrganizationServerIds
+            || areStringListsEqual(folderFeatureEnabledServerIds, activeOrganizationServerIds)
+            ? organizationListViewState
+            : buildSessionOrganizationListViewStateForServers({
+                serverIds: folderFeatureEnabledServerIds,
+                projectionsByServerId: organizationProjectionsByServerId,
+            })
+    ), [activeOrganizationServerIds, folderFeatureEnabledServerIds, organizationListViewState, organizationProjectionsByServerId]);
     // One owner for both halves of the Keep in Needs attention inputs: the band
     // mode the action depends on, and the account default joined with the
     // per-session overrides this projection already holds.

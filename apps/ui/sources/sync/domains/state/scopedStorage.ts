@@ -205,6 +205,30 @@ function areStorageScopesEqual(
 
 const EMPTY_PATHS: readonly (readonly PropertyKey[])[] = Object.freeze([]);
 
+function isTrackedRootKeyUnchanged(
+    nextRecord: Record<PropertyKey, unknown>,
+    prevRecord: Record<PropertyKey, unknown>,
+    key: PropertyKey,
+    scope: StorageSubscriptionScope | undefined,
+): boolean {
+    const nextRoot = nextRecord[key];
+    const prevRoot = prevRecord[key];
+    if (nextRoot === prevRoot) return true;
+    if (scope === undefined) return false;
+    const entry = scope[key as keyof StorageState];
+    if (!Array.isArray(entry)) return false;
+    if (nextRoot === null || prevRoot === null || typeof nextRoot !== 'object' || typeof prevRoot !== 'object') {
+        return false;
+    }
+    const nextMap = nextRoot as Record<PropertyKey, unknown>;
+    const prevMap = prevRoot as Record<PropertyKey, unknown>;
+    for (let i = 0; i < entry.length; i += 1) {
+        const subKey = entry[i]!;
+        if (!Object.is(nextMap[subKey], prevMap[subKey])) return false;
+    }
+    return true;
+}
+
 /** Keep Zustand's state/setter and make its existing subscribe path route by consumed keys. */
 export function scopeStorageSubscriptions(store: StoreApi<StorageState>): ScopedStorage {
     store.subscribe((state, previous) => {
@@ -378,8 +402,12 @@ export function scopeStorageSubscriptions(store: StoreApi<StorageState>): Scoped
                         if (
                             lastTrackedMode === 3
                             && lastSingleKey !== NO_TRACKED_KEY
-                            && (state as unknown as Record<PropertyKey, unknown>)[lastSingleKey]
-                                === (lastState as unknown as Record<PropertyKey, unknown>)[lastSingleKey]
+                            && isTrackedRootKeyUnchanged(
+                                state as unknown as Record<PropertyKey, unknown>,
+                                lastState as unknown as Record<PropertyKey, unknown>,
+                                lastSingleKey,
+                                currentScope,
+                            )
                         ) {
                             lastState = state;
                             return lastValue;
@@ -390,7 +418,7 @@ export function scopeStorageSubscriptions(store: StoreApi<StorageState>): Scoped
                             let allTrackedUnchanged = true;
                             for (let i = 0; i < lastMultiKeys.length; i += 1) {
                                 const trackedKey = lastMultiKeys[i]!;
-                                if (nextRecord[trackedKey] !== prevRecord[trackedKey]) {
+                                if (!isTrackedRootKeyUnchanged(nextRecord, prevRecord, trackedKey, currentScope)) {
                                     allTrackedUnchanged = false;
                                     break;
                                 }

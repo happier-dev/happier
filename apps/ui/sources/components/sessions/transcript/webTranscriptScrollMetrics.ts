@@ -256,12 +256,14 @@ function readWebTranscriptScrollMetrics(element: HTMLElement): WebTranscriptScro
         scrollHeight: element.scrollHeight,
         clientHeight: element.clientHeight,
     };
-    if (
-        lazyScopedWebTranscriptScrollMetricsDepth > 0
-        && scopedWebTranscriptScrollMetrics === null
-        && element.isConnected
-    ) {
-        scopedWebTranscriptScrollMetrics = metrics;
+    if (element.isConnected) {
+        if (lazyScopedWebTranscriptScrollMetricsDepth > 0) {
+            if (scopedWebTranscriptScrollMetrics === null) {
+                scopedWebTranscriptScrollMetrics = metrics;
+            }
+        } else {
+            retainWebTranscriptScrollMetricsForFrame(metrics);
+        }
     }
     return metrics;
 }

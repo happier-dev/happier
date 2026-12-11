@@ -42,14 +42,44 @@ function classifyUserAgent(ua: string): void {
     cachedUaIsDesktop = !cachedUaIsMobile && ua.length > 0 && (cachedUaIsMacintosh || DESKTOP_USER_AGENT_RE.test(ua));
 }
 
+type CachedNavigatorFacts = Readonly<{
+    isMobileUa: boolean;
+    isMacintoshUa: boolean;
+    isDesktopUa: boolean;
+    maxTouchPoints: number;
+}>;
+
+const navigatorFactsCache = new WeakMap<object, CachedNavigatorFacts>();
+
+function readNavigatorFacts(nav: NavigatorLike): CachedNavigatorFacts {
+    const proto = Object.getPrototypeOf(nav);
+    const cacheable = proto !== null && proto !== Object.prototype;
+    if (cacheable) {
+        const cached = navigatorFactsCache.get(nav);
+        if (cached) return cached;
+    }
+    const uad = nav.userAgentData;
+    const uadMobile = uad?.mobile === true || uad?.platform === 'Android' || uad?.platform === 'iOS';
+    const rawUa = nav.userAgent;
+    const ua = typeof rawUa === 'string' ? rawUa : '';
+    classifyUserAgent(ua);
+    const rawTouchPoints = nav.maxTouchPoints;
+    const maxTouchPoints = typeof rawTouchPoints === 'number' ? rawTouchPoints : 0;
+    const facts: CachedNavigatorFacts = {
+        isMobileUa: uadMobile || cachedUaIsMobile,
+        isMacintoshUa: !uadMobile && cachedUaIsMacintosh,
+        isDesktopUa: !uadMobile && cachedUaIsDesktop,
+        maxTouchPoints,
+    };
+    if (cacheable) {
+        navigatorFactsCache.set(nav, facts);
+    }
+    return facts;
+}
+
 function isMobileUserAgent(nav: NavigatorLike | null): boolean {
     if (!nav) return false;
-    if (nav.userAgentData?.mobile === true) return true;
-    // A desktop user agent cannot override an explicit mobile-platform client hint.
-    if (nav.userAgentData?.platform === 'Android' || nav.userAgentData?.platform === 'iOS') return true;
-    const ua = typeof nav.userAgent === 'string' ? nav.userAgent : '';
-    classifyUserAgent(ua);
-    return cachedUaIsMobile;
+    return readNavigatorFacts(nav).isMobileUa;
 }
 
 function isTouchOrCoarsePointer(nav: NavigatorLike | null): boolean {
@@ -63,19 +93,20 @@ function isTouchOrCoarsePointer(nav: NavigatorLike | null): boolean {
     const fine = matchMedia('(pointer: fine)') || matchMedia('(any-pointer: fine)');
     if (fine) return false;
 
-    return typeof nav?.maxTouchPoints === 'number' && nav.maxTouchPoints > 0;
+    return nav !== null && readNavigatorFacts(nav).maxTouchPoints > 0;
 }
 
 /** Browser hardware classification, independent of responsive viewport width. */
 export function isWebMobileHost(): boolean {
     const nav = readNavigator();
-    if (isMobileUserAgent(nav)) return true;
-    const ua = typeof nav?.userAgent === 'string' ? nav.userAgent : '';
-    classifyUserAgent(ua);
-    // iPadOS can advertise a Mac user agent, including when a trackpad can hover.
-    if (cachedUaIsMacintosh && typeof nav?.maxTouchPoints === 'number' && nav.maxTouchPoints > 1) return true;
-    // Pointer capability alone cannot turn a touchscreen computer into a phone/tablet.
-    if (cachedUaIsDesktop) return false;
+    if (nav) {
+        const facts = readNavigatorFacts(nav);
+        if (facts.isMobileUa) return true;
+        // iPadOS can advertise a Mac user agent, including when a trackpad can hover.
+        if (facts.isMacintoshUa && facts.maxTouchPoints > 1) return true;
+        // Pointer capability alone cannot turn a touchscreen computer into a phone/tablet.
+        if (facts.isDesktopUa) return false;
+    }
     return isCoarsePrimaryPointerEnvironment();
 }
 

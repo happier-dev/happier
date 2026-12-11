@@ -6,6 +6,7 @@ import type { CodeLine } from '@/components/ui/code/model/codeLineTypes';
 
 import { CodeLinesViewCore, type CodeLinesViewProps } from './CodeLinesViewCore';
 import { resolveEffectiveSyntaxHighlighting } from './resolveEffectiveSyntaxHighlighting';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { ShikiInlineToken } from '@/components/ui/code/highlighting/shiki/shikiTokenize.web';
 import { readShikiTokenizedLines, retainShikiWorker, shikiTokenizeLines } from '@/components/ui/code/highlighting/shiki/shikiTokenize.web';
@@ -56,10 +57,11 @@ export function CodeLinesView(props: CodeLinesViewProps) {
         return ready ? indexTokensByLine(ready.tokensByLine) : null;
     }, [codeLinesForShiki, effectiveSyntaxHighlighting.language, indexTokensByLine, isDark, shikiEnabled, theme.colors]);
 
+    const presentationSignal = useLayoutPresentationSignal();
     React.useEffect(() => {
         if (!shikiEnabled) return;
-        return retainShikiWorker();
-    }, [shikiEnabled]);
+        return followSignal(presentationSignal, (presented) => (presented ? retainShikiWorker() : undefined));
+    }, [presentationSignal, shikiEnabled]);
 
     React.useEffect(() => {
         if (!shikiEnabled) {
@@ -75,35 +77,46 @@ export function CodeLinesView(props: CodeLinesViewProps) {
         if (!inputLines) return;
         if (readyAdvancedTokensByLine) return;
 
-        let cancelled = false;
-
-        fireAndForget((async () => {
-            try {
-                const { tokensByLine } = await shikiTokenizeLines({
-                    isDark,
-                    language: syntaxLanguage,
-                    lines: inputLines,
-                    colors: theme.colors,
-                });
-
-                const byLine = indexTokensByLine(tokensByLine);
-                if (cancelled) return;
+        return followSignal(presentationSignal, (presented) => {
+            if (!presented) return undefined;
+            const cached = readShikiTokenizedLines({ isDark, language: syntaxLanguage, lines: inputLines, colors: theme.colors });
+            if (cached) {
+                const byLine = indexTokensByLine(cached.tokensByLine);
                 setLoadedAdvancedTokens(byLine);
                 setAdvancedTokensRevision((v) => v + 1);
-            } catch {
-                if (cancelled) return;
-                setLoadedAdvancedTokens(null);
+                return undefined;
             }
-        })());
+            let cancelled = false;
 
-        return () => {
-            cancelled = true;
-        };
+            fireAndForget((async () => {
+                try {
+                    const { tokensByLine } = await shikiTokenizeLines({
+                        isDark,
+                        language: syntaxLanguage,
+                        lines: inputLines,
+                        colors: theme.colors,
+                    });
+
+                    const byLine = indexTokensByLine(tokensByLine);
+                    if (cancelled) return;
+                    setLoadedAdvancedTokens(byLine);
+                    setAdvancedTokensRevision((v) => v + 1);
+                } catch {
+                    if (cancelled) return;
+                    setLoadedAdvancedTokens(null);
+                }
+            })());
+
+            return () => {
+                cancelled = true;
+            };
+        });
     }, [
         codeLinesForShiki,
         effectiveSyntaxHighlighting.language,
         indexTokensByLine,
         isDark,
+        presentationSignal,
         readyAdvancedTokensByLine,
         shikiEnabled,
         theme.colors,

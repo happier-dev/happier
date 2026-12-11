@@ -539,6 +539,16 @@ export function paintWebStill(canvas: HTMLCanvasElement, frame: GlyphFrame, atla
     if (sceneKey && paintCachedWebStillWithContext(target, doc, sceneKey, width, height)) {
         return;
     }
+    const bytes = width * height * 4;
+    if (bytes > MAX_STILL_CACHE_BYTES) {
+        const canvases = createGlyphRasterCanvases(doc, canvas);
+        try {
+            rasterGlyphFrame(canvases, frame, atlas);
+        } finally {
+            releaseGlyphRasterScratch(canvases);
+        }
+        return;
+    }
     // When a deterministic sceneKey is supplied by GlyphSurface, key the cache directly by it
     // instead of scanning megabytes of RGBA frame pixels byte-by-byte on cold paint.
     const cacheKey = sceneKey ? `scene:${sceneKey}` : stillFrameCacheKey(frame, atlas);
