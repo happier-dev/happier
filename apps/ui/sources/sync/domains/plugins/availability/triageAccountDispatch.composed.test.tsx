@@ -472,7 +472,8 @@ it.each(['own', 'foreign', 'missing-purpose'] as const)('opens the E2EE GitHub s
             const refusal = screen.findByTestId('connect-sheet:unavailable');
             expect(refusal).not.toBeNull();
             const code = ownership === 'foreign' ? 'account_scope_mismatch' : 'purpose_unavailable';
-            expect(screen.findByTestId(`connect-sheet:unavailable-diagnostic-${code}`)).not.toBeNull();
+            await screen.pressByTestIdAsync('connect-sheet:unavailable-details-toggle');
+            expect(screen.findByTestId('connect-sheet:unavailable-details-code')?.props.children).toBe(code);
             expect(screen.findByTestId('connect-sheet:purpose')).toBeNull();
         }
         expect(packaged.machineRpc).not.toHaveBeenCalled();
@@ -888,6 +889,7 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
         const encoded = encodePluginCollectionLogicalValueV1({ contract: sourceContract, value: row.value,
             isValidLogicalValue: value => isValidPluginJsonSchemaValue(validate, value), encryptionMode: e2eeSecret ? 'e2ee' : 'plain',
             material: e2eeSecret ? { type: 'legacy', secret: e2eeSecret } : null,
+            writePolicy: e2eeSecret ? PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE : null,
             randomBytes: length => new Uint8Array(length) });
         if (encoded.status !== 'encoded') throw new Error(`Invalid produced source fixture: ${encoded.reason}`);
         rows.set(encoded.rowId, PluginCollectionRowV1Schema.parse({ rowId: encoded.rowId, content: encoded.content,
@@ -923,6 +925,7 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             const encoded = encodePluginCollectionLogicalValueV1({ contract, value,
                 isValidLogicalValue: value => isValidPluginJsonSchemaValue(valid, value),
                 encryptionMode: e2eeSecret ? 'e2ee' : 'plain', material: e2eeSecret ? { type: 'legacy', secret: e2eeSecret } : null,
+                writePolicy: e2eeSecret ? PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE : null,
                 randomBytes: length => new Uint8Array(length) });
             if (encoded.status !== 'encoded') throw new Error(`Invalid Channels fixture: ${encoded.reason}`);
             channelsRows.set(encoded.rowId, PluginCollectionRowV1Schema.parse({ rowId: encoded.rowId,
@@ -1272,7 +1275,7 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             const host = adapter.api;
             if (sessionGithub) {
                 const { createPluginDeclaredResourceStore } = await import('@/components/plugins/surfaces/PluginContextualResourceStoreProvider');
-                const { TriageReadSourceSessionLinksResultV1Schema } = await import('../../../../../../../packages/plugins/triage/src/actions/sessionLinksProtocol');
+                const { decodeTriageSessionLinksResource } = await import('../../../../../../../packages/plugins/triage/src/sessions/sessionLinksResource');
                 const store = createPluginDeclaredResourceStore({ accountLifetime: lifetime, pluginId: declaration.pluginId,
                     machineId, serverId: lifetime.scope.serverId, expectedCallerOccurrenceId: origin.custodyId,
                     resourcesById: projection.resourcesById, resourceDeclarationsComplete: true, sessionId: 'linked-resource-session' });
@@ -1280,7 +1283,8 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
                 try {
                     const snapshot = await store.getEntry('session-links-v1').refresh();
                     expect(snapshot.error).toBeUndefined();
-                    const linked = TriageReadSourceSessionLinksResultV1Schema.parse(JSON.parse(new TextDecoder().decode(snapshot.value!.bytes)));
+                    const linked = decodeTriageSessionLinksResource(snapshot.value!.bytes);
+                    if (!linked) throw new Error('Expected the declared Session Resource result');
                     expect(linked.links).toEqual([expect.objectContaining({ sessionId: 'linked-resource-session', entryRef: expect.objectContaining({ entryId: '1284' }) })]);
                     expect(linked.lanes).toEqual(expect.arrayContaining([expect.objectContaining({ displayLabel: 'Unavailable source',
                         health: expect.objectContaining({ kind: 'failed', invocationError: {
@@ -1323,7 +1327,7 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             refuseChannelsCollectionRead = true;
             if (sessionGithub) {
                 const { createPluginDeclaredResourceStore } = await import('@/components/plugins/surfaces/PluginContextualResourceStoreProvider');
-                const { TriageReadSourceSessionLinksResultV1Schema } = await import('../../../../../../../packages/plugins/triage/src/actions/sessionLinksProtocol');
+                const { decodeTriageSessionLinksResource } = await import('../../../../../../../packages/plugins/triage/src/sessions/sessionLinksResource');
                 const store = createPluginDeclaredResourceStore({ accountLifetime: lifetime, pluginId: declaration.pluginId,
                     machineId, serverId: lifetime.scope.serverId, expectedCallerOccurrenceId: origin.custodyId,
                     resourcesById: projection.resourcesById, resourceDeclarationsComplete: true, sessionId: 'linked-resource-session' });
@@ -1331,8 +1335,8 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
                 try {
                     const snapshot = await store.getEntry('session-links-v1').refresh();
                     expect(snapshot.error).toBeUndefined();
-                    const partial = TriageReadSourceSessionLinksResultV1Schema.parse(JSON.parse(new TextDecoder().decode(snapshot.value!.bytes)));
-                    const failure = partial.lanes?.find(lane => lane.source.pluginId === GITHUB_PLUGIN_ID && lane.kindIds?.includes('pull-request'))?.health;
+                    const partial = decodeTriageSessionLinksResource(snapshot.value!.bytes);
+                    const failure = partial?.lanes?.find(lane => lane.source.pluginId === GITHUB_PLUGIN_ID && lane.kindIds?.includes('pull-request'))?.health;
                     expect(failure).toMatchObject({ kind: 'failed', invocationError: { requestId: expect.any(String) } });
                 } finally { store.dispose(); }
             }
