@@ -1618,15 +1618,25 @@ describe('Studio editing commands', () => {
         expect(f.confirm).toHaveBeenCalledTimes(5);
     });
 
-    it('exposes linked repo Light/Dark mode switching and Fill controls for parameterized repo-backed Works', async () => {
+    it('submits a parameterized repository Work from Studio Fill using the template Action contract', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.appendChild(host);
         const lifetime = new AbortController();
         const ref = { kind: 'repo' as const, workspaceId: 'site', machineId: 'laptop', path: '.happier/designs/launch/work.json' };
-        const baseWork = createPricingWork();
         const work = DesignWorkV1Schema.parse({
-            ...baseWork,
+            v: 1,
+            kind: 'design_work.v1',
+            roots: ['pricing-page'],
+            nodes: { 'pricing-page': { kind: 'frame', title: 'Pricing', children: [] } },
+            frames: {
+                'pricing-page': {
+                    frameId: 'pricing-page', frameRevision: 1, styles: {}, stylesheet: '',
+                    layerTree: importDesignHtml('<h1 data-design-param="headline">Before</h1>'),
+                },
+            },
+            viewports: [],
+            assets: [],
             themeModes: [],
             parameters: [{ key: 'headline', label: 'Headline', kind: 'text', defaultValue: 'Launch' }],
         });
@@ -1642,14 +1652,23 @@ describe('Studio editing commands', () => {
             { id: 'light', name: 'Light', kind: 'light' as const, tokens: { '--bg': '#ffffff' } },
             { id: 'dark', name: 'Dark', kind: 'dark' as const, tokens: { '--bg': '#111111' } },
         ];
-        const executeAction = vi.fn(async (id: string) => {
+        const statuses: string[] = [];
+        const save = vi.fn(async () => ({ repoSaveBasis: updatedBasis, frameRevisions: {} }));
+        const actionContext = {
+            accountScope: { serverId: 'home', accountId: 'designer' },
+            signal: lifetime.signal,
+            services: { actions: { async execute(action: { localId: string }, value: unknown) {
+                if (action.localId === DESIGN_ACTION_IDS.repoRead) {
+                    return { ref, title: 'Pricing', work, repoSaveBasis, diagnostics: [] };
+                }
+                expect(action.localId).toBe(DESIGN_ACTION_IDS.repoSave);
+                expect(value).toMatchObject({ ref, repoSaveBasis, title: 'Launch' });
+                return save();
+            } } },
+        } as unknown as PluginAccountActionContext;
+        const executeAction = vi.fn(async (id: string, value: JsonValue) => {
             if (id === DESIGN_ACTION_IDS.templateApply) {
-                return {
-                    work,
-                    repoSaveBasis: updatedBasis,
-                    frameRevisions: {},
-                    works: [{ ref, title: 'Pricing', frames: [] }],
-                };
+                return designActions[DESIGN_ACTION_IDS.templateApply].run(value, actionContext);
             }
             return {};
         });
@@ -1667,7 +1686,7 @@ describe('Studio editing commands', () => {
                 signal: lifetime.signal,
                 serverId: 'home',
                 chrome: 'studio',
-                onStatus() {},
+                onStatus(message) { statuses.push(message); },
                 opened: {
                     ref,
                     repoSaveBasis,
@@ -1692,6 +1711,17 @@ describe('Studio editing commands', () => {
             button => button.textContent?.trim() === 'Fill',
         );
         expect(fillButton).toBeDefined();
+        await act(async () => fillButton!.click());
+        const create = [...host.querySelectorAll<HTMLButtonElement>('button')].find(
+            button => button.textContent?.trim() === 'Create design',
+        );
+        expect(create?.disabled, host.querySelector('[role=alert]')?.textContent ?? '').toBe(false);
+        await act(async () => create!.click());
+        expect(executeAction).toHaveBeenCalledWith(
+            DESIGN_ACTION_IDS.templateApply, expect.objectContaining({ ref, repoSaveBasis }), expect.anything(),
+        );
+        expect(statuses.at(-1)).toBe('Updated Launch.');
+        expect(save).toHaveBeenCalledOnce();
     });
 
 });

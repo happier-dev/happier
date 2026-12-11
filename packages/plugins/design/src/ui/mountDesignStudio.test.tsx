@@ -399,6 +399,22 @@ it('shows unsupported markup locations and waits for confirmation before writing
   expect(writes).toEqual([expect.objectContaining({ ref: REPO, repoSaveBasis: repoBasis('4'), confirmUnsupportedMarkup: true })]);
 });
 
+it('keeps the repo draft available to copy when checkout write admission refuses editing', async () => {
+  const head = repoOpen(repoWork('In Git', 58), '1');
+  const studio = await mountStudio({ subPath: REPO_PATH, async workAction(id) {
+    if (id === DESIGN_ACTION_IDS.read) return head;
+    if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
+    throw new PluginError({ code: 'access_denied' });
+  } });
+
+  await setRepoHeadline(studio.root, 'Unsaved headline');
+  expect(repoHeadline(studio.root).textContent).toBe('Unsaved headline');
+  expect(studio.root.querySelector('[role=alert]')?.textContent).toContain('read-only');
+  expect(button(studio.root, 'Save copy to Happier Home').disabled).toBe(false);
+  await act(async () => repoHeadline(studio.root).dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true })));
+  expect(repoHeadline(studio.root).hasAttribute('contenteditable')).toBe(false);
+});
+
 it('keeps an unavailable repo checkout on its exact route and offers retry', async () => {
   const studio = await mountStudio({ subPath: REPO_PATH, async workAction() {
     throw new PluginError({ code: 'source_unavailable' });
@@ -575,6 +591,15 @@ it('says how to reopen a Project flow whose Project facts a restored page no lon
     'Open this from the Project’s Design tab.',
   );
   expect(executeAction).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['create', 'h2', 'New design system'],
+  ['registry', 'h1', 'Design systems'],
+])('opens the %s starter from Design Home without a Project', async (flow, heading, title) => {
+  const { root, executeAction } = await mountStudio({ subPath: `systems/${flow}` });
+  expect(root.querySelector(heading)?.textContent).toBe(title);
+  expect(executeAction.mock.calls.some(([id]) => id === 'projects.sources.read')).toBe(false);
 });
 
 it('runs a Project registry flow with the tab’s Project facts and reads its Project Source once', async () => {

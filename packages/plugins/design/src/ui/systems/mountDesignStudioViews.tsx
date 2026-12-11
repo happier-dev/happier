@@ -485,7 +485,7 @@ function ProjectFlow({
 }: Omit<StudioViewBase, 'onBack'> &
   Readonly<{
     serverId: string;
-    project: DesignStudioProject;
+    project?: DesignStudioProject;
     flow: DesignProjectSystemFlow;
     initialRepoEvidence?: DesignEvidenceV1;
     onSaved(artifactId: string): void;
@@ -526,7 +526,7 @@ export type DesignStudioView =
   | Readonly<{
       kind: 'project';
       serverId: string;
-      project: DesignStudioProject;
+      project?: DesignStudioProject;
       flow: DesignProjectSystemFlow;
       initialRepoEvidence?: DesignEvidenceV1;
       onSaved(artifactId: string): void;

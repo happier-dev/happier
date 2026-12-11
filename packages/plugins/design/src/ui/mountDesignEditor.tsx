@@ -1065,7 +1065,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             ...mutationBasis(),
             title: request.title,
             rows: request.rows as unknown as JsonValue,
-            output: 'combined',
             ...(request.frameIds ? { frameIds: [...request.frameIds] } : {}),
           }, options);
           if (awaitingApproval(result, 'design')) return;
@@ -1580,9 +1579,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }).catch(error => {
       if (!repo) return reopen(error);
       if (!root || input.signal.aborted) return;
-      repo.failure = isPluginError(error) && error.code === 'version_mismatch'
-        ? 'The checkout changed before this edit was saved.'
-        : errorMessage(error, 'The edit could not be saved to the checkout.');
+      const code = isPluginError(error) ? error.code : undefined;
+      if (code === 'access_denied') {
+        canEdit = false;
+        repo.failure = errorMessage(error, 'This checkout is read-only for this edit.');
+      } else {
+        repo.failure = code === 'version_mismatch'
+          ? 'The checkout changed before this edit was saved.'
+          : errorMessage(error, 'The edit could not be saved to the checkout.');
+      }
       for (const entry of repo.pendingEdits) layerHistory.record(entry);
       repo.pendingEdits.clear();
     }).catch(error => {

@@ -137,10 +137,10 @@ describe('DESIGN-C2 unified 7-starter and anchored New design popover flow', () 
     expect(view.opened.at(-1)).toEqual(studio('import'));
 
     await view.pressStarting('Extract a design system');
-    expect(view.opened.at(-1)).toEqual(studio('project/create'));
+    expect(view.opened.at(-1)).toEqual(studio('systems/create'));
 
     await view.pressStarting('Browse design systems');
-    expect(view.opened.at(-1)).toEqual(studio('project/registry'));
+    expect(view.opened.at(-1)).toEqual(studio('systems/registry'));
 
     await view.pressStarting('Import assets');
     expect(view.opened.at(-1)).toEqual(studio('import', { starter: 'assets' }));

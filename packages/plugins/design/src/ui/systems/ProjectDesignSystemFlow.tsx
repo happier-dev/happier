@@ -1,7 +1,6 @@
 /**
- * A Project's design-system flows in the Studio page (`project/<flow>`): extract from sources or a registry listing,
- * see the result in the Soul preview, and save it to the Project. The native Project tab opens these with its Project
- * facts; the Project Source is read once here so the attachment is written against its current revision.
+ * Extract from sources or a registry listing, preview the result, then save it.
+ * The native Project tab supplies the Project facts for attaching the saved System.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -45,7 +44,7 @@ export type ProjectDesignSystemFlowProps = Readonly<{
   executeAction: ExecuteDesignAction;
   signal: AbortSignal;
   serverId: string;
-  project: DesignStudioProject;
+  project?: DesignStudioProject;
   flow: DesignProjectSystemFlow;
   /** Validated repo evidence already extracted by Refresh from repo, avoiding a second checkout extraction. */
   initialRepoEvidence?: DesignEvidenceV1;
@@ -62,41 +61,44 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
   const options = useMemo(() => ({ signal }), [signal]);
   const checkout = useMemo(
     () =>
-      project.checkout
+      project?.checkout
         ? { projectKey: project.projectKey, workspace: project.checkout }
         : undefined,
-    [project.checkout, project.projectKey],
+    [project?.checkout, project?.projectKey],
   );
   const repoRef = useMemo(
-    () => repoReference(project.name, checkout),
-    [checkout, project.name],
+    () => project ? repoReference(project.name, checkout) : undefined,
+    [checkout, project?.name],
   );
   const start: FlowView =
     props.flow === 'registry'
       ? { kind: 'registry' }
       : props.flow === 'registry-add'
         ? { kind: 'registry', addUrl: true }
-        : props.flow === 'create-repo'
+        : props.flow === 'create-repo' && repoRef
           ? {
               kind: 'create',
               references: [repoRef],
             }
           : { kind: 'create' };
-  const carriedRepoEvidence = props.flow === 'create-repo' ? initialRepoEvidence : undefined;
+  const carriedRepoEvidence = repoRef && props.flow === 'create-repo' ? initialRepoEvidence : undefined;
   const [view, setView] = useState<FlowView>(
     carriedRepoEvidence ? { kind: 'blending' } : start,
   );
   const sourceRef = useRef<ProjectSourceV1 | undefined>(undefined);
   const sourceReadRef = useRef<Promise<ProjectSourceV1> | undefined>(undefined);
 
-  const readProjectSource = useCallback((): Promise<ProjectSourceV1> => {
+  const sourceId = project?.sourceId;
+  const projectName = project?.name;
+  const readProjectSource = useCallback((): Promise<ProjectSourceV1 | undefined> => {
+    if (!sourceId) return Promise.resolve(undefined);
     if (sourceRef.current) return Promise.resolve(sourceRef.current);
     if (sourceReadRef.current) return sourceReadRef.current;
     const read = Promise.resolve()
       .then(() =>
         executeAction(
           PROJECT_SOURCE_READ_ACTION_ID_V1,
-          { serverId, sourceId: project.sourceId! },
+          { serverId, sourceId },
           options,
         ),
       )
@@ -112,7 +114,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
         } | null;
         if (!parsed?.ok || !parsed.source) {
           throw new Error(
-            `Could not read ${project.name} to attach the design system. Try saving again.`,
+            `Could not read ${projectName} to attach the design system. Try saving again.`,
           );
         }
         sourceRef.current = parsed.source;
@@ -124,16 +126,15 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
       });
     sourceReadRef.current = read;
     return read;
-  }, [executeAction, options, project.name, project.sourceId, serverId]);
+  }, [executeAction, options, projectName, sourceId, serverId]);
 
   useEffect(() => {
-    if (!project.sourceId) return;
     void readProjectSource().catch(() => undefined);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- warm one Project Source read when the flow opens
 
-  const title = `${project.name} design system`;
+  const title = projectName ? `${projectName} design system` : 'New design system';
   const save = async (outcome: DesignBlendOutcome) => {
-    const targetSource = project.sourceId ? await readProjectSource() : undefined;
+    const targetSource = await readProjectSource();
     const created = (await executeAction(
       'artifact.create',
       {
@@ -196,7 +197,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
   );
 
   const blendCarriedRepo = useCallback(() => {
-    if (!carriedRepoEvidence) return;
+    if (!repoRef || !carriedRepoEvidence) return;
     setView({ kind: 'blending' });
     void blendOne(repoRef, carriedRepoEvidence).catch((error) => {
       if (!signal.aborted) {
@@ -244,11 +245,11 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
           executeAction={executeAction}
           signal={signal}
           title={title}
-          projectName={project.name}
+          projectName={projectName}
           phone={phone}
           initialMode={props.mode}
           saveLabel={
-            project.sourceId ? `Save to ${project.name}` : 'Save design system'
+            sourceId ? `Save to ${projectName}` : 'Save design system'
           }
           onBack={() => setView(start)}
           onSave={save}
@@ -261,7 +262,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
                   sessionChoice: { kind: 'configured' },
                   delivery: 'configured',
                   input: {
-                    text: `Adjust the ${title} for ${project.name}: ${request}`,
+                    text: `Adjust the ${title}${projectName ? ` for ${projectName}` : ''}: ${request}`,
                   },
                   idempotencyKey: `design-refine:${globalThis.crypto.randomUUID()}`,
                 },
@@ -274,7 +275,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
         <DesignRegistryBrowser
           executeAction={executeAction}
           signal={signal}
-          projectName={project.name}
+          projectName={projectName}
           phone={phone}
           initialAddUrl={view.addUrl}
           onBack={props.onLeave}
@@ -284,11 +285,11 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
         <DesignSystemCreate
           executeAction={executeAction}
           signal={signal}
-          projectName={project.name}
+          projectName={projectName}
           phone={phone}
-          project={{ serverId, projectKey: project.projectKey }}
+          {...(project ? { project: { serverId, projectKey: project.projectKey } } : {})}
           {...(checkout ? { checkout } : {})}
-          {...(project.checkout
+          {...(project?.checkout
             ? { machineId: project.checkout.machineId }
             : {})}
           {...(view.references ? { initialReferences: view.references } : {})}

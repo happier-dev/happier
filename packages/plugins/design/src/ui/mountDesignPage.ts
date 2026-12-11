@@ -656,6 +656,12 @@ export async function mountDesignPage(context: RenderContext) {
         } else {
             showStudioView({ kind: 'import', onBack: goHome, onSaved: id => { void openSavedSystem(id).catch(unavailable); } });
         }
+    } else if (route?.kind === 'systems') {
+        showStudioView({
+            kind: 'project', serverId, flow: route.flow,
+            onSaved: id => { void openSavedSystem(id).catch(unavailable); },
+            onLeave: goHome,
+        });
     } else if (route?.kind === 'project') {
         // A restored page has lost the Project facts the tab passed; the tab reopens the flow with them.
         if (!studioProject) showStatus('Open this from the Project’s Design tab.');

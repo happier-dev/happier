@@ -15,11 +15,14 @@ export type DesignProjectSystemFlow =
   | 'registry'
   | 'registry-add';
 
+export type DesignHomeSystemFlow = Extract<DesignProjectSystemFlow, 'create' | 'registry'>;
+
 export type DesignStudioRoute =
   | Readonly<{ kind: 'work'; artifactId: string }>
   | Readonly<{ kind: 'repo-work'; ref: DesignRepoRef }>
   | Readonly<{ kind: 'system'; artifactId: string }>
   | Readonly<{ kind: 'import' }>
+  | Readonly<{ kind: 'systems'; flow: DesignHomeSystemFlow }>
   | Readonly<{ kind: 'project'; flow: DesignProjectSystemFlow }>;
 
 const PROJECT_FLOWS: readonly DesignProjectSystemFlow[] = [
@@ -43,6 +46,8 @@ export function resolveDesignStudioArtifactPath(kind: unknown, artifactId: strin
 export const DESIGN_STUDIO_IMPORT_PATH = 'import';
 export const designStudioProjectPath = (flow: DesignProjectSystemFlow) =>
   `project/${flow}`;
+export const designStudioSystemsPath = (flow: DesignHomeSystemFlow) =>
+  `systems/${flow}`;
 
 export function readDesignStudioRoute(
   subPath: string | undefined,
@@ -66,6 +71,8 @@ export function readDesignStudioRoute(
     return { kind: 'system', artifactId: decodeURIComponent(value) };
   if (head === DESIGN_STUDIO_IMPORT_PATH && value === undefined)
     return { kind: 'import' };
+  if (head === 'systems' && (value === 'create' || value === 'registry'))
+    return { kind: 'systems', flow: value };
   const flow = PROJECT_FLOWS.find((candidate) => candidate === value);
   return head === 'project' && flow ? { kind: 'project', flow } : null;
 }

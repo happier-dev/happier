@@ -52,7 +52,7 @@ import { designHandoffOutcome } from '../designMessages.js';
 import { designProjectLabel, listDesignProjects } from '../designProjects.js';
 import {
   DESIGN_STUDIO_IMPORT_PATH,
-  designStudioProjectPath,
+  designStudioSystemsPath,
   designStudioSystemPath,
   designStudioWorkPath,
   readDesignSocialDraft,
@@ -765,7 +765,7 @@ export function DesignHomePage({
       () =>
         openDesignStudio(
           hostApi,
-          designStudioProjectPath(flow),
+          designStudioSystemsPath(flow),
           studioLaunch(),
         ),
       'Design could not be opened.',
