@@ -91,6 +91,7 @@ import { setModelFavoriteV1 } from '@happier-dev/protocol/providers/modelFavorit
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { forgetHistoricalEncryptionKey } from '@/sync/ops/account/forgetHistoricalEncryptionKey';
 import { AccountEncryptionModeChangedError, convertAccountEncryptionMode } from '@/sync/ops/account/convertAccountEncryptionMode';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { isTokenOnlyAuthCredentials } from '@/auth/storage/tokenStorage';
 import { assertUiAccountEncryptionModeAllowed } from '@/sync/domains/settings/clientEncryptionRequirement';
@@ -2419,6 +2420,9 @@ function deferActionPort<T>(create: () => T): () => T {
                   : result ? { status: 'completed', value: result } : { status: 'cancelled' };
               }, 'danger');
             } catch (error) {
+              if (error instanceof AccountRecipientKeyUnavailableError) {
+                return { status: 'unavailable', reason: error.code, value: { reason: error.reason } };
+              }
               return { status: 'unavailable', reason: error instanceof HappyError ? error.code ?? 'encryption_conversion_unavailable'
                 : isAccountModeDowngradeUnverifiedError(error) ? ACCOUNT_MODE_DOWNGRADE_UNVERIFIED : 'encryption_conversion_unavailable',
                 // Only a HappyError message is user-facing; other failures keep the generic copy.

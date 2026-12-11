@@ -117,8 +117,11 @@ async function e2eeSealingHome(kind: string, domainRequest: (path: string, init?
     setRuntimeFetch(async (rawUrl, init) => {
         const path = new URL(String(rawUrl)).pathname;
         if (path === '/v1/account/encryption') { modeReads++; return Response.json({ mode, updatedAt: 1 }); }
-        if (path === '/v1/account/encryption/currentness') return Response.json({ mode: 'e2ee', version: 1,
-            signingKeyFingerprint: 'signing-current', contentKeyFingerprint, updatedAt: 1 });
+        if (path === '/v1/account/encryption/currentness') {
+            if (mode === 'plain') modeReads++;
+            return Response.json({ mode, version: 1,
+                signingKeyFingerprint: 'signing-current', contentKeyFingerprint, updatedAt: 1 });
+        }
         return await domainRequest(path, init) ?? await home.request(rawUrl, init);
     });
     const lifetime = new AbortController();
