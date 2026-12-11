@@ -192,4 +192,48 @@ describe('registered GitHub relationship write parity', () => {
     const mutation = stub.requests.find(request => (readRecordedJsonBody(request) as { query: string }).query.startsWith('mutation '));
     expect(readRecordedJsonBody(mutation!)).toMatchObject({ variables: { input: { projectId: 'P1', itemId: 'PI1', fieldId: 'F1', value } } });
   });
+  it('overlaps independent primary, related, and anchor entry reads concurrently in sub-issue-reprioritize', async () => {
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const gates: Array<() => void> = [];
+    const stub = createStubGithubTransport({
+      respond: async request => {
+        if (new URL(request.url).pathname !== '/graphql') return undefined;
+        const document = readRecordedJsonBody(request) as { query: string; variables: Record<string, unknown> };
+        if (document.query.startsWith('query GithubRelationshipEntry')) {
+          inFlight += 1;
+          peakInFlight = Math.max(peakInFlight, inFlight);
+          await new Promise<void>(resolve => {
+            gates.push(resolve);
+            if (gates.length === 3) gates.splice(0).forEach(fn => fn());
+          });
+          inFlight -= 1;
+          const number = Number(document.variables.number);
+          return { status: 200, body: { data: { repository: {
+            databaseId: 4210, name: 'example-app', owner: { login: 'octo-org' },
+            entry: { __typename: 'Issue', id: `I${number}`, number },
+          } } } };
+        }
+        if (document.query.startsWith('mutation ')) {
+          return { status: 200, body: { data: { result: { issue: { id: 'I12' } } } } };
+        }
+        return undefined;
+      },
+    });
+    const run = invoke('github/issue/sub-issue-reprioritize', {
+      related,
+      before: { ...related, localRef: { ...ref, entryId: '15' } },
+    }, stub);
+    // Allow microtasks to settle; if serial, only 1 read launches and blocks until we release it.
+    await new Promise(resolve => setTimeout(resolve, 25));
+    if (gates.length > 0 && gates.length < 3) {
+      while (gates.length > 0) gates.splice(0).forEach(fn => fn());
+      await new Promise(resolve => setTimeout(resolve, 25));
+      while (gates.length > 0) gates.splice(0).forEach(fn => fn());
+      await new Promise(resolve => setTimeout(resolve, 25));
+      while (gates.length > 0) gates.splice(0).forEach(fn => fn());
+    }
+    expect(await run).toMatchObject({ kind: 'applied' });
+    expect(peakInFlight).toBe(3);
+  });
 });

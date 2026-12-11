@@ -87,12 +87,19 @@ async function relatedWrite(input: unknown, context: PluginInvocationContext, op
   if (closing ? !((request.localRef.kindId === 'issue' && request.related.localRef.kindId === 'pull-request')
     || (request.localRef.kindId === 'pull-request' && request.related.localRef.kindId === 'issue'))
     : request.related.localRef.kindId !== 'issue') return failed(INVALID_INPUT);
+  const anchor = parsed.operation === 'subReprioritize'
+    ? ('before' in parsed.data ? parsed.data.before : parsed.data.after)
+    : null;
+  if (anchor !== null && anchor.localRef.kindId !== 'issue') return failed(INVALID_INPUT);
   const admitted = await admitGithubEntryInvocation({ ...request, admissibleKinds: closing ? ['issue', 'pull-request'] : ['issue'] }, context);
   if (!admitted.ok) return failed(admitted.failure);
   const dependencies = { client: admitted.client, now: Date.now };
-  const primary = await readEntry(request, dependencies);
+  const [primary, related, position] = await Promise.all([
+    readEntry(request, dependencies),
+    readEntry(request.related, dependencies),
+    anchor === null ? Promise.resolve(null) : readEntry(anchor, dependencies),
+  ]);
   if (!primary.ok) return failed(primary.failure);
-  const related = await readEntry(request.related, dependencies);
   if (!related.ok) return failed(related.failure);
   const applied: Applied = { kind: 'applied', effect: 'changed', localRef: admitted.localRef, related: request.related };
   if (closing) {
@@ -105,12 +112,9 @@ async function relatedWrite(input: unknown, context: PluginInvocationContext, op
   }
   if (parsed.operation === 'subReprioritize') {
     const request = parsed.data;
-    const anchor = 'before' in request ? request.before : request.after;
-    if (anchor.localRef.kindId !== 'issue') return failed(INVALID_INPUT);
-    const position = await readEntry(anchor, dependencies);
-    if (!position.ok) return failed(position.failure);
+    if (!position!.ok) return failed(position!.failure);
     return writeRelationship({ name: 'reprioritizeSubIssue', inputType: 'ReprioritizeSubIssueInput', selection: 'issue { id }',
-      operands: { issueId: primary.id, subIssueId: related.id, ...('before' in request ? { beforeId: position.id } : { afterId: position.id }) } },
+      operands: { issueId: primary.id, subIssueId: related.id, ...('before' in request ? { beforeId: position!.id } : { afterId: position!.id }) } },
     payload => nodeId(payload.issue) === primary.id ? applied : null, dependencies);
   }
   if (operation === 'subAdd' || operation === 'subRemove') {

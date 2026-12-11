@@ -72,8 +72,10 @@ export async function writeIssueCheckpoints(collection: Collection, operations: 
   signal: AbortSignal): Promise<Map<string, number>> {
   const revisions = new Map<string, number>();
   if (operations.length === 0) return revisions;
-  const limits = await collection.limits({ signal });
-  const measurement = await collection.measureBatch(operations, { signal });
+  const [limits, measurement] = await Promise.all([
+    collection.limits({ signal }),
+    collection.measureBatch(operations, { signal }),
+  ]);
   let offset = 0;
   while (offset < operations.length) {
     let end = offset;

@@ -6,6 +6,7 @@ import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testin
 import { TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1 } from '@happier-dev/triage-protocol/v1';
 
 import { createTriageIssueEventSourceAdapterV1 } from './issueObserver.js';
+import { writeIssueCheckpoints } from './issueCheckpoint.js';
 import { TRIAGE_ISSUE_EVENT_LOCAL_ID_V1 } from './issueSource.js';
 
 function createDeferred<T>() {
@@ -163,5 +164,45 @@ describe('Flow #17A createTriageIssueEventSourceAdapterV1 save() concurrent tran
     }
     await savePromise;
     expect(rows.size).toBe(batchCount);
+  });
+
+  it('overlaps collection.limits and collection.measureBatch concurrently in writeIssueCheckpoints', async () => {
+    const { collection } = createMemoryCheckpointCollection();
+    const limitsGate = createDeferred<Awaited<ReturnType<typeof collection.limits>>>();
+    const measureGate = createDeferred<Awaited<ReturnType<typeof collection.measureBatch>>>();
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const origLimits = collection.limits;
+    const origMeasure = collection.measureBatch;
+    collection.limits = async () => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      const res = await limitsGate.promise;
+      inFlight -= 1;
+      return res;
+    };
+    collection.measureBatch = async (ops) => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      const res = await measureGate.promise;
+      inFlight -= 1;
+      return res;
+    };
+
+    const controller = new AbortController();
+    const op = {
+      kind: 'put' as const,
+      expectedRevision: 0,
+      value: { id: 'cp-1', sourceInstanceId: 'inst-1', checkpoint: { v: 1 } },
+    };
+    const writePromise = writeIssueCheckpoints(collection as never, [op as never], controller.signal);
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+
+    const bothStarted = peakInFlight === 2;
+    limitsGate.resolve(await origLimits());
+    measureGate.resolve(await origMeasure([op]));
+    await writePromise;
+
+    expect(bothStarted).toBe(true);
   });
 });
