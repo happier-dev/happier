@@ -305,3 +305,24 @@ it('pages an exact file hint within the retained partial coverage envelope', asy
   expect([...first.value.observations, ...last.value.observations]).toEqual(unbounded.value.observations);
   expect(Buffer.byteLength(JSON.stringify(last))).toBeLessThanOrEqual(budget);
 });
+
+it('pages complete observations when the changed file ends in an incomplete append', async () => {
+  const { file, read } = await setup();
+  const initial = await read();
+  if (!initial.ok || initial.value.outcome !== 'advanced') throw new Error('Expected initial accounting');
+
+  await appendFile(file, line('second', 20) + line('third', 30) + '{"id":"tail","total":40');
+  const unbounded = await read(initial.value.nextCursor, [file]);
+  if (!unbounded.ok || unbounded.value.outcome !== 'advanced') throw new Error('Expected appended accounting');
+  expect(unbounded.value.coverage).toEqual({ complete: false, reason: 'partial_appended_record' });
+
+  const budget = Buffer.byteLength(JSON.stringify(unbounded)) - 1;
+  const first = await read(initial.value.nextCursor, [file], budget);
+  expect(first).toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: { complete: false, reason: 'reading' } } });
+  if (!first.ok || first.value.outcome !== 'advanced') throw new Error('Expected first accounting page');
+  const last = await read(first.value.nextCursor, [file], budget);
+  if (!last.ok || last.value.outcome !== 'advanced') throw new Error('Expected final accounting page');
+  expect(last.value.coverage).toEqual(unbounded.value.coverage);
+  expect([...first.value.observations, ...last.value.observations]).toEqual(unbounded.value.observations);
+  expect(await read(last.value.nextCursor, [file], budget)).toEqual({ ok: true, value: { outcome: 'unchanged' } });
+});

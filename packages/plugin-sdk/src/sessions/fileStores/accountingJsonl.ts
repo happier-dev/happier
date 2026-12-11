@@ -396,7 +396,8 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
             cursorEnvelopeBytes = jsonBytes({ ...cursor, files: {} });
             advancedEnvelopeBytes = measureAdvancedEnvelope();
           }
-          const coverageEnvelopeBytes = retainedPartialTails > 0
+          // Unread bytes in the current file can end with an unfinished record.
+          const coverageEnvelopeBytes = retainedPartialTails > 0 || frontier.offset < size
             ? Math.max(advancedEnvelopeBytes, partialTailEnvelopeBytes) : advancedEnvelopeBytes;
           const needsFrontierMeasure = projection.observations.length > 0 || !oldWitness || incompleteChanged
             || !sameJsonlState(frontier.state, oldState)
