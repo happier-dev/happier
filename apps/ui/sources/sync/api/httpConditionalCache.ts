@@ -41,13 +41,30 @@ export type ResolvedHttpConditionalScope = Readonly<{
     scopeKey: string;
     serverId: string;
     accountId: string;
+    tokenFingerprint: string;
 }>;
 
 type StoredScopeMeta = Readonly<{
     namespace: string;
     serverId: string;
     accountId: string;
+    tokenFingerprint: string;
 }>;
+
+type InFlightConditionalRequest = {
+    promise: Promise<unknown>;
+    controller: AbortController;
+    activeWaiters: number;
+};
+
+function createAbortError(): Error {
+    if (typeof DOMException === 'function') {
+        return new DOMException('The operation was aborted.', 'AbortError');
+    }
+    const error = new Error('The operation was aborted.');
+    error.name = 'AbortError';
+    return error;
+}
 
 const MAX_CONDITIONAL_HTTP_CACHE_ENTRIES = 256;
 const MAX_TOKEN_FINGERPRINT_CACHE_ENTRIES = 32;
@@ -63,7 +80,7 @@ const conditionalEntries = new LruMap<string, ConditionalHttpCacheEntry<unknown>
 });
 
 const scopeMetaByCacheKey = new Map<string, StoredScopeMeta>();
-const inFlightRequests = new Map<string, Promise<unknown>>();
+const inFlightRequests = new Map<string, InFlightConditionalRequest>();
 
 function normalizeString(value: string | null | undefined): string {
     return typeof value === 'string' ? value.trim() : '';
@@ -193,6 +210,7 @@ export function resolveHttpConditionalScope(
         scopeKey,
         serverId,
         accountId,
+        tokenFingerprint,
     };
 }
 
@@ -226,6 +244,7 @@ export function writeConditionalHttpCache<T>(
         namespace: scope.namespace,
         serverId: scope.serverId,
         accountId: scope.accountId,
+        tokenFingerprint: scope.tokenFingerprint,
     });
     if (scopeMetaByCacheKey.size > MAX_CONDITIONAL_HTTP_CACHE_ENTRIES * 2) {
         for (const key of scopeMetaByCacheKey.keys()) {
@@ -265,25 +284,121 @@ export function invalidateConditionalHttpCacheForServerAccount(
 }
 
 /**
+ * Invalidate all conditional cache entries belonging to one resolved (namespace + Home + Account/bearer) scope.
+ * Preserves isolation for sibling Accounts on the same Home even when only bearer fingerprints are available.
+ */
+export function invalidateConditionalHttpCacheForScope(
+    scope: ResolvedHttpConditionalScope,
+): void {
+    for (const [key, meta] of scopeMetaByCacheKey.entries()) {
+        if (!conditionalEntries.has(key)) {
+            scopeMetaByCacheKey.delete(key);
+            continue;
+        }
+        if (meta.namespace !== scope.namespace || meta.serverId !== scope.serverId) {
+            continue;
+        }
+        const sameAccount = scope.accountId && meta.accountId
+            ? meta.accountId === scope.accountId
+            : scope.tokenFingerprint && meta.tokenFingerprint
+                ? meta.tokenFingerprint === scope.tokenFingerprint
+                : meta.accountId === scope.accountId && meta.tokenFingerprint === scope.tokenFingerprint;
+        if (sameAccount) {
+            conditionalEntries.delete(key);
+            scopeMetaByCacheKey.delete(key);
+        }
+    }
+}
+
+/**
  * Coalesce concurrent in-flight GETs sharing the exact same stable (Account + Home/transport + route/query) key.
+ * When callers pass per-caller AbortSignals, aborting one borrower rejects only that borrower; the underlying
+ * shared transport is aborted only when every coalesced borrower has left.
  */
 export async function runCoalescedConditionalHttpRequest<T>(
     cacheKey: string,
-    start: () => Promise<T>,
+    start: (sharedSignal: AbortSignal) => Promise<T>,
+    signal?: AbortSignal,
 ): Promise<T> {
-    const existing = inFlightRequests.get(cacheKey);
-    if (existing) {
-        return await (existing as Promise<T>);
+    if (signal?.aborted) {
+        throw signal.reason ?? createAbortError();
     }
-    const task = start();
-    inFlightRequests.set(cacheKey, task);
-    try {
-        return await task;
-    } finally {
-        if (inFlightRequests.get(cacheKey) === task) {
-            inFlightRequests.delete(cacheKey);
+    let entry = inFlightRequests.get(cacheKey);
+    if (!entry) {
+        const controller = new AbortController();
+        const created: InFlightConditionalRequest = {
+            promise: Promise.resolve(),
+            controller,
+            activeWaiters: 1,
+        };
+        inFlightRequests.set(cacheKey, created);
+        let task: Promise<T>;
+        try {
+            task = start(controller.signal);
+        } catch (error) {
+            if (inFlightRequests.get(cacheKey) === created) {
+                inFlightRequests.delete(cacheKey);
+            }
+            throw error;
+        }
+        created.promise = task;
+        task.finally(() => {
+            if (inFlightRequests.get(cacheKey) === created) {
+                inFlightRequests.delete(cacheKey);
+            }
+        }).catch(() => {});
+        entry = created;
+    } else {
+        entry.activeWaiters += 1;
+    }
+
+    if (!signal) {
+        try {
+            return await (entry.promise as Promise<T>);
+        } finally {
+            entry.activeWaiters = Math.max(0, entry.activeWaiters - 1);
         }
     }
+
+    const currentEntry = entry;
+    return await new Promise<T>((resolve, reject) => {
+        let settled = false;
+        const releaseWaiter = (abortReason?: unknown) => {
+            if (settled) return;
+            settled = true;
+            signal.removeEventListener('abort', onAbort);
+            currentEntry.activeWaiters = Math.max(0, currentEntry.activeWaiters - 1);
+            if (
+                abortReason !== undefined
+                && currentEntry.activeWaiters === 0
+                && !currentEntry.controller.signal.aborted
+            ) {
+                currentEntry.controller.abort(abortReason);
+            }
+        };
+        const onAbort = () => {
+            const reason = signal.reason ?? createAbortError();
+            releaseWaiter(reason);
+            reject(reason);
+        };
+        if (signal.aborted) {
+            onAbort();
+            return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+        (currentEntry.promise as Promise<T>).then(
+            (value) => {
+                if (settled) return;
+                releaseWaiter();
+                resolve(value);
+            },
+            (error) => {
+                if (settled) return;
+                releaseWaiter();
+                reject(error);
+            },
+        );
+    });
 }
 
 export function resetHttpConditionalCacheForTests(): void {

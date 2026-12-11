@@ -9,6 +9,7 @@ import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/
 import { readHomeAccountReadRevision } from '@/sync/runtime/orchestration/homeAccountChange';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import type { AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
+import { bindHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
 
 import { resolveServerScopedTransport } from './resolveServerScopedTransport';
 
@@ -74,7 +75,7 @@ export function createCapturedServerReadTransport(params: Readonly<{
                 prepared.homeCarrier?.endpointId ?? null, credScopeKey,
             ])
             : null;
-        return {
+        const transport: CapturedServerReadTransport = {
             serverId,
             ...(params.prepareRequest ? { scope: params } : prepared.scope ? { scope: prepared.scope } : {}),
             get key() { return JSON.stringify([bindingKey, readHomeAccountReadRevision(params.serverId)]); },
@@ -87,6 +88,13 @@ export function createCapturedServerReadTransport(params: Readonly<{
                 return await prepared.request(path, requestInit, { recoveryRead: 'unbounded', ...options }, consumeResponse);
             },
         };
+        return bindHttpConditionalTransportScope(transport, {
+            serverId,
+            endpointUrl: canonicalEndpoint,
+            generation: prepared.generation,
+            runtimeOrigin: prepared.runtimeOrigin ?? canonicalEndpoint,
+            homeCarrierEndpointId: prepared.homeCarrier?.endpointId ?? null,
+        });
     }
     const profile = {
         serverUrl: params.profile.serverUrl,
@@ -107,7 +115,7 @@ export function createCapturedServerReadTransport(params: Readonly<{
             null, credScopeKey,
         ])
         : null;
-    return {
+    const transport: CapturedServerReadTransport = {
         serverId,
         ...(params.prepareRequest ? { scope: params } : {}),
         get key() {
@@ -119,13 +127,13 @@ export function createCapturedServerReadTransport(params: Readonly<{
         async read(path, init, options, consumeResponse) {
             throwIfAborted(init?.signal ?? undefined);
             const requestInit = params.prepareRequest ? await params.prepareRequest(path, init) : init;
-            const transport = await resolveServerScopedTransport({ profile, credentials: params.credentials,
+            const scoped = await resolveServerScopedTransport({ profile, credentials: params.credentials,
                 isCurrent: params.isCurrent, onCarrier: params.onCarrier });
             try {
                 throwIfAborted(init?.signal ?? undefined);
                 return await createServerFetchAtEndpoint({
-                    endpointUrl: transport.canonicalServerUrl,
-                    runtimeOrigin: transport.runtimeOrigin,
+                    endpointUrl: scoped.canonicalServerUrl,
+                    runtimeOrigin: scoped.runtimeOrigin,
                     serverId: params.serverId,
                     credentials: params.credentials,
                     accountEncryptionObservation: params.accountEncryptionObservation,
@@ -133,11 +141,15 @@ export function createCapturedServerReadTransport(params: Readonly<{
                     ...(params.isCurrent ? { isCurrent: params.isCurrent } : {}),
                     ...(params.onAuthenticationRefusal ? { onAuthenticationRefusal: params.onAuthenticationRefusal } : {}),
                     superviseReachability: params.superviseReachability,
-                    ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+                    ...(scoped.homeCarrier ? { homeCarrier: scoped.homeCarrier } : {}),
                 })(path, requestInit, { recoveryRead: 'unbounded', ...options }, consumeResponse);
             } finally {
-                await transport.release();
+                await scoped.release();
             }
         },
     };
+    return bindHttpConditionalTransportScope(transport, {
+        serverId,
+        endpointUrl: canonicalEndpoint,
+    });
 }

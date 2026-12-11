@@ -60,6 +60,16 @@ import { encodeBase64 } from '@/encryption/base64';
 import type { PreparedAttachmentSource } from '@/sync/domains/attachments/prepareAttachmentPayloads';
 import { prepareDiscussionAttachmentUpload, requestDiscussionAttachmentUpload, readDiscussionAttachmentStoredContent } from './discussionAttachmentTransport';
 import { requestDiscussionHttp } from './discussionHttp';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    invalidateConditionalHttpCacheForServerAccount,
+    lendHttpConditionalTransportScope,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+} from '@/sync/api/httpConditionalCache';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { readDemoServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
@@ -107,60 +117,105 @@ async function readJson(options: AdapterOptions, actionId: DiscussionActionIdV1,
     const body = bodyOverride ?? bound.body;
     return readTransportJson(options, bound.path, bound.method, body, signal, false, accept);
 }
-const discussionGetEtagCache = new WeakMap<object, Map<string, Readonly<{ etag: string; payload: unknown }>>>();
+const DISCUSSIONS_CACHE_NAMESPACE = 'discussions';
+
+function isReadOnlyDiscussionPostPath(path: string): boolean {
+    const pathname = path.split(/[?#]/, 1)[0];
+    return pathname === DISCUSSION_HTTP_PATHS_V1.readBatch
+        || pathname === DISCUSSION_HTTP_PATHS_V1.exactMessages
+        || pathname === DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1;
+}
+
+function invalidateDiscussionsConditionalCache(scope: ServerAccountScope): void {
+    invalidateConditionalHttpCacheForServerAccount(
+        DISCUSSIONS_CACHE_NAMESPACE,
+        scope.serverId,
+        scope.accountId,
+    );
+}
 
 async function readTransportJson(options: AdapterOptions, path: string, method: string, body: unknown, signal?: AbortSignal,
     recipientKeyPublication = false, accept?: string, errorSchema: Pick<typeof DiscussionReactionErrorResponseV1Schema, 'safeParse'> = DiscussionErrorResponseV1Schema): Promise<unknown> {
     signal?.throwIfAborted();
     const isConditionalGet = method === 'GET' && body === undefined && !recipientKeyPublication;
-    const cacheOwner = options.conditionalCacheOwner ?? options.request;
-    if (!isConditionalGet) {
-        discussionGetEtagCache.delete(cacheOwner);
-    }
-    let cacheMap = isConditionalGet ? discussionGetEtagCache.get(cacheOwner) : undefined;
-    const cacheKey = isConditionalGet ? JSON.stringify([options.scope.serverId, options.scope.accountId, path, accept ?? '']) : '';
-    const cached = isConditionalGet ? cacheMap?.get(cacheKey) : undefined;
-    const headers: Record<string, string> = {
-        ...(accept ? { Accept: accept } : {}),
-        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-        ...(cached ? { 'If-None-Match': cached.etag } : {}),
-    };
-    const init = { method,
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        ...(Object.keys(headers).length > 0 ? { headers } : {}), signal };
-    const response = recipientKeyPublication
-        ? await publishRecipientKeyEnvelopes(() => requestDiscussionHttp(options, path, init), signal)
-        : await requestDiscussionHttp(options, path, init);
-    if (isConditionalGet && response.status === 304 && cached) {
-        return cached.payload;
-    }
-    const payload: unknown = await response.json().catch(() => null);
-    if (!response.ok) {
-        if (isConditionalGet && (response.status === 401 || response.status === 403 || response.status === 404)) {
-            cacheMap?.delete(cacheKey);
-        }
-        const cause = payload && typeof payload === 'object' ? Reflect.get(payload, 'error') : undefined;
-        if (isDemoUnavailable(payload) || isDemoUnavailable(cause)) throw refusal(DEMO_UNAVAILABLE);
-        const parsed = errorSchema.safeParse(payload);
-        const transient = readTransientAvailabilityFailure(cause);
-        throw Object.assign(refusal(transient?.code ?? (parsed.success ? parsed.data.error : response.status === 404 ? 'unsupported_action' : 'outcome_unknown')),
-            { status: response.status });
-    }
+    const isMutation = !isConditionalGet && !isReadOnlyDiscussionPostPath(path);
+
     if (isConditionalGet) {
-        const responseEtag = response.headers.get('etag');
-        if (responseEtag) {
-            if (!cacheMap) {
-                cacheMap = new Map();
-                discussionGetEtagCache.set(cacheOwner, cacheMap);
+        const conditionalScope = resolveHttpConditionalScope({
+            namespace: DISCUSSIONS_CACHE_NAMESPACE,
+            serverId: options.scope.serverId,
+            accountId: options.scope.accountId,
+            request: options.request,
+        });
+        const cacheKey = buildHttpConditionalCacheKey(conditionalScope, `${path}\0${accept ?? ''}`);
+        const result = await runCoalescedConditionalHttpRequest(cacheKey, async (sharedSignal) => {
+            sharedSignal.throwIfAborted();
+            const cached = readConditionalHttpCache<unknown>(cacheKey);
+            const headers: Record<string, string> = {
+                ...(accept ? { Accept: accept } : {}),
+                ...(cached ? { 'If-None-Match': cached.etag } : {}),
+            };
+            const init: RequestInit = {
+                method,
+                ...(Object.keys(headers).length > 0 ? { headers } : {}),
+                signal: sharedSignal,
+            };
+            const response = await requestDiscussionHttp(options, path, init);
+            if (response.status === 304 && cached) {
+                return cached.value;
             }
-            cacheMap.set(cacheKey, { etag: responseEtag, payload });
-        } else {
-            cacheMap?.delete(cacheKey);
-        }
-    } else {
-        discussionGetEtagCache.delete(cacheOwner);
+            const payload: unknown = await response.json().catch(() => null);
+            if (!response.ok) {
+                if (response.status === 401 || response.status === 403 || response.status === 404) {
+                    deleteConditionalHttpCacheEntry(cacheKey);
+                }
+                const cause = payload && typeof payload === 'object' ? Reflect.get(payload, 'error') : undefined;
+                if (isDemoUnavailable(payload) || isDemoUnavailable(cause)) throw refusal(DEMO_UNAVAILABLE);
+                const parsed = errorSchema.safeParse(payload);
+                const transient = readTransientAvailabilityFailure(cause);
+                throw Object.assign(refusal(transient?.code ?? (parsed.success ? parsed.data.error : response.status === 404 ? 'unsupported_action' : 'outcome_unknown')),
+                    { status: response.status });
+            }
+            const responseEtag = response.headers?.get?.('etag')?.trim();
+            writeConditionalHttpCache(conditionalScope, cacheKey, responseEtag ? { etag: responseEtag, value: payload } : null);
+            return payload;
+        }, signal);
+        signal?.throwIfAborted();
+        return result;
     }
-    return payload;
+
+    if (isMutation) {
+        invalidateDiscussionsConditionalCache(options.scope);
+    }
+    try {
+        const headers: Record<string, string> = {
+            ...(accept ? { Accept: accept } : {}),
+            ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        };
+        const init = {
+            method,
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+            ...(Object.keys(headers).length > 0 ? { headers } : {}),
+            signal,
+        };
+        const response = recipientKeyPublication
+            ? await publishRecipientKeyEnvelopes(() => requestDiscussionHttp(options, path, init), signal)
+            : await requestDiscussionHttp(options, path, init);
+        const payload: unknown = await response.json().catch(() => null);
+        if (!response.ok) {
+            const cause = payload && typeof payload === 'object' ? Reflect.get(payload, 'error') : undefined;
+            if (isDemoUnavailable(payload) || isDemoUnavailable(cause)) throw refusal(DEMO_UNAVAILABLE);
+            const parsed = errorSchema.safeParse(payload);
+            const transient = readTransientAvailabilityFailure(cause);
+            throw Object.assign(refusal(transient?.code ?? (parsed.success ? parsed.data.error : response.status === 404 ? 'unsupported_action' : 'outcome_unknown')),
+                { status: response.status });
+        }
+        return payload;
+    } finally {
+        if (isMutation) {
+            invalidateDiscussionsConditionalCache(options.scope);
+        }
+    }
 }
 async function readMutationKey(options: AdapterOptions, discussionId: string, signal?: AbortSignal, taskThread?: DiscussionSummaryV1 | null) {
     const held = options.mutationKeyContext;
@@ -317,7 +372,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 }
             }
             if (actionId === DISCUSSION_REACTION_MUTATE_ACTION_ID_V1) {
-                discussionGetEtagCache.delete(options.conditionalCacheOwner ?? options.request);
+                invalidateDiscussionsConditionalCache(options.scope);
                 const args = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
                 const result = await mutateDiscussionMessageReaction(options, args.discussionId, args.messageId, args.change, signal);
                 if (result.kind === 'succeeded') return { ok: true, reactions: result.value };
@@ -485,12 +540,14 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 if (sealed.status !== 'ready') return failure('discussion_encryption_mode_mismatch');
                 body = buildDiscussionMutationRequestBodyV1({ kind: 'rename', titleContent: sealed.content });
             }
-            const cacheOwner = options.conditionalCacheOwner ?? options.request;
-            const dispatchOptions: AdapterOptions = { ...options, conditionalCacheOwner: cacheOwner, request: (path, init) => {
-                dispatched = true;
-                return options.request(path, init);
-            } };
-            if (byteUpload) discussionGetEtagCache.delete(cacheOwner);
+            const dispatchOptions: AdapterOptions = {
+                ...options,
+                request: lendHttpConditionalTransportScope((path: string, init?: RequestInit) => {
+                    dispatched = true;
+                    return options.request(path, init);
+                }, options.request),
+            };
+            if (byteUpload) invalidateDiscussionsConditionalCache(options.scope);
             const messageRead = actionId === 'discussion.read' ? DiscussionReadInputV1Schema.parse(input) : undefined;
             const listRead = actionId === 'discussion.list' ? DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.list'].parse(input) : undefined;
             const archiveDemand = listRead?.state === 'active' && listRead.cursor === undefined
@@ -593,7 +650,7 @@ export async function executeDiscussionActionInAccountContext(account: LazyActio
     args: Parameters<DiscussionAction>[0], attachmentSources?: readonly PreparedAttachmentSource[], mutationKeyContext?: DiscussionMutationKeyContext) {
     account.assertCurrent();
     const scope = { serverId: account.serverId, accountId: account.accountId };
-    const request = (path: string, init?: RequestInit) => account.request(path, init, { retry: 'none' });
+    const request = lendHttpConditionalTransportScope((path: string, init?: RequestInit) => account.request(path, init, { retry: 'none' }), account.request);
     return createDiscussionActionAdapter({ scope, serverIdentityId: account.serverIdentityId, request, encryption: null, availability, attachmentSources, mutationKeyContext,
         assertCurrent: () => account.assertCurrent(),
         createTaskOptions: () => createUiTaskResourceOptions({ ...scope, credentials: account.credentials,
@@ -620,7 +677,7 @@ export async function executeDiscussionActionInAccountContext(account: LazyActio
 export async function openDiscussionContentInAccountContext(account: LazyActionAccountContext, discussionId: string, signal?: AbortSignal) {
     account.assertCurrent();
     const key = await readMutationKey({ scope: { serverId: account.serverId, accountId: account.accountId },
-        serverIdentityId: account.serverIdentityId, request: (path, init) => account.request(path, init, { retry: 'none' }),
+        serverIdentityId: account.serverIdentityId, request: lendHttpConditionalTransportScope((path: string, init?: RequestInit) => account.request(path, init, { retry: 'none' }), account.request),
         encryption: null, availability: 'available', assertCurrent: () => account.assertCurrent(),
         resolveEncryption: async () => (await account.resolveAccountEncryption(signal)).encryption }, discussionId, signal);
     account.assertCurrent();
@@ -889,7 +946,7 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
             const captured = account;
             const result = await read({ ...options, encryption: null,
                 assertCurrent: () => captured.assertCurrent(),
-                request: (path, init) => captured.request(path, init, { retry: 'none' }),
+                request: lendHttpConditionalTransportScope((path: string, init?: RequestInit) => captured.request(path, init, { retry: 'none' }), captured.request),
                 resolveEncryption: async () => { captured.assertCurrent(); const value = await captured.resolveAccountEncryption();
                     captured.assertCurrent(); return value.encryption; } });
             captured.assertCurrent();

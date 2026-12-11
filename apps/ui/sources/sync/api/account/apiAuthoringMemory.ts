@@ -12,52 +12,70 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { createAuthoringMemoryCipher } from '@/sync/encryption/authoringMemoryEncryption';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import type { ServerFetchOptions } from '@/sync/http/client';
 import { createAuthoringMemorySync } from '@/sync/engine/authoringMemory/authoringMemorySync';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    invalidateConditionalHttpCacheForScope,
+    lendHttpConditionalTransportScope,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+} from '@/sync/api/httpConditionalCache';
+
+const AUTHORING_MEMORY_CACHE_NAMESPACE = 'authoring-memory';
 
 /** Reuses the reserved Account-row route shape with an exact Home/Account request. */
 export function createApiAuthoringMemoryTransport(options: Readonly<{
     request(path: string, init?: RequestInit): Promise<Response>;
+    serverId?: string;
+    accountId?: string;
+    token?: string;
 }>): AuthoringMemoryTransport {
-    const inFlightReads = new Map<string, Promise<unknown>>();
-    const conditionalCache = new Map<string, Readonly<{ etag: string; value: unknown }>>();
+    const resolveScope = () => resolveHttpConditionalScope({
+        namespace: AUTHORING_MEMORY_CACHE_NAMESPACE,
+        serverId: options.serverId,
+        accountId: options.accountId,
+        token: options.token,
+        request: options.request,
+    });
 
     async function readConditional<T>(targetPath: string, parse: (value: unknown) => T): Promise<T> {
-        const existing = inFlightReads.get(targetPath);
-        if (existing) return await (existing as Promise<T>);
-        const task = (async () => {
-            const cached = conditionalCache.get(targetPath);
+        const scope = resolveScope();
+        const cacheKey = buildHttpConditionalCacheKey(scope, targetPath);
+        return await runCoalescedConditionalHttpRequest(cacheKey, async () => {
+            const cached = readConditionalHttpCache<T>(cacheKey);
             const response = await options.request(
                 targetPath,
                 cached ? { headers: { 'If-None-Match': cached.etag } } : undefined,
             );
             if (response.status === 304 && cached) {
-                return cached.value as T;
+                return cached.value;
             }
             if (!response.ok && response.status !== 409) {
                 if (response.status === 401 || response.status === 403 || response.status === 404) {
-                    conditionalCache.delete(targetPath);
+                    deleteConditionalHttpCacheEntry(cacheKey);
                 }
                 const message = `Authoring memory request failed (${response.status})`;
                 if (response.status === 503) throw new RetryableServerResponseError(response.status, message);
                 throw new Error(message);
             }
             const parsed = parse(await response.json());
-            const responseEtag = response.headers.get('etag');
+            const responseEtag = response.headers?.get?.('etag')?.trim();
             if (response.ok && responseEtag) {
-                conditionalCache.set(targetPath, { etag: responseEtag, value: parsed });
+                writeConditionalHttpCache(scope, cacheKey, { etag: responseEtag, value: parsed });
             } else {
-                conditionalCache.delete(targetPath);
+                deleteConditionalHttpCacheEntry(cacheKey);
             }
             return parsed;
-        })();
-        inFlightReads.set(targetPath, task);
-        try { return await task; }
-        finally { if (inFlightReads.get(targetPath) === task) inFlightReads.delete(targetPath); }
+        });
     }
 
     async function requestMutation(targetPath: string, init: RequestInit): Promise<unknown> {
-        conditionalCache.clear();
-        inFlightReads.clear();
+        const invalidate = () => invalidateConditionalHttpCacheForScope(resolveScope());
+        invalidate();
         try {
             const response = await options.request(targetPath, init);
             // CAS conflicts are typed successful domain outcomes, not transport retries.
@@ -69,7 +87,7 @@ export function createApiAuthoringMemoryTransport(options: Readonly<{
             }
             return await response.json();
         } finally {
-            conditionalCache.clear();
+            invalidate();
         }
     }
     const path = (key: string) => `${AUTHORING_MEMORY_ROUTE_V1}/${encodeURIComponent(key)}`;
@@ -89,7 +107,12 @@ export async function createAuthoringMemorySyncInContext(account: LazyActionAcco
 ): Promise<ReturnType<typeof createAuthoringMemorySync>> {
     const request = options.request ?? account.request;
     return createAuthoringMemorySync({ ...options,
-        transport: createApiAuthoringMemoryTransport({ request }),
+        transport: createApiAuthoringMemoryTransport({
+            request,
+            serverId: account.serverId,
+            accountId: account.accountId,
+            token: account.credentials.token,
+        }),
         resolveCipher: async usage => {
             account.assertCurrent();
             const { encryption } = await account.resolveAccountEncryption();
@@ -108,8 +131,9 @@ export async function readAuthoringMemoryLastUsedProfileInContext(
 ): Promise<string | null> {
     const assertCurrent = () => { signal?.throwIfAborted(); account.assertCurrent(); };
     assertCurrent();
-    const request: typeof account.request = (path, init, options) => account.request(path,
+    const rawRequest: typeof account.request = (path: string, init?: RequestInit, options?: ServerFetchOptions) => account.request(path,
         { ...init, signal }, { ...options, retry: 'none' });
+    const request: typeof account.request = lendHttpConditionalTransportScope(rawRequest, account.request);
     const { encryption } = await account.resolveAccountEncryption();
     const storage = await resolveAccountScopedStorageContext(account.credentials, {
         encryption, request, serverId: account.serverId, serverUrl: account.endpointUrl, signal,
@@ -117,7 +141,12 @@ export async function readAuthoringMemoryLastUsedProfileInContext(
     });
     assertCurrent();
     const cipher = createAuthoringMemoryCipher({ ...storage, randomBytes: getRandomBytes });
-    const transport = createApiAuthoringMemoryTransport({ request });
+    const transport = createApiAuthoringMemoryTransport({
+        request,
+        serverId: account.serverId,
+        accountId: account.accountId,
+        token: account.credentials.token,
+    });
     const row = await transport.read('lastUsedProfile');
     assertCurrent();
     if (row.status !== 'present') return null;

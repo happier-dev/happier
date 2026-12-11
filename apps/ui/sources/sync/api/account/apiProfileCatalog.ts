@@ -38,6 +38,17 @@ import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema, Prof
 import { readUiVisibleProfileCatalogSnapshot, readUiSelectedProfileCatalogProfile } from '@/sync/domains/profiles/aiLaunchProfileCollection';
 import { readAuthoringMemoryLastUsedProfileInContext } from './apiAuthoringMemory';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    invalidateConditionalHttpCacheForServerAccount,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+} from '@/sync/api/httpConditionalCache';
+
+const PROFILE_ROWS_CACHE_NAMESPACE = 'profile-rows';
 
 export type ProfileRowMutationResponseV1 = ReturnType<typeof ProfileRowMutationResponseV1Schema.parse>;
 
@@ -76,13 +87,44 @@ export async function withProfileAccount<T>(scope: ServerAccountScope, signal: A
 }
 
 async function readResponse(context: ProfileAccountContext, path: string, signal?: AbortSignal): Promise<unknown> {
-    const response = await context.request(path, { method: 'GET', signal }, { retry: 'none' });
-    context.assertCurrent();
-    if (response.status === 401) throw new ProfileRowOperationError('unauthorized');
-    if (response.status === 403) throw new ProfileRowOperationError('forbidden');
-    if (response.status === 404) throw new ProfileRowOperationError('unsupported');
-    if (response.status >= 500 || response.status === 408 || response.status === 429) throw new ProfileRowOperationError('unreachable');
-    const value: unknown = await response.json();
+    const scope = resolveHttpConditionalScope({
+        namespace: PROFILE_ROWS_CACHE_NAMESPACE,
+        token: context.credentials.token,
+        credentials: context.credentials,
+        serverId: context.serverId,
+        accountId: context.accountId,
+        endpointUrl: context.endpointUrl,
+        request: context.request,
+    });
+    const cacheKey = buildHttpConditionalCacheKey(scope, path);
+    const value = await runCoalescedConditionalHttpRequest(cacheKey, async (sharedSignal) => {
+        const cached = readConditionalHttpCache<unknown>(cacheKey);
+        const response = await context.request(path, {
+            method: 'GET',
+            ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
+            signal: sharedSignal,
+        }, { retry: 'none' });
+        if (response.status === 304 && cached) {
+            return cached.value;
+        }
+        if (response.status === 401) {
+            deleteConditionalHttpCacheEntry(cacheKey);
+            throw new ProfileRowOperationError('unauthorized');
+        }
+        if (response.status === 403) {
+            deleteConditionalHttpCacheEntry(cacheKey);
+            throw new ProfileRowOperationError('forbidden');
+        }
+        if (response.status === 404) {
+            deleteConditionalHttpCacheEntry(cacheKey);
+            throw new ProfileRowOperationError('unsupported');
+        }
+        if (response.status >= 500 || response.status === 408 || response.status === 429) throw new ProfileRowOperationError('unreachable');
+        const json: unknown = await response.json();
+        const etag = response.headers?.get?.('etag')?.trim();
+        writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: json } : null);
+        return json;
+    }, signal);
     context.assertCurrent();
     return value;
 }
@@ -330,15 +372,23 @@ async function mutateWithContext(context: ProfileAccountContext, mutation: Profi
 async function requestProfileMutation<T>(context: ProfileAccountContext, path: string, input: unknown,
     parse: (value: unknown) => T | null, signal?: AbortSignal): Promise<T> {
     context.assertCurrent();
+    const invalidate = () => invalidateConditionalHttpCacheForServerAccount(
+        PROFILE_ROWS_CACHE_NAMESPACE,
+        context.serverId,
+        context.accountId,
+    );
+    invalidate();
     let response: Response;
     try {
         response = await context.request(path, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal,
         }, { retry: 'none' });
     } catch (error) {
+        invalidate();
         const outcome = classifyHttpMutationRequestFailure({ error, issued: true, signal });
         throw new ProfileRowOperationError(outcome === 'not_dispatched' ? 'unreachable' : outcome, error);
     }
+    invalidate();
     const parsed = parse(await response.json().catch(() => null));
     if (parsed === null) throw new ProfileRowOperationError(response.ok ? 'outcome_unknown' : `profile_row_http_${response.status}`);
     return parsed;

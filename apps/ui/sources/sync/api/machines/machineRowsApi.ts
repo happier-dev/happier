@@ -19,6 +19,15 @@ import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { createServerRequestForExplicitServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { createRpcCallError } from '@/sync/runtime/rpcErrors';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    writeConditionalHttpCache,
+} from '@/sync/api/httpConditionalCache';
+
+const MACHINES_CENSUS_CACHE_NAMESPACE = 'machines-census';
 
 const selectedReads = createScopedBatchResolutionSingleFlight<MachinePublishedRowV1 | null>();
 type MachineCensus = Readonly<{ rows: readonly FetchedMachineRow[] | null; validator: string | null }>;
@@ -205,13 +214,53 @@ export async function readMachineCensus(params: Readonly<{
     if (params.compactRevoked) query.set('revokedProjection', 'compact');
     if (params.daemonStateScope) query.set('daemonStateScope', params.daemonStateScope);
     const path = `/v1/machines?${query}`;
+    const headers = new Headers(params.headers);
+    const rawAuthorization = headers.get('Authorization');
+    const bearerToken = rawAuthorization?.startsWith('Bearer ') ? rawAuthorization.slice(7).trim() : undefined;
+    headers.set('Accept', MACHINE_PRESENCE_EVENTS_PROJECTION_V1);
+    const accessClassHeaders = readMachineAccessClassHeaders(params.readTransport?.serverId);
+    for (const [name, value] of Object.entries(accessClassHeaders)) {
+        headers.set(name, value);
+    }
+    const conditionalScope = !params.fresh
+        ? resolveHttpConditionalScope({
+            namespace: MACHINES_CENSUS_CACHE_NAMESPACE,
+            token: bearerToken,
+            serverId: params.readTransport?.serverId,
+            request: params.readTransport ?? params.request,
+        })
+        : null;
+    const accessClassMarker = accessClassHeaders[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] ?? '';
+    const conditionalCacheKey = conditionalScope
+        ? buildHttpConditionalCacheKey(
+            conditionalScope,
+            `${path}\0ac:${accessClassMarker}\0sk:${params.sharedScopeKey ?? ''}`,
+        )
+        : null;
+    const cachedCensus = (!params.validator && conditionalCacheKey)
+        ? readConditionalHttpCache<readonly FetchedMachineRow[]>(conditionalCacheKey)
+        : undefined;
+    const effectiveValidator = params.validator ?? cachedCensus?.etag;
+    if (effectiveValidator) headers.set('If-None-Match', effectiveValidator);
+
     const consume = async (response: Response): Promise<MachineCensus> => {
-        if (response.status === 304 && params.validator) return { rows: null, validator: params.validator };
+        if (response.status === 304) {
+            if (params.validator) return { rows: null, validator: params.validator };
+            if (cachedCensus) {
+                return {
+                    rows: [...cachedCensus.value],
+                    validator: response.headers?.get?.('ETag')?.trim() || cachedCensus.etag,
+                };
+            }
+        }
+        if (!response.ok && conditionalCacheKey && (response.status === 401 || response.status === 403 || response.status === 404)) {
+            deleteConditionalHttpCacheEntry(conditionalCacheKey);
+        }
         assertMachineReadResponse(response);
         // Incumbent census admission/opening validates these rows. This owner
         // shares only the physical observation, never a decrypted authority.
-        const rows = await response.json() as FetchedMachineRow[];
-        return { validator: response.headers.get('ETag'), rows: rows.map(({
+        const rawRows = await response.json() as FetchedMachineRow[];
+        const rows = rawRows.map(({
             presenceTransitions, historicalContentOmitted: _clientState, ...row
         }): FetchedMachineRow => {
             // Full rows always have metadata, including when content is withheld.
@@ -222,14 +271,14 @@ export async function readMachineCensus(params: Readonly<{
             if (presenceTransitions === null) return { ...machine, presenceTransitions };
             const parsed = MachinePresenceTransitionsV1Schema.safeParse(presenceTransitions);
             return parsed.success ? { ...machine, presenceTransitions: parsed.data } : machine;
-        }) };
+        });
+        const validator = response.headers.get('ETag');
+        if (conditionalScope && conditionalCacheKey) {
+            const trimmedEtag = validator?.trim();
+            writeConditionalHttpCache(conditionalScope, conditionalCacheKey, trimmedEtag ? { etag: trimmedEtag, value: rows } : null);
+        }
+        return { validator, rows };
     };
-    const headers = new Headers(params.headers);
-    headers.set('Accept', MACHINE_PRESENCE_EVENTS_PROJECTION_V1);
-    for (const [name, value] of Object.entries(readMachineAccessClassHeaders(params.readTransport?.serverId))) {
-        headers.set(name, value);
-    }
-    if (params.validator) headers.set('If-None-Match', params.validator);
     if (!params.readTransport) {
         if (!params.sharedScopeKey) return consume(await params.request(path, { headers, signal: params.signal }));
         return censusReads.run(

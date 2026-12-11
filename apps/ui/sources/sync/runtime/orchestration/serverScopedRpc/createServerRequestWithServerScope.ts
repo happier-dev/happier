@@ -20,6 +20,10 @@ import {
     lendAccountEncryptionObservation,
     type AccountEncryptionObservationBinding,
 } from '@/sync/http/accountEncryptionObservationBinding';
+import {
+    bindHttpConditionalTransportScope,
+    lendHttpConditionalTransportScope,
+} from '@/sync/api/httpConditionalCache';
 
 import { resolveServerAccountRequestContext } from './resolveServerAccountRequestContext';
 import { onceAsync } from './resolveServerScopedTransport';
@@ -99,7 +103,7 @@ export function createServerRequestForExplicitServerScope(params: Readonly<{
         return consumeResponse ? await runtimeFetchWithServerReachability(requestParams, consumeResponse)
             : await runtimeFetchWithServerReachability(requestParams);
     }
-    return lendAccountEncryptionObservation(request, endpointRequest);
+    return lendHttpConditionalTransportScope(lendAccountEncryptionObservation(request, endpointRequest), endpointRequest);
 }
 
 export type ServerAccountRequestAuthority = Readonly<{
@@ -147,7 +151,7 @@ export function createServerRequestWithServerScope(params: Readonly<{
     preferScoped?: boolean;
     activeRequest: RawServerAccountRequest;
 }>): (path: string, init?: RequestInit, options?: ServerAccountRequestOptions) => Promise<Response> {
-    return async (path: string, init?: RequestInit, options?: ServerAccountRequestOptions) => {
+    const request = async (path: string, init?: RequestInit, options?: ServerAccountRequestOptions) => {
         if (isDemoRuntimeInstalled()) return runtimeFetch(path, init);
         const context = await resolveServerAccountRequestContext({
             serverId: params.serverId ?? null,
@@ -174,6 +178,16 @@ export function createServerRequestWithServerScope(params: Readonly<{
             if (context.scope === 'scoped') await context.release?.();
         }
     };
+    const explicitServerId = params.serverId?.trim();
+    if (explicitServerId) {
+        const profile = getServerProfileById(explicitServerId);
+        const endpointUrl = profile?.canonicalServerUrl ?? profile?.serverUrl;
+        return bindHttpConditionalTransportScope(request, {
+            serverId: explicitServerId,
+            ...(endpointUrl ? { endpointUrl } : {}),
+        });
+    }
+    return lendHttpConditionalTransportScope(request, params.activeRequest);
 }
 
 type ServerAccountRequestTarget =
@@ -240,8 +254,11 @@ export async function captureServerRequestAuthorityForServerAccountScope(params:
         scope: resolvedScope,
         context,
         ...(context.readTransport ? { readTransport: context.readTransport } : {}),
-        request: preparedRequest !== request && context.credentials
-            ? lendAccountEncryptionObservation(preparedRequest, request)
+        request: preparedRequest !== request
+            ? lendHttpConditionalTransportScope(
+                context.credentials ? lendAccountEncryptionObservation(preparedRequest, request) : preparedRequest,
+                request,
+            )
             : preparedRequest,
         release,
         transferCarrierCustody,
@@ -270,6 +287,12 @@ export function createServerRequestForServerAccountScope(params: Readonly<{
                 status: response.status, statusText: response.statusText, headers: response.headers,
             });
         });
+    const boundProfile = getServerProfileById(params.scope.serverId);
+    const boundEndpointUrl = boundProfile?.canonicalServerUrl ?? boundProfile?.serverUrl;
+    bindHttpConditionalTransportScope(request, {
+        serverId: params.scope.serverId,
+        ...(boundEndpointUrl ? { endpointUrl: boundEndpointUrl } : {}),
+    });
     return bindCurrentAccountEncryptionObservation(request, (credentials) => {
         if (readCredentialAuthorityKind(credentials.token) === 'api_token') return null;
         let accountId: string;
