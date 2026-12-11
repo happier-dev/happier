@@ -1481,6 +1481,7 @@ export default {
           text: 'Open Insert on the canvas and pick icons and illustrations from the packs you installed, each with its licence attached. Device photos, repository images and SVG files come in the same way.',
           points: [
             '<b>SVGs are cleaned first.</b> Scripts and external references are removed before the file reaches the canvas.',
+            '<b>Remove an image background.</b> In 0.3 development builds, a connected Machine makes the cutout. Undo restores the original image.',
             '<b>Finished frame, straight to Social.</b> Send it to Social and a draft opens with the image attached, ready for review.',
           ],
           link: { href: '/features/growth#social-approval', label: 'Review the draft in Social →' },
