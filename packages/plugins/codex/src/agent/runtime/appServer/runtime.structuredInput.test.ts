@@ -4,22 +4,24 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { AgentRuntimeJsonValueSchema, type AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildAttachmentMessageMeta, buildUploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createAgentInputFilesService } from '@/session/attachments/createAgentInputFilesService';
 import { resolveTrustedSessionAttachmentLocalImagePaths } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
 import { admitSessionStructuredInputV1 } from '@/session/services/admitSessionStructuredInputV1';
+import { createCodexNativeEventFixture } from './client.test-support.js';
 import { createCodexAppServerRpcError } from './compatibility.js';
-import { SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createCodexNativeAppServerSessionRuntime } from './native.js';
+import { createCodexAppServerRuntime, startCodexAppServerRuntime } from './runtime.js';
 
 const UPLOAD_PATH = '.happier/uploads/messages/m1/screenshot.png';
 const VERIFIED_INPUT_FILES: AgentSessionInputFilesService = {
   readVerifiedImage: async () => ({ url: 'data:image/png;base64,verified-pixels', mimeType: 'image/png' }),
 };
 
-const clientState = vi.hoisted(() => {
+const clientState = (() => {
   const requests: Array<{ method: string; params: unknown }> = [];
   const notificationHandlers = new Map<string, (params: unknown) => void | Promise<void>>();
   let turnStartCount = 0;
@@ -106,45 +108,13 @@ const clientState = vi.hoisted(() => {
         });
     },
   };
-});
-
-vi.mock('./client.js', async () => {
-  const { createCodexNativeEventFixture } = await import('./client.test-support.js');
-  return {
-  createCodexAppServerClient: vi.fn(async () => {
-    const nativeReceipts = createCodexNativeEventFixture();
-    return {
-    onNativeEvent: nativeReceipts.onNativeEvent,
-    launchFeatures: {
-      realtimeConversationAdvertised: false,
-    },
-    request: clientState.request,
-    notify: clientState.notify,
-    registerRequestHandler: clientState.registerRequestHandler,
-    registerNotificationHandler(method: string, handler: (params: unknown) => void | Promise<void>) {
-      return clientState.registerNotificationHandler(method, (params) => {
-        nativeReceipts.publish(method, params);
-        return handler(params);
-      });
-    },
-    onExit: clientState.onExit,
-    dispose: vi.fn(async () => undefined),
-  }; }),
-  isCodexAppServerOversizedJsonFrameError: vi.fn(() => false),
-  resolveCodexHome: (env: Readonly<Record<string, string | undefined>>) =>
-    env.CODEX_HOME ?? '/home/test/.codex',
-}; });
-
-import { createCodexAppServerClient } from './client.js';
-import { createCodexNativeAppServerSessionRuntime } from './native.js';
-import { createCodexAppServerRuntime, startCodexAppServerRuntime } from './runtime.js';
+})();
 
 function createRuntime(inputFiles?: AgentSessionInputFilesService, mcpCapture?: {
   mcpServers: Record<string, unknown>;
   debug: (message: string, fields?: Readonly<Record<string, unknown>>) => void;
   nativeVersion: string;
 }, directory = '/workspace') {
-  const exec = Object.freeze({}) as unknown as ExecService;
   return createCodexAppServerRuntime({
     host: {
       ...(inputFiles ? { inputFiles } : {}),
@@ -162,15 +132,26 @@ function createRuntime(inputFiles?: AgentSessionInputFilesService, mcpCapture?: 
           toRecordId: 'paug_v1_to',
         }),
       },
-      createClient: async (request) => {
-        const client = await createCodexAppServerClient({
-          exec,
-          cwd: request.cwd,
-          processEnv: request.processEnv,
-          configOverrides: request.configOverrides,
-          disableUserMcpServers: request.disableUserMcpServers,
-        });
-        return mcpCapture ? { ...client, launchFeatures: { ...client.launchFeatures, nativeVersion: mcpCapture.nativeVersion } } : client;
+      async createClient() {
+        const nativeReceipts = createCodexNativeEventFixture();
+        return {
+          onNativeEvent: nativeReceipts.onNativeEvent,
+          launchFeatures: {
+            realtimeConversationAdvertised: false,
+            nativeVersion: mcpCapture?.nativeVersion,
+          },
+          request: clientState.request,
+          notify: clientState.notify,
+          registerRequestHandler: clientState.registerRequestHandler,
+          registerNotificationHandler(method: string, handler: (params: unknown) => void | Promise<void>) {
+            return clientState.registerNotificationHandler(method, (params) => {
+              nativeReceipts.publish(method, params);
+              return handler(params);
+            });
+          },
+          onExit: clientState.onExit,
+          dispose: async () => undefined,
+        };
       },
     },
     directory,
