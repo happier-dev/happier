@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { USAGE_COACH_APPLY_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { resolveCliApprovalDecisionPlacement } from './decisionPlacement';
 
 const sessionCaller = {
@@ -80,6 +82,27 @@ function sessionListAsk(signed: boolean) {
 }
 
 describe('where a deciding CLI carries an approved decision', () => {
+  it('resumes a terminal Coach remedy on the terminal that supports its headless execution', () => {
+    const request = ApprovalRequestV2Schema.parse({
+      v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'cli' }, requestedSurface: 'cli',
+      approval: { flow: 'deferred', result: 'required' },
+      actionId: USAGE_COACH_APPLY_ACTION_ID,
+      actionArgs: { evidenceKey: 'mcp-overhead-evidence', query: normalizeUsageQuery({
+        session: ['fixture-session'], period: { startMs: 100, endMs: 200 }, includeCoach: true,
+      }) },
+      summary: 'Apply the witnessed Coach remedy',
+      executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
+        serverId: 'home', serverIdentityId: 'srv_home', accountId: 'owner',
+        actionId: USAGE_COACH_APPLY_ACTION_ID, requestId: 'coach-apply' },
+    });
+    const terminal = { hostsMachineExecution: false, hasClientPort: false };
+    expect(resolveCliApprovalDecisionPlacement({ ...terminal, request })).toEqual({ kind: 'local' });
+    expect(resolveCliApprovalDecisionPlacement({ ...terminal, request: {
+      ...request, executionOriginV1: { ...request.executionOriginV1, authority: 'account_automation' },
+    } })).toEqual({ kind: 'unavailable' });
+  });
+
   it('hands a forwarded Session Ask to its origin daemon instead of executing under the Machine carrier', () => {
     expect(
       resolveCliApprovalDecisionPlacement({

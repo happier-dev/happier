@@ -4,6 +4,7 @@ import {
   type ApprovalRequestV2,
   type StoredApprovalRequestV2,
 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { USAGE_COACH_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 
 export type CliApprovalDecisionPlacement =
   | Readonly<{ kind: 'local' }>
@@ -44,7 +45,10 @@ export function resolveCliApprovalDecisionPlacement(
     !origin.principalId &&
     !origin.credentialId &&
     isPresentUserHostInvocation({ ...origin, actionCaller: origin.caller }) &&
-    input.executesTerminalClientAction?.(input.request.actionId) === true;
+    // Protocol already executes Coach through its headless continuation when
+    // the client port reports noClient. Its terminal Ask can use that path too.
+    (USAGE_COACH_ACTION_IDS.some(id => id === input.request.actionId) ||
+      input.executesTerminalClientAction?.(input.request.actionId) === true);
   const remoteClientReplay =
     executor.kind === 'app' &&
     executor.placement === 'client' &&
