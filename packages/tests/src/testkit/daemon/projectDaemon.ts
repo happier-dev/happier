@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
@@ -31,7 +32,7 @@ import { createRequesterAccountSettingsPublication } from '../../../../../apps/c
 import { createRequesterApprovalProfilePublication } from '../../../../../apps/cli/src/settings/profiles/hydrateProfileCatalog';
 import { createInvocationSavedSecretOperationContextV1 } from '../../../../../apps/cli/src/settings/secrets/savedSecretOperationContext';
 import { createSnapshotActionSettingsProvider } from '../../../../../apps/cli/src/settings/actionsSettingsProvider';
-import { createTestAuth, createTestTerminalAuth } from '../auth';
+import { createTestAccountRecoveryAuth, createTestAuth, createTestTerminalAuth } from '../auth';
 import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../cliAuth';
 import { fetchJson } from '../http';
 import { runCliJson } from '../uiE2e/cliJson';
@@ -149,8 +150,28 @@ export async function startProjectDaemonFixture(params: Readonly<{
     if (!advertisedServerId) throw new Error('Fixture Home identity unavailable');
     const serverId = advertisedServerId;
     async function createAccount(name: string) {
-      const auth = await createTestAuth(server.baseUrl);
+      const auth = await createTestAccountRecoveryAuth(server.baseUrl, await createTestAuth(server.baseUrl));
+      // Issue the terminal credential before PQ enrollment switches future recovery challenges to ML-DSA-65.
       const terminal = await createTestTerminalAuth(server.baseUrl, auth);
+      const createdAccountId = readAccountIdFromToken(auth.token);
+      if (!createdAccountId) throw new Error('Project Account credential omitted its Account ID');
+      await enrollAccountFromRecoverySecretV1({
+        homeId: serverId,
+        accountId: createdAccountId,
+        recoverySecret: auth.accountSigningSeed,
+        randomBytes: length => new Uint8Array(randomBytes(length)),
+        credentialIsCurrent: async () => true,
+        mutate: async body => {
+          const response = await fetchJson<{ error?: string }>(`${server.baseUrl}/v1/account/encryption`, {
+            method: 'PATCH',
+            headers: { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          if (response.status === 409 && response.data?.error === 'account_pq_enrollment_conflict') return null;
+          if (response.status !== 200) throw new Error(`Project Account PQ enrollment failed (${response.status})`);
+          return AccountPqEnrollmentMutationResponseV1Schema.parse(response.data);
+        },
+      });
       const decodedCredentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({ auth: terminal, mode: 'dataKey' }));
       if (!decodedCredentials) throw new Error('Project Account terminal credentials unavailable');
       const credentials = decodedCredentials;

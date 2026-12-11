@@ -12,6 +12,8 @@ import { ApprovalRequestPublicSettlementSchema } from '@happier-dev/protocol/app
 import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { MachinePresetActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { ManagedMachinePresetRecipientCensusResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealManagedMachinePresetContentV1, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { MachineIsolationGetResultV1Schema } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
 import { ManagedListOutputV1Schema, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -207,14 +209,18 @@ async function createPreset(name: string, extra: Partial<ManagedMachinePresetCon
   if (census.kind !== 'ready') throw new Error(`Preset census refused: ${census.code}`);
   const content: ManagedMachinePresetContentV1 = { v: 1, name, launch: { provider: contribution, schemaVersion: 1, name,
     choices: { runtime: 'docker', configuration: { kind: 'image', image: process.env.HAPPIER_TEST_SANDBOX_IMAGE! } } }, ...extra };
-  const sealed = sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content, recipientCensus: census.recipients,
-    randomBytes: length => new Uint8Array(randomBytes(length)) });
+  const actor = {
+    accountId: owner.accountId,
+    readXWingPublicKey: () => deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(account.auth.accountSigningSeed)),
+  };
+  const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content, recipientCensus: census.recipients,
+    homeId: fixture.serverId, actor, randomBytes: length => new Uint8Array(randomBytes(length)) });
   const saved = MachinePresetActionOutputSchemasV1['machines.presets.create'].parse(await action('machines.presets.create', {
     id, homeId: fixture.serverId, owner, controller, contentEncryptionMode: 'e2ee', ...sealed,
   }));
   expect(saved.kind).toBe('saved');
   if (saved.kind !== 'saved') throw new Error(`Preset save refused: ${JSON.stringify(saved)}`);
-  return { preset: saved.preset, content, census };
+  return { preset: saved.preset, content, census, actor };
 }
 
 async function configure(presetId: string, lifecycle: 'fresh' | 'shared-kept' = 'fresh') {
@@ -228,8 +234,9 @@ async function configure(presetId: string, lifecycle: 'fresh' | 'shared-kept' = 
 }
 
 async function updatePreset(saved: Awaited<ReturnType<typeof createPreset>>, content: ManagedMachinePresetContentV1) {
-  const sealed = sealManagedMachinePresetContentV1({ presetId: saved.preset.id, mode: 'e2ee', content,
-    recipientCensus: saved.census.recipients, randomBytes: length => new Uint8Array(randomBytes(length)) });
+  const sealed = await sealManagedMachinePresetContentV1({ presetId: saved.preset.id, mode: 'e2ee', content,
+    homeId: fixture!.serverId, actor: saved.actor, recipientCensus: saved.census.recipients,
+    randomBytes: length => new Uint8Array(randomBytes(length)) });
   const result = MachinePresetActionOutputSchemasV1['machines.presets.update'].parse(await action('machines.presets.update', {
     homeId: fixture!.serverId, id: saved.preset.id, expectedRevision: saved.preset.revision,
     patch: { content: sealed.content, recipients: sealed.recipients },

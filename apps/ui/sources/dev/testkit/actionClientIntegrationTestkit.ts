@@ -418,6 +418,7 @@ async function signInUiPerson(params: UiPersonSignIn): Promise<AuthCredentials> 
         endpointUrl: params.serverUrl,
         addressAnchorUrl: params.addressAnchorUrl,
         secret: params.accountSecret,
+        proofSuite: 'discover',
         requireKeyChallengeV2: true,
         requireExistingAccount: true,
     });
