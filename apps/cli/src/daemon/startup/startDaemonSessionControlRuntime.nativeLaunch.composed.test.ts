@@ -227,6 +227,15 @@ it.skipIf(process.platform !== 'linux').each(['existing', 'new', 'checkout'] as 
   } satisfies NonNullable<Parameters<typeof createInstalledProjectAgentDaemonFixture>[3]>;
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, authoredPlugin, undefined, {
     externalActionAccountId: 'requester', homeServerIdentityId: 'srv_public_native_custody', ordinaryAccountSession: true,
+    getOrCreateSession: async request => {
+      expect(request.requestLaunchWitness).toBe(true);
+      const session = { id: 'native-folder-session', encryptionMode: 'plain' as const,
+        agentState: null, agentStateVersion: 0, metadataVersion: 0, seq: 0 };
+      return { ...session, metadata: request.metadata,
+        sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } },
+        launchWitness: { accountEncryptionMode: 'plain', rawSession: { ...session, metadata: JSON.stringify(request.metadata) } },
+      };
+    },
     ...(mode === 'checkout' ? { additionalPluginIds: ['happier.scm.backend.git'] } : {}),
     machineRpcMethods: [RPC_METHODS.SESSION_SPAWN_NEW],
     machineAccess: { custodianAccountId: 'requester', role: 'manage' },
@@ -240,6 +249,8 @@ it.skipIf(process.platform !== 'linux').each(['existing', 'new', 'checkout'] as 
   boundary.sudoAdapter = writeAcpTestAgentScript({ dir: h.f.directory, fileName: 'directory-identity-boundary.mjs', source: `
     import { readAgentLaunchFrame } from ${JSON.stringify(new URL('../agentIsolation/agentLaunchFrame.ts', import.meta.url).href)};
     import { executeAgentLaunchPayload } from ${JSON.stringify(new URL('../agentIsolation/agentLaunchShim.ts', import.meta.url).href)};
+    // The real sudo boundary supplies the selected user's HOME before running the shim.
+    process.env.HOME = ${JSON.stringify(h.cwd)};
     const frame = await readAgentLaunchFrame(process.stdin, undefined, true);
     const payload = 'action' in frame ? frame : { ...frame,
       environment: { ...frame.environment, TSX_TSCONFIG_PATH: ${JSON.stringify(new URL('../../../tsconfig.json', import.meta.url).pathname)} },

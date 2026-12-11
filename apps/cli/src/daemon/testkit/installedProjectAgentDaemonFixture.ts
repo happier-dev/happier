@@ -58,6 +58,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
       | 'releaseSessionOwnedNativeBindings' | 'getApiMachineForSessions' | 'onLocalServicesRoutesReady' | 'resolveServerFeaturesSnapshot' | 'currentMachineHost' | 'externalSessionHostOperationOwner' | 'runtimeActionExecute' | 'projectProviderModelsForAccount'>>
     & Pick<NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>, 'machineAccess' | 'accountActionCredentials' | 'serverId' | 'homeServerIdentityId' | 'accountSettings' | 'machineRpcMethods' | 'agentIsolationEnabled'>
     & { additionalPluginIds?: readonly string[]; requesterCredentials?: StoredCredentials;
+      getOrCreateSession?: Parameters<typeof startDaemonSessionControlRuntime>[0]['api']['getOrCreateSession'];
       /** Authored runtime options, such as the Machine origin a daemon-placed Action needs. */
       pluginRuntimeOptions?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['runtimeOptions']; ordinaryAccountSession?: boolean; retainIncompleteRequesterCustody?: boolean;
       /** Process-census boundary authors the runner before tracked authority is constructed. */
@@ -173,7 +174,8 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     runtimeActionExecute: requesterOptions?.runtimeActionExecute,
     projectProviderModelsForAccount: requesterOptions?.projectProviderModelsForAccount,
     resolveQualifiedConnectedAccountV4Support: requesterOptions?.resolveQualifiedConnectedAccountV4Support,
-    externalActionAccountId: requesterOptions?.externalActionAccountId ?? 'custodian', credentials: daemonCredentials, api: {} as never,
+    externalActionAccountId: requesterOptions?.externalActionAccountId ?? 'custodian', credentials: daemonCredentials,
+    api: { getOrCreateSession: requesterOptions?.getOrCreateSession } as never,
     deviceLocalSecretStorage,
     pluginRuntimeController: plugin.controller, connectedServiceRuntimeRegistry,
     daemonSessionMutationCustody: { stageTranscriptMessage: async () => { throw new Error('No transcript mutation'); },
