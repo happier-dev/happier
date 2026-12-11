@@ -476,7 +476,7 @@ export type AgentCatalogEntry = Readonly<{
   getHeadlessTmuxArgvTransform?: () => Promise<HeadlessTmuxArgvTransform>;
   /** Root first-prompt support, with the provider's option boundaries for parent dispatch. */
   rootPrompt?: {
-    optionConsumesValue: import('@/cli/commands/shared/argvFlags').ArgvOptionConsumesValue;
+    optionValueCount: import('@/cli/commands/shared/argvFlags').ArgvOptionValueCount;
   };
   /**
    * Optional ACP backend factory for this agent.

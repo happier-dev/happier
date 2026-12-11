@@ -41,7 +41,7 @@ import {
     readExplicitClaudeResumeSessionIdFromArgs,
 } from './utils/claudeResumeArgs';
 import { argvOptionIndices } from '@/cli/commands/shared/argvFlags';
-import { claudeCliFlagCanConsumeNextArg } from './cli/flagArity';
+import { countClaudeCliOptionValues } from './cli/flagArity';
 import {
     createClaudeProviderActivityLedger,
 } from './providerActivity/createClaudeProviderActivityLedger';
@@ -1147,7 +1147,7 @@ export class Session {
         if (!this.claudeArgs) return;
         const removed = new Set<number>();
         const oneTimeFlags = [...CLAUDE_CONTINUE_FLAGS, ...CLAUDE_RESUME_FLAGS, ...CLAUDE_SESSION_ID_FLAGS];
-        for (const index of argvOptionIndices(this.claudeArgs, claudeCliFlagCanConsumeNextArg)) {
+        for (const index of argvOptionIndices(this.claudeArgs, countClaudeCliOptionValues)) {
             const option = readClaudeSessionOptionAt(this.claudeArgs, index, oneTimeFlags);
             if (!option) continue;
             for (let i = index; i < index + option.length; i += 1) removed.add(i);

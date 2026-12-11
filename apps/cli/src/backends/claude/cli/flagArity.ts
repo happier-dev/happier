@@ -1,27 +1,22 @@
 const flagsWithRequiredValue = new Set<string>([
-    '--add-dir',
     '--agent',
     '--agents',
-    '--allowedTools',
-    '--allowed-tools',
     '--append-system-prompt',
-    '--betas',
+    '--autocompact',
     '--debug-file',
-    '--disallowedTools',
-    '--disallowed-tools',
     '--effort',
+    '--environment',
     '--fallback-model',
-    '--file',
     '--input-format',
     '--json-schema',
     '--max-budget-usd',
     '--max-turns',
-    '--mcp-config',
     '--model',
     '--name',
     '-n',
     '--output-format',
     '--permission-mode',
+    '--permission-prompts',
     '--plugin-dir',
     '--plugin-url',
     '--remote-control-session-name-prefix',
@@ -29,10 +24,34 @@ const flagsWithRequiredValue = new Set<string>([
     '--setting-sources',
     '--settings',
     '--system-prompt',
-    '--tools',
+    '--system-prompt-snapshot',
 ]);
 
-const flagsWithOptionalValue = new Set<string>(['--resume', '-r']);
+const flagsWithOptionalValue = new Set<string>([
+    '--cloud',
+    '--debug',
+    '-d',
+    '--from-pr',
+    '--prompt-suggestions',
+    '--remote-control',
+    '--resume',
+    '-r',
+    '--teleport',
+    '--worktree',
+    '-w',
+]);
+
+const flagsWithVariadicValue = new Set<string>([
+    '--add-dir',
+    '--allowedTools',
+    '--allowed-tools',
+    '--betas',
+    '--disallowedTools',
+    '--disallowed-tools',
+    '--file',
+    '--mcp-config',
+    '--tools',
+]);
 
 export function claudeCliFlagHasRequiredValue(flag: string): boolean {
     return flagsWithRequiredValue.has(flag);
@@ -46,9 +65,24 @@ export function isClaudePrintFlag(flag: string): boolean {
     return flag === '--print' || flag === '-p';
 }
 
-export function claudeCliFlagCanConsumeNextArg(flag: string, nextArg: string | undefined): boolean {
-    if (nextArg === undefined) return false;
-    if (flag === '--permission-mode' && nextArg.startsWith('-')) return false;
-    if (claudeCliFlagHasRequiredValue(flag)) return true;
-    return (claudeCliFlagHasOptionalValue(flag) || isClaudePrintFlag(flag)) && !nextArg.startsWith('-');
+export function isClaudeCliVariadicOption(arg: string): boolean {
+    return flagsWithVariadicValue.has(arg.split('=', 1)[0]);
+}
+
+export function countClaudeCliOptionValues(argv: readonly string[], optionIndex: number): number {
+    const option = argv[optionIndex];
+    const next = argv[optionIndex + 1];
+    if (next === undefined || next === '--') return 0;
+
+    if (isClaudeCliVariadicOption(option)) {
+        let count = option.includes('=') ? 0 : 1;
+        while (optionIndex + count + 1 < argv.length && !argv[optionIndex + count + 1].startsWith('-')) {
+            count += 1;
+        }
+        return count;
+    }
+
+    if (option === '--permission-mode' && next.startsWith('-')) return 0;
+    if (claudeCliFlagHasRequiredValue(option)) return 1;
+    return (claudeCliFlagHasOptionalValue(option) || isClaudePrintFlag(option)) && !next.startsWith('-') ? 1 : 0;
 }

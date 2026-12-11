@@ -1,5 +1,5 @@
 import { argvOptionIndices } from '@/cli/commands/shared/argvFlags';
-import { claudeCliFlagCanConsumeNextArg } from '@/backends/claude/cli/flagArity';
+import { countClaudeCliOptionValues } from '@/backends/claude/cli/flagArity';
 import {
   ensureRemoteStartingModeArgs,
   ensureUnifiedTerminalStartingModeArgs,
@@ -9,7 +9,7 @@ import {
 const STARTING_MODE_FLAG = '--happy-starting-mode';
 
 function hasExplicitUnifiedStartingMode(argv: readonly string[]): boolean {
-  for (const index of argvOptionIndices(argv, claudeCliFlagCanConsumeNextArg)) {
+  for (const index of argvOptionIndices(argv, countClaudeCliOptionValues)) {
     if (argv[index] === STARTING_MODE_FLAG && argv[index + 1] === HAPPY_STARTING_MODE_UNIFIED) {
       return true;
     }

@@ -1,5 +1,5 @@
 import { argvOptionIndices } from '@/cli/commands/shared/argvFlags';
-import { claudeCliFlagCanConsumeNextArg } from '@/backends/claude/cli/flagArity';
+import { countClaudeCliOptionValues } from '@/backends/claude/cli/flagArity';
 
 export type ClaudeSdkFlagOverrides = {
   maxTurns?: number;
@@ -34,7 +34,7 @@ export function parseClaudeSdkFlagOverridesFromArgs(args?: readonly string[]): C
     return value || undefined;
   };
 
-  for (const i of argvOptionIndices(input, claudeCliFlagCanConsumeNextArg)) {
+  for (const i of argvOptionIndices(input, countClaudeCliOptionValues)) {
     const arg = input[i];
 
     const inlineMaxTurns = inlineValue(arg, '--max-turns');

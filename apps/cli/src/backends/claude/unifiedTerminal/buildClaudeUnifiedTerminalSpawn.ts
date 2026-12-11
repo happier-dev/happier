@@ -33,7 +33,7 @@ import {
   resolveClaudeTerminalCliOptions,
   type ClaudeTerminalCliOptionsDiagnostic,
 } from '../cli/terminalOptions';
-import { claudeCliFlagCanConsumeNextArg } from '../cli/flagArity';
+import { countClaudeCliOptionValues } from '../cli/flagArity';
 import {
   buildClaudePermissionModeLaunchSettings,
   resolveClaudeLaunchSettingsOverlayArg,
@@ -176,12 +176,9 @@ function appendClaudeArgsWithoutManagedPromptAndSpawnMode(
       continue;
     }
     if (!arg.startsWith('-')) continue;
-    target.push(arg);
-    const value = index + 1 < input.length ? input[index + 1] : undefined;
-    if (claudeCliFlagCanConsumeNextArg(arg, value)) {
-      target.push(value!);
-      index += 1;
-    }
+    const valueCount = countClaudeCliOptionValues(input, index);
+    target.push(...input.slice(index, index + 1 + valueCount));
+    index += valueCount;
   }
 }
 

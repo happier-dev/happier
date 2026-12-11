@@ -59,11 +59,11 @@ export async function dispatchCli(params: Readonly<{
   const defaultEntry = requireCatalogEntry(DEFAULT_CATALOG_AGENT_ID);
   const firstCommand = args.find((arg) => arg !== '--tmux');
   const firstAgent = Object.values(AGENTS).find((candidate) => candidate?.cliSubcommand === firstCommand);
-  const consumesValue = (firstAgent ?? (!Object.hasOwn(commandRegistry, firstCommand ?? '') ? defaultEntry : null))
-    ?.rootPrompt?.optionConsumesValue;
-  const tmux = extractTmuxLaunchFlag(args, consumesValue);
+  const optionValueCount = (firstAgent ?? (!Object.hasOwn(commandRegistry, firstCommand ?? '') ? defaultEntry : null))
+    ?.rootPrompt?.optionValueCount;
+  const tmux = extractTmuxLaunchFlag(args, optionValueCount);
   const subcommand = Object.hasOwn(commandRegistry, tmux.args[0] ?? '') ? tmux.args[0] : undefined;
-  const rootPrompt = subcommand ? null : readRootPromptFlag(tmux.args, consumesValue);
+  const rootPrompt = subcommand ? null : readRootPromptFlag(tmux.args, optionValueCount);
   if (rootPrompt && !rootPrompt.ok) {
     console.error(fail(rootPrompt.error));
     process.exit(1);
@@ -73,7 +73,7 @@ export async function dispatchCli(params: Readonly<{
   args = rootPrompt?.args ?? tmux.args;
 
   if (tmux.requested) {
-    const infoRequest = [...argvOptionIndices(args, consumesValue)].some((index) =>
+    const infoRequest = [...argvOptionIndices(args, optionValueCount)].some((index) =>
       ['-h', '--help', '-v', '--version'].includes(args[index]),
     );
     if (!infoRequest) {
@@ -109,7 +109,7 @@ export async function dispatchCli(params: Readonly<{
   let command = subcommand;
   let sessionStart: CommandContext['sessionStart'];
   if (!command) {
-    const parsed = partitionProviderSessionArgs({ args, providerOptionConsumesValue: consumesValue });
+    const parsed = partitionProviderSessionArgs({ args, providerOptionValueCount: optionValueCount });
     if (parsed.profileQuery && !parsed.helpRequested && !parsed.versionRequested) {
       const prepared = await prepareProfileSessionStart({
         profileQuery: parsed.profileQuery,

@@ -1,5 +1,5 @@
 import { argvBeforeOptionTerminator, argvOptionIndices } from '@/cli/commands/shared/argvFlags';
-import { claudeCliFlagCanConsumeNextArg } from './cli/flagArity';
+import { countClaudeCliOptionValues } from './cli/flagArity';
 import { logger } from "@/ui/logger";
 import { delayUnrefAbortable } from '@/utils/time';
 import { claudeLocal, ExitCodeError } from "./claudeLocal";
@@ -58,7 +58,7 @@ function upsertClaudePermissionModeArgs(
     const input = argvBeforeOptionTerminator(argv);
     const inferredPermissionIntent = inferPermissionIntentFromClaudeArgs(input);
     const removed = new Set<number>();
-    for (const index of argvOptionIndices(input, claudeCliFlagCanConsumeNextArg)) {
+    for (const index of argvOptionIndices(input, countClaudeCliOptionValues)) {
         const arg = input[index];
         if (arg === '--permission-mode') {
             removed.add(index);

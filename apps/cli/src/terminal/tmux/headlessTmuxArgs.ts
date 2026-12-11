@@ -1,4 +1,4 @@
-import { appendArgvOptions, argvBeforeOptionTerminator, argvOptionIndices, type ArgvOptionConsumesValue } from '@/cli/commands/shared/argvFlags';
+import { appendArgvOptions, argvBeforeOptionTerminator, argvOptionIndices, type ArgvOptionValueCount } from '@/cli/commands/shared/argvFlags';
 
 export const HAPPY_STARTING_MODE_REMOTE = 'remote';
 export const HAPPY_STARTING_MODE_UNIFIED = 'unified';
@@ -8,9 +8,9 @@ const TMUX_LAUNCH_FLAG = '--tmux';
 
 export function extractTmuxLaunchFlag(
   argv: string[],
-  consumesValue?: ArgvOptionConsumesValue,
+  optionValueCount?: ArgvOptionValueCount,
 ): { args: string[]; requested: boolean } {
-  const matches = new Set([...argvOptionIndices(argv, consumesValue)].filter((index) => argv[index] === TMUX_LAUNCH_FLAG));
+  const matches = new Set([...argvOptionIndices(argv, optionValueCount)].filter((index) => argv[index] === TMUX_LAUNCH_FLAG));
   if (matches.size === 0) return { args: argv, requested: false };
   return { args: argv.filter((_, index) => !matches.has(index)), requested: true };
 }

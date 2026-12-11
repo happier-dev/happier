@@ -1,5 +1,5 @@
 import { argvOptionIndices } from '@/cli/commands/shared/argvFlags';
-import { claudeCliFlagCanConsumeNextArg } from '@/backends/claude/cli/flagArity';
+import { countClaudeCliOptionValues } from '@/backends/claude/cli/flagArity';
 
 export const CLAUDE_RESUME_FLAGS = ['--resume', '-r'] as const;
 export const CLAUDE_CONTINUE_FLAGS = ['--continue', '-c'] as const;
@@ -26,7 +26,7 @@ export function readClaudeSessionOptionAt(args: readonly string[], index: number
 
 export function findClaudeSessionOption(args: readonly string[] | null | undefined, names: readonly string[]) {
   if (!args) return null;
-  for (const index of argvOptionIndices(args, claudeCliFlagCanConsumeNextArg)) {
+  for (const index of argvOptionIndices(args, countClaudeCliOptionValues)) {
     const option = readClaudeSessionOptionAt(args, index, names);
     if (option) return option;
   }
