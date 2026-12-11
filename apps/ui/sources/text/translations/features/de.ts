@@ -21324,6 +21324,7 @@ const de: WorkflowsDestinationTranslations = {
     repository: {
         title: "Repository-Workflows",
         checkout: "Repository-Arbeitskopie",
+        machineCheckoutRequired: "Repository-Workflows benötigen eine Arbeitskopie auf einer Maschine. Diese Sitzung verwendet einen verwalteten Arbeitsbereich.",
         empty: "Keine Workflows in dieser Arbeitskopie",
         invalid: "Ungültiges YAML",
         trusted: "Vertrauenswürdig",

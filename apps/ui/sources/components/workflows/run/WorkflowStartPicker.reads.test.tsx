@@ -7,6 +7,9 @@ import { ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/pro
 import type { SelectionListDynamicSectionResolveResult } from '@/components/ui/selectionList';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { WorkflowStartSelection } from './WorkflowStartPicker';
+import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -107,6 +110,26 @@ describe('WorkflowStartPicker demanded saved definition reads', () => {
             repositoryProject={{ machineId: 'repository-machine', directory: '/fixture/checkout' }} />);
         expect(addressed.findByType(SelectionList).props.rootStep.sections.map((entry: { id: string }) => entry.id)).toContain('repository');
     });
+    it('explains why repository workflows are unavailable for a managed Session checkout', async () => {
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the picker Account to be active');
+        const { serverId, accountId } = lifetime.scope;
+        const id = 'managed-session';
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: [{
+            v: 2, kind: 'managed', id: 'managed-checkout', serverId, managedId: 'managed-workspace',
+            controller: { machineId: 'controller', installationId: 'installation' }, rootPath: '/repo',
+            label: null, createdAtMs: 0, lastOpenedAtMs: null,
+        }] });
+        const session = createSessionFixture({ id, serverId, ownerAccountId: accountId, metadata: {
+            path: '/repo', host: 'fixture', workspaceId: 'managed-checkout', projectId: 'managed-checkout',
+        } });
+        storage.setState(state => ({ sessions: { ...state.sessions, [id]: session } }));
+        const screen = await renderScreen(<WorkflowStartPicker maxHeight={600} onSelectReference={vi.fn()} onRequestClose={vi.fn()}
+            repositorySessionId={id} accountLifetime={lifetime} />);
+        const refusal = screen.findByTestId('workflow-start-picker.repository-refusal');
+        expect(refusal?.props.accessibilityRole).toBe('alert');
+    });
+
     it('returns a saved reference from its header with zero chosen body reads', async () => {
         const onSelectReference = vi.fn();
         const onRequestClose = vi.fn();

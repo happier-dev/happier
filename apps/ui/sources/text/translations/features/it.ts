@@ -21822,6 +21822,7 @@ const it: WorkflowsDestinationTranslations = {
     repository: {
         title: "Flussi di lavoro del repository",
         checkout: "Copia di lavoro del repository",
+        machineCheckoutRequired: "I flussi di lavoro del repository richiedono una copia di lavoro su una macchina. Questa sessione usa uno spazio di lavoro gestito.",
         empty: "Nessun flusso di lavoro in questa copia",
         invalid: "YAML non valido",
         trusted: "Attendibile",

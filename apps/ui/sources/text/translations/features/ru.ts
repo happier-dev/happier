@@ -21861,6 +21861,7 @@ const ru: WorkflowsDestinationTranslations = {
     repository: {
         title: "Процессы в репозитории",
         checkout: "Рабочая копия репозитория",
+        machineCheckoutRequired: "Для рабочих процессов репозитория нужна рабочая копия на машине. Этот сеанс использует управляемую рабочую область.",
         empty: "В этой рабочей копии нет процессов",
         invalid: "Недопустимый YAML",
         trusted: "Доверенный",

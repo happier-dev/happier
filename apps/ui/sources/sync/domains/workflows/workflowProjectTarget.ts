@@ -2,7 +2,7 @@ import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { isResolvedSessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
-import { isManagedWorkspaceRefV2, type MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { classifyMachineWorkspaceCheckout, type MachineWorkspaceRefV1, type ManagedWorkspaceTargetRequired } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { resolveWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
@@ -52,11 +52,13 @@ export function isWorkflowSandboxSessionPlacement(
 
 export function workflowProjectTargetFromCheckout(checkout: WorkspaceRefV1):
     | Readonly<{ kind: 'machine'; target: WorkflowProjectTargetV1 }>
-    | Readonly<{ kind: 'workspace_managed_target_required' }> {
-    if (isManagedWorkspaceRefV2(checkout)) return { kind: 'workspace_managed_target_required' };
+    | ManagedWorkspaceTargetRequired {
+    const placement = classifyMachineWorkspaceCheckout(checkout);
+    if (placement.kind !== 'machine') return placement;
+    const { machineId, rootPath, id } = placement.checkout;
     return {
         kind: 'machine',
-        target: { machineId: checkout.machineId, directory: checkout.rootPath, workspaceRefId: checkout.id },
+        target: { machineId, directory: rootPath, workspaceRefId: id },
     };
 }
 

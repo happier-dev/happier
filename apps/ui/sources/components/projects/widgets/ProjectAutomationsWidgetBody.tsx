@@ -16,7 +16,8 @@ export function ProjectAutomationsWidgetBody(props: Readonly<{ target: ProjectSu
     const { projectKey, checkout } = props.target;
     const subject = React.useMemo((): AutomationSubjectV1 => ({ kind: 'project', serverId: props.serverId, projectKey }),
         [props.serverId, projectKey]);
-    const executionContext = React.useMemo(() => checkout ? workflowProjectTargetFromCheckout(checkout) : undefined, [checkout]);
+    const placement = React.useMemo(() => checkout ? workflowProjectTargetFromCheckout(checkout) : undefined, [checkout]);
+    const executionContext = placement?.kind === 'machine' ? placement.target : undefined;
     const source = props.target.source?.source ?? null;
     const sourceAudience = React.useMemo(
         () => getProjectSourceSharingAudience({ current: source, canManage: true, detailStatus: 'ready' }),

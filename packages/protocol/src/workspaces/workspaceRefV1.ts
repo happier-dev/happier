@@ -99,6 +99,16 @@ export const WorkspaceAddressV2Schema = lazyZodSchema(() => z.union([
   ManagedWorkspaceAddressV2Schema,
 ]));
 export type WorkspaceAddressV2 = z.infer<typeof WorkspaceAddressV2Schema>;
+
+export type ManagedWorkspaceTargetRequired = Readonly<{ kind: 'workspace_managed_target_required' }>;
+
+/** Use the admitted checkout for an effect that requires a direct Machine address. */
+export function classifyMachineWorkspaceCheckout<Machine extends Pick<WorkspaceAddressV1, 'machineId'> & Readonly<{ kind?: never }>>(
+  checkout: Machine | Readonly<{ kind: 'managed' }>,
+): Readonly<{ kind: 'machine'; checkout: Machine }> | ManagedWorkspaceTargetRequired {
+  if (checkout.kind === 'managed') return { kind: 'workspace_managed_target_required' };
+  return { kind: 'machine', checkout };
+}
 /** Exact native namespace lookup when no logical workspace row id is available. */
 export const ManagedWorkspaceLocatorV2Schema = lazyZodSchema(() => z.omit(ManagedWorkspaceAddressV2Schema, { workspaceId: true }));
 export type ManagedWorkspaceLocatorV2 = z.infer<typeof ManagedWorkspaceLocatorV2Schema>;

@@ -20,7 +20,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { useWorkflowDefinitionLibrary, type WorkflowLibraryDefinition } from '../library/workflowLibraryReads';
 import { useRepositoryWorkflowCatalog } from '../library/useRepositoryWorkflowCatalog';
 import { repositoryWorkflowStatus, repositoryWorkflowTitle } from '../presentation/repositoryWorkflowPresentation';
-import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle, resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
+import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle, resolveWorkflowProblemPresentation, resolveWorkflowRepositoryCheckoutProblem } from '../presentation/workflowProblemPresentation';
 import { listWorkflowPersonInputs, resolveWorkflowInputTitle } from '../presentation/workflowBuiltinInputPresentation';
 import { WorkflowBuiltinMark } from '../presentation/WorkflowBuiltinMark';
 import { formatTriggerSetSummary } from '../triggers/formatTriggerSummary';
@@ -140,6 +140,8 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
     const checkout = useSessionAcceptedWorkspaceRef(props.repositorySessionId ?? null, repositoryLifetime?.scope ?? null);
     const sessionProject = React.useMemo(() => checkout ? workflowProjectTargetFromCheckout(checkout) : null, [checkout]);
     const repositoryProject = props.repositoryProject ?? (sessionProject?.kind === 'machine' ? sessionProject.target : null);
+    const repositoryPlacementProblem = !repositoryProject && sessionProject && sessionProject.kind !== 'machine'
+        ? resolveWorkflowRepositoryCheckoutProblem(sessionProject) : null;
     const repository = useRepositoryWorkflowCatalog(repositoryProject, repositoryLifetime, true);
     const repositoryTargetRef = React.useRef(repositoryProject);
     repositoryTargetRef.current = repositoryProject;
@@ -342,6 +344,8 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
                 props.onRequestClose();
             }} onRequestClose={props.onRequestClose} />
         {selectionFailure ? <Text accessibilityRole="alert" style={styles.previewBody}>{selectionFailure}</Text> : null}
+        {repositoryPlacementProblem ? <Text testID="workflow-start-picker.repository-refusal"
+            accessibilityRole={repositoryPlacementProblem.accessibilitySemantics} style={styles.previewBody}>{repositoryPlacementProblem.message}</Text> : null}
         {repositoryProject && repository.loading ? <Text style={styles.previewBody}>{t('common.loading')}</Text> : null}
         {repositoryProject && !repository.loading && !repository.failure && !repository.rows.length
             ? <Text style={styles.previewBody}>{t('workflows.destination.repository.empty')}</Text> : null}

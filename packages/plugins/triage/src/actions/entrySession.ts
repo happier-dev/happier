@@ -11,7 +11,7 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import { projectNativeJsonValueForTransport, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { readReviewStartActionResultV1, reviewReviewerIdsForStartV1, reviewReviewersForEngineIdsV1, ReviewStartInputSchema } from '@happier-dev/plugin-sdk/reviews';
-import { SessionIdSchema, SessionStatusActionResultV1Schema, SessionMessageSendResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/sessions';
+import { readSessionAcceptedMachineWorkspace, SessionIdSchema, SessionStatusActionResultV1Schema, SessionMessageSendResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/sessions';
 
 import { projectTriageNewSessionFailureV1, type TriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
@@ -69,8 +69,10 @@ export function createTriageVerifyExistingReviewWorkspaceActionHandler(): Triage
         if (!status.success || status.data.ok === false || status.data.session.id !== input.session.sessionId) return unavailable;
         const accepted = status.data.acceptedWorkspace;
         if (accepted === undefined || accepted.checkout.serverId !== input.session.serverId) return unavailable;
-        const { checkout } = accepted;
-        if (!('machineId' in checkout)) return { ...unavailable, failure: { codes: ['workspace_managed_target_required'] } };
+        const placement = readSessionAcceptedMachineWorkspace(accepted);
+        if (placement.kind === 'unavailable') return unavailable;
+        if (placement.kind !== 'machine') return { ...unavailable, failure: { codes: [placement.kind] } };
+        const { checkout } = placement.workspace;
         const operation = sources.get(renderSourceQualifiedId(input.entryRef.source))?.operations.verifyReviewWorkspace;
         if (operation === undefined) return unavailable;
         const { sourceInstances } = bindCorpusCollections(requireTriageAccountStorage(context));

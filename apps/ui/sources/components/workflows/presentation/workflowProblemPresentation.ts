@@ -9,6 +9,7 @@ import {
     type WorkflowRunSummaryV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowDefinitionContentUnavailableReasonV1, WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { ManagedWorkspaceTargetRequired } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { isAutomationApiErrorCode } from '@/sync/api/automations/apiAutomationHttp';
@@ -243,6 +244,13 @@ const GENERIC_SHAPE: WorkflowProblemShape = {
     repair: 'retry',
     accessibilitySemantics: 'alert',
 };
+
+export function resolveWorkflowRepositoryCheckoutProblem(refusal: ManagedWorkspaceTargetRequired) {
+    return { ...present(null, {
+        messageKey: 'workflows.destination.repository.machineCheckoutRequired',
+        repair: 'none', accessibilitySemantics: 'alert',
+    }), code: refusal.kind };
+}
 
 /** Localize Workflow repairs and preserve shared Action refusals with their diagnostics. */
 export function resolveWorkflowProblemPresentation(

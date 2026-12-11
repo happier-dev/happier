@@ -21850,6 +21850,7 @@ const pl: WorkflowsDestinationTranslations = {
     repository: {
         title: "Przepływy pracy w repozytorium",
         checkout: "Kopia robocza repozytorium",
+        machineCheckoutRequired: "Przepływy pracy repozytorium wymagają kopii roboczej na maszynie. Ta sesja korzysta z zarządzanego obszaru roboczego.",
         empty: "Brak przepływów w tej kopii roboczej",
         invalid: "Nieprawidłowy YAML",
         trusted: "Zaufany",

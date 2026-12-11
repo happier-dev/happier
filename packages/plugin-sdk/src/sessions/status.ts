@@ -1,5 +1,5 @@
 import { SessionStatusActionResultV1ProtocolSchema as canonicalStatus } from '@happier-dev/protocol/sessions/control/contract';
-import { isManagedWorkspaceRefV2, SessionAcceptedWorkspaceV1ProtocolSchema as canonicalAcceptedWorkspace, SessionAcceptedWorkspaceV2Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { classifyMachineWorkspaceCheckout, type ManagedWorkspaceTargetRequired, SessionAcceptedWorkspaceV1ProtocolSchema as canonicalAcceptedWorkspace, SessionAcceptedWorkspaceV2Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { SessionStatusActionResultV1 as ProtocolSessionStatusActionResultV1 } from '@happier-dev/protocol/sessions/control/contract';
 import type { SessionAcceptedWorkspaceV1 as ProtocolSessionAcceptedWorkspaceV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { ProtocolComposableSchema } from '../protocol/protocolFacade.js';
@@ -16,10 +16,11 @@ export const SessionStatusActionResultV1Schema: ProtocolComposableSchema<Session
 /** Read an accepted status checkout for a Machine-only effect. */
 export function readSessionAcceptedMachineWorkspace(value: unknown):
   | Readonly<{ kind: 'machine'; workspace: SessionAcceptedWorkspaceV1 }>
-  | Readonly<{ kind: 'workspace_managed_target_required' | 'unavailable' }> {
+  | ManagedWorkspaceTargetRequired
+  | Readonly<{ kind: 'unavailable' }> {
   const parsed = SessionAcceptedWorkspaceV2Schema.safeParse(value);
   if (!parsed.success) return { kind: 'unavailable' };
-  const { checkout } = parsed.data;
-  if (isManagedWorkspaceRefV2(checkout)) return { kind: 'workspace_managed_target_required' };
-  return { kind: 'machine', workspace: { ...parsed.data, checkout } };
+  const placement = classifyMachineWorkspaceCheckout(parsed.data.checkout);
+  if (placement.kind !== 'machine') return placement;
+  return { kind: 'machine', workspace: { ...parsed.data, checkout: placement.checkout } };
 }
