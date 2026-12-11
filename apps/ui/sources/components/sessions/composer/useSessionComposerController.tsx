@@ -8715,10 +8715,17 @@ export function useSessionComposerController({
                                     return { status: 'accepted' };
                                 }
                                 const sessionForSubmit = readLatestSessionForSubmit();
+                                // The draft's retained Send identity (the one `submitSessionDraft` already uses): a resend of the
+                                // same draft rejoins its input instead of creating a second one when an acknowledgement was lost.
+                                const directSendAttempt = executionRunRecipient ? null : getOrCreateSessionMessagingDraftMutationAttempt({
+                                    scope: outboundAccountLifetime.scope, sessionId,
+                                    currentness: semanticDraftSnapshot.repositoryCurrentness, intent: { kind: 'send', target: sessionId },
+                                });
                                 const result = await submitAppSessionComposerMessage(sessionSubmitPort, {
                                     ...(redirectActionContext ? { actionContext: { surface: 'ui', ...redirectActionContext } } : {}),
                                     sessionId,
                                     session: sessionForSubmit,
+                                    ...(directSendAttempt ? { localId: directSendAttempt.localId } : {}),
                                     // Omitting the recipient keeps the main Session's exact fast
                                     // path: no target object, target query, or capability check.
                                     ...(executionRunRecipient
@@ -8779,6 +8786,8 @@ export function useSessionComposerController({
                                 if (result.type === 'wake_failed') presentSubmitWakeFailure(result);
                                 if (result.type === 'send_failed' || result.type === 'rejected') {
                                     if (acceptCanonicalOutboundHandoff(result.localId, () => admissionHandoff.accept())) {
+                                        if (directSendAttempt) clearSessionMessagingDraftMutationAttempt({ scope: outboundAccountLifetime.scope,
+                                            sessionId, localId: directSendAttempt.localId });
                                         alertComposerActionResultFailure(result);
                                         return { status: 'accepted' };
                                     }
@@ -8799,6 +8808,8 @@ export function useSessionComposerController({
                                 }
 
                                 recordOutboundAccepted(result.localId ?? undefined);
+                                if (directSendAttempt) clearSessionMessagingDraftMutationAttempt({ scope: outboundAccountLifetime.scope,
+                                    sessionId, localId: directSendAttempt.localId });
 
                                 return { status: 'accepted' };
                             } finally {

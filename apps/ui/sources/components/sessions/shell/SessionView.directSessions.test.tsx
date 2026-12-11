@@ -7891,6 +7891,7 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it.each(['delivering', 'discarded'] as const)('keeps composer custody clear when canonical Pending commits as %s before an ambiguous direct-send error', async (status) => {
+    await seatMachineSendRelay();
     installRunnerActiveDirectSubmitStatus();
     useCanonicalDraftScope();
     let canonicalPendingBeforeLoss: readonly unknown[] | undefined;
@@ -7917,7 +7918,7 @@ describe('SessionView (direct sessions)', () => {
       canonicalPendingBeforeLoss = status === 'discarded' ? pending.discarded : pending.messages;
       throw new Error('direct send response lost');
     });
-    const screen = await renderSessionView();
+    const screen = await renderSessionView({ routeServerId: canonicalDraftScope.serverId });
     let agentInput = findAgentInput(screen);
     await act(async () => {
       agentInput.props.onChangeText('ambiguous but committed');
@@ -7926,7 +7927,7 @@ describe('SessionView (direct sessions)', () => {
     await act(async () => {
       await agentInput.props.onSend();
     });
-    await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'Exact Session delivery acknowledgement is unavailable'));
+    await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('toolView.pending.unknownTitle', 'toolView.pending.unknownDescription', expect.any(Array)));
     // Action settlement can precede React's subscribed draft projection commit.
     expect(readCurrentSessionDraftDocument()?.composer.text.value ?? '').toBe('');
     await settleDirectSessionView();
@@ -7942,7 +7943,7 @@ describe('SessionView (direct sessions)', () => {
       expect.objectContaining({ localId: outboundLocalId, source: 'server_pending', text: 'ambiguous but committed' }),
     ]));
     expect(readComposerText(agentInput)).toBe('');
-    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'Exact Session delivery acknowledgement is unavailable');
+    expect(modalAlertSpy).toHaveBeenCalledWith('toolView.pending.unknownTitle', 'toolView.pending.unknownDescription', expect.any(Array));
   });
 
   it('restores composer custody when only recovered history shares the outbound local id', async () => {

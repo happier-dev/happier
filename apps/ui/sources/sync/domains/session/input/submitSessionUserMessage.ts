@@ -554,11 +554,13 @@ async function directSend(
             localId,
         };
     } catch (error) {
+        // The caller-retained identity names the input a lost acknowledgement may still have committed.
+        const failedLocalId = handoffLocalId ?? opts.localId ?? undefined;
         return {
             type: 'send_failed',
             persistence: 'none',
             wake: { attempted: false, state: 'not_needed' },
-            ...(handoffLocalId ? { localId: handoffLocalId } : {}),
+            ...(failedLocalId ? { localId: failedLocalId } : {}),
             ...getSubmitSendFailure(error, 'Failed to send message'),
         };
     }
