@@ -955,15 +955,18 @@ export function createExtensionController(chromeApi) {
         args: [captureMode],
       });
 
-    let results = await invokeCapture();
-    let payload = results?.[0]?.result;
-    if (payload && typeof payload === 'object' && payload.__happierCaptureNotInstalled === true) {
-      await chromeApi.scripting.executeScript({
-        target: { tabId: activeTab.id },
-        files: ['capture.js'],
-      });
-      results = await invokeCapture();
-      payload = results?.[0]?.result;
+    let payload;
+    try {
+      payload = (await invokeCapture())?.[0]?.result;
+      if (payload && typeof payload === 'object' && payload.__happierCaptureNotInstalled === true) {
+        await chromeApi.scripting.executeScript({
+          target: { tabId: activeTab.id },
+          files: ['capture.js'],
+        });
+        payload = (await invokeCapture())?.[0]?.result;
+      }
+    } catch {
+      return { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' };
     }
 
     if (payload && typeof payload === 'object' && payload.cancelled === true) {

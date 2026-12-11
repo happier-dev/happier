@@ -722,6 +722,19 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(mock.chrome.scripting.executeScript).toHaveBeenCalledTimes(1);
   });
 
+  it('settles a capture click when the browser withdraws activeTab access', async () => {
+    const mock = createMockChrome();
+    mock.chrome.tabs.query.mockResolvedValue([{ id: 25, url: 'https://example.com', title: 'Ex', groupId: -1, windowId: 1 }]);
+    mock.chrome.scripting.executeScript.mockRejectedValueOnce(new Error('Cannot access the page'));
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    await expect(controller.triggerActiveTabCapture({ mode: 'tab', destination: 'active_session' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'capture_page_unavailable' });
+    expect(mock.postedNativeMessages).not.toContainEqual(expect.objectContaining({ kind: 'capture_submit' }));
+  });
+
   it('parallelizes post-attach calls and detaches all tabs in parallel with single alarm/storage sync', async () => {
     const mock = createMockChrome();
     mock.tabs.set(51, { id: 51, url: 'https://a.example.com', title: 'A', groupId: -1, windowId: 1 });
