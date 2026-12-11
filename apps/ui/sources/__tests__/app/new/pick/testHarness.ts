@@ -4,6 +4,7 @@ import { afterEach, beforeEach, vi } from 'vitest';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_ERROR_CODES} from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS} from '@happier-dev/protocol/rpc/methods';
+import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
@@ -194,7 +195,7 @@ export async function installPickerCommonModuleMocks(options: PickerCommonModule
                     const machineId = payload.method.slice(0, split);
                     const method = payload.method.slice(split + 1);
                     const profiles = seam.serverProfiles ?? PICKER_PROJECTION_SEAM_SERVER_PROFILES;
-                    const profile = profiles.find((candidate) => candidate.serverUrl === serverUrl);
+                    const profile = profiles.find((candidate) => createServerUrlComparableKey(candidate.serverUrl) === createServerUrlComparableKey(serverUrl ?? ''));
                     if (!profile) throw new Error(`Unexpected Socket Home: ${serverUrl}`);
                     const token = typeof socket.auth === 'object' && typeof socket.auth.token === 'string'
                         ? socket.auth.token : null;

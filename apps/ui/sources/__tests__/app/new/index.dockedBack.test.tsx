@@ -13,11 +13,14 @@ const route = vi.hoisted(() => ({
     back: vi.fn(),
     replace: vi.fn(),
 }));
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-    params: () => ({ draftId: 'cold-draft' }),
-    router: { back: route.back, replace: route.replace },
-    navigation: { goBack: route.goBack, canGoBack: () => true },
-}).module);
+vi.mock('expo-router', async () => ({
+    ...(await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+        params: () => ({ draftId: 'cold-draft' }),
+        router: { back: route.back, replace: route.replace },
+        navigation: { goBack: route.goBack, canGoBack: () => true },
+    }).module,
+    useLocalSearchParams: () => ({ draftId: 'cold-draft' }),
+}));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
@@ -32,6 +35,11 @@ const { renderScreen, standardCleanup } = await import('@/dev/testkit');
 const { getStorage } = await import('@/sync/domains/state/storageStore');
 const { NewSessionShellHostProvider, useNewSessionShellHost } = await import('@/components/sessions/new/navigation/newSessionEntry');
 const { default: NewRoute } = await import('@/app/(app)/new/index');
+
+// The real stack pops the route after its first back, so a handoff that repeats is a bug, not a loop to wait out.
+// safeRouterBack answers a failed back with `replace`, which is where the repeated handoff is stopped.
+route.goBack.mockImplementation(() => { if (route.goBack.mock.calls.length > 3) throw new Error('goBack repeated'); });
+route.replace.mockImplementation(() => { throw new Error('/new left the route more than three times'); });
 
 afterEach(async () => { await standardCleanup(); route.goBack.mockClear(); route.back.mockClear(); route.replace.mockClear(); });
 

@@ -16,8 +16,12 @@ function NewSessionScreenWithComposerBannerScope(props: Readonly<{
     const router = useRouter();
     const navigation = useNavigation();
     const docked = useNewSessionShellHost()?.enabled === true;
+    // Expo decodes `params` anew on every render and the hand-off re-renders this route, so the effect re-runs before
+    // the stack pops it. One entry hands off and leaves once.
+    const handedOff = React.useRef(false);
     React.useEffect(() => {
-        if (!docked || !interceptNewSessionEntry({ pathname: '/new', params })) return;
+        if (!docked || handedOff.current || !interceptNewSessionEntry({ pathname: '/new', params })) return;
+        handedOff.current = true;
         safeRouterBack({ router, navigation, fallbackHref: '/' });
     }, [docked, navigation, params, router]);
     if (docked) return null;
