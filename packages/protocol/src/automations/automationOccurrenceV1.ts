@@ -345,6 +345,7 @@ function isSessionLifecycleSignalOccurrenceEvidence(
   AutomationSessionLifecycleOccurrenceEvidenceV1,
   { event: (typeof AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1)[number] }
 > {
+  // Lifecycle-first imports reach this module before the event list initializes.
   return (AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1 as readonly string[]).includes(evidence.event);
 }
 

@@ -156,6 +156,10 @@ describe('Session lifecycle habit filters', () => {
       evidence: { ...occ1, occurredAt: 1_700_000_005_000 },
     });
     expect(key1Replay).toBe(key1);
+    expect(deriveAutomationOccurrenceKeyV1({
+      triggerId,
+      evidence: { ...occ1, signalId: 'ctx-80-2' },
+    })).not.toBe(key1);
 
     const occWithTurn = AutomationSessionLifecycleOccurrenceEvidenceV1Schema.parse({
       v: 1,

@@ -5,6 +5,7 @@ import { SessionInitialTriggerDefinitionV1Schema, type WorkflowTriggerSetV1, typ
 import {
     AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1,
     AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1,
+    AUTOMATION_SESSION_LIFECYCLE_UNPRODUCED_EVENT_SET_V1,
     type AutomationSessionLifecycleAttentionKind,
     type AutomationSessionLifecycleEvent,
     type AutomationSessionLifecyclePolicy,
@@ -34,15 +35,10 @@ import { projectWorkflowRunInputFields, buildWorkflowRunStartInputs, type Workfl
 type SessionLifecycleKind = keyof typeof AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1;
 
 // Keep persisted definitions readable. Offer a lifecycle kind for new triggers once it has an emitter.
-export const SESSION_LIFECYCLE_AUTHORING_KINDS: readonly SessionLifecycleKind[] = [
-    'turnStarts',
-    'turnEnds',
-    'needsYou',
-    'sessionArchived',
-    'sessionStarts',
-    'usageLimitOrAuthFailed',
-    'sessionIdle',
-];
+export const SESSION_LIFECYCLE_AUTHORING_KINDS = (
+    Object.keys(AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1) as SessionLifecycleKind[]
+).filter((kind) => AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1[kind]
+    .every((event) => !AUTOMATION_SESSION_LIFECYCLE_UNPRODUCED_EVENT_SET_V1.has(event)));
 
 /** The session kinds, in 07 S16's order. */
 export const SESSION_TRIGGER_WHEN_KINDS = [
