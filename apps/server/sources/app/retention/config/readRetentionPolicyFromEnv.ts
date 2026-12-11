@@ -123,14 +123,17 @@ export function withCloudAdministrationRetentionPolicy(env: NodeJS.ProcessEnv): 
     };
 }
 
-export function readRetentionSwitches(env: NodeJS.ProcessEnv): Pick<RetentionPolicy, 'enabled' | 'dryRun'> {
+export function readRetentionSwitches(env: NodeJS.ProcessEnv): Pick<RetentionPolicy, 'enabled' | 'dryRun' | 'dryRunByDefault'> {
     const cloudCatalog = isCloudPlansCatalog(env);
     const cloudAudit = isHappierCloudServerUrl(resolveConfiguredCanonicalServerUrl(env) ?? '');
     const enabled = CONFIG.HAPPIER_SERVER_RETENTION__ENABLED;
     const dryRun = CONFIG.HAPPIER_SERVER_RETENTION__DRY_RUN;
+    const configuredDryRun = readServerConfig(env, { ...dryRun, default: undefined });
+    const defaultDryRun = !cloudCatalog && !cloudAudit && dryRun.default;
     return {
         enabled: readServerConfig(env, { ...enabled, default: cloudCatalog || enabled.default }),
-        dryRun: readServerConfig(env, { ...dryRun, default: !cloudCatalog && !cloudAudit && dryRun.default }),
+        dryRun: configuredDryRun ?? defaultDryRun,
+        ...(configuredDryRun === undefined && defaultDryRun ? { dryRunByDefault: true } : {}),
     };
 }
 

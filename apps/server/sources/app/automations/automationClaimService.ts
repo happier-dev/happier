@@ -953,6 +953,9 @@ export async function claimAutomationRun(params: {
     const restrictedGrant = params.restrictedRunGrant;
     const hostedClaim = params.hostedRestrictedClaim;
     const teamClaim = params.teamArmedClaim;
+    const signedClaimDeadlineMs = params.claimRequest?.expiresAt.getTime();
+    const isSignedClaimCurrentAt = (timeMs: number) =>
+        signedClaimDeadlineMs === undefined || signedClaimDeadlineMs > timeMs;
     const exactRunId = restrictedGrant?.runId ?? teamClaim?.runId ?? hostedClaim?.runId;
     if (hostedClaim && (restrictedGrant || teamClaim || params.scope !== "workflow"
         || params.accountId !== hostedClaim.accountId || params.machineId !== hostedClaim.machineId
@@ -999,7 +1002,7 @@ export async function claimAutomationRun(params: {
                 machineEncryptionMode = mode.status === "ready" ? mode.mode : null;
                 return !params.claimRequest || (
                     params.verifiedMachine.installationId === params.claimRequest.machineInstallationId
-                    && params.claimRequest.expiresAt.getTime() > now.getTime()
+                    && isSignedClaimCurrentAt(now.getTime())
                 ) ? now : null;
             }
             const machine = await tx.machine.findFirst({
@@ -1014,7 +1017,7 @@ export async function claimAutomationRun(params: {
             machineEncryptionMode = mode?.status === 'ready' ? mode.mode : null;
             return machine && (!params.claimRequest || (
                 machine.installationId === params.claimRequest.machineInstallationId
-                && params.claimRequest.expiresAt.getTime() > now.getTime()
+                && isSignedClaimCurrentAt(now.getTime())
             )) ? now : null;
         };
         const initialClaimTime = await readCurrentMachineClaimTime();
@@ -1091,7 +1094,7 @@ export async function claimAutomationRun(params: {
                 ? await tx.automationWorkerClaimReceipt.findUnique({ where: { id: claimRequestNonceDigest }, select: { id: true } })
                 : null;
             if (!receipt) {
-                return restrictedGrant ? { run: null, accountCurrentness: null }
+                return restrictedGrant || !isSignedClaimCurrentAt(Date.now()) ? { run: null, accountCurrentness: null }
                     : await settleClaimRequest({ run: null, accountCurrentness: null });
             }
         }
@@ -1114,7 +1117,7 @@ export async function claimAutomationRun(params: {
             machineEncryptionMode = fencedCurrentness.mode;
         }
         const now = new Date();
-        if (params.claimRequest && params.claimRequest.expiresAt.getTime() <= now.getTime()) {
+        if (!isSignedClaimCurrentAt(now.getTime())) {
             return { run: null, accountCurrentness: null };
         }
         if (restrictedGrant && !await verifyRestrictedWorkflowClaimGrantInTx(tx, { grant: restrictedGrant, now })) {
@@ -1140,6 +1143,9 @@ export async function claimAutomationRun(params: {
                 accountCurrentness: fencedCurrentness,
                 restrictedRunId: exactRunId,
             });
+            // A receipt miss can reflect expiry cleanup during the lookup.
+            // Admit a new claim only while the signed request is still valid.
+            if (!isSignedClaimCurrentAt(Date.now())) return { run: null, accountCurrentness: null };
             if (replayed !== undefined) return { ...replayed, ...(teamArmedStart ? { teamArmedStart } : {}),
                 ...(replayed.receiptReplay && hostedGrant && !("status" in hostedGrant) ? { restrictedRunGrant: hostedGrant } : {}) };
         }
@@ -1692,6 +1698,7 @@ export async function claimAutomationRun(params: {
                 expectedTriggerKind: params.expectedTriggerKind,
                 restrictedRunId: exactRunId,
             });
+            if (!isSignedClaimCurrentAt(Date.now())) return { run: null, accountCurrentness: null };
             const replayed = result && { ...result, ...(teamArmedStart ? { teamArmedStart } : {}),
                 ...(result.receiptReplay && hostedGrant && !("status" in hostedGrant) ? { restrictedRunGrant: hostedGrant } : {}) };
             // A conflicting request never retries the non-idempotent effect.

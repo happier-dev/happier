@@ -32,7 +32,7 @@ export const RETENTION_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'data',
         family: 'retention',
-        description: 'Previews age-based retention and pauses lifecycle maintenance. Scheduled expiry still applies to RepeatKeys, pairing sessions, and signed worker claim receipts.',
+        description: 'Explicit true previews deletions. The self-hosted default previews age-based retention and still expires RepeatKeys, pairing sessions, and signed worker claim receipts. Scheduled SEP-3415 renewal runs independently.',
     },
     HAPPIER_SERVER_RETENTION__STARTS_AT: {
         type: 'string',

@@ -40,6 +40,7 @@ export type RetentionRuleResult = Readonly<{
 export type RetentionRule = Readonly<{
     id: string;
     intrinsicExpiry?: true;
+    scheduledMaintenance?: true;
     run: (params: {
         policy: RetentionPolicy;
         batchSize: number;

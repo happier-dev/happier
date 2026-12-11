@@ -11,7 +11,9 @@ import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from "@happier-de
 import { McpUntrustedExternalEventEnvelopeV1Schema } from "@happier-dev/protocol/mcp/protocol2026V1";
 
 import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
-import { createIntrinsicExpiryRetentionRules } from "@/app/retention/rules/intrinsicExpiryRetentionRules";
+import { readRetentionPolicyFromEnv } from "@/app/retention/config/readRetentionPolicyFromEnv";
+import { runRetentionDryRun } from "@/app/retention/runtime/runRetentionDryRun";
+import { runRetentionSweep } from "@/app/retention/runtime/runRetentionSweep";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import {
@@ -951,7 +953,10 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         });
     });
 
-    it("W4D-R7: intrinsicExpiryRetentionRules passes the real HTTP renewal callback and extends expiring Home-eligible subscriptions", async () => {
+    it.each([
+        ["the default policy", {}],
+        ["an explicit dry run", { HAPPIER_SERVER_RETENTION__DRY_RUN: "true" }],
+    ] as const)("W4D-R7: scheduled Home maintenance renews expiring subscriptions under %s", async (_label, env) => {
         const fixture = await seedOfflineAutomationTriggerFixture();
         const now = new Date("2026-12-09T14:00:00.000Z");
         const soonExpiresAt = new Date(now.getTime() + 5 * 60_000).toISOString();
@@ -1004,13 +1009,11 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         });
 
         try {
-            const rule = createIntrinsicExpiryRetentionRules().find(
-                (candidate) => candidate.id === "sep3415WebhookSubscriptionRenewal",
-            );
-            expect(rule).toBeDefined();
-            const result = await rule!.run({ batchSize: 100, now });
-            expect(result.deleted).toBeGreaterThanOrEqual(1);
+            expect(await runRetentionDryRun({ env, now })).toMatchObject({ status: "ok" });
+            expect(fetchSpy).not.toHaveBeenCalled();
+            const result = await runRetentionSweep({ policy: readRetentionPolicyFromEnv(env), env, now, scheduled: true });
             expect(fetchSpy).toHaveBeenCalledTimes(1);
+            expect(result.byRule.sep3415WebhookSubscriptionRenewal).toBe(0);
 
             const updated = await db.pluginWebhookEndpoint.findUnique({
                 where: { id: setup.endpointId },

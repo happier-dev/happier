@@ -44,6 +44,8 @@ export type RetentionPolicy = Readonly<{
     intervalMs: number;
     batchSize: number;
     dryRun: boolean;
+    /** The self-hosted default previews age-based retention while scheduled lifecycle expiry still applies. */
+    dryRunByDefault?: true;
     startsAt?: number;
     noticeDays?: number;
     maxDeletesPerRulePerRun: number;

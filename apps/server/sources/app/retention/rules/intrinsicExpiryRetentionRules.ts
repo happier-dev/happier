@@ -24,15 +24,22 @@ function webhookBatchSize(batchSize: number): number {
 
 function intrinsicRule(
     id: string,
-    pass: (batchSize: number, now: Date) => Promise<Readonly<{ changed: number; full: boolean }>>,
+    pass: (batchSize: number, now: Date) => Promise<Readonly<{ changed: number; full: boolean; examined?: number }>>,
+    scheduledMaintenance?: true,
 ): RetentionRule {
     return {
         id,
+        ...(scheduledMaintenance ? { scheduledMaintenance } : {}),
         run: async ({ batchSize, dryRun, now }): Promise<RetentionRuleResult> => {
             if (dryRun) return { id, deleted: 0, hasMore: false };
             try {
                 const result = await pass(webhookBatchSize(batchSize), now);
-                return { id, deleted: result.changed, hasMore: result.full };
+                return {
+                    id,
+                    deleted: scheduledMaintenance ? 0 : result.changed,
+                    candidatesExamined: result.examined,
+                    hasMore: result.full,
+                };
             } catch {
                 // These passes touch ciphertext metadata only. Keep the diagnostic to the
                 // pass id so a database error cannot copy query parameters into logs, and
@@ -81,8 +88,8 @@ export function createIntrinsicExpiryRetentionRules(): readonly RetentionRule[] 
                 renewSubscription: renewSep3415WebhookSubscriptionOverHttpV1,
             });
             const changed = result.renewed + result.warned;
-            return { changed, full: result.examined >= batchSize && changed > 0 };
-        }),
+            return { changed, full: result.examined >= batchSize && changed > 0, examined: result.examined };
+        }, true),
         intrinsicRule('accountEncryptionTransitionExpiry', async () => {
             // One bounded chunk of the earliest expired transition per call; the sweep
             // calls again while a chunk made progress.

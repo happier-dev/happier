@@ -161,8 +161,11 @@ HAPPIER_SERVER_RETENTION__DRY_RUN=1
   - wall-time budget shared by the complete sweep
   - default: `10000` (10 seconds)
 - `HAPPIER_SERVER_RETENTION__DRY_RUN`
-  - `true` (default): preview age-based retention and pause lifecycle maintenance such as webhook cleanup and expired key challenge removal. In 0.3 development, the scheduled sweep still removes expired RepeatKeys, auth pairing sessions, and signed automation worker claim receipts. The Home Administration dry run previews eligible deletions for those three rules without applying them.
-  - `false`: apply eligible cleanup
+  - Unset on a self-hosted server: preview age-based retention. In 0.3 development, scheduled lifecycle cleanup still removes expired RepeatKeys, auth pairing sessions, and signed automation worker claim receipts.
+  - Explicit `true`: preview eligible deletions without applying them. The Home Administration dry-run action also previews deletions without applying them.
+  - `false`: apply eligible cleanup.
+
+  Scheduled SEP-3415 subscription renewal runs independently of the retention setting. The Home Administration dry-run action only previews retention.
 - `HAPPIER_SERVER_RETENTION__STARTS_AT` sets the earliest time for session and subagent retention. If unset, those rules remain preview-only. Use an ISO 8601 timestamp with a timezone.
 - `HAPPIER_SERVER_RETENTION__NOTICE_DAYS` sets the session notice window. The default is 30 days. A session cannot be removed until that window has elapsed since its Account first received the notice for the current policy. An Account that never receives the notice keeps its sessions.
 

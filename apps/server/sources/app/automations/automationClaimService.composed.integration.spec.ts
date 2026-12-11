@@ -230,6 +230,28 @@ async function readSignedClaimReceiptRow(params: Readonly<{
     return row;
 }
 
+async function claimAtReceiptLookupDeadline(params: Parameters<typeof claimAutomationRun>[0] & {
+    claimRequest: NonNullable<Parameters<typeof claimAutomationRun>[0]["claimRequest"]>;
+}) {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(params.claimRequest.expiresAt.getTime() - 1));
+    const stop = observePrismaRequests(db, {
+        after: ({ model, action }, result) => {
+            if (model === "AutomationWorkerClaimReceipt" && action === "findUnique" && !result) {
+                vi.setSystemTime(params.claimRequest.expiresAt);
+            }
+        },
+    });
+    try {
+        const result = await claimAutomationRun(params);
+        expect(new Date()).toEqual(params.claimRequest.expiresAt);
+        return result;
+    } finally {
+        stop();
+        vi.useRealTimers();
+    }
+}
+
 describe("automationClaimService (integration)", () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 
@@ -1334,6 +1356,30 @@ describe("automationClaimService (integration)", () => {
         // owner, and a frozen copy would sit outside the Account encryption
         // transition census.
         expect(persistedResult.run).toMatchObject({ executionInputEnvelope: null });
+
+        // Model the database state after expiry cleanup and advance the clock
+        // to the deadline at the storage boundary of the in-flight lookup.
+        await db.automationWorkerClaimReceipt.delete({ where: { id: persistedReceipt.id } });
+        await expect(claimAtReceiptLookupDeadline({
+            accountId, machineId, leaseDurationMs: 30_000, claimRequest,
+        })).resolves.toEqual({ run: null, accountCurrentness: null });
+        const queuedRunId = claimedRunId === firstRun.id ? secondRun.id : firstRun.id;
+        await expect(db.automationRun.findUnique({
+            where: { id: queuedRunId }, select: { state: true, attempt: true },
+        })).resolves.toEqual({ state: "queued", attempt: 0 });
+        await expect(db.automationWorkerClaimReceipt.count({ where: { accountId, machineId } })).resolves.toBe(0);
+    });
+
+    it("does not write an empty claim receipt when the signed deadline is reached at lookup", async () => {
+        const machineId = "machine-expiring-empty-claim";
+        const machineInstallationId = "installation-expiring-empty-claim";
+        const { accountId } = await createAccountWithMachine(machineId);
+        await db.machine.update({ where: { id: machineId }, data: { installationId: machineInstallationId } });
+        await expect(claimAtReceiptLookupDeadline({
+            accountId, machineId, leaseDurationMs: 30_000,
+            claimRequest: { machineInstallationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 300_000) },
+        })).resolves.toEqual({ run: null, accountCurrentness: null });
+        await expect(db.automationWorkerClaimReceipt.count({ where: { accountId, machineId } })).resolves.toBe(0);
     });
 
     it("replays an empty signed V3 claim without claiming work that appeared later", async () => {

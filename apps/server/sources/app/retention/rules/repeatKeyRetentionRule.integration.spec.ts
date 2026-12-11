@@ -112,6 +112,11 @@ describe("repeatKeyRetentionRule", () => {
         expect(await db.repeatKey.count()).toBe(3);
         expect(await db.authPairingSession.count()).toBe(2);
 
+        const previewEnv = { ...env, HAPPIER_SERVER_RETENTION__DRY_RUN: "true" };
+        await runRetentionSweep({ policy: readRetentionPolicyFromEnv(previewEnv), env: previewEnv, now, scheduled: true });
+        expect(await db.repeatKey.count()).toBe(3);
+        expect(await db.authPairingSession.count()).toBe(2);
+
         const first = await runRetentionSweep({ policy, env, now, scheduled: true });
         expect(await db.repeatKey.count()).toBe(2);
         expect(first.byRule).toMatchObject({ repeatKeys: 1, authPairingSessions: 1, globalLocks: 0 });

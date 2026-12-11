@@ -26,7 +26,8 @@ export async function runRetentionSweep(params: {
 }): Promise<RetentionSweepResult> {
     const now = params.now ?? new Date();
     const readClockMs = params.readClockMs ?? Date.now;
-    const registry = createRetentionRuleRegistry(resolveSweepLimitTable(params.env));
+    const registry = createRetentionRuleRegistry(resolveSweepLimitTable(params.env))
+        .filter(rule => params.scheduled || !rule.scheduledMaintenance);
     const byRule: Record<string, number> = {};
     const details: Record<string, {
         deleted: number;
@@ -71,11 +72,11 @@ export async function runRetentionSweep(params: {
             if (readClockMs() >= deadline) break;
 
             const batchLimit = Math.max(1, Math.min(params.policy.batchSize, remainingDeletes));
-            const enforceExpiry = params.scheduled && rule.intrinsicExpiry;
+            const enforceExpiry = params.scheduled && rule.intrinsicExpiry && (!params.policy.dryRun || params.policy.dryRunByDefault);
             const result = await rule.run({
                 policy: params.policy,
-                batchSize: batchLimit,
-                dryRun: !enforceExpiry && params.policy.dryRun,
+                batchSize: rule.scheduledMaintenance ? Math.min(batchLimit, remainingCandidates) : batchLimit,
+                dryRun: !rule.scheduledMaintenance && !enforceExpiry && params.policy.dryRun,
                 maxDeletesPerRulePerRun: batchLimit,
                 maxCandidatesPerRulePerRun: Math.min(params.policy.batchSize, remainingCandidates),
                 shouldContinue: () => readClockMs() < deadline,
