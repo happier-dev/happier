@@ -121,7 +121,7 @@ export function createE2bPreparationClient(request: typeof fetch, signal?: Abort
         case 'waiting': return { kind: 'failed', code: 'e2b_template_build_not_started', nativeOperationRef: reference(operation) };
         case 'error': {
           const failure = buildFailureSchema.safeParse(body);
-          const reason = failure.data?.reason;
+          const reason = failure.success ? failure.data.reason : undefined;
           const code = reason
             ? `e2b_template_build_step_${reason.step}_${/fork\/exec [^\r\n:]+: argument list too long/i.test(reason.message) ? 'argument_too_long' : 'failed'}`
             : 'e2b_template_build_failed';
