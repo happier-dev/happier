@@ -114,7 +114,7 @@ export function WorkflowNumberField(props: Readonly<{
                     // The repair reaches assistive technology on the field itself,
                     // not only as nearby text.
                     {...(hint === undefined ? {} : { accessibilityHint: hint })}
-                    {...(props.placeholder === undefined ? {} : { placeholder: props.placeholder })}
+                    // No placeholder: an omitted value already reads beside the field (`-omitted`), so it is said once.
                     onChangeText={changeText}
                 />
                 {props.suffix !== undefined ? (

@@ -7,17 +7,13 @@ import {
   View,
   type ViewStyle,
   type LayoutChangeEvent,
-  type TextInput as NativeTextInput,
 } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   HAPPIER_CARRIED_SOURCE_OPACITY,
   type HappierWorkMapSlot,
 } from '@happier-dev/plugin-ui/presentation';
-import {
-  applyWorkflowDefinitionEditsV1,
-  setWorkflowBlockName,
-} from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { applyWorkflowDefinitionEditsV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import {
   walkWorkflowBlocks,
   workflowDefinitionInvocationBlocksV1,
@@ -43,10 +39,9 @@ import {
   toTreeDropMeasurableRef,
 } from '@/components/ui/treeDragDrop/registry/measureWindowBounds';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { InlineTextField } from '@/components/ui/text/InlineTextField';
 import { Text } from '@/components/ui/text/Text';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Typography } from '@/constants/Typography';
@@ -149,7 +144,7 @@ function usePointerCarriedBlock(
 
 /**
  * The desktop editor's Canvas (UD3): the one Work map in edit mode. Each connection of a list this
- * draft owns takes a block (+) or, while a step is carried, the step itself; a step renames in place;
+ * draft owns takes a block (+) or, while a step is dragged, the step itself; a pressed step opens in its editor;
  * a configured retry reads beside the step's run state. Every change is one draft edit through the
  * editor's own change path, so each is one Undo.
  */
@@ -163,16 +158,13 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     frozenChildren: props.runFrozenChildren,
     scope: props.runScope,
   });
-  const [carrying, setCarrying] = React.useState<string | null>(null);
-  const [renaming, setRenaming] = React.useState<string | null>(null);
   const [zoom, setZoom] = React.useState(1);
-  // A step is carried by Move (the press path) or held by its mark and dragged; either way the
-  // connections it can go to are the same places, each one draft edit.
+  // A step is held by its card and dragged; the connections it can go to are each one draft edit. The List
+  // keeps the press path (its Move up and down) for anyone not dragging.
   const runtime = useEntityDragDropRuntime();
   const instance = React.useId();
   const draftId = draftStore.get().draftId;
-  const pointerCarried = usePointerCarriedBlock(runtime, draftId);
-  const carryingNow = carrying ?? pointerCarried;
+  const carryingNow = usePointerCarriedBlock(runtime, draftId);
   // Carrying state is consumed only by connection slots; keeping it in a readable store prevents
   // drag/Move transitions from invalidating `canvasEdit` or re-rendering any untouched node cards.
   const [carryingStore] = React.useState(() =>
@@ -206,29 +198,16 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         : null,
     [blocksById],
   );
-  const selectedNode =
-    props.selectedBlockId === null
-      ? undefined
-      : projection.nodesById.get(props.selectedBlockId);
-  const selectedBlock =
-    selectedNode === undefined ? null : ownBlock(selectedNode);
-  // Every selected node opens its editor; only this draft's own blocks rename and move here.
-  const editTarget = selectedNode === undefined ? null : resolveWorkflowFlowEditTarget(projection, selectedNode.nodeId);
-  const carried = carrying === null ? null : (blocksById.get(carrying) ?? null);
-
-  const handleMoved = useEventCallback(() => setCarrying(null));
   const handleRequestPromptFocus = useEventCallback((blockId: string) =>
     onEditStep({ kind: 'prompt', blockId }),
   );
-  const handleRenameDone = useEventCallback(() => {
-    setRenaming(null);
-    props.onCommitChange?.();
+  // A pressed card is opened, not only selected: the Step I/O overlay is the one way into a step (lab
+  // `canvas-authoring` → `io-agent`), so the canvas draws no separate Edit action to press after it.
+  const handleSelectNode = useEventCallback((nodeId: string) => {
+    const target = resolveWorkflowFlowEditTarget(projection, nodeId);
+    onSelectBlock(target?.blockId ?? nodeId);
+    if (target !== null) onEditStep(target);
   });
-  const handleSelectNode = useEventCallback((nodeId: string) =>
-    onSelectBlock(
-      resolveWorkflowFlowEditTarget(projection, nodeId)?.blockId ?? nodeId,
-    ),
-  );
   const holdsList = React.useCallback(
     (node: WorkflowFlowNode) =>
       resolveWorkflowCanvasNodeList(projection, node) !== null,
@@ -246,7 +225,6 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         projection={projection}
         onChange={onChange}
         onSelectBlock={onSelectBlock}
-        onMoved={handleMoved}
         // A step added here is written in its own editor, the one a card opens.
         requestPromptFocus={handleRequestPromptFocus}
         composerScope={props.composerScope}
@@ -258,7 +236,6 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       carry,
       carryingStore,
       draftStore,
-      handleMoved,
       handleRequestPromptFocus,
       onChange,
       onSelectBlock,
@@ -267,25 +244,6 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       props.currentWorkflowRef,
       testIDPrefix,
     ],
-  );
-  const renderLabel = React.useMemo(
-    () =>
-      renaming === null
-        ? undefined
-        : (node: WorkflowFlowNode) => {
-            const block = node.blockId === renaming ? ownBlock(node) : null;
-            if (block === null) return undefined;
-            return (
-              <WorkflowCanvasRename
-                block={block}
-                draftStore={draftStore}
-                onChange={onChange}
-                onDone={handleRenameDone}
-                testIDPrefix={testIDPrefix}
-              />
-            );
-          },
-    [draftStore, handleRenameDone, onChange, ownBlock, renaming, testIDPrefix],
   );
   const renderFact = React.useCallback(
     (node: WorkflowFlowNode) => {
@@ -341,7 +299,6 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     (): WorkflowFlowCanvasEdit => ({
       holdsList,
       renderSlot,
-      ...(renderLabel === undefined ? {} : { renderLabel }),
       renderFact,
       bindLeading,
       header: canvasHeader,
@@ -353,7 +310,6 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       holdsList,
       props.result,
       renderFact,
-      renderLabel,
       renderSlot,
     ],
   );
@@ -397,6 +353,8 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     [],
   );
   const scaled = zoom !== 1 && width !== null;
+  const scrollRef = React.useRef<ScrollView | null>(null);
+  useCanvasPan(scrollRef);
   const fit = () =>
     setZoom(
       mapHeight === null
@@ -416,6 +374,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   return (
     <View style={[styles.canvas, dotGridWebStyle]} testID={`${testIDPrefix}-canvas-surface`}>
       <ScrollView
+        ref={scrollRef}
         style={styles.canvasScroll}
         contentContainerStyle={styles.canvasScrollContent}
         keyboardShouldPersistTaps="handled"
@@ -472,67 +431,67 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
             onPress={() => setZoom((value) => clampZoom(value + ZOOM_STEP))}
           />
           <View style={styles.pillDivider} />
-          <ToolbarButton
-            testID={`${testIDPrefix}-zoom-fit`}
-            label={t('workflows.canvas.fit')}
-            size="sm"
-            icon={
-              <Icon
-                name="arrows-out"
-                size={ICON_SIZE.xs}
-                color={theme.colors.text.secondary}
-              />
-            }
-            onPress={fit}
-          />
+          {/* The link sits at a sentence's start by default; in the pill it centres on the zoom readout's line. */}
+          <View style={styles.fitAction}>
+            <TextLinkButton
+              testID={`${testIDPrefix}-zoom-fit`}
+              label={t('workflows.canvas.fit')}
+              tone="quiet"
+              size="meta"
+              icon="arrows-out"
+              onPress={fit}
+            />
+          </View>
         </View>
-        {carried !== null ? (
-          <View style={styles.selectionPill}>
-            <Text
-              accessibilityLiveRegion="polite"
-              role="status"
-              style={styles.moving}
-            >
-              {t('workflows.canvas.moving', {
-                step: workflowBlockReferenceLabel(carried),
-              })}
-            </Text>
-            <ToolbarButton
-              testID={`${testIDPrefix}-cancel-move`}
-              label={t('workflows.canvas.cancelMove')}
-              onPress={() => setCarrying(null)}
-            />
-          </View>
-        ) : editTarget !== null ? (
-          <View style={styles.selectionPill}>
-            <ToolbarButton
-              testID={`${testIDPrefix}-edit-step`}
-              label={editTarget.kind === 'prompt' ? t('workflows.a11y.editStep') : t('workflows.a11y.editBlock')}
-              icon={<Icon name="pencil-simple" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}
-              onPress={() => props.onEditStep(editTarget)}
-            />
-            {selectedBlock === null ? null : (
-              <>
-                <ToolbarButton
-                  testID={`${testIDPrefix}-rename`}
-                  label={t('workflows.editor.rename')}
-                  onPress={() => setRenaming(selectedBlock.id)}
-                />
-                <ToolbarButton
-                  testID={`${testIDPrefix}-move`}
-                  label={t('workflows.canvas.move')}
-                  onPress={() => {
-                    setRenaming(null);
-                    setCarrying(selectedBlock.id);
-                  }}
-                />
-              </>
-            )}
-          </View>
-        ) : null}
       </View>
     </View>
   );
+}
+
+/** Interactive canvas content keeps its own press and drag; the bare ground pans. */
+const CANVAS_PAN_EXCLUDED = 'button, a, input, textarea, select, [role="button"], [role="link"], [draggable="true"], [contenteditable="true"]';
+
+/**
+ * Pressing and dragging the bare canvas ground moves the view (web): the scroll position follows the pointer,
+ * so a tall or zoomed workflow is panned like a canvas rather than only scrolled. Cards, connections and
+ * controls keep their own press and drag. Native platforms scroll by touch already.
+ */
+function useCanvasPan(scrollRef: React.RefObject<ScrollView | null>): void {
+  React.useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const element = (scrollRef.current as unknown as { getScrollableNode?: () => HTMLElement | null } | null)
+      ?.getScrollableNode?.() ?? null;
+    if (element === null) return;
+    let pan: { pointerId: number; x: number; y: number; left: number; top: number } | null = null;
+    const down = (event: PointerEvent) => {
+      if (event.button !== 0 || event.pointerType === 'touch') return;
+      if (!(event.target instanceof Element) || event.target.closest(CANVAS_PAN_EXCLUDED) !== null) return;
+      pan = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: element.scrollLeft, top: element.scrollTop };
+      element.setPointerCapture(event.pointerId);
+      element.style.cursor = 'grabbing';
+    };
+    const move = (event: PointerEvent) => {
+      if (pan === null || event.pointerId !== pan.pointerId) return;
+      element.scrollLeft = pan.left - (event.clientX - pan.x);
+      element.scrollTop = pan.top - (event.clientY - pan.y);
+    };
+    const end = (event: PointerEvent) => {
+      if (pan === null || event.pointerId !== pan.pointerId) return;
+      pan = null;
+      element.style.cursor = '';
+      if (element.hasPointerCapture(event.pointerId)) element.releasePointerCapture(event.pointerId);
+    };
+    element.addEventListener('pointerdown', down);
+    element.addEventListener('pointermove', move);
+    element.addEventListener('pointerup', end);
+    element.addEventListener('pointercancel', end);
+    return () => {
+      element.removeEventListener('pointerdown', down);
+      element.removeEventListener('pointermove', move);
+      element.removeEventListener('pointerup', end);
+      element.removeEventListener('pointercancel', end);
+    };
+  }, [scrollRef]);
 }
 
 const readCarrying = (value: string | null) => value;
@@ -549,7 +508,6 @@ const WorkflowCanvasSlot = React.memo(function WorkflowCanvasSlot(
     projection: WorkflowFlowProjection;
     onChange: Props['onChange'];
     onSelectBlock: (blockId: string | null) => void;
-    onMoved: () => void;
     requestPromptFocus: (blockId: string) => void;
     composerScope?: AuthoringComposerScope;
     currentWorkflowRef?: string | null;
@@ -584,7 +542,6 @@ const WorkflowCanvasSlot = React.memo(function WorkflowCanvasSlot(
     if (!result.ok) return false;
     props.onChange(result.draft, t('workflows.editor.history.moveStep'));
     props.onSelectBlock(blockId);
-    props.onMoved();
     return true;
   });
   const handleAdd = useEventCallback(
@@ -641,22 +598,19 @@ const WorkflowCanvasSlot = React.memo(function WorkflowCanvasSlot(
   );
 });
 
+/** Where a dragged step can land: a small target centred on the connection, the same size as its (+). */
 const WorkflowCanvasMoveHere = React.memo(function WorkflowCanvasMoveHere(
   props: Readonly<{ testID: string; onPress: () => void }>,
 ): React.ReactElement {
-  const { theme } = useUnistyles();
   return (
-    <ToolbarButton
+    <IconButton
       testID={props.testID}
-      size="sm"
-      label={t('workflows.canvas.moveHere')}
-      icon={
-        <Icon
-          name="arrows-out-cardinal"
-          size={ICON_SIZE.xs}
-          color={theme.colors.text.secondary}
-        />
-      }
+      iconName="arrow-down"
+      variant="outlined"
+      size={22}
+      iconSize={ICON_SIZE.xs}
+      accessibilityLabel={t('workflows.canvas.moveHere')}
+      tooltip={t('workflows.canvas.moveHere')}
       onPress={props.onPress}
     />
   );
@@ -723,7 +677,17 @@ const WorkflowCanvasDropTarget = React.memo(function WorkflowCanvasDropTarget(
   );
 });
 
-/** A step of this draft held by its mark: the carry names the step, the drop is the canvas's. */
+/**
+ * A step of this draft held by its card: the carry names the step, the drop is the canvas's. On web the whole card is
+ * the native drag source (the browser tells a press from a drag), so a step moves from wherever it is held.
+ */
+/** The card that draws a step: the node's pressable row around its mark (web DOM only). */
+function readCardElement(node: unknown): unknown {
+  if (Platform.OS !== 'web' || typeof node !== 'object' || node === null) return null;
+  const parent = (node as { parentElement?: { closest?: (selector: string) => unknown } | null }).parentElement;
+  return typeof parent?.closest === 'function' ? parent.closest('[role="button"]') : null;
+}
+
 const WorkflowCanvasGrip = React.memo(function WorkflowCanvasGrip(
   props: Readonly<{
     carry: CanvasCarry;
@@ -758,7 +722,7 @@ const WorkflowCanvasGrip = React.memo(function WorkflowCanvasGrip(
   const hostRef = React.useCallback(
     (node: unknown) => {
       host.current = node;
-      dragDom(node);
+      dragDom(readCardElement(node) ?? node);
     },
     [dragDom],
   );
@@ -773,43 +737,6 @@ const WorkflowCanvasGrip = React.memo(function WorkflowCanvasGrip(
     </View>
   );
 });
-
-/** The step's name in place of its title, through the same rename as the List; Enter or leaving keeps it, Esc puts it back. */
-function WorkflowCanvasRename(
-  props: Readonly<{
-    block: WorkflowBlock;
-    draftStore: WorkflowEditorDraftStore;
-    onChange: Props['onChange'];
-    onDone: () => void;
-    testIDPrefix: string;
-  }>,
-): React.ReactElement {
-  const controlRef = React.useRef<NativeTextInput | null>(null);
-  React.useEffect(() => {
-    controlRef.current?.focus();
-  }, []);
-  const { block } = props;
-  return (
-    <InlineTextField
-      style={styles.renameField}
-      placeholderTone="ink"
-      editor={{
-        value: block.name ?? '',
-        placeholder: workflowBlockReferenceLabel(block),
-        accessibilityLabel: `${t('workflows.editor.rename')} · ${workflowBlockReferenceLabel(block)}`,
-        onChangeText: (name) =>
-          props.onChange(
-            setWorkflowBlockName(props.draftStore.get(), block.id, name),
-            t('workflows.editor.history.renameStep'),
-            false,
-          ),
-        onCommit: props.onDone,
-        controlRef,
-        testID: `${props.testIDPrefix}-rename-${block.id}`,
-      }}
-    />
-  );
-}
 
 const styles = StyleSheet.create((theme) => ({
   canvas: {
@@ -841,44 +768,28 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'space-between',
     gap: theme.space.s8,
   },
+  // A flat instrument on the canvas ground (lab `canvas-authoring`): one hairline, no lift.
   zoomPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: theme.space.s2,
+    gap: theme.space.s4,
     height: 36,
-    paddingHorizontal: theme.space.s6,
-    borderRadius: 18,
+    paddingLeft: theme.space.s4,
+    paddingRight: theme.space.s12,
+    borderRadius: theme.borderRadius.md,
     backgroundColor: theme.colors.surface.elevated,
-    borderWidth: RNStyleSheet.hairlineWidth,
+    borderWidth: 1,
     borderColor: theme.colors.border.default,
-    shadowColor: theme.colors.shadow.color,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.06,
-    shadowRadius: 6,
-    elevation: 2,
+  },
+  fitAction: {
+    alignSelf: 'stretch',
+    justifyContent: 'center',
   },
   pillDivider: {
     width: RNStyleSheet.hairlineWidth,
     height: 16,
     backgroundColor: theme.colors.border.default,
-    marginHorizontal: theme.space.s2,
-  },
-  selectionPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space.s6,
-    minHeight: 36,
-    paddingHorizontal: theme.space.s8,
-    borderRadius: 18,
-    backgroundColor: theme.colors.surface.elevated,
-    borderWidth: RNStyleSheet.hairlineWidth,
-    borderColor: theme.colors.border.default,
-    shadowColor: theme.colors.shadow.color,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 8,
-    elevation: 3,
-    flexShrink: 1,
+    marginHorizontal: theme.space.s4,
   },
   zoomValue: {
     ...Typography.variant('meta', 'semiBold'),
@@ -887,20 +798,16 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 42,
     textAlign: 'center',
   },
-  moving: {
-    ...Typography.variant('meta'),
-    color: theme.colors.text.secondary,
-    flexShrink: 1,
-  },
+  // One centred column of clean step cards (lab `canvas-authoring`): wide enough that two branches still sit side by
+  // side at a readable card width, narrow enough that a single step reads as a card rather than a full-width row.
   frame: {
     overflow: 'hidden',
     width: '100%',
-    maxWidth: 820,
+    maxWidth: 520,
   },
+  // The Starts card heads the same column, so the spine leaves from under it straight into the first step.
   startsCard: {
     width: '100%',
-    maxWidth: 420,
-    alignSelf: 'center',
   },
   gripCarried: { opacity: HAPPIER_CARRIED_SOURCE_OPACITY },
   dropOver: {
@@ -916,11 +823,5 @@ const styles = StyleSheet.create((theme) => ({
   startsTitle: {
     ...Typography.variant('label', 'semiBold'),
     color: theme.colors.text.primary,
-  },
-  renameField: {
-    ...Typography.variant('label', 'semiBold'),
-    color: theme.colors.text.primary,
-    flex: 1,
-    minWidth: 0,
   },
 }));

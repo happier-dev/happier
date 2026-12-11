@@ -1796,6 +1796,8 @@ describe('workflow block list editor', () => {
         await act(async () => { screen.changeTextByTestId(fieldId, ''); });
         expect(draft.blocks[0]).not.toHaveProperty('maxConcurrent');
         expect(screen.findByTestId(`${fieldId}-omitted`)).not.toBeNull();
+        // The omission is said once, beside the field, never again as the empty field's placeholder.
+        expect(screen.findByTestId(fieldId)?.props.placeholder).toBeUndefined();
         expect(harness.validateWorkflowEditorDraft(draft).valid).toBe(true);
     });
 

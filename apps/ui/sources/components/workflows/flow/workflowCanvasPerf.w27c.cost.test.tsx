@@ -203,19 +203,21 @@ describe('W27-C workflow visual canvas & authoring V2 cost contracts', () => {
     );
 
     try {
-      // Trigger Move carry mode (evaluates all 51 connection slots).
+      // Carry a step by pointer through the mounted canvas runtime (evaluates all 51 connection slots).
       editSpy.mockClear();
-      const moveButton = screen.root.find(
-        (node) => node.props.testID === 'drag50-move' && typeof node.props.onPress === 'function',
-      );
-      await act(async () => moveButton.props.onPress());
+      const mounted = useEntityDragDropRuntime();
+      const unregisterHeld = mounted.registerSource({
+        id: 'w27c-held-step',
+        scope: dragScope,
+        getItem: () => ({ kind: 'workflow-block', scope: dragScope, draftId: 'draft-drag-50', blockId: 'step-1' }),
+        isCurrent: () => true,
+      });
+      let held: ReturnType<typeof mounted.begin> = null;
+      await act(async () => { held = mounted.begin('w27c-held-step', 'pointer'); });
+      expect(held).not.toBeNull();
       expect(editSpy).toHaveBeenCalledTimes(0);
-
-      // Cancel Move carry and test pointer drag over 30 frames via the real drag runtime.
-      const cancelMoveButton = screen.root.find(
-        (node) => node.props.testID === 'drag50-cancel-move' && typeof node.props.onPress === 'function',
-      );
-      await act(async () => cancelMoveButton.props.onPress());
+      await act(async () => held!.cancel());
+      unregisterHeld();
 
       const runtime = createEntityDragDropRuntime();
       const bounds = { x: 0, y: 0, width: 200, height: 200 };

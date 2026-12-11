@@ -72,7 +72,7 @@ import { NO_DISCLOSURE, WorkflowInspectorGroup } from './workflowInspectorGroup'
 import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
 import { WorkflowStepWorkspaceField } from './WorkflowProjectTargetControl';
 import { buildWorkflowStepWorkspace } from './workflowStepWorkspace';
-import { WorkflowStepFailureOptions } from './WorkflowStepFailureOptions';
+import { hasWorkflowStepFailureOptions, WorkflowStepFailureOptions } from './WorkflowStepFailureOptions';
 import {
     readWorkflowNotifyReportOffer,
     setWorkflowNotifyReportOffer,
@@ -385,6 +385,8 @@ function WhenItRunsGroup(props: Readonly<{
     block: WorkflowBlock;
     onChange: (next: WorkflowEditorDraft) => void;
     onOpenCondition: () => void;
+    /** The Step I/O overlay's Settings tab: the field rows take ItemGroup's row inset, as the step's own do. */
+    pane: boolean;
     testIDPrefix: string;
     children?: React.ReactNode;
 }>): React.ReactElement {
@@ -392,7 +394,15 @@ function WhenItRunsGroup(props: Readonly<{
     return (
         <ItemGroup>
             {props.children}
-            <WorkflowStepFailureOptions draft={draft} block={block} onChange={onChange} testIDPrefix={testIDPrefix} />
+            {/* The failure rows stand on the same field stack as a step's (When & failure), so their labels share the
+                group's text edge with the rows around them. */}
+            {hasWorkflowStepFailureOptions(block) ? (
+                <BareSectionContent>
+                    <View style={[styles.fieldStack, props.pane ? styles.fieldStackPane : null]}>
+                        <WorkflowStepFailureOptions draft={draft} block={block} onChange={onChange} testIDPrefix={testIDPrefix} />
+                    </View>
+                </BareSectionContent>
+            ) : null}
             <OnlyRunWhenRow draft={draft} block={block} onOpen={props.onOpenCondition} testIDPrefix={testIDPrefix} />
             {block.kind === 'action' && block.actionId === WORKFLOW_NOTIFY_ME_ACTION_ID
                 ? <NotifyReportRow draft={draft} block={block} onChange={onChange} testIDPrefix={testIDPrefix} /> : null}
@@ -468,7 +478,7 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
             condition={blockCondition(block)} draft={draft} consumerBlockId={block.id} onChange={() => {}} testIDPrefix={`${testIDPrefix}-condition`} /></SectionContentRow>
     </ItemGroup>;
     const onlyRunWhen = (
-        <WhenItRunsGroup draft={draft} block={block} onChange={onChange}
+        <WhenItRunsGroup draft={draft} block={block} onChange={onChange} pane={props.presentation === 'pane'}
             onOpenCondition={() => props.onOpenPage('condition')} testIDPrefix={testIDPrefix} />
     );
 

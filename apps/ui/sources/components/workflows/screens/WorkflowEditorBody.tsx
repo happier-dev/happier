@@ -1729,12 +1729,16 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         ...(props.onChangeDescription === undefined ? {} : { onChangeDescription: props.onChangeDescription }),
         testIDPrefix,
     } satisfies Omit<React.ComponentProps<typeof WorkflowHowAndWhereCard>, 'expanded' | 'onExpandedChange'>;
-    // The Workflow settings drawer: the same How and where owner, open, with its own Where handle and ids.
+    // The Workflow settings drawer: the same How and where owner, open, with its own Where handle and ids. A drawer
+    // or sheet is a narrow column at every width, so it lays out on the compact grid with no page-spine gutter
+    // (lab `io-wfset`): inputs as rows, not a five-column table squeezed to ellipses.
     const settingsDrawerBody = shownCompanion !== 'settings' ? null : (
         <ItemList>
             <View style={styles.flowBody}>
-                <WorkflowHowAndWhereCard {...howAndWhereCardProps} whereRef={drawerWhereRef} testIDPrefix={`${testIDPrefix}-settings-drawer`}
-                    expanded onExpandedChange={noopExpanded} />
+                <WorkflowDocumentGridContext.Provider value="compact">
+                    <WorkflowHowAndWhereCard {...howAndWhereCardProps} whereRef={drawerWhereRef} testIDPrefix={`${testIDPrefix}-settings-drawer`}
+                        gutter={false} expanded onExpandedChange={noopExpanded} />
+                </WorkflowDocumentGridContext.Provider>
             </View>
         </ItemList>
     );

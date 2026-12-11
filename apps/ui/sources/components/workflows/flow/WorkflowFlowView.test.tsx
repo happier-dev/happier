@@ -284,6 +284,21 @@ describe('WorkflowFlowView map grammar (07 S14)', () => {
         expect(screen.findByTestId('flow-node-summarize')).not.toBeNull();
     });
 
+    it('keeps every defined branch step on an editable Canvas, whatever path the inspected Run took', async () => {
+        const projection = projectWorkflowFlow(definition);
+        const canvasEdit = { holdsList: () => true, renderSlot: () => null, header: null, footer: null };
+        const screen = await renderScreen(<WorkflowFlowView projection={projection} selectedNodeId={null} testIDPrefix="flow"
+            onSelectNode={vi.fn()} onEditStep={vi.fn()} canvasEdit={canvasEdit}
+            runStates={new Map([
+                ['passed', [{ nodeId: 'passed', invocationId: 'if-1', lifecycle: 'completed' as const }]],
+                ['summarize', [{ nodeId: 'summarize', invocationId: 'sum-1', lifecycle: 'completed' as const }]],
+            ])} />);
+        // Authoring edits the definition: the Yes path the last Run skipped stays drawn and editable.
+        expect(screen.findByTestId('flow-node-tag')).not.toBeNull();
+        expect(screen.findByTestId('flow-node-passed#then-not-taken')).toBeNull();
+        expect(screen.findByTestId('flow-node-summarize')).not.toBeNull();
+    });
+
     it('draws no failure-only step on the map of a Run that succeeded, and keeps it while the Run can still fail', async () => {
         const withRecovery = { ...definition, blocks: [...definition.blocks,
             { ...step('recover'), runWhen: 'failure' as const }] } as WorkflowDefinitionV1;

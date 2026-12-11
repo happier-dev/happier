@@ -42,14 +42,12 @@ import {
 
 /**
  * Authoring on the canvas (the desktop editor): the editor supplies the (+) on every connection of a
- * list it owns, a title field for the step being renamed, a configured fact beside a node's state, and
- * the map's two ends. The map stays the one renderer; these are only its producer slots.
+ * list it owns, a configured fact beside a node's state, the step's grip, and the map's two ends. The map stays the one renderer; these are only its producer slots.
  */
 export type WorkflowFlowCanvasEdit = Readonly<{
     /** Whether a node holds a block list this draft can add to (its connections get the editor's slot). */
     holdsList: (node: WorkflowFlowNode) => boolean;
     renderSlot: (slot: HappierWorkMapSlot) => React.ReactNode;
-    renderLabel?: (node: WorkflowFlowNode) => React.ReactNode | undefined;
     /** An authored fact read beside the node's run state (a configured retry), never in its place. */
     renderFact?: (node: WorkflowFlowNode) => React.ReactNode;
     /** The node's mark as the editor holds it (the step's grip), around the map's own mark. */
@@ -78,6 +76,7 @@ function describeNodeStructure(
 }
 
 const EMPTY_OCCURRENCES: readonly WorkflowFlowNodeRunState[] = Object.freeze([]);
+const EMPTY_NODE_IDS: ReadonlySet<string> = new Set();
 
 export function WorkflowFlowView(props: Readonly<{
     invocationStatusContext?: WorkflowInvocationLifecycleContext;
@@ -142,9 +141,12 @@ export function WorkflowFlowView(props: Readonly<{
         onSelectOccurrence: props.onSelectOccurrence,
     });
     const runStates = loopScope.runStates;
-    const notTaken = React.useMemo(() => listWorkflowFlowNotTakenNodeIds(props.projection, runStates,
-        { runSucceeded: props.runSucceeded === true }), [props.projection, runStates, props.runSucceeded]);
-    // The path a Run did not take keeps its "Not taken" caption and folds its steps (DESIGN-REVIEW-DEPLOY-2).
+    // Authoring edits the definition, so an editable Canvas draws every defined path whatever the inspected Run took.
+    const foldsRunPath = canvasEdit === undefined;
+    const notTaken = React.useMemo(() => foldsRunPath
+        ? listWorkflowFlowNotTakenNodeIds(props.projection, runStates, { runSucceeded: props.runSucceeded === true })
+        : EMPTY_NODE_IDS, [foldsRunPath, props.projection, runStates, props.runSucceeded]);
+    // A Run's map keeps the "Not taken" caption on the path it did not take and folds its steps (DESIGN-REVIEW-DEPLOY-2).
     const projection = React.useMemo(() => foldWorkflowFlowNotTaken(props.projection, notTaken), [props.projection, notTaken]);
     // Structural a11y strings depend only on the folded projection and locale — never on selection or live status ticks.
     const structureByNodeId = React.useMemo(() => {
@@ -159,7 +161,6 @@ export function WorkflowFlowView(props: Readonly<{
     const canvasHoldsList = canvasEdit?.holdsList;
     const canvasBindLeading = canvasEdit?.bindLeading;
     const canvasRenderFact = canvasEdit?.renderFact;
-    const canvasRenderLabel = canvasEdit?.renderLabel;
 
     const slotInputs = React.useMemo(() => projection.nodes.map(node => {
         const occurrences = runStates?.get(node.nodeId) ?? EMPTY_OCCURRENCES;
@@ -189,7 +190,6 @@ export function WorkflowFlowView(props: Readonly<{
             hasSlots: canvasHoldsList?.(node) === true,
             bindLeading: canvasBindLeading,
             renderFact: canvasRenderFact,
-            labelEditor: canvasRenderLabel?.(node),
         };
     }), [
         projection,
@@ -213,7 +213,6 @@ export function WorkflowFlowView(props: Readonly<{
         canvasHoldsList,
         canvasBindLeading,
         canvasRenderFact,
-        canvasRenderLabel,
     ]);
     const nodeSlots = useWorkflowFlowNodeSlots(slotInputs);
 
@@ -241,12 +240,6 @@ export function WorkflowFlowView(props: Readonly<{
         (node: WorkflowFlowNode) => nodeSlots.get(node.nodeId)!.renderDetail,
         [nodeSlots],
     );
-    const renderLabel = React.useMemo(
-        () => canvasRenderLabel === undefined
-            ? undefined
-            : (node: WorkflowFlowNode) => nodeSlots.get(node.nodeId)!.renderLabel,
-        [canvasRenderLabel, nodeSlots],
-    );
     const isNodeDisabled = React.useCallback(
         (node: WorkflowFlowNode) => selectsOccurrence && (runStates?.get(node.nodeId)?.length ?? 0) !== 1,
         [runStates, selectsOccurrence],
@@ -273,8 +266,7 @@ export function WorkflowFlowView(props: Readonly<{
             selectedNodeId={props.selectedNodeId}
             testIDPrefix={testIDPrefix}
             {...(props.density === undefined ? {} : { density: props.density })}
-            {...(canvasEdit === undefined ? {} : { renderSlot: canvasEdit.renderSlot,
-                ...(renderLabel === undefined ? {} : { renderLabel }) })}
+            {...(canvasEdit === undefined ? {} : { renderSlot: canvasEdit.renderSlot })}
             header={canvasEdit !== undefined ? canvasEdit.header : projection.relationships === 'unknown' && !compact ? (
                 <Text testID={`${testIDPrefix}-observed-note`} style={styles.incomplete}>
                     {t('workflows.run.observedActivityBody')}

@@ -38,6 +38,16 @@ function supportsRetry(
   return block.kind === 'step' || block.kind === 'action' || block.kind === 'code';
 }
 
+/** Whether a block draws any failure row (a legacy Run when, If it fails, Attempts), so a host frames them only then. */
+export function hasWorkflowStepFailureOptions(block: WorkflowBlock): boolean {
+  return readLegacyRunWhen(block) !== null || supportsOnFailure(block) || supportsRetry(block);
+}
+
+/** An older definition's positional Run when, read only so it can be updated through the canonical migration. */
+function readLegacyRunWhen(block: WorkflowBlock) {
+  return 'runWhen' in block && block.runWhen !== undefined && block.runWhen !== 'success' ? block.runWhen : null;
+}
+
 /** "Stop the run" with no handler steps is the default: no field of its own. */
 function writeFailureThen(
   draft: WorkflowEditorDraft,
@@ -102,12 +112,7 @@ export function WorkflowStepFailureOptions(
   const stacked = React.useContext(WorkflowKindCardLabelTrack)?.stacked === true;
   const rowStyle = stacked ? [workflowEditorStyles.actionFieldRow, workflowEditorStyles.actionFieldRowStacked] : workflowEditorStyles.actionFieldRow;
   const [manual, setManual] = React.useState(false);
-  const legacy =
-    'runWhen' in block &&
-    block.runWhen !== undefined &&
-    block.runWhen !== 'success'
-      ? block.runWhen
-      : null;
+  const legacy = readLegacyRunWhen(block);
   const failure = supportsOnFailure(block) ? block : null;
   const retry = supportsRetry(block) ? block : null;
   if (legacy === null && failure === null && retry === null) return null;

@@ -22939,10 +22939,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         fit: "По размеру",
         zoom: ({ percent }) => `${percent}%`,
         retryCount: ({ count }) => `Повтор ×${count}`,
-        move: "Переместить",
         moveHere: "Переместить сюда",
-        cancelMove: "Отменить перемещение",
-        moving: ({ step }) => `Перемещение: ${step}. Выберите место.`,
     },
     events: {
         loadMore: en.events.loadMore,

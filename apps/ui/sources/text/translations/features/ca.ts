@@ -22918,10 +22918,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         fit: "Ajusta",
         zoom: ({ percent }) => `${percent}%`,
         retryCount: ({ count }) => `Reintent ×${count}`,
-        move: "Mou",
         moveHere: "Mou aquí",
-        cancelMove: "Cancel·la el moviment",
-        moving: ({ step }) => `S'està movent ${step}. Tria on va.`,
     },
     events: {
         loadMore: en.events.loadMore,

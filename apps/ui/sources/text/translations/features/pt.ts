@@ -22886,10 +22886,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         fit: "Ajustar",
         zoom: ({ percent }) => `${percent}%`,
         retryCount: ({ count }) => `Repetir ×${count}`,
-        move: "Mover",
         moveHere: "Mover para cá",
-        cancelMove: "Cancelar movimento",
-        moving: ({ step }) => `Movendo ${step}. Escolha onde ele fica.`,
     },
     events: {
         loadMore: en.events.loadMore,

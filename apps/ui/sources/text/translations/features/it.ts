@@ -22893,10 +22893,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         fit: "Adatta",
         zoom: ({ percent }) => `${percent}%`,
         retryCount: ({ count }) => `Riprova ×${count}`,
-        move: "Sposta",
         moveHere: "Sposta qui",
-        cancelMove: "Annulla spostamento",
-        moving: ({ step }) => `Spostamento di ${step}. Scegli dove metterlo.`,
     },
     events: {
         loadMore: en.events.loadMore,

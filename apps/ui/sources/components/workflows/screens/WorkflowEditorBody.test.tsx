@@ -543,6 +543,8 @@ async function selectPromptRow(screen: Awaited<ReturnType<typeof renderScreen>>,
     const openedFlow = screen.findHostByTestId(nodeID) === null;
     if (openedFlow) await selectColumnTab(paneState.detailsAvailable ? 'side' : 'main', 'flow');
     await screen.pressByTestIdAsync(nodeID);
+    // A pressed Canvas step opens in its Step I/O overlay; closing it leaves the row selected, as a picture.
+    if (screen.findHostByTestId('workflow-editor-step-io-close') !== null) await screen.pressByTestIdAsync('workflow-editor-step-io-close');
     if (openedFlow) await selectColumnTab(paneState.detailsAvailable ? 'side' : 'main', paneState.detailsAvailable ? 'flow' : 'steps');
     await flushHookEffects();
 }
@@ -1657,7 +1659,7 @@ describe('workflow editor body', () => {
      * editor owns and request focus on a prompt that was never registered — an
      * inert action. The owning group is the real editor for a branch.
      */
-    it('reveals the owning group editor when Edit is pressed on a Flow branch frame', async () => {
+    it('opens the owning group editor directly when a Flow branch frame is pressed', async () => {
         const harness = await loadHarness();
         const changeView = vi.fn();
         const draft = harness.setWorkflowDefaultField(harness.createWorkflowEditorDraft({
@@ -1699,9 +1701,8 @@ describe('workflow editor body', () => {
         expect(selections.at(-1)).toBe('parallel');
         expect(harness.findWorkflowBlock(draft, selections.at(-1) ?? '')?.kind).toBe('parallel');
 
-        const edit = screen.findByTestId('workflow-editor-flow-edit-step');
-        expect(edit?.props.accessibilityLabel).toBe('workflows.a11y.editBlock');
-        await screen.pressByTestIdAsync('workflow-editor-flow-edit-step');
+        // Pressing it opens the group in place, with no Edit action to press first.
+        expect(screen.findByTestId('workflow-editor-flow-edit-step')).toBeNull();
         // The Canvas opens the same Step I/O overlay as List (Plan D UD4, audit D4): it stays on the Canvas.
         expect(screen.findByTestId('workflow-editor-step-io')).not.toBeNull();
         expect(changeView).not.toHaveBeenCalledWith('steps');
@@ -1740,7 +1741,7 @@ describe('workflow editor body', () => {
         expect(screen.findByTestId('workflow-editor-flow-unavailable')?.props.accessibilityRole).toBe('alert');
     });
 
-    it('returns focus to the evaluator prompt when Edit is pressed on its Flow node', async () => {
+    it('opens the evaluator step on its Step tab when its Flow node is pressed', async () => {
         const harness = await loadHarness();
         const changeView = vi.fn();
         const draft = harness.setWorkflowDefaultField(harness.createWorkflowEditorDraft({
@@ -1764,12 +1765,10 @@ describe('workflow editor body', () => {
         }), 'agentTarget', AGENT_TARGET);
         paneState.rightOpen = true;
         const screen = await renderBody(harness, {
-            draft, view: 'flow', selectedBlockId: 'judge-step', onChangeView: changeView, onRunNow: () => {},
+            draft, view: 'flow', selectedBlockId: null, onChangeView: changeView, onRunNow: () => {},
         });
 
-        expect(screen.findByTestId('workflow-editor-flow-edit-step')?.props.accessibilityLabel)
-            .toBe('workflows.a11y.editStep');
-        await screen.pressByTestIdAsync('workflow-editor-flow-edit-step');
+        await screen.pressByTestIdAsync('workflow-editor-flow-node-judge-step');
         // Editing a step on the Canvas opens its Step I/O overlay on the Step tab, not the List.
         expect(screen.findByTestId('workflow-editor-step-io')).not.toBeNull();
         expect(screen.findByTestId('workflow-editor-step-io-centre-tabs')?.props.activeTabId ?? 'step').toBe('step');
@@ -4497,6 +4496,24 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         expect(handled).toBe(true);
         // Over a narrower page the drawer floats and closes after its exit motion; docked it closes at once.
         await vi.waitFor(() => expect(companion()).toBeNull());
+    });
+
+    it('lays Workflow settings out for its narrow drawer: inputs as rows, the rest of an input one press away', async () => {
+        const harness = await loadHarness();
+        const screen = await renderBody(harness, {
+            onSave: () => {}, triggersSummary: 'Manual',
+            draft: { ...buildDraft(harness), inputs: [{ name: 'release', valueType: 'string', required: true, description: 'The cycle' }] },
+        });
+        const menu = screen.findAll((node) => node.props?.testID === 'workflow-editor-menu' && Array.isArray(node.props?.actions))[0]!;
+        const action = (menu.props.actions as ReadonlyArray<{ id: string; onSelect: () => void }>).find((entry) => entry.id === 'workflow-settings')!;
+        await act(async () => { action.onSelect(); });
+
+        const row = 'workflow-editor-settings-drawer-input-0';
+        expect(screen.findByTestId(`${row}-name`)).not.toBeNull();
+        // A drawer is a narrow column at every width: no Default and Description columns cut to ellipses.
+        expect(screen.findByTestId(`${row}-default`)).toBeNull();
+        expect(screen.findByTestId(`${row}-description`)).toBeNull();
+        expect(screen.findByTestId(`${row}-more`)).not.toBeNull();
     });
 
     it('shows a pinned output in Output with its Unpin, and the last-run note once unpinned', async () => {

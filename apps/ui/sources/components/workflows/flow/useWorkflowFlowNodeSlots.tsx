@@ -183,7 +183,6 @@ type FlowNodeInputs = Readonly<{
     hasSlots?: boolean;
     bindLeading?: (node: WorkflowFlowNode, leading: React.ReactNode) => React.ReactNode;
     renderFact?: (node: WorkflowFlowNode) => React.ReactNode;
-    labelEditor?: React.ReactNode;
 }>;
 
 function createNodeSlots(props: FlowNodeInputs) {
@@ -234,7 +233,6 @@ function createNodeSlots(props: FlowNodeInputs) {
             }
             return props.bindLeading === undefined ? leading : props.bindLeading(node, leading);
         })(),
-        renderLabel: props.labelEditor,
         renderSubtitle: (() => {
             if (props.preview === true) return null;
             const line = node.finalOutput === true
@@ -432,7 +430,6 @@ const FLOW_NODE_INPUT_KEYS: readonly (keyof FlowNodeInputs)[] = [
     'hasSlots',
     'bindLeading',
     'renderFact',
-    'labelEditor',
 ];
 
 /** Retain each node's presentation, rather than coupling every row to the Run's whole state map. */

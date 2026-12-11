@@ -22796,10 +22796,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         fit: "符合大小",
         zoom: ({ percent }) => `${percent}%`,
         retryCount: ({ count }) => `重試 ×${count}`,
-        move: "移動",
         moveHere: "移到這裡",
-        cancelMove: "取消移動",
-        moving: ({ step }) => `正在移動 ${step}。選擇位置。`,
     },
     events: {
         loadMore: en.events.loadMore,

@@ -184,6 +184,8 @@ const LANE_GAP = 8;
 /** The width of the dashed rule and its word between two alternatives. */
 const ALTERNATIVE_RULE_WIDTH = 20;
 const CARD_BORDER_WIDTH = 1;
+/** Where a connector turns a corner (a rail into its last tick, a bus into its last lane) it bends, never kinks. */
+const ELBOW_RADIUS = 6;
 /** A header or lane caption's glyph slot, at least; an ordinal before the glyph widens it. */
 const GLYPH_MIN_WIDTH = 18;
 
@@ -194,6 +196,9 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
   const compact = density === 'compact';
   const hairline = StyleSheet.hairlineWidth;
   const connector: ViewStyle = { position: 'absolute', backgroundColor: theme.colors.border };
+  // A corner is one bordered box, so the turn is a rounded hairline rather than two lines meeting.
+  const elbow: ViewStyle = { position: 'absolute', borderColor: theme.colors.border };
+  const elbowRadius = Math.min(ELBOW_RADIUS, g.connectorGap);
   return StyleSheet.create({
     container: { gap: g.stepGap },
     item: { gap: g.itemGap, minWidth: 0 },
@@ -254,9 +259,13 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
     sequenceItem: { minWidth: 0 },
     // The first child's rail rises through the owner's item gap; a later child's through the step gap.
     rail: { ...connector, left: g.markX - g.railIndent, top: -g.stepGap, bottom: 0, width: hairline },
-    railEnd: { ...connector, left: g.markX - g.railIndent, top: -g.stepGap, height: g.stepGap + g.cardCenterY, width: hairline },
+    // The last child: the rail bends into its tick (one rounded elbow down and across to the card).
+    railEnd: {
+      ...elbow, left: g.markX - g.railIndent, top: -g.stepGap, height: g.stepGap + g.cardCenterY + hairline,
+      width: g.railIndent - g.markX, borderLeftWidth: hairline, borderBottomWidth: hairline, borderBottomLeftRadius: elbowRadius,
+    },
     railFirst: { top: -g.itemGap },
-    railEndFirst: { top: -g.itemGap, height: g.itemGap + g.cardCenterY },
+    railEndFirst: { top: -g.itemGap, height: g.itemGap + g.cardCenterY + hairline },
     tick: { ...connector, left: g.markX - g.railIndent, top: g.cardCenterY, width: g.railIndent - g.markX, height: hairline },
     laneStack: { gap: g.stepGap },
     // A spine between consecutive items of a sequence that is not indented (the roots, a lane's
@@ -266,16 +275,26 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
     lanes: { flexDirection: 'row', alignItems: 'flex-start', gap: LANE_GAP, paddingTop: g.connectorGap },
     lane: { flex: 1, minWidth: 0 },
     leadStub: { ...connector, left: g.markX, top: -g.itemGap, height: g.itemGap, width: hairline },
-    bus: { ...connector, left: g.markX, top: 0, height: hairline },
+    // The bus runs across and bends down into the last lane; the first lane continues the lead stub straight.
+    bus: {
+      ...elbow, left: g.markX, top: 0, height: g.connectorGap,
+      borderTopWidth: hairline, borderRightWidth: hairline, borderTopRightRadius: elbowRadius,
+    },
     laneStub: { ...connector, left: g.markX, top: -g.connectorGap, height: g.connectorGap, width: hairline },
     // Joined lanes: each lane's rail runs on from under its last card to a bar that closes the lanes,
     // and the caption hangs under that bar on the spine that continues down.
     lanesJoined: { alignItems: 'stretch', paddingBottom: g.connectorGap },
     laneJoinRail: { flexGrow: 1, minHeight: g.connectorGap },
     laneJoinRailLine: { ...connector, left: g.markX, top: 0, bottom: -g.connectorGap, width: hairline },
-    joinBus: { ...connector, left: g.markX, bottom: 0, height: hairline },
+    // The last lane's rail bends into the bar that closes the lanes.
+    laneJoinRailLineLast: { bottom: 0 },
+    joinBus: {
+      ...elbow, left: g.markX, bottom: 0, height: g.connectorGap,
+      borderBottomWidth: hairline, borderRightWidth: hairline, borderBottomRightRadius: elbowRadius,
+    },
     join: { paddingTop: g.itemGap, paddingLeft: g.markX + theme.spacing.small, minHeight: g.headerMinHeight / 1.5 },
-    joinRail: { ...connector, left: g.markX, top: 0, bottom: 0, width: hairline },
+    // It rises through the item gap from the closing bar, so the spine stays joined under the lanes.
+    joinRail: { ...connector, left: g.markX, top: -g.itemGap, bottom: 0, width: hairline },
     joinStacked: { paddingLeft: g.railIndent },
     // Alternatives: a dashed rule with the word in the middle, never a bar.
     alternativeRule: { width: ALTERNATIVE_RULE_WIDTH, alignSelf: 'stretch', alignItems: 'center', gap: theme.spacing.xsmall },
@@ -295,7 +314,7 @@ export type WorkMapStyles = Record<
   | 'trailingStatus' | 'rowSelected' | 'rowPressed' | 'cardMuted'
   | 'sequence' | 'sequenceItem' | 'rail' | 'railEnd' | 'railFirst' | 'railEndFirst'
   | 'tick' | 'laneStack' | 'spine' | 'lanes' | 'lane' | 'leadStub' | 'bus' | 'laneStub'
-  | 'lanesJoined' | 'laneJoinRail' | 'laneJoinRailLine' | 'joinBus' | 'join' | 'joinRail'
+  | 'lanesJoined' | 'laneJoinRail' | 'laneJoinRailLine' | 'laneJoinRailLineLast' | 'joinBus' | 'join' | 'joinRail'
   | 'joinStacked' | 'alternativeRule' | 'alternativeDash' | 'alternativeStacked'
   | 'slot' | 'slotTrailing' | 'slotTrailingSpine',
   ViewStyle
@@ -467,7 +486,8 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
         {node.childNodeIds.flatMap((childNodeId, index) => [
           index === 0 ? null : alternativeWord(childNodeId, false),
           <View key={childNodeId} style={styles.lane}>
-            {alternatives === undefined ? (
+            {/* The last lane's stub is the bus's own elbow. */}
+            {alternatives === undefined && index < count - 1 ? (
               <View
                 accessibilityElementsHidden
                 importantForAccessibility="no-hide-descendants"
@@ -477,7 +497,7 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
             {renderNode(childNodeId, true, rowWidth === null ? null : (rowWidth - laneGutter * (node.childNodeIds.length - 1)) / node.childNodeIds.length, compressedNode)}
             {join === undefined ? null : (
               <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.laneJoinRail}>
-                <View style={styles.laneJoinRailLine} />
+                <View style={[styles.laneJoinRailLine, index === count - 1 ? styles.laneJoinRailLineLast : null]} />
               </View>
             )}
           </View>,
@@ -504,14 +524,17 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
                   accessibilityElementsHidden
                   importantForAccessibility="no-hide-descendants"
                   style={[last && !trailing
-                    ? [styles.railEnd, index === 0 ? styles.railEndFirst : null]
+                    ? [styles.railEnd, index === 0 ? styles.railEndFirst : null, scale === 1 ? null : { width: (g.railIndent - g.markX) * scale }]
                     : [styles.rail, index === 0 ? styles.railFirst : null, trailing ? { bottom: g.stepGap / 2 } : null], railGeometry]}
                 />
-                <View
-                  accessibilityElementsHidden
-                  importantForAccessibility="no-hide-descendants"
-                  style={[styles.tick, scale === 1 ? null : { ...railGeometry, width: (g.railIndent - g.markX) * scale }]}
-                />
+                {/* The last child's elbow already turns into its card; the others branch off the running rail. */}
+                {last && !trailing ? null : (
+                  <View
+                    accessibilityElementsHidden
+                    importantForAccessibility="no-hide-descendants"
+                    style={[styles.tick, scale === 1 ? null : { ...railGeometry, width: (g.railIndent - g.markX) * scale }]}
+                  />
+                )}
               </>
             )}
             {slotPoint(`${node.nodeId}:${index}`, slots?.[index], { left: stackRail, top: -(index === 0 ? g.itemGap : g.stepGap) / 2 })}

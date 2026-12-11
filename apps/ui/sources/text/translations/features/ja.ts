@@ -22836,10 +22836,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         fit: "全体表示",
         zoom: ({ percent }) => `${percent}%`,
         retryCount: ({ count }) => `再試行 ×${count}`,
-        move: "移動",
         moveHere: "ここに移動",
-        cancelMove: "移動をキャンセル",
-        moving: ({ step }) => `${step} を移動中。移動先を選んでください。`,
     },
     events: {
         loadMore: en.events.loadMore,

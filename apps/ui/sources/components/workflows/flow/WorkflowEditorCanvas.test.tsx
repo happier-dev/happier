@@ -56,6 +56,7 @@ async function renderCanvas(selectedBlockId: string | null, inspectedRun?: NonNu
   }[] = [];
   const onCommitChange = vi.fn();
   const onSelectBlock = vi.fn();
+  const onEditStep = vi.fn();
   const screen = await renderScreen(
     <WorkflowEditorCanvas
       draftStore={store}
@@ -68,7 +69,7 @@ async function renderCanvas(selectedBlockId: string | null, inspectedRun?: NonNu
       onCommitChange={onCommitChange}
       selectedBlockId={selectedBlockId}
       onSelectBlock={onSelectBlock}
-      onEditStep={vi.fn()}
+      onEditStep={onEditStep}
       triggers={null}
       result={null}
       runId={inspectedRun ?? null}
@@ -92,6 +93,7 @@ async function renderCanvas(selectedBlockId: string | null, inspectedRun?: NonNu
     press,
     onCommitChange,
     onSelectBlock,
+    onEditStep,
     ids: () => store.get().blocks.map((block) => block.id),
   };
 }
@@ -120,60 +122,17 @@ describe('workflow canvas authoring', () => {
     }
   });
 
-  it('moves the selected step to a connection with one edit, without a drag', async () => {
+  it('opens a pressed step in its editor directly, with no action bar to press first', async () => {
     const canvas = await renderCanvas('fetch');
-    await canvas.press('canvas-move');
-    // The step's own connections would leave it in place, so they take nothing.
-    expect(
-      canvas.screen.root.findAll(
-        (node) => node.props.testID === 'canvas-slot-root-0',
-      ),
-    ).toHaveLength(0);
-    await canvas.press('canvas-slot-root-3');
-    expect(canvas.ids()).toEqual(['group', 'post', 'fetch']);
-    expect(canvas.changes).toHaveLength(1);
-    expect(canvas.changes[0]!.label).toBe('workflows.editor.history.moveStep');
+    await canvas.press('canvas-node-fetch');
     expect(canvas.onSelectBlock).toHaveBeenLastCalledWith('fetch');
-    // The carry ends with the move: the connections are (+) again.
-    expect(
-      canvas.screen.root.findAll(
-        (node) => node.props.testID === 'canvas-cancel-move',
-      ),
-    ).toHaveLength(0);
-  });
-
-  it("moves a step into a group through the group's own connection", async () => {
-    const canvas = await renderCanvas('post');
-    await canvas.press('canvas-move');
-    await canvas.press('canvas-slot-group-0');
-    expect(canvas.ids()).toEqual(['fetch', 'group']);
-    const group = canvas.changes[0]!.draft.blocks[1] as Extract<
-      WorkflowEditorDraft['blocks'][number],
-      { kind: 'group' }
-    >;
-    expect(group.body.map((block) => block.id)).toEqual(['post', 'draft']);
-  });
-
-  it('renames the step in place through the draft rename and commits when it is left', async () => {
-    const canvas = await renderCanvas('draft');
-    await canvas.press('canvas-rename');
-    const field = canvas.screen.root.find(
-      (node) =>
-        node.props.testID === 'canvas-rename-draft' &&
-        typeof node.props.onChangeText === 'function',
-    );
-    await act(async () => field.props.onChangeText('Draft notes'));
-    expect(canvas.changes.at(-1)!.draft.blocks[1]).toMatchObject({
-      body: [{ id: 'draft', name: 'Draft notes' }],
-    });
-    expect(canvas.changes.at(-1)!.committed).toBe(false);
-    await act(async () => field.props.onBlur());
-    expect(canvas.onCommitChange).toHaveBeenCalledTimes(1);
-    expect(
-      canvas.screen.root.findAll(
-        (node) => node.props.testID === 'canvas-rename-draft',
-      ),
-    ).toHaveLength(0);
+    expect(canvas.onEditStep).toHaveBeenLastCalledWith({ kind: 'prompt', blockId: 'fetch' });
+    await canvas.press('canvas-node-group');
+    expect(canvas.onEditStep).toHaveBeenLastCalledWith(expect.objectContaining({ blockId: 'group' }));
+    // A selected step carries no floating Edit / Rename / Move bar: the card itself is the way in.
+    for (const testID of ['canvas-edit-step', 'canvas-rename', 'canvas-move']) {
+      expect(canvas.screen.root.findAll((node) => node.props.testID === testID)).toHaveLength(0);
+    }
   });
 
   it('drops a carried step on a connection as one "Move step" edit and refuses a step from another draft', async () => {

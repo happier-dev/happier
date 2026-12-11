@@ -22776,10 +22776,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         fit: "适应",
         zoom: ({ percent }) => `${percent}%`,
         retryCount: ({ count }) => `重试 ×${count}`,
-        move: "移动",
         moveHere: "移到这里",
-        cancelMove: "取消移动",
-        moving: ({ step }) => `正在移动 ${step}。选择位置。`,
     },
     events: {
         loadMore: en.events.loadMore,

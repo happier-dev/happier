@@ -386,10 +386,7 @@ export const en = {
         fit: "Fit",
         zoom: ({ percent }: { percent: number }) => `${percent}%`,
         retryCount: ({ count }: { count: number }) => `Retry ×${count}`,
-        move: "Move",
         moveHere: "Move here",
-        cancelMove: "Cancel move",
-        moving: ({ step }: { step: string }) => `Moving ${step}. Choose where it goes.`,
     },
     events: {
         listeningSince: ({ time }: { time: string }) => `Listening since ${time}`,
