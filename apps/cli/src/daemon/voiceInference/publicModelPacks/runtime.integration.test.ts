@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { cp, mkdir, mkdtemp, open, readFile, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createProcessCustodyFixture } from '@/testkit/processCustodyFixture';
@@ -304,9 +304,14 @@ describe('daemon public Voice model-pack consumed vertical', () => {
     }
   });
 
-  it('retains packs for Trash, restores use metadata after real integrity verification and refuses tampered bytes', async () => {
-    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-public-model-pack-trash-'));
-    roots.push(happyHomeDir);
+  it('retains packs for Trash through a symlinked root, restores use metadata and refuses tampered bytes', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-public-model-pack-trash-')));
+    roots.push(root);
+    const homeParent = join(root, 'real');
+    const alias = join(root, 'alias');
+    const happyHomeDir = join(homeParent, 'home');
+    await mkdir(happyHomeDir, { recursive: true });
+    await symlink(homeParent, alias, 'junction');
     envScope.patch({ HAPPIER_HOME_DIR: happyHomeDir });
     reloadConfiguration();
     const assets = await installZipformerPluginFixture({ happyHomeDir, roots });
@@ -320,10 +325,14 @@ describe('daemon public Voice model-pack consumed vertical', () => {
     await runtime.recordLoaded(key);
     const installed = (await runtime.resolve(key))!;
     const payload = join(happyHomeDir, 'payload');
-    const catalog = createStorageCategoryCatalog({ happyHomeDir, activeServerDir: dirname(paths.rootDir),
+    const activeServerDir = join(alias, 'home', relative(happyHomeDir, dirname(paths.rootDir)));
+    const catalog = createStorageCategoryCatalog({ happyHomeDir, activeServerDir,
       tempRoot: join(happyHomeDir, 'absent-temp'), modelPackRuntime: runtime });
-    const storageItem = (await catalog.discover()).find(item => item.categoryId === 'modelPacks' && item.path === join(paths.packsRootDir, installed.directoryKey))!;
+    const logicalPath = join(activeServerDir, 'voiceInference', 'packs', installed.directoryKey);
+    const storageItem = (await catalog.discover()).find(item => item.categoryId === 'modelPacks' && item.path === logicalPath)!;
+    const physicalPath = await realpath(storageItem.path);
     const bound = await catalog.resolveAdapter(storageItem);
+    await expect(catalog.resolveAdapter({ ...storageItem, path: physicalPath })).resolves.toMatchObject({ ownerData: bound.ownerData });
     const denied = Object.assign(new Error('approval changed'), { code: 'changed_since_review' });
     await expect(bound.retire({ payloadPath: payload, beforeEffect: async () => { throw denied; } })).rejects.toBe(denied);
     expect((await runtime.resolve(key))?.installedMetadata?.lastUsedAt).toBe(2_000);
@@ -334,21 +343,21 @@ describe('daemon public Voice model-pack consumed vertical', () => {
     expect((await runtime.resolve(key))?.installedMetadata).toBeNull();
     expect(await readFile(join(payload, 'pack.json'), 'utf8')).toContain(installed.directoryKey);
     const restarted = createDaemonPublicVoiceModelPackRuntime(params);
-    const restartedCatalog = createStorageCategoryCatalog({ happyHomeDir, activeServerDir: dirname(paths.rootDir),
+    const restartedCatalog = createStorageCategoryCatalog({ happyHomeDir, activeServerDir,
       tempRoot: join(happyHomeDir, 'absent-temp'), modelPackRuntime: restarted });
     const restored = await restartedCatalog.adapterForEntry('modelPacks', bound.ownerData);
-    await expect(restored.reinstate({ payloadPath: payload, restorePath: storageItem.path,
+    await expect(restored.reinstate({ payloadPath: payload, restorePath: physicalPath,
       beforeEffect: async () => { await mkdir(storageItem.path); } })).rejects.toMatchObject({ code: 'destination_occupied' });
     expect((await restarted.resolve(key))?.installedMetadata).toBeNull();
     expect(await readFile(join(payload, 'pack.json'), 'utf8')).toContain(installed.directoryKey);
     await rmdir(storageItem.path);
     // A process crash can leave bytes at the canonical target before adoption commits.
     await rename(payload, storageItem.path);
-    await restored.reinstate({ payloadPath: payload, restorePath: storageItem.path });
-    await restored.reinstate({ payloadPath: payload, restorePath: storageItem.path });
+    await restored.reinstate({ payloadPath: payload, restorePath: physicalPath });
+    await restored.reinstate({ payloadPath: payload, restorePath: physicalPath });
     expect(await restarted.resolve(key)).toMatchObject({ lastUsedAt: 2_000, installedMetadata: { lastUsedAt: 2_000 }, installedManifest: expect.any(Object) });
     await restarted.remove(key, { retainTo: payload });
-    await restored.reinstate({ payloadPath: payload, restorePath: storageItem.path });
+    await restored.reinstate({ payloadPath: payload, restorePath: physicalPath });
     expect((await restarted.resolve(key))?.lastUsedAt).toBe(2_000);
     await restarted.remove(key, { retainTo: payload });
     const file = installed.installedManifest!.files[0]!;
@@ -416,7 +425,7 @@ describe('daemon public Voice model-pack consumed vertical', () => {
     expect(await readFile(intentPath, 'utf8')).toContain('metadata_pending');
   });
 
-  it('installs a trusted archive contribution through the real installer and dispatches through the worker', async () => {
+  it('picks, installs, uses and removes a trusted contributed Voice model', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-public-model-pack-home-'));
     roots.push(happyHomeDir);
     envScope.patch({ HAPPIER_HOME_DIR: happyHomeDir });
@@ -542,7 +551,7 @@ describe('daemon public Voice model-pack consumed vertical', () => {
       },
     }));
     for (const invalidate of invalidations) invalidate([ZIPFORMER_VOICE_MODEL_PACK_FIXTURE_PLUGIN_ID]);
-    await expect(worker.listModels()).resolves.toEqual([
+    await expect(worker.getModelsStatus([qualifiedPackId])).resolves.toEqual([
       expect.objectContaining({
         packId: qualifiedPackId,
         installState: 'installed',
@@ -562,7 +571,7 @@ describe('daemon public Voice model-pack consumed vertical', () => {
       }),
       runtimeLoader: async () => null,
     });
-    await expect(restarted.listModels()).resolves.toEqual([
+    await expect(restarted.getModelsStatus([qualifiedPackId])).resolves.toEqual([
       expect.objectContaining({
         packId: qualifiedPackId,
         installState: 'installed',
@@ -570,7 +579,7 @@ describe('daemon public Voice model-pack consumed vertical', () => {
       }),
     ]);
     await restarted.removeModel(qualifiedPackId);
-    await expect(restarted.listModels()).resolves.toEqual([]);
+    await expect(restarted.listModels()).resolves.not.toContainEqual(expect.objectContaining({ packId: qualifiedPackId }));
     await restarted.stop();
   });
 

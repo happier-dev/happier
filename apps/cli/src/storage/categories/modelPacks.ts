@@ -3,7 +3,7 @@ import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
+import { physicalStoragePathsWithoutFollowingLeaf, storagePathsEqual } from '../storagePath';
 import { readStoragePathIdentity, removeStoragePath } from '../trash/removeStoragePath';
 import { check, entries, inUse, isInUse, item, unavailableDirectory, opaqueItemTitle } from './filesystem';
 import { StorageCategoryAdapterError } from './types';
@@ -27,7 +27,10 @@ async function adapter(data: JsonValue, deps: StorageCategoryCatalogDeps): Promi
     return { ownerData: normalizeStrictJsonValue({ key, metadata }), restorable: true,
         retire: async ({ payloadPath, beforeEffect }) => (await runtime()).remove(key, { retainTo: payloadPath, beforeEffect }),
         reinstate: async ({ payloadPath, restorePath, beforeEffect }) => {
-            if (!canonicalAbsolutePathsEqual(originalPath, restorePath)) throw new StorageCategoryAdapterError('restore_path_unsupported');
+            const physicalPaths = await physicalStoragePathsWithoutFollowingLeaf([originalPath, restorePath]);
+            if (!storagePathsEqual(physicalPaths.get(originalPath)!, physicalPaths.get(restorePath)!)) {
+                throw new StorageCategoryAdapterError('restore_path_unsupported');
+            }
             await (await runtime()).adopt(key, payloadPath, { metadata, beforeEffect });
         },
         discard: async ({ payloadPath, beforeEffect }) => {

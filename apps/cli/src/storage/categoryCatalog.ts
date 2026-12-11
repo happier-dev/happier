@@ -20,7 +20,7 @@ import type { StorageCategoryAdapter, StorageCategoryCatalogDeps, StorageCategor
 import { bindFilesystemItem, filesystemAdapterForEntry } from './categories/filesystemAdapters';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { HappierStorageCategoryIdV1 } from '@happier-dev/protocol/storage/storageV1';
-import { physicalStoragePathWithoutFollowingLeaf, realStoragePathWithAbsentSuffix, storagePathContains } from './storagePath';
+import { physicalStoragePathWithoutFollowingLeaf, realStoragePathWithAbsentSuffix, storagePathContains, storagePathsEqual } from './storagePath';
 import { createStorageCategoryDiscovery, UNAVAILABLE_PATH_USE } from './categoryDiscovery';
 import { readStorageWorktrees } from '@/daemon/resources/readStorageWorktrees';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
@@ -243,10 +243,12 @@ export function createStorageCategoryCatalog(deps: StorageCategoryCatalogDeps) {
             }
             const category = categories.find(category => category.id === item.categoryId);
             if (!category?.bindAdapter) throw new StorageCategoryAdapterError('owner_unavailable');
-            const facts = await context([], undefined, [item.path]);
-            const current = (await category.items(facts)).find(candidate => candidate.itemId === (item.canonicalItemId ?? item.itemId)
-                && canonicalAbsolutePathsEqual(candidate.path, item.path));
-            if (!current) throw new StorageCategoryAdapterError('owner_unavailable');
+            const physicalPath = await physicalStoragePathWithoutFollowingLeaf(item.path);
+            const facts = await context([], undefined, [physicalPath]);
+            const current = (await category.items(facts)).find(candidate => candidate.itemId === (item.canonicalItemId ?? item.itemId));
+            if (!current || !storagePathsEqual(await physicalStoragePathWithoutFollowingLeaf(current.path), physicalPath)) {
+                throw new StorageCategoryAdapterError('owner_unavailable');
+            }
             return await category.bindAdapter(current, facts);
         },
         async adapterForEntry(categoryId: HappierStorageCategoryIdV1 | undefined, ownerData: JsonValue): Promise<StorageCategoryAdapter> {
