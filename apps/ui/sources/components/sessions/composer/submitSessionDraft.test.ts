@@ -55,6 +55,8 @@ beforeEach(async () => {
     daemonAnswer = () => { throw new Error('Unexpected daemon request'); };
     await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
     await homes.reset();
+    // A draft written by an earlier case is sealed with that case's device key and cannot be reopened by this one.
+    await (await import('@/sync/domains/state/browserRecordStorage')).clearBrowserRecords();
     storage.setState(originalState, true);
     const credentials = { token: createAccountTokenForTests('alice', { currentAccount: true }) };
     serverId = await homes.addHome({ name: 'Capture destination', serverUrl: 'https://capture-submit.test',
@@ -287,7 +289,8 @@ describe('submitSessionDraft', () => {
     it('returns a typed persistence failure before attempting attachment-only Send', async () => {
         const scope = target();
         const records = await import('@/sync/domains/state/browserRecordStorage');
-        const write = vi.spyOn(records, 'writeBrowserRecord').mockRejectedValue(
+        // Draft persistence writes its records as one batch through updateBrowserRecords.
+        const write = vi.spyOn(records, 'updateBrowserRecords').mockRejectedValue(
             Object.assign(new Error('private storage detail'), { code: 'QuotaExceededError' }));
         try {
             writeSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(scope), [{ id: 'save-failed', status: 'pending',
