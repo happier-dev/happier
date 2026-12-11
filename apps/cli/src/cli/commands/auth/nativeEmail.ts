@@ -1058,6 +1058,11 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           return;
         }
         diagnosticLeases.push(registerSensitiveDiagnosticValues([token]));
+        phase = 'home_features';
+        const { observeAuthenticatedHomeConnection } = await import('@/server/profileObservation');
+        const { observation } = await observeAuthenticatedHomeConnection({
+          serverUrl: serverApiUrl, token, ...(signal ? { signal } : {}),
+        }, serverIdentityId);
         const accountId = readAccountIdFromToken(token);
         if (parsed.locator) {
           if (!accountId) throw new NativeEmailCommandError('authentication_failed');
@@ -1103,6 +1108,18 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         signal?.throwIfAborted();
         assertStillCaptured(captured);
         phase = 'credential_persistence';
+        if (observation.kind === 'available') {
+          const { adoptServerProfileHomeConnectionDescriptor } = await import('@/server/serverProfiles');
+          await adoptServerProfileHomeConnectionDescriptor({
+            descriptor: observation.descriptor,
+            expectedProfileId: serverId,
+            createIfMissing: true,
+            webappUrl: configuration.webappUrl,
+            observation: 'exact',
+          });
+          signal?.throwIfAborted();
+          assertStillCaptured(captured);
+        }
         legacyContentKey ??= deriveAccountMachineKeyFromRecoverySecret(parsed.bytes);
         contentRoot = deriveAccountContentRootV2(parsed.bytes);
         await writeCredentialsDataKey({ token, machineKey: legacyContentKey, contentRoot,

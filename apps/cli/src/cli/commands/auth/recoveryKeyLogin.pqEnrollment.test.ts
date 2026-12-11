@@ -1,24 +1,41 @@
 import { randomBytes } from 'node:crypto';
 import axios from '@/api/client/credentialAxios';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
-import { configuration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import * as serverFeaturesClient from '@/features/serverFeaturesClient';
 import * as persistence from '@/persistence';
+import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import * as uiAuth from '@/ui/auth';
 import * as recoveryKeySignInAllowed from '@/auth/assertRecoveryKeySignInAllowed';
 import { handleAuthEmailNativeCommand } from './nativeEmail';
 
 const originalAdapter = axios.defaults.adapter;
+const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID']);
+let homeDir: string;
 
-afterEach(() => {
+beforeEach(async () => {
+  homeDir = await createTempDir('recovery-key-login-home-');
+  env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://recovery-login.example.test',
+    HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
+  reloadConfiguration();
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response(null, { status: 404 })));
+});
+
+afterEach(async () => {
   axios.defaults.adapter = originalAdapter;
   process.exitCode = undefined;
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  env.restore();
+  reloadConfiguration();
+  await removeTempDir(homeDir);
 });
 
 describe('CLI recovery-key login PQ enrollment', () => {
@@ -37,6 +54,17 @@ describe('CLI recovery-key login PQ enrollment', () => {
     const facts = { homeId, accountId, ed25519Pk, predecessorInstallations: [] };
     const serverUrl = configuration.serverUrl;
     const origin = new URL(serverUrl).origin;
+    const profileId = configuration.activeServerId;
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
+      expect(new URL(String(url)).pathname).toBe('/v1/features/authenticated');
+      expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${token}`);
+      return Response.json({
+        features: {},
+        capabilities: { serverIdentity: { serverIdentityId: homeId } },
+        homeConnectionDescriptor: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: origin,
+          revision: 1, endpoints: [{ kind: 'https', url: origin }] },
+      });
+    }));
 
     vi.spyOn(recoveryKeySignInAllowed, 'assertRecoveryKeySignInAllowed').mockResolvedValue();
     vi.spyOn(serverFeaturesClient, 'fetchServerFeaturesSnapshot').mockResolvedValue({
@@ -142,6 +170,7 @@ describe('CLI recovery-key login PQ enrollment', () => {
     expect(patchOps).toEqual(['prepare_pq_enrollment', 'enroll_pq']);
     expect(writeDataKey).toHaveBeenCalledOnce();
     expect(writeDataKey).toHaveBeenCalledWith(expect.objectContaining({ token }));
+    expect(await resolveServerProfileHomeIdentityId(profileId)).toBe(homeId);
     expect(stdout).toHaveBeenCalled();
   });
 
