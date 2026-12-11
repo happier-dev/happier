@@ -129,3 +129,34 @@ it("admits a waiting capped mint on its Account turn ahead of later lease writes
     await Promise.all([first, mint, ...queuedLeases]);
     expect(order).toEqual(["mint", "lease-1", "lease-2", "lease-3", "lease-4"]);
 });
+
+it("keeps a capped mint ahead of later Account writes when the global cap frees during a lease write", async () => {
+    applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres" });
+    const globalStarted = deferred();
+    const releaseGlobal = deferred();
+    const globalMint = inHostedVoiceWrite(async () => {
+        globalStarted.resolve();
+        await releaseGlobal.promise;
+    }, { accountId: "account-a", globalMintCap: true });
+    await globalStarted.promise;
+
+    const accountId = "account-b";
+    const order: string[] = [];
+    const mint = inHostedVoiceWrite(async () => { order.push("mint"); }, { accountId, globalMintCap: true });
+    const leaseStarted = deferred();
+    const releaseLease = deferred();
+    const lease = inHostedVoiceWrite(async () => {
+        leaseStarted.resolve();
+        await releaseLease.promise;
+    }, { accountId, leaseId: "lease-b" });
+    await leaseStarted.promise;
+    const laterWrites = ["heartbeat", "settlement"].map(leaseId =>
+        inHostedVoiceWrite(async () => { order.push(leaseId); }, { accountId, leaseId }));
+
+    releaseGlobal.resolve();
+    await globalMint;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    releaseLease.resolve();
+    await Promise.all([lease, mint, ...laterWrites]);
+    expect(order).toEqual(["mint", "heartbeat", "settlement"]);
+});
