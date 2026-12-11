@@ -442,7 +442,7 @@ describe('Settings → Account (encryption mode toggle)', () => {
     });
 
 
-    it('withdraws a recovery CTA before same-scope refetches and across credential and server scope changes', async () => {
+    it('keeps a recovery CTA through a same-scope refetch until it settles and withdraws it at once across credential and server scope changes', async () => {
         useFeatureEnabledMock.mockReturnValue(true);
         const authState: { credentials: { token: string } } = {
             credentials: { token: 'account-a-token' },
@@ -554,25 +554,23 @@ describe('Settings → Account (encryption mode toggle)', () => {
             await vi.waitFor(() => {
                 expect(accountAModeRequests).toBe(2);
             });
+            // A same-scope revalidation keeps the last settled value until its read settles
+            // (apps/ui continuity rule, 4bec84aba4a); only a scope change withdraws at once.
             expect(
                 screen.findByTestId('settings-account-encryption-recovery'),
-            ).toBeNull();
+            ).toBeTruthy();
 
+            // The settled read no longer requires recovery, so the CTA follows it.
             await act(async () => {
-                resolveSameScopeMode(new Response(JSON.stringify({
-                    error: 'migration-required',
-                }), { status: 400 }));
+                resolveSameScopeMode(Response.json({ mode: 'e2ee', updatedAt: 1 }));
                 await Promise.resolve();
             });
             await vi.waitFor(() => {
-                expect(alertSpy).toHaveBeenCalledWith(
-                    'common.error',
-                    'Failed to load encryption setting',
-                );
+                expect(
+                    screen!.findByTestId('settings-account-encryption-recovery'),
+                ).toBeNull();
             });
-            expect(
-                screen.findByTestId('settings-account-encryption-recovery'),
-            ).toBeNull();
+            expect(alertSpy).not.toHaveBeenCalled();
 
             authState.credentials = { token: 'account-b-token' };
             await screen.update(renderAccountScreen(2));
