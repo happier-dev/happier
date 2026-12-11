@@ -1,7 +1,11 @@
 import { DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { WorkflowApprovedOperationV1Schema, type WorkflowAcceptedSnapshotV1, type WorkflowApprovedOperationV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -142,21 +146,28 @@ export async function createPullRequestPreviewDataCreationJourneyFixture(options
             approvedActionReplay: { artifactId: 'preview-approval' }, presentUserApproval: { artifactId: 'preview-approval',
                 actionId: parent.actionId, requestId: 'preview-parent-request', decidingAccountId: accountId,
                 inputDigest: computeActionInputApprovalDigestV1(parent.actionId, parent.input) } } });
+    const secret = new Uint8Array(32).fill(7);
+    const contentRoot = deriveAccountContentRootV2(secret);
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-        material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
+        material: { type: 'legacy', secret, contentRoot } });
     const encryption = { kind: 'available' as const, witness: { mode: 'e2ee' as const, version: 1,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material };
     const randomBytes = (length: number) => new Uint8Array(length).fill(3);
-    const key = options.encrypted ? await prepareWorkflowRunDataKeyV1({ accountId, encryption, randomBytes }) : null;
+    const plainCensus = createPlainWorkflowRunKeyCensusFixture({ runId, accountId });
+    const publicKey = options.encrypted ? await deriveAccountXWingDraft11PublicKey(contentRoot) : null;
+    const encryptedCensus = publicKey ? WorkflowRunRecipientCensusResponseV1Schema.parse({
+        ...plainCensus, encryptionMode: 'e2ee', ownerAccountCurrentness: encryption.witness,
+        ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(publicKey),
+            bindingFingerprint: computeContentPublicKeyFingerprint(publicKey) },
+    }) : null;
+    const key = encryptedCensus ? await prepareWorkflowRunDataKeyV1({ accountId, encryption, census: encryptedCensus, randomBytes }) : null;
     const mode = key ? { ...key.runCrypto, randomBytes } : { mode: 'plain' as const };
     const envelope = key?.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
-    const plainCensus = createPlainWorkflowRunKeyCensusFixture({ runId, accountId });
     const acceptedBinding = { v: 1 as const, purpose: 'accepted_snapshot' as const, accountId, runId };
     const storage = createWorkflowRunStorageTestkit({ runId, machineId: 'host', accountId, state: 'running', origin: { kind: 'direct' },
         acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...mode,
             binding: acceptedBinding, acceptedSnapshot: approved })),
-        keyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(key ? { ...plainCensus, encryptionMode: 'e2ee',
-            ownerAccountCurrentness: encryption.witness, dataEncryptionKey: envelope, callerDataEncryptionKey: envelope } : plainCensus) });
+        keyCensus: encryptedCensus ? { ...encryptedCensus, dataEncryptionKey: envelope, callerDataEncryptionKey: envelope } : plainCensus });
     const binding = { v: 1 as const, purpose: 'invocation_progress' as const, accountId, runId, recordId: invocationId,
         sequence: options.createEnvironment ? '2' : '1', parentRecordId: 'root', memberOrdinal: options.createEnvironment ? '1' : '0', attempt: '0' };
     const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
