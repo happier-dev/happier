@@ -231,6 +231,12 @@ describe('resolveForkInheritedOverridesFromMetadata', () => {
         agentId: 'codex',
         updatedAt: 460,
         currentModelId: 'gpt-5.4',
+        activeSelectionV1: {
+          v: 1,
+          selection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-5.4' },
+          source: 'runtime_readback',
+          runner: { pid: 123, processStartTimeMs: 456 },
+        },
         availableModels: [
           { id: 'gpt-5.4', name: 'GPT-5.4' },
         ],
@@ -453,6 +459,8 @@ describe('resolveForkInheritedOverridesFromMetadata', () => {
             id: 'gpt-5.4',
             name: 'GPT-5.4',
             description: 'Reasoning model',
+            searchRank: 42,
+            contextWindowTokens: 200_000,
             modelOptions: [
               {
                 id: 'reasoning_effort',
@@ -486,6 +494,8 @@ describe('resolveForkInheritedOverridesFromMetadata', () => {
           id: 'gpt-5.4',
           name: 'GPT-5.4',
           description: 'Reasoning model',
+          searchRank: 42,
+          contextWindowTokens: 200_000,
           modelOptions: [
             {
               id: 'reasoning_effort',

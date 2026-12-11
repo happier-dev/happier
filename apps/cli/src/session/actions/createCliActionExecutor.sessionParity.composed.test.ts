@@ -220,6 +220,24 @@ describe('CLI current-Session control owners', () => {
     expect(readRow().metadataVersion).toBe(acceptedVersion);
   });
 
+  it.each(['agent', 'cli'] as const)('reads retained Session models without a Machine on %s', async surface => {
+    const model = { id: 'vendor/retained', name: 'Retained model', searchRank: 42 };
+    installConfigSession({
+      path: '/checkout', host: 'test', flavor: 'opencode',
+      sessionModelsV1: { v: 1, agentId: 'happier.agent.opencode/opencode', updatedAt: 11,
+        currentModelId: model.id, availableModels: [model] },
+    });
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_session_parity' } } });
+    const executor = createCliActionExecutorFromCredentials({ credentials, serverId, serverApiUrl: 'https://session-parity.test',
+      pluginActionExecutionOwner: 'current_process', serverIdentityId: 'srv_session_parity',
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', features, provenance: 'authenticated' }),
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings: storage.getState().settings }) });
+    expect(await executor.execute('agents.models.list', { agentId: 'opencode' }, { surface, defaultSessionId: sessionId }))
+      .toMatchObject({ ok: true, result: { source: 'session_metadata', items: expect.arrayContaining([
+        { id: model.id, label: model.name, searchRank: model.searchRank },
+      ]) } });
+  });
+
   it.each(['agent', 'mcp', 'cli'] as const)('writes connected-account routing without an app on %s', async surface => {
     const readRow = installConfigSession();
     // The Socket transport is mocked. The receiving handlers, choice admission

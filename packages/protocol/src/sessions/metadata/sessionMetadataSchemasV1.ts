@@ -997,6 +997,40 @@ const SessionOwnerModelCatalogV1Schema = lazyZodSchema(() => z.strictObject({
   // does not authorize owner-migration or backfill.
   activeSelectionV1: z.optional(SessionActiveModelSelectionSchema),
 }));
+export type SessionOwnerModelCatalogV1 = z.infer<typeof SessionOwnerModelCatalogV1Schema>;
+
+/** Read persisted models from the writer's schema, retaining valid sibling rows on old malformed catalogs. */
+export function parseSessionModelCatalogV1(value: unknown): SessionOwnerModelCatalogV1 | null {
+  const record = readRecord(value);
+  if (!record) return null;
+  const { provider, ...fields } = record;
+  const input = { ...fields, agentId: fields.agentId ?? provider, availableModels: fields.availableModels ?? [] };
+  const schema = createStoredReadSchema(SessionOwnerModelCatalogV1Schema);
+  const parsed = schema.safeParse(input);
+  if (parsed.success) return parsed.data;
+  if (!Array.isArray(input.availableModels)) return null;
+
+  const rowSchema = createStoredReadSchema(SessionOwnerModelCatalogItemV1Schema);
+  const optionSchema = createStoredReadSchema(SessionOwnerModelOptionV1Schema);
+  const availableModels = input.availableModels.flatMap((candidate: unknown) => {
+    const model = readRecord(candidate);
+    if (!model) return [];
+    const row = rowSchema.safeParse(model);
+    if (row.success) return [row.data];
+    if (!Array.isArray(model.modelOptions)) return [];
+    const modelOptions = model.modelOptions.flatMap((option: unknown) => {
+      const read = optionSchema.safeParse(option);
+      return read.success ? [read.data] : [];
+    });
+    const repaired = rowSchema.safeParse({ ...model, modelOptions: modelOptions.length ? modelOptions : undefined });
+    return repaired.success ? [repaired.data] : [];
+  });
+  return schema.safeParse({ ...input, availableModels }).data ?? null;
+}
+
+export function readSessionModelCatalogV1(metadata: Readonly<Record<string, unknown>> | null | undefined): SessionOwnerModelCatalogV1 | null {
+  return parseSessionModelCatalogV1(readSessionModelsMetadata(metadata));
+}
 
 export const SessionObservedControlsV1Schema = lazyZodSchema(() => z.strictObject({
   model: z.optional(z.strictObject({

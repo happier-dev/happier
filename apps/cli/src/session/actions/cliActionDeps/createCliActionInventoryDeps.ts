@@ -17,6 +17,8 @@ import type { DaemonProviderModelProjectionResponseV1 } from '@happier-dev/proto
 import type { connectedServiceProfileKey, legacyCustomAcpCompat } from '@happier-dev/agents';
 import { readAgentTargetReadinessV1 } from '@happier-dev/protocol/actions/executor/agents/agentBackendReadiness';
 import { AgentModelSearchRankSchema } from '@happier-dev/protocol/models/descriptor';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import { readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import type { resolveAccountSettingsHttpBaseUrl } from '@/settings/accountSettings/resolveAccountSettingsHttpBaseUrl';
 import { readSettings, type StoredCredentials } from '@/persistence';
@@ -29,7 +31,7 @@ import type { AcpCatalogUnavailableError, requireReadyAcpCatalog } from '@/agent
 import type { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import type { createCliBoundSessionMetadataReader } from '../resolveCliActionCallerSession';
+import { readCliActionBoundSessionId, type createCliBoundSessionMetadataReader } from '../resolveCliActionCallerSession';
 import type { listCurrentAccountMachines } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import type { listServerProfiles } from '@/server/serverProfiles';
 import type { projectProfilesListForActions } from '@/settings/profiles/profileListProjection';
@@ -360,14 +362,16 @@ export function createCliActionInventoryDeps(params: Readonly<{
     timeoutMs?: number | null;
   }>) => Promise<unknown>;
 }> & SessionMetadataCryptoContext) {
-  const metadataReaders = new Map<string, () => Promise<Record<string, unknown> | null>>();
+  const metadataReaders = new Map<string, (signal?: AbortSignal) => Promise<Record<string, unknown> | null>>();
   if (params.readCurrentSessionMetadata) metadataReaders.set(params.sessionId, params.readCurrentSessionMetadata);
 
-  const readSessionMetadataForId = async (sessionId: string): Promise<Record<string, unknown> | null> => {
+  const readSessionMetadataForId = async (
+    sessionId: string, signal?: AbortSignal, retain = true,
+  ): Promise<Record<string, unknown> | null> => {
     const normalizedSessionId = String(sessionId ?? '').trim();
     if (!normalizedSessionId) return null;
 
-    let read = metadataReaders.get(normalizedSessionId);
+    let read = retain ? metadataReaders.get(normalizedSessionId) : undefined;
     if (!read) {
       const { createCliBoundSessionMetadataReader } = await import("../resolveCliActionCallerSession");
       read = createCliBoundSessionMetadataReader({
@@ -381,9 +385,9 @@ export function createCliActionInventoryDeps(params: Readonly<{
           ? resolveSessionTransportContext({ reason: 'session-action', credentials: params.credentials, idOrPrefix: id }) : { ok: false };
         }),
       });
-      metadataReaders.set(normalizedSessionId, read);
+      if (retain) metadataReaders.set(normalizedSessionId, read);
     }
-    return await read();
+    return await read(signal);
   };
 
   const acpSnapshotUnavailable = async (
@@ -807,21 +811,20 @@ export function createCliActionInventoryDeps(params: Readonly<{
       const usesConfiguredCompatBackend = backendTarget?.sourceKind === 'configured' || Boolean(backendTarget?.configuredBackendId);
       const usesMachineProbe = Boolean(args.machineId);
       const captured = usesConfiguredCompatBackend && !usesMachineProbe ? await readAcpInventorySnapshot(args.signal) : null;
-      const modelState = usesMachineProbe ? null : (await import('./sessionControlStateReaders'))
-        .readSessionModelsState(await readSessionMetadataForId(params.sessionId));
-      const provider = typeof modelState?.provider === 'string' ? modelState.provider.trim() : '';
-      const availableModels = Array.isArray(modelState?.availableModels) ? modelState.availableModels : [];
-      const shouldUseSessionMetadataModels = Boolean(
-        provider && (
-          (normalizedAgentId && provider === normalizedAgentId)
+      const sessionId = readCliActionBoundSessionId(params.sessionId)
+        ?? readCliActionBoundSessionId(context?.defaultSessionId ?? '');
+      const sessionMetadata = !usesMachineProbe && sessionId
+        ? await readSessionMetadataForId(sessionId, context?.signal, sessionId === params.sessionId) : null;
+      const modelState = readSessionModelCatalogV1(sessionMetadata);
+      const sessionModels = modelState && (
+          (normalizedAgentId && areSameAgentRoutingIdentity(modelState.agentId, normalizedAgentId))
           || (usesConfiguredCompatBackend && (
-            provider === 'customAcp'
-            || isLegacyConfiguredAcpFlavorCarrier(provider)
+            areSameAgentRoutingIdentity(modelState.agentId, 'customAcp')
+            || isLegacyConfiguredAcpFlavorCarrier(modelState.agentId)
           ))
-        ),
-      );
-      const metadataItems = shouldUseSessionMetadataModels
-        ? modelInventoryItemsFromSessionModels(availableModels)
+      ) ? modelState.availableModels : null;
+      const metadataItems = sessionModels
+        ? modelInventoryItemsFromSessionModels(sessionModels)
         : [{ id: 'default', label: 'Default' }];
 
       const probeResult = usesMachineProbe ? await (async (): Promise<ProbedAgentModelsResult | ActionExecuteFailure | null> => {
@@ -841,7 +844,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
         args,
         agentId: normalizedAgentId,
         backendTarget,
-        rawSession: await readCurrentSessionWorkspace(),
+        rawSession: sessionId === params.sessionId ? await readCurrentSessionWorkspace() : sessionMetadata ?? null,
         accountSettings: captured?.account.settings ?? await readAccountSettings(),
         credentials: params.savedSecretOperationContext?.credentials ?? params.credentials ?? null,
         acpCatalogSnapshot: captured?.catalog,
@@ -853,7 +856,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
         ? modelInventoryItemsFromProbeResult(probeResult)
         : null;
       const shouldUseProbeResult = Boolean(
-        probeResult && probedItems && (usesMachineProbe || usesConfiguredCompatBackend || probeResult.source === 'dynamic' || !shouldUseSessionMetadataModels),
+        probeResult && probedItems && (usesMachineProbe || usesConfiguredCompatBackend || probeResult.source === 'dynamic' || !sessionModels),
       );
       const resolvedItems = shouldUseProbeResult && probedItems
         ? probedItems
@@ -883,7 +886,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
         supportsFreeform: shouldUseProbeResult && probeResult ? probeResult.supportsFreeform : false,
         source: shouldUseProbeResult && probeResult
           ? probeResult.source
-          : usesConfiguredCompatBackend ? 'unavailable' : shouldUseSessionMetadataModels ? 'session_metadata' : 'static',
+          : usesConfiguredCompatBackend ? 'unavailable' : sessionModels ? 'session_metadata' : 'static',
         ...(args.includeProviderProjection ? { providerProjection } : {}),
         ...(args.probe && probeResult ? { probeObservation: AgentModelsProbeObservationSchema.parse(probeResult) } : {}),
       }, args.limit);

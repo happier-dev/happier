@@ -4,8 +4,7 @@ import { AgentModelOptionOverrideRuleReadSchema } from '@happier-dev/protocol/mo
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionModelSelectionResolutionError, sessionModelSelectionIntentRequiresAgentTargetV1 } from '@happier-dev/protocol/providers/model-selection';
-import { readSessionModelsMetadata } from '@happier-dev/protocol/sessions/metadata/sessionControlMetadataAliases';
-import { readSessionModesMetadata, projectSessionModesV1Compatibility } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionModelCatalogV1, readSessionModesMetadata, projectSessionModesV1Compatibility } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { backendTargetKeysMatch, buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV2, ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1, SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
@@ -114,41 +113,6 @@ function resolveInheritedDisplayTitle(
   };
 }
 
-function cloneSessionModelsState(
-  value: unknown,
-): Metadata['sessionModelsV1'] | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const state = value as Metadata['sessionModelsV1'] & Readonly<{ provider?: string }>;
-  // legacy `provider` state-record read-compat (pre-rename persisted metadata)
-  const stateAgentId = state?.agentId ?? state?.provider;
-  if (
-    state?.v !== 1 ||
-    !isNonEmptyString(stateAgentId) ||
-    !isFiniteNumber(state.updatedAt) ||
-    !isNonEmptyString(state.currentModelId) ||
-    !Array.isArray(state.availableModels)
-  ) {
-    return undefined;
-  }
-  return {
-    v: 1,
-    agentId: stateAgentId,
-    updatedAt: state.updatedAt,
-    currentModelId: state.currentModelId,
-    availableModels: state.availableModels
-      .filter((model) => model && isNonEmptyString(model.id) && isNonEmptyString(model.name))
-      .map((model) => {
-        const modelOptions = cloneCatalogOptionEntries(model.modelOptions);
-        return {
-          id: model.id,
-          name: model.name,
-          ...(isNonEmptyString(model.description) ? { description: model.description } : {}),
-          ...(modelOptions.length > 0 ? { modelOptions } : {}),
-        };
-      }),
-  };
-}
-
 function isAllowedConfigValue(value: unknown): value is string | number | boolean | null {
   return value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
 }
@@ -158,12 +122,7 @@ type InheritedCatalogOption = NonNullable<
 >[number];
 
 /**
- * The ONLY field-by-field reconstruction of an inherited catalog option.
- *
- * Canonical model/config catalogs and their released legacy ACP reader shapes
- * carry the same option entries. A producer-declared field added to one
- * reconstruction and forgotten in the other disappears on fork, so the
- * canonical writer and compatibility readers share this mapper.
+ * Read the legacy ACP Session configuration catalog for fork inheritance.
  */
 function cloneCatalogOptionEntry(option: unknown): InheritedCatalogOption | null {
   if (
@@ -409,9 +368,11 @@ export function resolveForkInheritedOverridesFromMetadata(
     metadataOverrides.sessionModesV1 = sessionModes;
   }
 
-  const sessionModels = cloneSessionModelsState(readSessionModelsMetadata(metadata));
+  const sessionModels = readSessionModelCatalogV1(metadata);
   if (sessionModels) {
-    metadataOverrides.sessionModelsV1 = sessionModels;
+    // The catalog can be inherited. The observed selection belongs to the parent runner.
+    const { activeSelectionV1: _parentRunnerObservation, ...retainedCatalog } = sessionModels;
+    metadataOverrides.sessionModelsV1 = retainedCatalog;
   }
 
   const configOptions = cloneSessionConfigOptionsState(metadata?.sessionConfigOptionsV1 ?? metadata?.acpConfigOptionsV1);

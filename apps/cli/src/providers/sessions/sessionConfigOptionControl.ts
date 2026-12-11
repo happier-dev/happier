@@ -5,8 +5,6 @@ import {
   computeSessionConfigOptionControlsFromOverride,
   findModelOptionForEffectiveModelId,
   getAgentStaticModels,
-  parseSessionModelsState,
-  readSessionModelsMetadata,
   resolveAgentIdFromSessionMetadata,
   resolveSessionConfigOptionChoices,
   resolveSessionConfigOptionOverridesFromMetadata,
@@ -16,7 +14,8 @@ import { applyAcpConfigOptionIntentSessionMetadata } from '@happier-dev/agents/s
 import { resolveSessionModelSelectionFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, PersistedBackendTargetRefV2Schema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/model-selection';
-import { isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, SessionActiveModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
+import { isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
+import { readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { readAuthoredSessionModelSelection, SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -61,11 +60,9 @@ async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env
     ...(bindings.success ? { teamCredentialBindings: bindings.data } : {}),
   });
   const ref = selection?.ref;
-  const rawModels = readSessionModelsMetadata(metadata);
-  const sessionModels = parseSessionModelsState(rawModels);
+  const sessionModels = readSessionModelCatalogV1(metadata);
   const observed = sessionModels && areSameAgentRoutingIdentity(sessionModels.agentId, agentId) ? sessionModels : null;
-  const active = SessionActiveModelSelectionSchema.safeParse(observed && rawModels && typeof rawModels === 'object'
-    && 'activeSelectionV1' in rawModels ? rawModels.activeSelectionV1 : undefined).data;
+  const active = observed?.activeSelectionV1;
   const binding = readSessionProviderBindingMetadataV1(metadata);
   let model: ModelDescriptor | null | undefined;
   if (ref && isSessionModelRefSourceBound(ref)) {

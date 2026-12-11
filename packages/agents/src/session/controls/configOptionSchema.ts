@@ -1,6 +1,5 @@
 import { AgentModelOptionOverrideRuleReadSchema } from '@happier-dev/protocol/models/descriptor';
-import { NonBlankOpaqueIdentifierSchema } from '@happier-dev/protocol/strings/opaqueIdentifier';
-import type { SessionOwnerModeCatalogV2 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { parseSessionModelCatalogV1, type SessionOwnerModeCatalogV2 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionModesMetadataLocal } from './sessionModesRead.js';
 import { z } from 'zod/mini';
 import { optional } from 'zod/mini';
@@ -35,34 +34,6 @@ const SessionConfigOptionSelectGroupSchema = z.object({
  * `sessionControl/configOptionsControl` both consume this binding rather than validating again.
  */
 export const SessionOptionOverrideRuleSchema = AgentModelOptionOverrideRuleReadSchema;
-
-const SessionModelOptionSchema = z.object({
-    id: NonBlankStringSchema,
-    name: NonBlankStringSchema,
-    description: z.optional(z.string()),
-    category: z.optional(z.string()),
-    type: z.string().check(z.trim(), z.minLength(1)),
-    currentValue: z.union([z.string(), z.number(), z.boolean(), z.null()]),
-    options: z._default(z.array(SessionModelOptionChoiceSchema), []),
-    groups: z.optional(z.array(SessionConfigOptionSelectGroupSchema)),
-    overridesWhenOn: optional(SessionOptionOverrideRuleSchema),
-});
-
-const SessionModelSchema = z.object({
-    id: NonBlankStringSchema,
-    name: NonBlankStringSchema,
-    description: z.optional(z.string()),
-    extendedContextModelId: z.optional(NonBlankOpaqueIdentifierSchema),
-    modelOptions: z._default(z.array(SessionModelOptionSchema), []),
-});
-
-const SessionModelsStateSchema = z.object({
-    v: z.literal(1),
-    agentId: z.string().check(z.trim(), z.minLength(1)),
-    updatedAt: z.number(),
-    currentModelId: z.string().check(z.trim(), z.minLength(1)),
-    availableModels: z._default(z.array(SessionModelSchema), []),
-});
 
 const SessionConfigOptionSchema = z.object({
     id: z.string().check(z.minLength(1)),
@@ -103,7 +74,7 @@ const SessionModeOverrideSchema = z.object({
 });
 
 export type SessionModesState = SessionOwnerModeCatalogV2;
-export type SessionModelsState = z.infer<typeof SessionModelsStateSchema>;
+export type SessionModelsState = NonNullable<ReturnType<typeof parseSessionModelsState>>;
 export type SessionConfigOptionsState = z.infer<typeof SessionConfigOptionsStateSchema>;
 export type SessionConfigOptionOverridesState = z.infer<typeof SessionConfigOptionOverridesSchema>;
 export type SessionModeOverrideState = z.infer<typeof SessionModeOverrideSchema>;
@@ -113,9 +84,13 @@ export function parseSessionModesState(raw: unknown): SessionModesState | null {
     return readSessionModesMetadataLocal(isV2 ? { sessionModesV2: raw } : { sessionModesV1: raw });
 }
 
-export function parseSessionModelsState(raw: unknown): SessionModelsState | null {
-    const parsed = SessionModelsStateSchema.safeParse(raw);
-    return parsed.success ? parsed.data : null;
+export function parseSessionModelsState(raw: unknown) {
+    const catalog = parseSessionModelCatalogV1(raw);
+    if (!catalog) return null;
+    const { availableModels, activeSelectionV1: _activeSelection, ...state } = catalog;
+    return { ...state, availableModels: availableModels.map(({
+        contextWindowTokens: _contextWindow, searchRank: _rank, modelOptions, ...model
+    }) => ({ ...model, modelOptions: (modelOptions ?? []).map(option => ({ ...option, options: option.options ?? [] })) })) };
 }
 
 export function parseSessionConfigOptionsState(raw: unknown): SessionConfigOptionsState | null {
