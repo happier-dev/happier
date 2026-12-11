@@ -102,6 +102,7 @@ import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExe
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { USAGE_COACH_DETECTOR_IDS } from '@happier-dev/protocol/usage/coach/coachFinding';
 import { CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1,
+  CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1,
   ConnectedPresentationRowReadResponseV1Schema, ConnectedAcknowledgementsRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { SESSION_SYSTEM_RECORDS_BATCH_PATH, SessionSystemRecordStoredBatchUpsertRequestSchema, SessionSystemRecordStoredUpsertRequestSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { createUsageQuerySessionInputs, type SessionInputEvidence } from './usageQuerySessionInputs';
@@ -2476,6 +2477,19 @@ describe('usage query captured Resource adapter', () => {
       expect.soft(reads() - before, 'Seven Deployment pages admit no replacement accounting batch').toBe(0);
       expect.soft(entry.getSnapshot().value, 'Deployment wakes retain the admitted accounting bytes').toBe(retained);
       expect.soft(publications, 'Deployment-only changes publish no Usage Resource updates').toBe(0);
+      const metadataRows = [CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1];
+      for (const entityId of metadataRows) {
+        publishHomeAccountChangeWake(captured.accountLifetime.scope.serverId, {
+          t: 'account-change', changeKinds: ['account'], entityIds: [entityId],
+        }, 'socket');
+        await settle();
+      }
+      publishPage(metadataRows.map((entityId, index) => ({
+        kind: 'account', entityId, cursor: index + 10, changedAt: 1,
+        hint: { connectedMetadata: true, revision: 1 },
+      })));
+      await settle();
+      expect.soft(reads() - before, 'Publishing connected labels and acknowledgements preserves the current accounting read').toBe(0);
       for (let catalogRevision = 5363; catalogRevision <= 5371; catalogRevision++) {
         publishPage([{ kind: 'account', entityId: buildConnectedAccountCatalogPhysicalKeyV1('configurations'), cursor: 3, changedAt: 1,
           hint: { connectedAccountCatalog: true, key: 'configurations', revision: catalogRevision } }, machine]);

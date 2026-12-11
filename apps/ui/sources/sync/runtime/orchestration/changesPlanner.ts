@@ -1457,12 +1457,13 @@ export function plannedChangesAffectUsageAccounting(planned: PlannedChangeAction
         if (change.entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1
             || change.entityId === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1
             || change.entityId.startsWith(MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1)) return false;
-        // These canonical rows contain service configuration, allowances or
-        // Machine policy, not UsageEvents, message counts or entered prices.
+        // Connected metadata's own reader publishes the entered prices that
+        // Usage needs. Catalog writes do not replace Home accounting answers.
         // Other self changes and unknown Account rows remain conservative.
         return !isProviderAccountUsageChangeEntityIdV1(change.entityId)
             && (change.entityId === 'self' || readConnectedServicesAccountChangeV1(change) === null)
             && parseConnectedAccountCatalogPhysicalKeyV1(change.entityId) === null
+            && !isConnectedMetadataAccountRow(change.entityId)
             && !ManagedMachinePolicyChangeHintV1Schema.safeParse(change.hint).success;
     });
     return plannedChangesAffectUsageQuery({ ...planned, changes: relevant });
