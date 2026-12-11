@@ -8204,6 +8204,7 @@ const pt: typeof en = {
     errorAccountRetired: 'Esta conta foi retirada. Já não é possível alterar o seu estado.',
     errorErasureTransitionCleanupPending: 'A eliminação da conta aguarda a limpeza da encriptação. Tenta eliminar a conta novamente.',
     errorErasureUploadPending: 'Ainda está em curso um carregamento. Espera que termine e tenta eliminar a conta novamente.',
+    errorErasureNotStarted: 'Nada foi eliminado. Tenta novamente.',
     errorErasureDeploymentCleanupRequired: 'Um deployment ainda precisa de limpeza ou tem dependências partilhadas. Conclui o desmantelamento e resolve essas dependências; depois, tenta eliminar a conta novamente.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name} será eliminado. ${memberCount} ${memberCount === 1 ? 'outro membro perderá' : 'outros membros perderão'} o acesso.`,

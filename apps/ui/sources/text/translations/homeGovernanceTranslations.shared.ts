@@ -198,6 +198,7 @@ export const en = {
     errorAccountRetired: 'This account was retired. Its status can no longer be changed.',
     errorErasureTransitionCleanupPending: 'Account deletion is waiting for encryption cleanup. Try deleting the account again.',
     errorErasureUploadPending: 'An upload is still in progress. Wait for the upload to finish, then try deleting the account again.',
+    errorErasureNotStarted: 'Nothing was deleted. Try again.',
     errorErasureDeploymentCleanupRequired: 'Ask a Home administrator to identify the deployment blocker before deleting the account.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name} will be deleted. ${memberCount} other ${memberCount === 1 ? 'member will' : 'members will'} lose access.`,

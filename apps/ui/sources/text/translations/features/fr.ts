@@ -8245,6 +8245,7 @@ const fr: typeof en = {
     errorAccountRetired: 'Ce compte a été mis hors service. Son état ne peut plus être modifié.',
     errorErasureTransitionCleanupPending: 'La suppression du compte attend le nettoyage du chiffrement. Réessaie de supprimer le compte.',
     errorErasureUploadPending: 'Un téléversement est toujours en cours. Attends sa fin, puis réessaie de supprimer le compte.',
+    errorErasureNotStarted: 'Rien n’a été supprimé. Réessaie.',
     errorErasureDeploymentCleanupRequired: 'Un déploiement nécessite encore un nettoyage ou possède des dépendances partagées. Termine le démantèlement et résous ces dépendances, puis réessaie de supprimer le compte.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name} sera supprimé. ${memberCount} ${memberCount === 1 ? 'autre membre perdra' : 'autres membres perdront'} l’accès.`,

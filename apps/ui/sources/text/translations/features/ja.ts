@@ -8166,6 +8166,7 @@ const ja: typeof en = {
     errorAccountRetired: 'このアカウントは廃止されています。状態は変更できません。',
     errorErasureTransitionCleanupPending: '暗号化データのクリーンアップが完了するまで、アカウントの削除は保留されます。もう一度アカウントを削除してください。',
     errorErasureUploadPending: 'アップロードがまだ進行中です。完了するまで待ってから、アカウントの削除を再試行してください。',
+    errorErasureNotStarted: '何も削除されていません。もう一度お試しください。',
     errorErasureDeploymentCleanupRequired: 'デプロイにまだクリーンアップが必要か、共有の依存関係があります。撤去を完了してこれらの依存関係を解消してから、アカウントの削除を再試行してください。',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name}が削除されます。他のメンバー${memberCount}人がアクセスできなくなります。`,

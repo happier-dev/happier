@@ -81,6 +81,8 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'account_erasure_transition_cleanup_pending',
   /** Private upload IO is still in progress; retry before Account retirement. */
   'account_erasure_upload_pending',
+  /** Retirement failed and rolled back: nothing was deleted, and the request can be retried. */
+  'account_erasure_not_started',
   /** Deployment retirement or private dependency closure must finish before erasure. */
   'account_erasure_deployment_cleanup_required',
   'account_erasure_managed_resources_review_required',
@@ -173,6 +175,7 @@ export function homeGovernanceErrorHttpStatusV1(
     case 'home_plans_unavailable':
       return 404;
     case 'home_billing_provider_unavailable':
+    case 'account_erasure_not_started':
       return 503;
     case 'home_account_inactive':
     case 'home_billing_provider_managed':

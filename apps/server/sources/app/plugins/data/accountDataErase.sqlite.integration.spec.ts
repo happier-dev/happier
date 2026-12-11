@@ -3,6 +3,7 @@ import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as blobFiles from '@/storage/blob/files';
+import * as logging from '@/utils/logging/log';
 import type { Prisma } from "@prisma/client";
 import * as privacyKit from 'privacy-kit';
 import {
@@ -322,6 +323,22 @@ describe("plugin Account data erasure", () => {
         expect(revoked.sort()).toEqual(['plan-monthly', 'vault-monthly']);
         expect(await vaultReadback(accountId)).toBeNull();
         expect(await vaultReadback(otherAccountId)).not.toBeNull();
+    });
+
+    it('answers a retirement failure with a typed retryable not-started result and leaves the Account untouched', async () => {
+        const accountId = 'retire-failure-owner';
+        await createPlainAccount(accountId);
+        const before = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true, tokenEpoch: true } });
+        const warn = vi.spyOn(logging, 'warn');
+        await db.$executeRawUnsafe(`CREATE TRIGGER "erasure_retire_failure" BEFORE UPDATE ON "Account" BEGIN SELECT RAISE(ABORT, 'retire refused'); END`);
+        try {
+            expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'failed', code: 'account_erasure_not_started' });
+        } finally {
+            await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "erasure_retire_failure"`);
+        }
+        expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true, tokenEpoch: true } })).toEqual(before);
+        expect(await db.simpleCache.count({ where: { key: { endsWith: accountId } } })).toBe(0);
+        expect(warn).toHaveBeenCalledWith(expect.objectContaining({ module: 'account-erasure', reason: 'retire_failed' }), expect.any(String));
     });
 
     it('keeps a retired Account whole and pending when the purge transaction fails, then completes it on resume', async () => {

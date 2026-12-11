@@ -8106,6 +8106,7 @@ const zhHans: typeof en = {
     errorAccountRetired: '此账户已停用，无法再更改其状态。',
     errorErasureTransitionCleanupPending: '账户删除正在等待加密数据清理完成。请再次尝试删除账户。',
     errorErasureUploadPending: '仍有上传正在进行。请等待上传完成后，再尝试删除账户。',
+    errorErasureNotStarted: '没有删除任何内容。请重试。',
     errorErasureDeploymentCleanupRequired: '某个部署仍需清理或存在共享依赖。请完成拆除并解决这些依赖后，再尝试删除账户。',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name}将被删除，另有${memberCount}位成员将失去访问权限。`,

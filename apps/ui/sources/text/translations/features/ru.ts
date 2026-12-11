@@ -8241,6 +8241,7 @@ const ru: typeof en = {
     errorAccountRetired: 'Эта учётная запись выведена из использования. Её статус больше нельзя изменить.',
     errorErasureTransitionCleanupPending: 'Удаление учётной записи ожидает завершения очистки данных шифрования. Попробуйте удалить учётную запись ещё раз.',
     errorErasureUploadPending: 'Загрузка ещё не завершена. Дождитесь её окончания, затем повторите попытку удаления аккаунта.',
+    errorErasureNotStarted: 'Ничего не было удалено. Попробуйте ещё раз.',
     errorErasureDeploymentCleanupRequired: 'Развёртывание ещё требует очистки или имеет общие зависимости. Завершите демонтаж и устраните эти зависимости, затем повторите попытку удаления аккаунта.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) => {
         const ending = memberCount % 10;

@@ -231,7 +231,8 @@ export function accountErasureFailureNotice(error: unknown, deployment?: Erasure
         };
     }
     if (error instanceof HappyError && (error.code === 'account_erasure_transition_cleanup_pending'
-        || error.code === 'account_erasure_upload_pending')) {
+        || error.code === 'account_erasure_upload_pending'
+        || error.code === 'account_erasure_not_started')) {
         return homeGovernanceFailureNotice({ kind: 'conflict', retryable: true, code: error.code, details: error.details });
     }
     if (error instanceof HappyError && error.code === 'team_owner_transfer_required') {
@@ -331,6 +332,8 @@ function homeGovernanceFailureBody(
             return t('homeGovernance.errorErasureTransitionCleanupPending');
         case 'account_erasure_upload_pending':
             return t('homeGovernance.errorErasureUploadPending');
+        case 'account_erasure_not_started':
+            return t('homeGovernance.errorErasureNotStarted');
         case 'account_erasure_deployment_cleanup_required': {
             const blocker = readErasureDeploymentBlocker(failure.details);
             return blocker ? erasureDeploymentBlockerBody(blocker) : t('homeGovernance.errorErasureDeploymentCleanupRequired');

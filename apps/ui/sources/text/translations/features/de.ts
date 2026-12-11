@@ -8221,6 +8221,7 @@ const de: typeof en = {
     errorAccountRetired: 'Dieses Konto wurde stillgelegt. Sein Status kann nicht mehr geändert werden.',
     errorErasureTransitionCleanupPending: 'Das Löschen des Kontos wartet auf die Verschlüsselungsbereinigung. Versuche erneut, das Konto zu löschen.',
     errorErasureUploadPending: 'Ein Upload läuft noch. Warte, bis er abgeschlossen ist, und versuche dann erneut, das Konto zu löschen.',
+    errorErasureNotStarted: 'Es wurde nichts gelöscht. Versuche es erneut.',
     errorErasureDeploymentCleanupRequired: 'Ein Deployment muss noch bereinigt werden oder hat gemeinsam genutzte Abhängigkeiten. Schließe den Abbau ab und löse diese Abhängigkeiten auf. Versuche dann erneut, das Konto zu löschen.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name} wird gelöscht. ${memberCount} ${memberCount === 1 ? 'weiteres Mitglied verliert' : 'weitere Mitglieder verlieren'} den Zugriff.`,

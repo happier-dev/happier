@@ -525,6 +525,8 @@ export type DeleteAccountForErasureResult =
         code:
             | "account_erasure_transition_cleanup_pending"
             | "account_erasure_upload_pending"
+            // Retirement failed and rolled back: nothing was revoked or deleted.
+            | "account_erasure_not_started"
             // The Account was reactivated after Phase A retired it, so this
             // erasure is no longer the current intent for that Account.
             | "account_erasure_incomplete"
@@ -992,7 +994,16 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
     };
     const preflight = await inTx(capturePreflight, {
         isolationLevel: "ReadCommitted", transactionClass: "account-erasure.retire",
+    }).catch((error: unknown) => {
+        // Retirement is one transaction, so this failure rolled back before
+        // anything was revoked or deleted. Storage errors keep their own
+        // retryable mapping; every other cause is a typed, retryable no-op.
+        if (isTransactionStorageError(error)) throw error;
+        warn({ module: "account-erasure", reason: "retire_failed", invocation, ...readUnexpectedActionErrorDiagnosticV1(error) },
+            "Account erasure retirement failed; nothing was deleted");
+        return { status: "not_started" as const };
     });
+    if (preflight.status === "not_started") return { status: "failed", code: "account_erasure_not_started" };
     if (preflight.status === "already-deleted") return { status: "already-deleted" };
     if (preflight.status === "rejected") {
         if (preflight.code === "account_erasure_managed_resources_review_required") return { status: "failed", code: preflight.code, resources: preflight.resources };

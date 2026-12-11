@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { HomeGovernanceErrorCodeV1Schema } from '@happier-dev/protocol/home/governance';
 import { adoptPersonalHomeProfileAndComplete, listServerProfiles, removeServerProfile, setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 
 // `t` is a genuine module boundary owned by the testkit. Mocking it here keeps
@@ -67,6 +68,17 @@ describe('accountErasureFailureNotice', () => {
         expect(accountErasureFailureNotice(new HappyError(failure.code, true, {
             status: 409, kind: 'server', code: failure.code,
         }))).toEqual(notice);
+    });
+    it('says nothing was deleted and invites a retry when erasure rolled back untouched', () => {
+        const code = HomeGovernanceErrorCodeV1Schema.parse('account_erasure_not_started');
+        const notice = {
+            title: 'homeGovernance.changeFailedTitle',
+            body: 'homeGovernance.errorErasureNotStarted',
+        };
+        expect(accountErasureFailureNotice(new HappyError(code, true, {
+            status: 503, kind: 'server', code,
+        }))).toEqual(notice);
+        expect(homeGovernanceFailureNotice({ kind: 'unknown', retryable: true, code })).toEqual(notice);
     });
     it('explains encryption cleanup pending before erasure as retryable without claiming retirement', () => {
         const failure = { kind: 'conflict', retryable: true, code: 'account_erasure_transition_cleanup_pending' } as const;

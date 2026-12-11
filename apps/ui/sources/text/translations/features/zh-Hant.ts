@@ -8126,6 +8126,7 @@ const zhHant: typeof en = {
     errorAccountRetired: '這個帳戶已停用，無法再變更其狀態。',
     errorErasureTransitionCleanupPending: '帳戶刪除正在等待加密資料清理完成。請再次嘗試刪除帳戶。',
     errorErasureUploadPending: '仍有上傳正在進行。請等待上傳完成後，再嘗試刪除帳戶。',
+    errorErasureNotStarted: '未刪除任何內容。請再試一次。',
     errorErasureDeploymentCleanupRequired: '某個部署仍需清理或存在共用相依項目。請完成拆除並解決這些相依項目後，再嘗試刪除帳戶。',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name}將被刪除，另有${memberCount}位成員將失去存取權限。`,

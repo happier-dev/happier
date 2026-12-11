@@ -8233,6 +8233,7 @@ const pl: typeof en = {
     errorAccountRetired: 'To konto zostało wycofane. Nie można już zmienić jego stanu.',
     errorErasureTransitionCleanupPending: 'Usunięcie konta czeka na zakończenie czyszczenia danych szyfrowania. Spróbuj ponownie usunąć konto.',
     errorErasureUploadPending: 'Przesyłanie nadal trwa. Poczekaj na jego zakończenie, a następnie spróbuj ponownie usunąć konto.',
+    errorErasureNotStarted: 'Nic nie zostało usunięte. Spróbuj ponownie.',
     errorErasureDeploymentCleanupRequired: 'Wdrożenie nadal wymaga uporządkowania lub ma współdzielone zależności. Zakończ demontaż i rozwiąż te zależności, a następnie spróbuj ponownie usunąć konto.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) => {
         const ending = memberCount % 10;

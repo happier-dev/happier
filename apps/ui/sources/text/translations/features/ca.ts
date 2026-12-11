@@ -8210,6 +8210,7 @@ const ca: typeof en = {
     errorAccountRetired: 'Aquest compte s’ha retirat. Ja no se’n pot canviar l’estat.',
     errorErasureTransitionCleanupPending: 'La supressió del compte espera la neteja del xifratge. Torna a provar de suprimir el compte.',
     errorErasureUploadPending: 'Encara hi ha una pujada en curs. Espera que acabi i torna a provar de suprimir el compte.',
+    errorErasureNotStarted: 'No s’ha suprimit res. Torna-ho a provar.',
     errorErasureDeploymentCleanupRequired: 'Un desplegament encara necessita neteja o té dependències compartides. Completa el desmantellament i resol aquestes dependències; després, torna a provar de suprimir el compte.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name} se suprimirà. ${memberCount} ${memberCount === 1 ? 'altre membre hi perdrà' : 'altres membres hi perdran'} l’accés.`,
