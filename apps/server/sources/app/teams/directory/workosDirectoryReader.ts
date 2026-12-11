@@ -13,6 +13,7 @@ import type { DirectoryGroup, DirectoryPerson } from "./directorySourceEvidence"
 import { parseDirectoryRetryAfterMs, readUpstreamResponseHeader } from "./directorySourceProjection";
 
 const PAGE_SIZE = 100;
+const GROUP_MEMBER_FETCH_CONCURRENCY = 8;
 const WORKOS_DIRECTORY_EVENT_TYPES = [
     "dsync.activated",
     "dsync.deleted",
@@ -86,7 +87,10 @@ type WorkosEventsOptions = Readonly<{
 export type WorkosDirectoryReadContext = Readonly<{
     organizationId: string;
     directoryId: string;
-    listUsers: (options: WorkosDirectoryPageOptions) => Promise<unknown>;
+    listUsers: (
+        options: WorkosDirectoryPageOptions,
+        requestOptions?: Readonly<{ signal?: AbortSignal }>,
+    ) => Promise<unknown>;
     listGroups: (options: WorkosDirectoryPageOptions) => Promise<unknown>;
     listEvents: (options: WorkosEventsOptions) => Promise<unknown>;
 }>;
@@ -170,7 +174,7 @@ function readWorkosRetryAfterSeconds(error: unknown): unknown {
         : undefined;
 }
 
-function mapWorkosError(error: unknown): DirectoryProjectionScanResult {
+function mapWorkosError(error: unknown): Extract<DirectoryProjectionScanResult, { ok: false }> {
     const status = readHttpStatus(error);
     switch (status) {
         case 401:
@@ -203,7 +207,7 @@ function mapWorkosSnapshotRequestError(
     error: unknown,
     signal: AbortSignal | undefined,
     scope: "directory" | "group",
-): DirectoryProjectionScanResult {
+): Readonly<{ ok: true; sourceDeleted: true }> | Extract<DirectoryProjectionScanResult, { ok: false }> {
     if (signal?.aborted) return { ok: false, code: "stale_run" };
     if (readHttpStatus(error) === 404) {
         return scope === "directory"
@@ -231,41 +235,91 @@ function mapWorkosEventsRequestError(
         : mapWorkosError(error);
 }
 
+function createLinkedAbortController(parent?: AbortSignal): Readonly<{
+    controller: AbortController;
+    cleanup: () => void;
+}> {
+    const controller = new AbortController();
+    if (!parent) return { controller, cleanup: () => {} };
+    if (parent.aborted) {
+        controller.abort(parent.reason);
+        return { controller, cleanup: () => {} };
+    }
+    const onAbort = () => controller.abort(parent.reason);
+    parent.addEventListener("abort", onAbort, { once: true });
+    return {
+        controller,
+        cleanup: () => parent.removeEventListener("abort", onAbort),
+    };
+}
+
+type ReadUsersPageResult =
+    | Readonly<{ ok: true; people: readonly DirectoryPerson[]; nextCursor: string | null }>
+    | Readonly<{ ok: true; sourceDeleted: true }>
+    | Extract<DirectoryProjectionScanResult, { ok: false }>;
+
+async function readUsersPage(params: Readonly<{
+    context: WorkosDirectoryReadContext;
+    signal?: AbortSignal;
+    groupId?: string;
+    cursor: string | null;
+    visitedCursors: Set<string>;
+}>): Promise<ReadUsersPageResult> {
+    if (params.signal?.aborted) return { ok: false, code: "stale_run" };
+    let raw: unknown;
+    try {
+        const pageOptions: WorkosDirectoryPageOptions = {
+            ...(params.groupId ? { group: params.groupId } : { directory: params.context.directoryId }),
+            after: params.cursor,
+            limit: PAGE_SIZE,
+        };
+        raw = params.signal
+            ? await params.context.listUsers(pageOptions, { signal: params.signal })
+            : await params.context.listUsers(pageOptions);
+    } catch (error) {
+        return mapWorkosSnapshotRequestError(
+            error,
+            params.signal,
+            params.groupId ? "group" : "directory",
+        );
+    }
+    const page = parsePage(raw);
+    if (!page) return { ok: false, code: "directory_snapshot_incomplete" };
+    if (page.nextCursor !== null && params.visitedCursors.has(page.nextCursor)) {
+        return { ok: false, code: "directory_snapshot_incomplete" };
+    }
+    if (page.nextCursor !== null) params.visitedCursors.add(page.nextCursor);
+    const people = page.data.map((item) => normalizeUser(item, params.context));
+    if (people.some((person) => person === null)) {
+        return { ok: false, code: "directory_source_identity_mismatch" };
+    }
+    return {
+        ok: true,
+        people: people as readonly DirectoryPerson[],
+        nextCursor: page.nextCursor,
+    };
+}
+
 async function readUsers(params: Readonly<{
     context: WorkosDirectoryReadContext;
     signal?: AbortSignal;
     groupId?: string;
+    initialCursor?: string | null;
+    visitedCursors?: Set<string>;
     consume: (people: readonly DirectoryPerson[]) => Promise<boolean>;
 }>): Promise<DirectoryProjectionScanResult> {
-    let cursor: string | null = null;
-    const visitedCursors = new Set<string>();
+    let cursor: string | null = params.initialCursor ?? null;
+    const visitedCursors = params.visitedCursors ?? new Set<string>();
     do {
-        if (params.signal?.aborted) return { ok: false, code: "stale_run" };
-        let raw: unknown;
-        try {
-            raw = await params.context.listUsers({
-                ...(params.groupId ? { group: params.groupId } : { directory: params.context.directoryId }),
-                after: cursor,
-                limit: PAGE_SIZE,
-            });
-        } catch (error) {
-            return mapWorkosSnapshotRequestError(
-                error,
-                params.signal,
-                params.groupId ? "group" : "directory",
-            );
-        }
-        const page = parsePage(raw);
-        if (!page) return { ok: false, code: "directory_snapshot_incomplete" };
-        if (page.nextCursor !== null && visitedCursors.has(page.nextCursor)) {
-            return { ok: false, code: "directory_snapshot_incomplete" };
-        }
-        if (page.nextCursor !== null) visitedCursors.add(page.nextCursor);
-        const people = page.data.map((item) => normalizeUser(item, params.context));
-        if (people.some((person) => person === null)) {
-            return { ok: false, code: "directory_source_identity_mismatch" };
-        }
-        if (!await params.consume(people as readonly DirectoryPerson[])) {
+        const page = await readUsersPage({
+            context: params.context,
+            signal: params.signal,
+            groupId: params.groupId,
+            cursor,
+            visitedCursors,
+        });
+        if (!page.ok || "sourceDeleted" in page) return page;
+        if (!await params.consume(page.people)) {
             return { ok: false, code: "stale_run" };
         }
         cursor = page.nextCursor;
@@ -314,28 +368,67 @@ export async function scanWorkosDirectorySnapshot(params: Readonly<{
         const normalizedGroups = groups as readonly DirectoryGroup[];
         if (!await params.writeGroupsPage(normalizedGroups)) return { ok: false, code: "stale_run" };
 
-        const fetchedByGroup = await Promise.all(normalizedGroups.map(async (group) => {
-            const pages: (readonly DirectoryPerson[])[] = [];
-            const members = await readUsers({
-                context: params.context,
-                signal: params.signal,
-                groupId: group.externalGroupId,
-                consume: async (groupPeople) => {
-                    pages.push(groupPeople);
-                    return true;
-                },
-            });
-            return { group, members, pages };
-        }));
-        for (const { group, members, pages } of fetchedByGroup) {
-            for (const groupPeople of pages) {
-                if (!await params.writePeoplePage(groupPeople)) return { ok: false, code: "stale_run" };
-                if (!await params.writeGroupMembersPage(groupPeople.map((person) => ({
-                    externalGroupId: group.externalGroupId,
-                    externalUserId: person.externalUserId,
-                })))) return { ok: false, code: "stale_run" };
+        const { controller: batchController, cleanup: cleanupBatchAbort } = createLinkedAbortController(params.signal);
+        const batchSignal = batchController.signal;
+        let batchCompleted = false;
+        try {
+            for (let batchStart = 0; batchStart < normalizedGroups.length; batchStart += GROUP_MEMBER_FETCH_CONCURRENCY) {
+                if (batchSignal.aborted) return { ok: false, code: "stale_run" };
+                const batchGroups = normalizedGroups.slice(batchStart, batchStart + GROUP_MEMBER_FETCH_CONCURRENCY);
+                const firstPagePromises = batchGroups.map((group) => readUsersPage({
+                    context: params.context,
+                    signal: batchSignal,
+                    groupId: group.externalGroupId,
+                    cursor: null,
+                    visitedCursors: new Set<string>(),
+                }));
+
+                for (let i = 0; i < batchGroups.length; i += 1) {
+                    if (batchSignal.aborted) {
+                        return { ok: false, code: "stale_run" };
+                    }
+                    const group = batchGroups[i]!;
+                    const firstPage = await firstPagePromises[i]!;
+                    if (batchSignal.aborted) {
+                        return { ok: false, code: "stale_run" };
+                    }
+                    if (!firstPage.ok || "sourceDeleted" in firstPage) {
+                        return firstPage;
+                    }
+                    if (!await params.writePeoplePage(firstPage.people)) {
+                        return { ok: false, code: "stale_run" };
+                    }
+                    if (!await params.writeGroupMembersPage(firstPage.people.map((person) => ({
+                        externalGroupId: group.externalGroupId,
+                        externalUserId: person.externalUserId,
+                    })))) {
+                        return { ok: false, code: "stale_run" };
+                    }
+                    if (firstPage.nextCursor !== null) {
+                        const rest = await readUsers({
+                            context: params.context,
+                            signal: batchSignal,
+                            groupId: group.externalGroupId,
+                            initialCursor: firstPage.nextCursor,
+                            visitedCursors: new Set<string>([firstPage.nextCursor]),
+                            consume: async (groupPeople) => {
+                                if (!await params.writePeoplePage(groupPeople)) return false;
+                                return await params.writeGroupMembersPage(groupPeople.map((person) => ({
+                                    externalGroupId: group.externalGroupId,
+                                    externalUserId: person.externalUserId,
+                                })));
+                            },
+                        });
+                        if (!rest.ok || rest.sourceDeleted) {
+                            return rest;
+                        }
+                    }
+                }
             }
-            if (!members.ok || members.sourceDeleted) return members;
+            batchCompleted = true;
+        } finally {
+            if (!batchCompleted) batchController.abort();
+            cleanupBatchAbort();
         }
 
         cursor = page.nextCursor;

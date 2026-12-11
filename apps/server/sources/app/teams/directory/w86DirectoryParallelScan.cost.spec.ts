@@ -221,6 +221,175 @@ describe("W86 Directory parallel scan & single-serialized ETag contracts", () =>
         expect(writtenGroupIds).toEqual(Array.from({ length: groupCount }, (_, i) => `grp_${i}`));
     });
 
+    it("T3c: WorkOS scan aborts in-flight siblings on first multi-page membership abort and surfaces stale_run without fetching next pages or queued groups", async () => {
+        // 1. Exact #524 multi-page abort-between-pages parity (grp_1 has repeating cursor; writeGroupMembersPage aborts).
+        const groups8 = Array.from({ length: 8 }, (_, i) => ({
+            id: `grp_${i}`,
+            name: `Group ${i}`,
+            directoryId: "dir_w86",
+            organizationId: "org_w86",
+            updatedAt: "2026-09-05T10:00:00.000Z",
+        }));
+        const requestedAbort: string[] = [];
+        const writtenAbort: string[] = [];
+        const abortController = new AbortController();
+        const abortResult = await scanWorkosDirectorySnapshot({
+            signal: abortController.signal,
+            context: {
+                directoryId: "dir_w86",
+                organizationId: "org_w86",
+                listGroups: async () => workosPage(groups8),
+                listEvents: vi.fn(),
+                listUsers: async (input) => {
+                    if (!input.group) return workosPage([workosUser("usr_root")]);
+                    requestedAbort.push(`${input.group}:${input.after ?? "1"}`);
+                    await delay(10);
+                    return workosPage(
+                        [workosUser(`usr_${input.group}`)],
+                        input.group === "grp_1" ? "next" : null,
+                    );
+                },
+            },
+            writePeoplePage: async () => true,
+            writeGroupsPage: async () => true,
+            writeGroupMembersPage: async (members) => {
+                const groupId = members[0]?.externalGroupId ?? "";
+                writtenAbort.push(groupId);
+                if (groupId === "grp_1") abortController.abort();
+                return true;
+            },
+        });
+        expect(abortResult).toEqual({ ok: false, code: "stale_run" });
+        expect(writtenAbort).toEqual(["grp_0", "grp_1"]);
+        expect(requestedAbort).not.toContain("grp_1:next");
+
+        // 2. Stale-writer abort cancels in-flight sibling scans via AbortSignal and never starts queued groups or grp_1:next.
+        const groups12 = Array.from({ length: 12 }, (_, i) => ({
+            id: `grp_${i}`,
+            name: `Group ${i}`,
+            directoryId: "dir_w86",
+            organizationId: "org_w86",
+            updatedAt: "2026-09-05T10:00:00.000Z",
+        }));
+        const requestedStale: string[] = [];
+        const abortedSiblings: string[] = [];
+        const staleResult = await scanWorkosDirectorySnapshot({
+            context: {
+                directoryId: "dir_w86",
+                organizationId: "org_w86",
+                listGroups: async () => workosPage(groups12),
+                listEvents: vi.fn(),
+                listUsers: async (input, requestOptions?: Readonly<{ signal?: AbortSignal }>) => {
+                    if (!input.group) return workosPage([workosUser("usr_root")]);
+                    requestedStale.push(`${input.group}:${input.after ?? "1"}`);
+                    if (input.group === "grp_0" || input.group === "grp_1") {
+                        await delay(5);
+                        return workosPage(
+                            [workosUser(`usr_${input.group}`)],
+                            input.group === "grp_1" ? "next" : null,
+                        );
+                    }
+                    await new Promise<void>((resolve) => {
+                        const signal = requestOptions?.signal;
+                        if (signal?.aborted) {
+                            abortedSiblings.push(input.group!);
+                            resolve();
+                            return;
+                        }
+                        const timer = setTimeout(resolve, 250);
+                        signal?.addEventListener("abort", () => {
+                            clearTimeout(timer);
+                            abortedSiblings.push(input.group!);
+                            resolve();
+                        }, { once: true });
+                    });
+                    if (requestOptions?.signal?.aborted) throw { status: 408 };
+                    return workosPage([workosUser(`usr_${input.group}`)]);
+                },
+            },
+            writePeoplePage: async () => true,
+            writeGroupsPage: async () => true,
+            writeGroupMembersPage: async (members) => members[0]?.externalGroupId !== "grp_1",
+        });
+        expect(staleResult).toEqual({ ok: false, code: "stale_run" });
+        expect(requestedStale).not.toContain("grp_1:next");
+        expect(requestedStale.filter((r) => /^grp_(8|9|10|11):/.test(r))).toEqual([]);
+        expect(abortedSiblings.sort()).toEqual(["grp_2", "grp_3", "grp_4", "grp_5", "grp_6", "grp_7"]);
+    });
+
+    it("T3d: GitHub org team scan aborts in-flight sibling team fetches on multi-page abort and surfaces stale_run", async () => {
+        const teamCount = 10;
+        const requestedTeams: string[] = [];
+        const abortedSiblingTeams: number[] = [];
+        const abortController = new AbortController();
+
+        mocks.request.mockImplementation(async (route: string, params?: Record<string, unknown>) => {
+            if (route.includes("/members") && route.includes("team")) {
+                const teamId = Number(params?.team_id ?? route.match(/team\/(\d+)/)?.[1] ?? 0);
+                const pageNum = Number(params?.page ?? 1);
+                requestedTeams.push(`${teamId}:${pageNum}`);
+                const reqSignal = (params?.request as { signal?: AbortSignal } | undefined)?.signal;
+                if (teamId === 500 || teamId === 501) {
+                    await delay(5);
+                    return {
+                        data: [{ id: 2000 + teamId, login: `member-${teamId}` }],
+                        headers: teamId === 501 && pageNum === 1
+                            ? { link: '<https://api.github.com/organizations/84/team/501/members?page=2>; rel="next"' }
+                            : {},
+                    };
+                }
+                await new Promise<void>((resolve) => {
+                    if (reqSignal?.aborted) {
+                        abortedSiblingTeams.push(teamId);
+                        resolve();
+                        return;
+                    }
+                    const timer = setTimeout(resolve, 250);
+                    reqSignal?.addEventListener("abort", () => {
+                        clearTimeout(timer);
+                        abortedSiblingTeams.push(teamId);
+                        resolve();
+                    }, { once: true });
+                });
+                if (reqSignal?.aborted) throw new DOMException("Aborted", "AbortError");
+                return {
+                    data: [{ id: 2000 + teamId, login: `member-${teamId}` }],
+                    headers: {},
+                };
+            }
+            if (route.includes("/teams")) {
+                return {
+                    data: Array.from({ length: teamCount }, (_, i) => ({
+                        id: 500 + i,
+                        name: `Team ${i}`,
+                    })),
+                    headers: {},
+                };
+            }
+            return { data: [{ id: 1001, login: "alice" }], headers: {} };
+        });
+
+        const writtenTeams: string[] = [];
+        const result = await scanDirectorySource({
+            source: githubClaimedSource(),
+            signal: abortController.signal,
+            writePeoplePage: async () => true,
+            writeGroupsPage: async () => true,
+            writeGroupMembersPage: async (members) => {
+                const gid = members[0]?.externalGroupId ?? "";
+                writtenTeams.push(gid);
+                if (gid === "501") abortController.abort();
+                return true;
+            },
+        });
+
+        expect(result).toEqual({ ok: false, code: "stale_run" });
+        expect(writtenTeams).toEqual(["500", "501"]);
+        expect(requestedTeams).not.toContain("501:2");
+        expect(requestedTeams.filter((r) => /^(508|509):/.test(r))).toEqual([]);
+        expect(abortedSiblingTeams.sort((a, b) => a - b)).toEqual([502, 503, 504, 505, 506, 507]);
+    });
+
     it("T5-T8: httpEntityTagOnSend hashes serialized wire JSON exactly once (zero double-serialization) and returns 304 with 0 body bytes", async () => {
         const mod = await import("@/app/api/utils/httpEntityTagOnSend") as Record<string, unknown>;
         expect(typeof mod.httpEntityTagOnSend).toBe("function");

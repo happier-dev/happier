@@ -17,6 +17,26 @@ import {
     scanWorkosDirectorySnapshot,
 } from "./workosDirectoryReader";
 
+const GROUP_MEMBER_FETCH_CONCURRENCY = 8;
+
+function createLinkedAbortController(parent?: AbortSignal): Readonly<{
+    controller: AbortController;
+    cleanup: () => void;
+}> {
+    const controller = new AbortController();
+    if (!parent) return { controller, cleanup: () => {} };
+    if (parent.aborted) {
+        controller.abort(parent.reason);
+        return { controller, cleanup: () => {} };
+    }
+    const onAbort = () => controller.abort(parent.reason);
+    parent.addEventListener("abort", onAbort, { once: true });
+    return {
+        controller,
+        cleanup: () => parent.removeEventListener("abort", onAbort),
+    };
+}
+
 function mapGithubFailure(failure: ManagedGitHubDirectoryFailure): DirectoryProjectionScanResult {
     const retryHint = failure.retryAfterMs === undefined ? {} : { retryAfterMs: failure.retryAfterMs };
     switch (failure.code) {
@@ -74,11 +94,14 @@ async function readGithubResourcePages(params: Readonly<{
     context: ManagedGitHubDirectoryReadContext;
     resource: ManagedGitHubDirectoryResource;
     signal?: AbortSignal;
+    initialCursor?: string | null;
+    visitedCursors?: Set<string>;
     consume: (items: readonly unknown[]) => Promise<boolean>;
 }>): Promise<DirectoryProjectionScanResult> {
-    let cursor: string | null = null;
-    const visitedCursors = new Set<string>();
+    let cursor: string | null = params.initialCursor ?? null;
+    const visitedCursors = params.visitedCursors ?? new Set<string>();
     do {
+        if (params.signal?.aborted) return { ok: false, code: "stale_run" };
         const page = await readManagedGitHubDirectoryPage({
             context: params.context,
             resource: params.resource,
@@ -133,32 +156,73 @@ async function scanGithubDirectory(params: Parameters<DirectoryProjectionScan>[0
                     return false;
                 }
             }
-            const fetchedByGroup = await Promise.all(parsedTeamIds.map(async (githubTeamId) => {
-                const pages: NonNullable<ReturnType<typeof parseGroupMembers>>[] = [];
-                const members = await readGithubResourcePages({
-                    context: began.context,
-                    resource: { kind: "team_members", githubTeamId },
-                    signal: params.signal,
-                    consume: async (memberItems) => {
-                        const parsed = parseGroupMembers(memberItems);
-                        if (parsed === null) return false;
-                        pages.push(parsed);
-                        return true;
-                    },
-                });
-                return { members, pages };
-            }));
-            for (const { members, pages } of fetchedByGroup) {
-                for (const page of pages) {
-                    if (!await params.writeGroupMembersPage(page)) {
+            const { controller: batchController, cleanup: cleanupBatchAbort } = createLinkedAbortController(params.signal);
+            const batchSignal = batchController.signal;
+            const activePromises: ReturnType<typeof readManagedGitHubDirectoryPage>[] = [];
+            let batchCompleted = false;
+            try {
+                for (let batchStart = 0; batchStart < parsedTeamIds.length; batchStart += GROUP_MEMBER_FETCH_CONCURRENCY) {
+                    if (batchSignal.aborted) {
                         nestedFailure = { ok: false, code: "stale_run" };
                         return false;
                     }
+                    const batchTeamIds = parsedTeamIds.slice(batchStart, batchStart + GROUP_MEMBER_FETCH_CONCURRENCY);
+                    const firstPagePromises = batchTeamIds.map((githubTeamId) => batchSignal.aborted
+                        ? Promise.resolve({ ok: false, code: "request_cancelled" } as const)
+                        : readManagedGitHubDirectoryPage({
+                            context: began.context,
+                            resource: { kind: "team_members", githubTeamId },
+                            cursor: null,
+                            signal: batchSignal,
+                        }));
+                    activePromises.push(...firstPagePromises);
+
+                    for (let i = 0; i < batchTeamIds.length; i += 1) {
+                        if (batchSignal.aborted) {
+                            nestedFailure = { ok: false, code: "stale_run" };
+                            return false;
+                        }
+                        const githubTeamId = batchTeamIds[i]!;
+                        const firstPage = await firstPagePromises[i]!;
+                        if (batchSignal.aborted) {
+                            nestedFailure = { ok: false, code: "stale_run" };
+                            return false;
+                        }
+                        if (!firstPage.ok) {
+                            nestedFailure = mapGithubFailure(firstPage);
+                            return false;
+                        }
+                        const parsed = parseGroupMembers(firstPage.items);
+                        if (parsed === null || !await params.writeGroupMembersPage(parsed)) {
+                            nestedFailure = { ok: false, code: "stale_run" };
+                            return false;
+                        }
+                        if (firstPage.nextCursor !== null) {
+                            const rest = await readGithubResourcePages({
+                                context: began.context,
+                                resource: { kind: "team_members", githubTeamId },
+                                signal: batchSignal,
+                                initialCursor: firstPage.nextCursor,
+                                visitedCursors: new Set<string>([firstPage.nextCursor]),
+                                consume: async (memberItems) => {
+                                    const nextParsed = parseGroupMembers(memberItems);
+                                    return nextParsed !== null && await params.writeGroupMembersPage(nextParsed);
+                                },
+                            });
+                            if (!rest.ok) {
+                                nestedFailure = rest;
+                                return false;
+                            }
+                        }
+                    }
                 }
-                if (!members.ok) {
-                    nestedFailure = members;
-                    return false;
+                batchCompleted = true;
+            } finally {
+                if (!batchCompleted) {
+                    batchController.abort();
+                    for (const pending of activePromises) pending.catch(() => {});
                 }
+                cleanupBatchAbort();
             }
             return true;
         },
@@ -185,22 +249,30 @@ export const scanDirectorySource: DirectoryProjectionScan = async (params) => {
         case "github_organization":
             return await scanGithubDirectory(params);
         case "workos_directory": {
-            const began = await beginWorkosDirectoryRead({
-                source: params.source,
-                env: params.env ?? process.env,
-                signal: params.signal,
-            });
-            if (!began.ok) return began;
-            const result = await scanWorkosDirectorySnapshot({
-                context: began.context,
-                signal: params.signal,
-                writePeoplePage: params.writePeoplePage,
-                writeGroupsPage: params.writeGroupsPage,
-                writeGroupMembersPage: params.writeGroupMembersPage,
-            });
-            return result.ok
-                ? { ...result, expectedCurrentness: began.expectedCurrentness }
-                : result;
+            const { controller: scanController, cleanup: cleanupScanAbort } = createLinkedAbortController(params.signal);
+            let scanCompleted = false;
+            try {
+                const began = await beginWorkosDirectoryRead({
+                    source: params.source,
+                    env: params.env ?? process.env,
+                    signal: scanController.signal,
+                });
+                if (!began.ok) return began;
+                const result = await scanWorkosDirectorySnapshot({
+                    context: began.context,
+                    signal: scanController.signal,
+                    writePeoplePage: params.writePeoplePage,
+                    writeGroupsPage: params.writeGroupsPage,
+                    writeGroupMembersPage: params.writeGroupMembersPage,
+                });
+                scanCompleted = result.ok;
+                return result.ok
+                    ? { ...result, expectedCurrentness: began.expectedCurrentness }
+                    : result;
+            } finally {
+                if (!scanCompleted) scanController.abort();
+                cleanupScanAbort();
+            }
         }
     }
 };
