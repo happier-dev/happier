@@ -14,7 +14,7 @@ import { createPiAgentRuntime } from '../../../../../packages/plugins/pi/src/age
 import { createCodeBuddyAgentRuntime } from '../../../../../packages/plugins/codebuddy/src/agent/runtime/factory.js';
 import { CODEBUDDY_KEY_ACCOUNTS } from '../../../../../packages/plugins/codebuddy/src/agent/runtime/connectedAccounts.js';
 import { createDroidAgentRuntime } from '../../../../../packages/plugins/droid/src/agent/runtime/factory.js';
-import { DROID_CHATGPT_PURPOSE } from '../../../../../packages/plugins/droid/src/agent/runtime/connectedAccount.js';
+import { DROID_NATIVE_KEY_PURPOSES } from '../../../../../packages/plugins/droid/src/agent/runtime/connectedAccount.js';
 import { createCopilotAgentRuntime } from '../../../../../packages/plugins/copilot/src/agent/runtime/factory.js';
 import { COPILOT_OPENAI_CODEX_PURPOSE_ID } from '../../../../../packages/plugins/copilot/src/agent/auth/services/accountPurposes.js';
 import { createOpenCodeAgentRuntime } from '../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime.js';
@@ -53,7 +53,7 @@ describe('Connected Account default refusal', () => {
         permissionIntent: { value: 'read-only', updatedAtMs: 0 }, options: {} },
     }, context).catch((error: unknown) => sanitizeNativeAgentSessionBoundaryError(error, true));
     expect(readSessionPreparationFailureDiagnostic(failure).failureCause).toMatchObject({
-      code: 'agent_startup_model_reconciliation_failed', phase: 'client_start',
+      code: 'opencode_connected_account_model_required', phase: 'client_start',
       failureReason: 'model_selection_required', retryable: false,
     });
     expect(materialize).not.toHaveBeenCalled();
@@ -65,9 +65,11 @@ describe('Connected Account default refusal', () => {
       pi: createPiAgentRuntime, codebuddy: createCodeBuddyAgentRuntime, droid: createDroidAgentRuntime, kilo: createKiloAgentRuntime, copilot: createCopilotAgentRuntime, opencode: createOpenCodeAgentRuntime,
     };
     const purpose = { pi: PI_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID,
-      codebuddy: CODEBUDDY_KEY_ACCOUNTS[0].purpose, droid: DROID_CHATGPT_PURPOSE, kilo: KILO_CODEX_PURPOSE, copilot: COPILOT_OPENAI_CODEX_PURPOSE_ID,
+      codebuddy: CODEBUDDY_KEY_ACCOUNTS[0].purpose, droid: DROID_NATIVE_KEY_PURPOSES[0].purpose,
+      kilo: KILO_CODEX_PURPOSE, copilot: COPILOT_OPENAI_CODEX_PURPOSE_ID,
       opencode: OPEN_CODE_OPENAI_API_KEY_PURPOSE_ID }[agentId];
     const service = agentId === 'codebuddy' ? CODEBUDDY_KEY_ACCOUNTS[0].service
+      : agentId === 'droid' ? DROID_NATIVE_KEY_PURPOSES[0].service
       : agentId === 'opencode' ? { pluginId: 'happier.voice.openai', localId: 'openai' }
       : { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     // The Connected Account and OS adapters are genuine host boundaries. Keep the
@@ -98,14 +100,15 @@ describe('Connected Account default refusal', () => {
       configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
         permissionIntent: { value: 'read-only', updatedAtMs: 0 }, options: {} },
     }, context).catch((error: unknown) => sanitizeNativeAgentSessionBoundaryError(error, true));
-    expect(readSessionPreparationFailureDiagnostic(failure).failureCause).toMatchObject({
-      code: 'agent_startup_model_reconciliation_failed', phase: 'client_start',
-      failureReason: 'model_selection_required', retryable: false,
-    });
+    const expectedCause = {
+      code: agentId === 'opencode' ? 'opencode_connected_account_model_required' : 'agent_startup_model_reconciliation_failed',
+      phase: 'client_start', failureReason: 'model_selection_required', retryable: false,
+    };
+    expect(readSessionPreparationFailureDiagnostic(failure).failureCause).toMatchObject(expectedCause);
     const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: agentId, error: failure });
     expect(issue).toMatchObject({ code: 'agent_startup_model_reconciliation_failed',
       sanitizedPreview: expect.stringMatching(/choose.*model/iu),
-      failureCause: { phase: 'client_start', failureReason: 'model_selection_required', retryable: false } });
+      failureCause: expectedCause });
     const mutations: unknown[] = [];
     vi.mocked(axios.get).mockResolvedValue({ status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) });
     const lifecycle = createSessionTurnLifecycle({ session: { sessionId: 'c1234567890123456789012345',
@@ -149,7 +152,7 @@ describe('Connected Account default refusal', () => {
     try { expect(reportSessionRunnerFailure(failure)).toBe(1); }
     finally { consoleError.mockRestore(); file.mockRestore(); fatal.mockRestore(); stderr.end(); }
     const failureCause = readSessionRunnerFailureCause(output);
-    expect(failureCause).toMatchObject({ code: issue.code, failureReason: 'model_selection_required', retryable: false });
+    expect(failureCause).toMatchObject(expectedCause);
     const result = SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure({
       errorCode: 'spawn_failed', errorMessage: 'Session launch failed',
       errorDetail: { kind: 'launch_error', code: 'spawn_failed', message: 'Session launch failed', failureCause },

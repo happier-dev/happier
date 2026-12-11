@@ -487,10 +487,13 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const nestedProviderCode = ProviderErrorCodeV1Schema.safeParse(`provider_${issue?.failureCause?.providerErrorCode}`);
     const providerRecovery = providerCode.success ? createProviderErrorV1(providerCode.data).action
         : nestedProviderCode.success ? createProviderErrorV1(nestedProviderCode.data).action : null;
+    const modelReconciliationReason = issue?.code === 'agent_startup_model_reconciliation_failed'
+        ? issue.failureCause?.failureReason : null;
     const recoveryAction = providerRecovery === 'choose_model'
         || (issue?.usageLimit?.limitCategory === 'plan_invalid' && issue.usageLimit.quotaScope === 'model')
         || issue?.teamCredential?.reasonCode === 'access_removed'
-        || (issue?.code === 'agent_startup_model_reconciliation_failed' && issue.failureCause?.failureReason === 'model_selection_required')
+        || modelReconciliationReason === 'model_selection_required'
+        || modelReconciliationReason === 'model_selection_invalid'
         ? 'choose_model' as const : null;
     const resetAtMs = issue?.usageLimit?.resetAtMs;
     const resetDate = resetAtMs == null ? null : new Date(resetAtMs);

@@ -74,7 +74,7 @@ function initialConfigurationFailure(result: Readonly<{
   return new PluginError({
     code: startupCode, retryable: false, message,
     details: { failureCause: readSessionRuntimeFailureCause(result.diagnostic, 'client_start') ?? { code: startupCode, phase: 'client_start',
-      failureReason: modelUnavailable ? 'model_selection_required' : 'unclassified_provider_error',
+      failureReason: modelUnavailable ? 'model_selection_invalid' : 'unclassified_provider_error',
       retryable: false, providerErrorCode: code, providerErrorMessage: message } },
   });
 }

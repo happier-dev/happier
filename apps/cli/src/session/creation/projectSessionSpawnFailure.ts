@@ -110,15 +110,16 @@ function classifySessionSpawnFailure(input: SpawnFailureInput): Extract<SessionS
     message: typeof input.errorMessage === 'string' && input.errorMessage.trim()
       ? input.errorMessage : 'Session launch failed' });
   const causeCode = detail.success ? detail.data.failureCause?.code : undefined;
+  const modelSelectionRequired = detail.success && detail.data.failureCause?.failureReason === 'model_selection_required';
   const hasSpecificCredentialRefusal = causeCode === 'credential_unavailable' && detail.success
     && detail.data.code !== SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK
     && detail.data.code !== SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED;
   // A generic credential cause still accompanies the owner's more specific refusal.
   const typedCauseCode = hasSpecificCredentialRefusal ? undefined : readTeamCredentialLaunchFailureCode(causeCode)
-    ?? (readSessionStartupFailurePreview(causeCode) ? causeCode : undefined);
+    ?? (readSessionStartupFailurePreview(causeCode) ? causeCode : undefined)
+    ?? (modelSelectionRequired ? 'agent_startup_model_reconciliation_failed' : undefined);
   const code = typedCauseCode ?? (detail.success ? detail.data.code : nativeCode ?? preparationCode ?? input.errorCode);
-  const modelSelectionRequired = code === 'agent_startup_model_reconciliation_failed'
-    && detail.success && detail.data.failureCause?.failureReason === 'model_selection_required';
+  const hasModelSelectionGuidance = modelSelectionRequired && code === 'agent_startup_model_reconciliation_failed';
   if (code === 'agent_cli_not_runnable') {
     const title = typeof input.agentId === 'string' ? resolveAgentDisplayTitle(input.agentId) : null;
     return { type: 'error', code: 'spawn_failed', retryable: false,
@@ -129,13 +130,13 @@ function classifySessionSpawnFailure(input: SpawnFailureInput): Extract<SessionS
   const effortRefusal = code === REASONING_EFFORT_NOT_ALLOWED;
   // An unread Machine isolation policy is a Machine still starting: a later start can pass.
   const machineNotReady = detail.success && detail.data.agentIsolationRefusal?.reason === 'metadata_unavailable';
-  const retryable = (detail.success ? detail.data.failureCause?.retryable : undefined) ?? (effortRefusal || modelSelectionRequired || code === 'profile_launch_unavailable' || code === 'update_required' || code === 'team_credential_model_selection_required'
+  const retryable = (detail.success ? detail.data.failureCause?.retryable : undefined) ?? (effortRefusal || hasModelSelectionGuidance || code === 'profile_launch_unavailable' || code === 'update_required' || code === 'team_credential_model_selection_required'
     || code === 'agent_isolation_unavailable' && !machineNotReady || code === 'credential_scope_denied' || code === 'plugin_code_unreadable' || code === 'SOURCE_RUNTIME_RELOAD_REQUIRED'
     || code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired ? false
     : providerCode.success ? createProviderErrorV1(providerCode.data).retryable : true);
   return { type: 'error', code: 'spawn_failed', retryable,
     launchError: detail.success ? { ...detail.data, code,
-      ...(modelSelectionRequired || effortRefusal ? {
+      ...(hasModelSelectionGuidance || effortRefusal ? {
         message: readSessionStartupFailurePreview(code, typeof input.agentId === 'string' ? resolveAgentDisplayTitle(input.agentId) : null,
           detail.data.failureCause)!,
       } : {}) } : fallback.success ? fallback.data

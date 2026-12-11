@@ -244,8 +244,16 @@ describe('closed startup-failure recovery copy', () => {
         const launch = { type: 'error' as const, code: 'spawn_failed' as const, retryable: false,
             launchError: { kind: 'launch_error' as const, code, message: 'Session launch failed', failureCause: failure.failureCause } };
         expect(resolveSessionSpawnNewResultFailureMessage(launch)).toContain(t('session.startFailure.modelSelectionRequired'));
+        const invalid = { ...failure, failureCause: { ...failure.failureCause!, failureReason: 'model_selection_invalid' as const } };
+        const invalidMessage = t('session.startFailure.cause.agent_startup_model_reconciliation_failed');
+        expect(presentSessionRuntimeIssue(invalid)).toMatchObject({ message: invalidMessage, recoveryAction: 'choose_model' });
+        expect(resolveSessionStartFailureNotice({ issue: invalid, sessionActive: false }))
+            .toMatchObject({ message: invalidMessage, retryable: false });
+        expect(resolveSessionSpawnNewResultFailureMessage({
+            ...launch, launchError: { ...launch.launchError, failureCause: invalid.failureCause },
+        })).toContain(invalidMessage);
         expect(presentSessionRuntimeIssue({ ...failure, failureCause: { phase: 'client_start', failureReason: 'unknown' } }).message)
-            .toBe(t('session.startFailure.cause.agent_startup_model_reconciliation_failed'));
+            .toBe(invalidMessage);
     });
     it('shows the retained safe attachment reason through the existing preparation presentation', async () => {
         await useLanguage('en');

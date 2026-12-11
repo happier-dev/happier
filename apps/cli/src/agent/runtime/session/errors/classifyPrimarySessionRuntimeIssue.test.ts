@@ -40,7 +40,7 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
     ['FX requires an access token with a known, current expiry. Refresh the Connected Account and retry. PRIVATE_TOKEN', 'fx_connected_account_expiry_unavailable', 'provider_endpoint_auth_required', 'auth_expired'],
     // A typed Provider refusal retains its canonical code instead of being reclassified from native prose.
     ['The selected Muse model is unavailable in the native catalog. PRIVATE_MODEL', 'model_selection_required', 'model_selection_required', undefined],
-    ['OpenCode model "PRIVATE_MODEL" is not selectable', undefined, 'agent_startup_model_reconciliation_failed', 'model_selection_required'],
+    ['OpenCode model "PRIVATE_MODEL" is not selectable', undefined, 'agent_startup_model_reconciliation_failed', 'model_selection_invalid'],
   ] as const)('classifies native construction without persisting provider prose (%s)', (message, code, expectedCode, failureReason) => {
     const error = code === 'acp_session_start_failed'
       ? { code, severity: 'error', message, details: { requestErrorCode: -32000 } }

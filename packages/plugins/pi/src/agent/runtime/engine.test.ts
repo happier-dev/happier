@@ -409,7 +409,7 @@ Fatal startup marker: ${launchKey}
     }, boundary.context).catch((error: unknown) => error);
     expect(failure).toMatchObject({ code: 'agent_startup_model_reconciliation_failed', retryable: false,
       details: { failureCause: { code: 'agent_startup_model_reconciliation_failed', phase: 'client_start',
-        failureReason: 'model_selection_required',
+        failureReason: 'model_selection_invalid',
         providerErrorCode: 'pi_configuration_failed',
         providerErrorMessage: expect.stringContaining('Model not found: github-copilot/fixture-model') } } });
     expect(JSON.stringify(failure)).not.toContain('private-fixture-token');

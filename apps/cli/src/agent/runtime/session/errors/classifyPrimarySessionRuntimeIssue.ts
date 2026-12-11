@@ -216,15 +216,18 @@ function refineProviderFailureSource(
 /** Interpret native construction evidence before prose leaves its owning process. */
 function readNativeConstructionFailure(error: unknown): Readonly<{
   code: 'provider_endpoint_auth_required' | 'agent_startup_model_reconciliation_failed';
-  failureReason: 'authentication_required' | 'auth_expired' | 'model_selection_required';
+  failureReason: 'authentication_required' | 'auth_expired' | 'model_selection_required' | 'model_selection_invalid';
   failureCauseCode?: 'native_model_not_selectable';
 }> | null {
   const text = extractErrorText(error).toLowerCase();
   const code = inspectOwnErrorCodeDataProperty(error);
   const nativeModelUnavailable = /\bmodel\b[^\n]*(?:\bnot selectable\b|\bunavailable in the native catalog\b)/u.test(text);
-  if ((code.kind === 'string' && code.value === 'model_selection_required') || nativeModelUnavailable) {
-    return { code: 'agent_startup_model_reconciliation_failed', failureReason: 'model_selection_required',
-      ...(nativeModelUnavailable ? { failureCauseCode: 'native_model_not_selectable' as const } : {}) };
+  if (code.kind === 'string' && code.value === 'model_selection_required') {
+    return { code: 'agent_startup_model_reconciliation_failed', failureReason: 'model_selection_required' };
+  }
+  if (nativeModelUnavailable) {
+    return { code: 'agent_startup_model_reconciliation_failed', failureReason: 'model_selection_invalid',
+      failureCauseCode: 'native_model_not_selectable' };
   }
   const expiry = /\baccess token\b[^\n]*\bknown,?\s+current expiry\b/u.test(text);
   if (expiry || classifyProviderOutputFailure(text).authenticationError) {
