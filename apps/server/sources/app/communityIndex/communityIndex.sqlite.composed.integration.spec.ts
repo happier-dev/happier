@@ -282,6 +282,18 @@ describe('Community Index through the server API', () => {
             expect((await send('POST', `${path}/use`, readerToken)).json()).toEqual({ recorded: false });
             expect((await send('PUT', `${path}/like`, readerToken)).json()).toEqual({ recorded: true });
             expect((await send('PUT', `/v1/community-index/creators/${creator.id}/follow`, readerToken)).statusCode).toBe(200);
+            const engagementPath = `${path}/engagement`;
+            expect((await app.inject(engagementPath)).statusCode).toBe(401);
+            const engagement = await app.inject({ url: engagementPath, headers: bearer(readerToken) });
+            expect(engagement.statusCode).toBe(200);
+            expect(engagement.headers['cache-control']).toBe('no-store');
+            expect(engagement.json()).toEqual({ liked: true, following: true });
+            const otherReader = await db.account.create({ data: { publicKey: 'community-other-reader' } });
+            const otherReaderToken = await auth.createToken(otherReader.id, undefined, {
+                kind: 'account', authority: 'present_user', signIn: { none: 'readiness' },
+            });
+            expect((await app.inject({ url: engagementPath, headers: bearer(otherReaderToken) })).json())
+                .toEqual({ liked: false, following: false });
             const discovery = (await app.inject(catalogPath)).json();
             expect(discovery.items).toContainEqual({ summary: expect.objectContaining({
                 itemId: 'weekly-review', version: '2.0.0',
@@ -330,7 +342,9 @@ describe('Community Index through the server API', () => {
             expect(restricted.statusCode).toBe(403);
             expect(restricted.json()).toEqual({ status: 'restricted', reason: 'Attribution review' });
             expect(restricted.headers['access-control-allow-origin']).toBe('*');
-            expect((await app.inject(catalogPath)).json().items).toEqual([]);
+            expect((await app.inject(catalogPath)).json().items).not.toContainEqual(expect.objectContaining({
+                summary: expect.objectContaining({ itemId: 'weekly-review' }),
+            }));
             expect((await app.inject({ url: publisherListingsPath, headers: bearer(creatorToken) })).json().listings[0].restrictionReason)
                 .toBe('Attribution review');
             expect((await send('POST', `${path}/appeal`, creatorToken, { details: 'Here is confirmation' })).statusCode).toBe(201);

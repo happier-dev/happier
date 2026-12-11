@@ -4,6 +4,17 @@ import { getActionSpec } from '../actionSpecs.js';
 import { RegistryItemSummaryV1Schema } from '../../registries/registryItemsV1.js';
 
 describe('Community Index Follow & Following producer contract (B7)', () => {
+  it('registers the requester-owned listing engagement read as a canonical GET Action', () => {
+    expect(COMMUNITY_INDEX_ACTION_IDS_V1.engagementRead).toBe('store.listing.engagement.read');
+    const spec = getActionSpec('store.listing.engagement.read');
+    expect(spec).toBeDefined();
+    expect(spec?.sideEffectClass).toBe('read');
+    expect(spec?.serverTransport).toMatchObject({
+      method: 'GET',
+      path: '/v1/community-index/listings/:slug/engagement',
+    });
+  });
+
   it('registers community.following.list as a canonical GET read Action spec', () => {
     expect(COMMUNITY_INDEX_ACTION_IDS_V1.following).toBe('community.following.list');
     const spec = getActionSpec('community.following.list');

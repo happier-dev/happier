@@ -59,6 +59,7 @@ export const COMMUNITY_INDEX_ACTION_IDS_V1 = {
   withdraw: 'store.withdraw',
   use: 'store.use',
   like: 'store.listing.like',
+  engagementRead: 'store.listing.engagement.read',
   follow: 'store.creator.follow',
   following: 'community.following.list',
   report: 'store.listing.report',

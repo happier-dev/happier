@@ -6,6 +6,7 @@ import {
     CommunityIndexActionErrorV1Schema,
     CommunityIndexAdoptionReceiptV1Schema,
     CommunityIndexCreatorParamsV1Schema,
+    CommunityIndexEngagementV1Schema,
     CommunityIndexFollowInputV1Schema,
     CommunityIndexFollowingV1Schema,
     CommunityIndexLikeInputV1Schema,
@@ -46,7 +47,7 @@ import {
     updateCommunityIndexListing, withdrawCommunityIndexListing,
 } from '@/app/communityIndex/publish';
 import {
-    readCommunityIndexCatalog, readCommunityIndexListing, readCommunityIndexVersion,
+    readCommunityIndexCatalog, readCommunityIndexEngagement, readCommunityIndexListing, readCommunityIndexVersion,
     readFollowedCommunityIndexListings, readPublishedCommunityAssetMemberInTx,
 } from '@/app/communityIndex/read';
 import { createServerFeatureGatePreHandler } from '@/app/features/catalog/serverFeatureGate';
@@ -80,6 +81,7 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
     const listing = `${listings}/:slug`;
     const likePath = homeDomainActionPathForMethod(action.like, 'POST');
     const followPath = homeDomainActionPathForMethod(action.follow, 'POST');
+    const engagementPath = homeDomainActionPathForMethod(action.engagementRead, 'GET');
     const publicGate = createServerFeatureGatePreHandler('communityIndex', process.env, { status: 'not_found' });
     const gate = createServerFeatureGatePreHandler('communityIndex');
     const publisher = {
@@ -164,6 +166,14 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
     }
     app.get(homeDomainActionPathForMethod(action.following, 'GET'), { ...native, schema: { response: { 200: CommunityIndexFollowingV1Schema } } }, async (request, reply) =>
         reply.header('Cache-Control', 'no-store').send(await readFollowedCommunityIndexListings(request.userId)));
+    app.get(engagementPath, { ...native, schema: { params, response: { 200: CommunityIndexEngagementV1Schema, ...publicReadRefusals } } }, async (request, reply) => {
+        const result = await readCommunityIndexEngagement(request.userId, request.params.slug);
+        if ('status' in result) return sendResult(reply, {
+            status: result.status === 'restricted' ? 403 : 404,
+            body: result,
+        });
+        return reply.header('Cache-Control', 'no-store').send(result);
+    });
 
     const reportResponses = { 201: CommunityIndexReportReceiptV1Schema, 404: CommunityIndexActionErrorV1Schema };
     const publicReportResponses = { ...reportResponses, 403: SessionRuntimePublicAuthForbiddenResponseSchema };

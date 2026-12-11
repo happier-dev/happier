@@ -26249,6 +26249,20 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `slug` (text, required): Slug
 - `details` (text, required): Details
 
+## `store.listing.engagement.read`
+
+**Read Store listing engagement** — Read your current like and creator-follow state for one Community listing.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `slug` (text, required): Slug
+
 ## `store.listing.like`
 
 **Set Store listing like** — Like a Community listing or remove your like.

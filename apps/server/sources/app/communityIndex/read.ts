@@ -104,6 +104,28 @@ async function readCommunityIndexCreatorProfile(tx: Tx, publisherAccountId: stri
     };
 }
 
+/** The existing Like/Follow owner reads only the signed-in viewer's state, never the public Registry representation. */
+export async function readCommunityIndexEngagement(accountId: string, slug: string) {
+    return inReadSnapshot(async tx => {
+        const listing = await tx.communityIndexListing.findUnique({
+            where: { slug },
+            select: {
+                status: true, restrictionReason: true,
+                likes: { where: { accountId }, select: { listingId: true }, take: 1 },
+                publisher: { select: { communityIndexFollowers: {
+                    where: { followerAccountId: accountId }, select: { creatorAccountId: true }, take: 1,
+                } } },
+            },
+        });
+        const unavailable = availability(listing);
+        if (unavailable || !listing) return unavailable ?? notFound;
+        return {
+            liked: listing.likes.length > 0,
+            following: (listing.publisher?.communityIndexFollowers.length ?? 0) > 0,
+        };
+    });
+}
+
 export async function readCommunityIndexListing(slug: string, ifNoneMatch: IfNoneMatch, includeCreatorProfile = false) {
     return inReadSnapshot(async tx => {
         const listing = await tx.communityIndexListing.findUnique({

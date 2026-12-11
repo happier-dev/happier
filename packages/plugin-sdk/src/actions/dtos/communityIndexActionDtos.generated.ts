@@ -52,6 +52,9 @@ export type CommunityIndexActionInputById = {
         following: boolean;
         accountId: string;
     };
+    readonly "store.listing.engagement.read": {
+        slug: string;
+    };
     readonly "community.following.list": {
         [x: string]: never;
     };
@@ -103,6 +106,10 @@ export type CommunityIndexActionResultById = {
     };
     readonly "store.creator.follow": {
         recorded: boolean;
+    };
+    readonly "store.listing.engagement.read": {
+        liked: boolean;
+        following: boolean;
     };
     readonly "community.following.list": {
         listings: ActionDtoShape_09d04bf62cf40b38[];
