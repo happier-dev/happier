@@ -52,7 +52,7 @@ import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/pr
 import type { PrepareExternalActionRequesterAccountContext } from '../externalActions/executeExternalAction';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { createRequesterAccountSettingsPublication } from '@/settings/accountSettings/requesterAccountSettingsPublication';
-import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
+import { projectExternalActionRequesterHttpAuthorization, readExternalActionInstalledMachine, readOwnInstalledExecutorKeyPin } from '@/api/externalActionExecutionAuthorization';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { decodeBase64 } from '@/api/encryption';
@@ -470,10 +470,21 @@ async function projectAdmittedAccountCustody(
         if (request.authorization.binding.accountId !== stamp.accountId
           || request.authorization.binding.serverIdentityId !== input.serverIdentityId || !await isCurrent()) return null;
         try {
-          const sealed = sealExternalActionRequesterAccountContextV1({ ...request,
+          const { binding } = request.authorization;
+          const credentials = encodeRequesterCredentials(bootstrap.credentials, { requesterAccountId: stamp.accountId,
+            targetOwnerAccountId: readRequesterAccountContextTargetOwnerAccountIdV1(request.authorization, request.purpose) });
+          let executorKeyPin = request.executorKeyPin;
+          if (credentials.rotatedContent && executorKeyPin === undefined) {
+            // Rotated custody can only target the installation named by the signed root.
+            const installed = await readExternalActionInstalledMachine({ serverHttpBaseUrl: bootstrap.serverHttpBaseUrl,
+              machineId: binding.machineId, headers: { Authorization: `Bearer ${credentials.token}` }, signal: input.signal });
+            if (installed?.installationId === binding.installationId) {
+              executorKeyPin = await readOwnInstalledExecutorKeyPin(installed, bootstrap.credentials, currentness.mode);
+            }
+            if (!await isCurrent()) return null;
+          }
+          const sealed = sealExternalActionRequesterAccountContextV1({ ...request, credentials, executorKeyPin,
             ...(input.invocation ? { invocation: input.invocation } : {}),
-            credentials: encodeRequesterCredentials(bootstrap.credentials, { requesterAccountId: stamp.accountId,
-              targetOwnerAccountId: readRequesterAccountContextTargetOwnerAccountIdV1(request.authorization, request.purpose) }),
             randomBytes: length => new Uint8Array(randomBytes(length)) });
           return await isCurrent() ? sealed : null;
         } catch (error) {

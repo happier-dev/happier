@@ -137,8 +137,10 @@ credential.
 The CLI may carry a rotated credential's current content root and recovery
 locator in an installation-sealed `rotatedContent` envelope only when the
 destination installation is verified to belong to the same Account. A rotated
-requester receives a relink refusal for foreign or unverified destinations,
-including Machines reached through Team or Group grants.
+requester receives a relink refusal for foreign destinations, including
+Machines reached through Team or Group grants. The sealer also refuses a
+missing or mismatched installation key pin. It verifies the pin against
+Machine content opened with the requester's Account credentials.
 
 The host refuses requester bootstrap and custody credentials that carry a
 recovery secret. Custody files from earlier 0.3 development builds can still

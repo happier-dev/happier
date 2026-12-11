@@ -822,7 +822,7 @@ function projectExternalActionInstalledMachineResult(machineId: string,
  * read: its E2EE content opened with this Account's material, so Home's delivered key is not taken on trust.
  * Content this Account cannot open throws; callers fail closed.
  */
-async function readOwnInstalledExecutorKeyPin(installed: InstalledMachine, credentials: StoredCredentials,
+export async function readOwnInstalledExecutorKeyPin(installed: InstalledMachine, credentials: StoredCredentials,
   accountMode: 'plain' | 'e2ee'): Promise<InstallationKeyPinV1 | null | undefined> {
   if (accountMode !== 'e2ee') return undefined;
   const row: Readonly<Record<string, unknown>> = installed;
@@ -1938,9 +1938,18 @@ async function prepareOriginalAccountAction(
             if (refusal) return refusal;
           }
           const purpose = { kind: 'managed_finite_wake', target: wake.target } as const;
-          authorization = sealExternalActionRequesterAccountContextV1({ authorization, purpose,
-            credentials: encodeRequesterCredentials(input.credentials, { requesterAccountId: authorization.binding.accountId,
-              targetOwnerAccountId: readRequesterAccountContextTargetOwnerAccountIdV1(authorization, purpose) }),
+          const credentials = encodeRequesterCredentials(input.credentials, { requesterAccountId: authorization.binding.accountId,
+            targetOwnerAccountId: readRequesterAccountContextTargetOwnerAccountIdV1(authorization, purpose) });
+          let executorKeyPin: Awaited<ReturnType<typeof readOwnInstalledExecutorKeyPin>>;
+          if (credentials.rotatedContent) {
+            const publication = installedPublication?.id === wakeController.machineId
+              ? installedPublication : await readInstalledPublication(wakeController.machineId);
+            if (publication?.installationId === wakeController.installationId) {
+              executorKeyPin = await readOwnInstalledExecutorKeyPin(publication, input.credentials, mode.mode);
+            }
+            if (!await isCurrent()) return fail('target_unavailable', 'dispatch.wake_controller.currentness');
+          }
+          authorization = sealExternalActionRequesterAccountContextV1({ authorization, purpose, credentials, executorKeyPin,
             installationPublicKey: decodeBase64(wake.installationPublicKey, 'base64url'), randomBytes });
         }
         admittedBody = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: destinationId, envelope,

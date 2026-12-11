@@ -23,6 +23,7 @@ import { deriveSessionCreationTagV1, SessionCreationKeyV1Schema } from './sessio
 import { WorkspaceSyncSourceWriterTargetRoutingV1Schema } from '../../rpc/socket.js';
 import { WorkspaceSyncCommittedCopyTargetV1Schema } from '../control/handoff/workspaceSyncCommittedCopyV1.js';
 import { computeWorkspaceSyncPolicyDigest } from '../control/handoff/workspaceSyncSchemas.js';
+import { computeMachineInstallationKeyFingerprintV1 } from '../../machines/identity/installationKeySchemas.js';
 
 const predecessorPolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
@@ -57,8 +58,13 @@ describe('requester bootstrap installation confidentiality', () => {
     } }).success).toBe(false);
   });
 
-  it.each([{ custodianAccountId: 'foreign', allowed: false }, { custodianAccountId: 'requester', allowed: true }])(
-    'seals rotated requester credentials only to the same Account ($custodianAccountId)', ({ custodianAccountId, allowed }) => {
+  it.each([
+    { custodianAccountId: 'foreign', pin: 'matching', refusal: 're_link_required' },
+    { custodianAccountId: 'requester', pin: 'missing', refusal: 'installation_key_unbound' },
+    { custodianAccountId: 'requester', pin: 'mismatched', refusal: 'installation_key_mismatch' },
+    { custodianAccountId: 'requester', pin: 'matching', refusal: null },
+  ])(
+    'seals rotated credentials to an own-Account pinned installation ($custodianAccountId, $pin)', ({ custodianAccountId, pin, refusal }) => {
       const installation = tweetnacl.sign.keyPair();
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-root', binding: {
         accountId: 'requester', custodianAccountId, authentication: { kind: 'account', tokenEpoch: 0 },
@@ -71,10 +77,18 @@ describe('requester bootstrap installation confidentiality', () => {
         recoveryLocator: encodeBase64(tweetnacl.randomBytes(32), 'base64'),
       } };
       const purpose = { kind: 'external_action' } as const;
+      const executorKeyPin = pin === 'missing' ? undefined : {
+        machineId: 'machine',
+        installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(
+          pin === 'matching' ? installation.publicKey : tweetnacl.sign.keyPair().publicKey,
+        ),
+      };
       const seal = () => bootstrap.sealExternalActionRequesterAccountContextV1({ authorization, credentials, purpose,
+        ...(executorKeyPin ? { executorKeyPin } : {}),
         installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
-      if (!allowed) {
-        expect(seal).toThrow(expect.objectContaining({ code: 're_link_required' }));
+      if (refusal) {
+        if (refusal === 're_link_required') expect(seal).toThrow(expect.objectContaining({ code: refusal }));
+        else expect(seal).toThrow(refusal);
         return;
       }
       const opened = bootstrap.openExternalActionRequesterAccountContextV1({ authorization: seal(), purpose,

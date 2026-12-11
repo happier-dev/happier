@@ -799,7 +799,7 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
   invocation?: ExternalActionRequesterInvocationV1;
   purpose: ExternalActionRequesterAccountContextPurposeV1;
   installationPublicKey: Uint8Array;
-  /** The recipient Machine's key pin from content this Account opened; see sealInstallationContext. */
+  /** The recipient Machine's key pin from content this Account opened. Required for rotated custody. */
   executorKeyPin?: InstallationKeyPinV1 | null;
   randomBytes(length: number): Uint8Array;
 }>): ExternalActionExecutionAuthorizationV1 {
@@ -839,6 +839,7 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
     installationId: moveRecipient?.installationId ?? preparation?.controller.installationId ?? wake?.target.controller?.installationId ?? authorization.binding.installationId,
     machineId: moveRecipient?.machineId ?? preparation?.controller.machineId ?? wake?.target.controller?.machineId ?? authorization.binding.machineId,
     accountEncryptionMode: mode,
+    executorKeyPin: plaintext.credentials.rotatedContent ? input.executorKeyPin ?? null : input.executorKeyPin,
   });
   return wake ? { ...authorization, managedFiniteWake: { ...wake, requesterAccountContext: sealed } }
     : { ...authorization, requesterAccountContext: sealed };
