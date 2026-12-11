@@ -1563,6 +1563,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         sourceInstanceId: string;
         filterVersion: number | null;
         overlapPolicy?: AutomationOverlapPolicyV1;
+        terminalSkippedReason?: "no_work";
     }>;
     const candidates: SepCandidate[] = [];
     let firstSkipReason:
@@ -1687,22 +1688,25 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             firstSkipReason ??= "filtered";
             continue;
         }
+        let terminalSkippedReason: "no_work" | undefined;
         if (triggerDefinition.data.preflightFilter) {
             const preflight = evaluateWorkflowTriggerPreflightV1({
                 preflightFilter: triggerDefinition.data.preflightFilter,
                 eventFacts: event.payload,
             });
             if (!preflight.admit) {
-                firstSkipReason ??= preflight.skippedReason === "source_unavailable"
-                    ? "temporarilyUnavailable"
-                    : "filtered";
-                continue;
+                if (preflight.skippedReason === "source_unavailable") {
+                    firstSkipReason ??= "temporarilyUnavailable";
+                    continue;
+                }
+                terminalSkippedReason = preflight.skippedReason;
             }
         }
         candidates.push({
             item,
             sourceInstanceId: triggerDefinition.data.sourceInstanceId,
             filterVersion: effectiveFilter?.v ?? null,
+            ...(terminalSkippedReason ? { terminalSkippedReason } : {}),
             ...(triggerDefinition.data.overlapPolicy !== undefined
                 ? { overlapPolicy: triggerDefinition.data.overlapPolicy }
                 : {}),
@@ -1711,7 +1715,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
 
     const overlapTriggerIds = [...new Set(
         candidates
-            .filter((candidate) => candidate.overlapPolicy !== undefined)
+            .filter((candidate) => !candidate.terminalSkippedReason && candidate.overlapPolicy !== undefined && candidate.overlapPolicy !== "allow_concurrent")
             .map((candidate) => candidate.item.triggerId),
     )];
     const activeRunsByTriggerId = new Map<string, WorkflowActiveRunSnapshotV1[]>();
@@ -1739,7 +1743,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
 
     const admissibleCandidates: SepCandidate[] = [];
     for (const candidate of candidates) {
-        if (candidate.overlapPolicy !== undefined) {
+        if (!candidate.terminalSkippedReason) {
             const overlap = resolveWorkflowOverlapAdmissionV1({
                 triggerKind: "pluginEvent",
                 overlapPolicy: candidate.overlapPolicy,
@@ -1780,6 +1784,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             admissions: admissibleCandidates.map((candidate) => ({
                 automationId: candidate.item.trigger.automationId,
                 now,
+                ...(candidate.terminalSkippedReason ? { terminalSkippedReason: candidate.terminalSkippedReason } : {}),
                 triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(candidate.item.evidence),
                 executionTriggerEvidenceEnvelope: encodeExecutionTriggerEvidence({
                     ...candidate.item.evidence,

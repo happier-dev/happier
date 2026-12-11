@@ -30,7 +30,7 @@ export type LinuxProcfsBoundary = Readonly<{
 export type LinuxLocalServiceScanResult = Readonly<{
     listeners: readonly LocalServiceListenerFact[];
     processes: ReadonlyMap<number, LocalServiceProcessFact>;
-    readProcessFacts?: () => Promise<ReadonlyMap<number, LocalServiceProcessFact>>;
+    readProcessFacts?: (additionalSeedPids?: readonly number[]) => Promise<ReadonlyMap<number, LocalServiceProcessFact>>;
     diagnostics: readonly LocalServiceInventoryDiagnostic[];
     /** Actual unreadable FD owners while kernel listening inodes remain unattributed. */
     socketOwnerReadFailures: readonly number[];
@@ -284,9 +284,9 @@ export async function readLinuxLocalServiceListeners(boundary: LinuxProcfsBounda
         const listenerPids = [...new Set([...listeners
             .map((listener) => listener.pid)
             .filter((pid): pid is number => typeof pid === 'number'), ...owners.unreadablePids])];
-        const readProcessFacts = async (): Promise<ReadonlyMap<number, LocalServiceProcessFact>> => listenerPids.length > 0
+        const readProcessFacts = async (additionalSeedPids: readonly number[] = []): Promise<ReadonlyMap<number, LocalServiceProcessFact>> => listenerPids.length > 0 || additionalSeedPids.length > 0
             ? await projectLocalServiceProcessFacts({
-                seedPids: listenerPids,
+                seedPids: [...listenerPids, ...additionalSeedPids],
                 onReadFailure: () => {
                     diagnostics.push({
                         code: 'linux_process_fact_scan_failed',

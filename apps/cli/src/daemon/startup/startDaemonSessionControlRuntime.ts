@@ -9403,6 +9403,7 @@ export async function startDaemonSessionControlRuntime(
   await localServicesActionFeatureGate.refresh();
   const localServicesRuntime = createLocalServicesDaemonRuntime({
     processOwnershipRuntime,
+    readEndedProcessRoots: params.endedProcessRoots,
     serverId: params.serverId,
     projectDefinitionAccount: { account: { credentials: params.credentials }, serverHttpBaseUrl: params.serverBaseUrl },
     get machineId() { return params.machineId; },

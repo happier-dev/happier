@@ -98,6 +98,14 @@ describe('Windows local services census projection', () => {
         expect(opened).not.toHaveBeenCalled();
         expect((await result.readProcessFacts?.())?.get(1234)).toMatchObject({ command: 'node vite' });
     });
+    it('reads terminal-root process facts with no listening sockets', async () => {
+        const result = await readWindowsLocalServiceListeners({
+            execFile: async () => ({ stdout: '' }),
+            includeProcessFacts: false,
+        });
+        expect(result.listeners).toEqual([]);
+        expect((await result.readProcessFacts?.([99]))?.get(1234)).toMatchObject({ pid: 1234, ppid: 99 });
+    });
     it('enriches socket pids and their ancestors without a second process inventory', async () => {
         const execFile = async (command: string) => {
             if (command !== 'netstat.exe') throw new Error('Only socket discovery may spawn');

@@ -362,7 +362,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                 overlapPolicy: item.overlapPolicy,
                 activeRuns,
             });
-            if (overlap.action === "admit") return [item];
+            if (overlap.action === "admit" || (!item.oneOpen && overlap.coalescedFollowUp)) return [item];
             // Explicit overlapPolicy records a canonical terminal skipped Run and advances
             // nextRunAt; legacy schedules without overlapPolicy keep one-open suppression.
             if (item.overlapPolicy !== undefined) {

@@ -266,6 +266,7 @@ export function createFolderArrivalEventSourceAdapter(
         settleMs: number;
         watcher: FSWatcher | null;
         watcherError: string | null;
+        observationGap: boolean;
         settleTimers: Map<string, ReturnType<typeof setTimeout>>;
         settledQueue: Map<string, PendingSettledFile>;
         emittedSettled: WeakSet<PendingSettledFile>;
@@ -292,11 +293,10 @@ export function createFolderArrivalEventSourceAdapter(
         const fullPath = join(state.directoryPath, filename);
         const timer = setTimeout(() => {
             void (async () => {
-                state.settleTimers.delete(filename);
-                if (liveWatchers.get(state.basis) !== state) return;
                 try {
-                    const firstStat = await stat(fullPath);
                     if (liveWatchers.get(state.basis) !== state) return;
+                    const firstStat = await stat(fullPath);
+                    if (liveWatchers.get(state.basis) !== state || state.settleTimers.get(filename) !== timer) return;
                     if (!firstStat.isFile()) {
                         state.settledQueue.delete(filename);
                         await wakeCallback?.(sourceInstanceId);
@@ -312,11 +312,13 @@ export function createFolderArrivalEventSourceAdapter(
                     });
                     await wakeCallback?.(sourceInstanceId);
                 } catch {
-                    if (liveWatchers.get(state.basis) !== state) return;
+                    if (liveWatchers.get(state.basis) !== state || state.settleTimers.get(filename) !== timer) return;
                     // File was removed or renamed before settling; wake observer so steady-state
                     // observation prunes deleted files from checkpoint.value.files.
                     state.settledQueue.delete(filename);
                     await wakeCallback?.(sourceInstanceId);
+                } finally {
+                    if (state.settleTimers.get(filename) === timer) state.settleTimers.delete(filename);
                 }
             })();
         }, state.settleMs);
@@ -329,6 +331,13 @@ export function createFolderArrivalEventSourceAdapter(
     function attachWatcher(sourceInstanceId: string, state: LiveWatchState): boolean {
         try {
             const watcher = watchDirectory(state.directoryPath, (_eventType, rawFilename) => {
+                if (rawFilename === null) {
+                    if (!state.observationGap) {
+                        state.observationGap = true;
+                        void wakeCallback?.(sourceInstanceId).catch(() => {});
+                    }
+                    return;
+                }
                 if (typeof rawFilename !== 'string' || !rawFilename || rawFilename.includes('/') || rawFilename.includes('\\')) return;
                 scheduleSettleCheck(sourceInstanceId, state, rawFilename);
             });
@@ -370,6 +379,7 @@ export function createFolderArrivalEventSourceAdapter(
             settleMs: effectiveSettleMs(source),
             watcher: null,
             watcherError: null,
+            observationGap: false,
             settleTimers: new Map(),
             settledQueue: new Map(),
             emittedSettled: new WeakSet(),
@@ -484,48 +494,21 @@ export function createFolderArrivalEventSourceAdapter(
                 };
             }
 
-            // 2. Reconnect after offline period: detect missed arrivals, surface observation_gap, re-baseline cleanly.
-            if (newlyAttached) {
-                let currentFiles: Record<string, FileSnapshot>;
-                try {
-                    currentFiles = await scanDirectorySnapshot(source.directoryPath);
-                } catch {
-                    disposeWatchState(state);
-                    state.watcherError = 'watcher_error';
-                    return {
-                        observations: [],
-                        complete: true,
-                        nextEligibleAt: observedAt + 30_000,
-                        status: { state: 'attention', code: 'watcher_error' },
-                    };
-                }
-                // After an offline/restart gap, snapshot equality cannot prove nothing arrived and moved away.
-                const status = watcherDegraded
-                    ? { state: 'attention' as const, code: 'watcher_error' }
-                    : { state: 'attention' as const, code: 'observation_gap' };
-                return {
-                    observations: [],
-                    checkpoint: {
-                        key,
-                        expectedVersion,
-                        value: {
-                            v: 1,
-                            basis,
-                            directoryPath: source.directoryPath,
-                            files: currentFiles,
-                            lastObservedAt: observedAt,
-                        },
-                    },
-                    complete: true,
-                    nextEligibleAt: null,
-                    ...(status ? { status } : {}),
-                };
-            }
-
-            // 3. Steady-state live watch: prune deleted files and emit only settled newly arrived files.
+            // Reconcile unknown entries on a gap while preserving pending named arrivals on the live watcher.
+            const reconcile = newlyAttached || state.observationGap;
+            state.observationGap = false;
+            const status = watcherDegraded
+                ? { state: 'attention' as const, code: 'watcher_error' }
+                : reconcile ? { state: 'attention' as const, code: 'observation_gap' } : undefined;
+            let baselineFiles = stored.files;
             let presentEntries: Set<string>;
             try {
-                presentEntries = new Set(await readdir(source.directoryPath));
+                if (reconcile) {
+                    baselineFiles = await scanDirectorySnapshot(source.directoryPath);
+                    presentEntries = new Set(Object.keys(baselineFiles));
+                } else {
+                    presentEntries = new Set(await readdir(source.directoryPath));
+                }
             } catch {
                 disposeWatchState(state);
                 state.watcherError = 'watcher_error';
@@ -537,13 +520,14 @@ export function createFolderArrivalEventSourceAdapter(
                 };
             }
             const nextFiles: Record<string, FileSnapshot> = {};
-            for (const [name, snap] of Object.entries(stored.files)) {
-                if (presentEntries.has(name)) {
-                    nextFiles[name] = snap;
-                }
+            for (const [name, snap] of Object.entries(baselineFiles)) {
+                if (!presentEntries.has(name)) continue;
+                if (reconcile && !newlyAttached && !Object.hasOwn(stored.files, name)
+                    && (state.settleTimers.has(name) || state.settledQueue.has(name))) continue;
+                nextFiles[name] = snap;
             }
             const observations: PluginEventObservationV1[] = [];
-            const committedSettled = Array.from(state.settledQueue.entries());
+            const committedSettled = newlyAttached ? [] : Array.from(state.settledQueue.entries());
             for (const [relativePath, settled] of committedSettled) {
                 const alreadyPresent = Object.prototype.hasOwnProperty.call(stored.files, relativePath);
                 if (presentEntries.has(relativePath)) {
@@ -580,7 +564,7 @@ export function createFolderArrivalEventSourceAdapter(
                 });
             }
 
-            if (observations.length === 0 && sameFileSnapshotMap(stored.files, nextFiles)) {
+            if (!reconcile && observations.length === 0 && sameFileSnapshotMap(stored.files, nextFiles)) {
                 for (const [relativePath, settled] of committedSettled) {
                     if (state.settledQueue.get(relativePath) === settled) {
                         state.settledQueue.delete(relativePath);
@@ -590,7 +574,7 @@ export function createFolderArrivalEventSourceAdapter(
                     observations,
                     complete: true,
                     nextEligibleAt: null,
-                    ...(watcherDegraded ? { status: { state: 'attention' as const, code: 'watcher_error' } } : {}),
+                    ...(status ? { status } : {}),
                 };
             }
 
@@ -611,7 +595,7 @@ export function createFolderArrivalEventSourceAdapter(
                 },
                 complete: true,
                 nextEligibleAt: null,
-                ...(watcherDegraded ? { status: { state: 'attention' as const, code: 'watcher_error' } } : {}),
+                ...(status ? { status } : {}),
             };
         },
 

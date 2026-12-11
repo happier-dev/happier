@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { watch, type FSWatcher } from 'node:fs';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -110,7 +111,8 @@ describe('settled machine-local folder file-arrival observer', () => {
         const { context } = createMemoryStorageContext();
         const def = makeDefinition(dir, 50);
         const wakeSpy = vi.fn(async () => {});
-        const adapter = createFolderArrivalEventSourceAdapter();
+        const adapter = createFolderArrivalEventSourceAdapter(Date.now, (() =>
+            Object.assign(new EventEmitter(), { close() {} })) as unknown as typeof watch);
         const decoded = adapter.decode(def);
         expect(decoded).not.toBeNull();
 
@@ -304,6 +306,50 @@ describe('settled machine-local folder file-arrival observer', () => {
             expect(reconnectResult.nextEligibleAt).toBeNull();
         } finally {
             sub2.dispose();
+        }
+    });
+
+    it('wakes and re-baselines on a native event with no filename', async () => {
+        const dir = await makeTempWatchDir();
+        const { context } = createMemoryStorageContext();
+        const definition = makeDefinition(dir);
+        const watcher = Object.assign(new EventEmitter(), { close() {} });
+        const watchAtBoundary = ((_path: string, callback: (event: string, filename: string | null) => void) => {
+            watcher.on('change', callback);
+            return watcher;
+        }) as unknown as typeof watch;
+        const adapter = createFolderArrivalEventSourceAdapter(Date.now, watchAtBoundary);
+        const args = { context, definition, definitions: [definition], source: adapter.decode(definition)!, isCurrent: async () => true };
+        const wake = vi.fn(async () => {});
+        const sub = adapter.subscribeWake!(wake);
+        try {
+            const baseline = await adapter.observe(args);
+            await adapter.save({ ...args, checkpoint: baseline.checkpoint! });
+            await writeFile(join(dir, 'unidentified.pdf'), 'arrived');
+            expect(wake).not.toHaveBeenCalled();
+
+            watcher.emit('change', 'rename', null);
+            expect(wake).toHaveBeenCalledExactlyOnceWith(definition.sourceInstanceId);
+            const observed = await adapter.observe(args);
+            expect(observed.status).toEqual({ state: 'attention', code: 'observation_gap' });
+            expect(observed.checkpoint?.value.files).toHaveProperty(['unidentified.pdf']);
+            expect(observed.observations).toEqual([]);
+            expect(observed.nextEligibleAt).toBeNull();
+            await adapter.save({ ...args, checkpoint: observed.checkpoint! });
+            expect((await adapter.observe(args)).status?.code).not.toBe('observation_gap');
+
+            await writeFile(join(dir, 'identified.pdf'), 'arrived');
+            watcher.emit('change', 'rename', 'identified.pdf');
+            watcher.emit('change', 'rename', null);
+            const overlappingGap = await adapter.observe(args);
+            expect(overlappingGap.status?.code).toBe('observation_gap');
+            expect(overlappingGap.checkpoint?.value.files).not.toHaveProperty(['identified.pdf']);
+            if (overlappingGap.checkpoint) await adapter.save({ ...args, checkpoint: overlappingGap.checkpoint });
+            await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(3));
+            const arrived = await adapter.observe(args);
+            expect(arrived.observations).toMatchObject([{ payload: { relativePath: 'identified.pdf' } }]);
+        } finally {
+            sub.dispose();
         }
     });
 
@@ -703,7 +749,14 @@ describe('settled machine-local folder file-arrival observer', () => {
             triggerId: 'folder-trig-2',
             sourceSelectorId: '33333333-3333-4333-8333-333333333333',
         };
-        const adapter = createFolderArrivalEventSourceAdapter();
+        const watchers: EventEmitter[] = [];
+        const watchAtBoundary = ((_path: string, callback: (event: string, filename: string) => void) => {
+            const watcher = Object.assign(new EventEmitter(), { close() {} });
+            watcher.on('change', callback);
+            watchers.push(watcher);
+            return watcher;
+        }) as unknown as typeof watch;
+        const adapter = createFolderArrivalEventSourceAdapter(Date.now, watchAtBoundary);
         const fastSource = adapter.decode(fastDef)!;
         const slowSource = adapter.decode(slowDef)!;
 
@@ -752,6 +805,7 @@ describe('settled machine-local folder file-arrival observer', () => {
 
             // Drop a new file into the shared directory.
             await writeFile(join(dir, 'shared-arrival.pdf'), 'hello-both-triggers');
+            for (const watcher of watchers) watcher.emit('change', 'rename', 'shared-arrival.pdf');
             await Promise.race([
                 twoWakes,
                 new Promise<never>((_, reject) => setTimeout(() => reject(new Error('expected both settle timers to wake')), 2000)),

@@ -94,7 +94,7 @@ export function createTerminalProcessRegistry(): TerminalProcessRegistry {
         }
     };
 
-    return {
+    const registry: TerminalProcessRegistry = {
         listProcesses() {
             return [...recordsByKey.values()].flatMap(record => [...record.pids].map(pid => ({
                 pid, terminalId: record.terminalId, workspacePath: record.workspacePath,
@@ -119,7 +119,7 @@ export function createTerminalProcessRegistry(): TerminalProcessRegistry {
             for (const pid of pids) {
                 keyByPid.set(pid, input.terminalKey);
             }
-            invalidateProcessLaunchDiscovery();
+            invalidateProcessLaunchDiscovery(record.sessionId || existing?.sessionId ? registry : undefined);
         },
         unregister(input) {
             const existing = recordsByKey.get(input.terminalKey);
@@ -129,7 +129,7 @@ export function createTerminalProcessRegistry(): TerminalProcessRegistry {
             }
             dropPidsFromIndex(existing);
             recordsByKey.delete(input.terminalKey);
-            invalidateProcessLaunchDiscovery();
+            invalidateProcessLaunchDiscovery(existing.sessionId ? registry : undefined);
         },
         lookupByPid(pid) {
             const terminalKey = keyByPid.get(pid);
@@ -185,6 +185,7 @@ export function createTerminalProcessRegistry(): TerminalProcessRegistry {
             return false;
         },
     };
+    return registry;
 }
 
 /**

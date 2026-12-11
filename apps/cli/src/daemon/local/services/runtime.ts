@@ -9,6 +9,9 @@ import type { FeatureDecision } from '@happier-dev/protocol';
 import { isLocalServiceActionConfirmationNonceV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import type { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import type { createProcessOwnershipRuntime } from '@/daemon/processes/ownership/processOwnershipRuntime';
+import { hasProcessOwnershipProof } from '@/daemon/processes/ownership/levelRules';
+import { subscribeProcessLaunchDiscovery } from '@/processes/launchNotification';
+import type { HappierProcessRootSource } from '@/daemon/processes/roots/listHappierProcessRoots';
 import { localServiceFactsSnapshot } from '@/daemon/processes/ownership/resolveLocalServiceOwnership';
 import { waitForChangeOrDeadline } from '@/daemon/lifecycle/waitForChangeOrDeadline';
 import { isDeepStrictEqual } from 'node:util';
@@ -242,6 +245,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
     workspaceFacts?: LocalServiceWorkspaceFactsProvider;
     terminalRegistry?: TerminalProcessRegistry;
     processOwnershipRuntime?: ReturnType<typeof createProcessOwnershipRuntime>;
+    readEndedProcessRoots?: () => readonly HappierProcessRootSource[];
     internalProcessPids?: () => readonly number[];
     internalEndpointUrls?: () => readonly string[];
     runTargets?: LocalServiceRunTargetsProvider;
@@ -415,9 +419,14 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             }
         }
         const internalProcessPids = params.internalProcessPids?.() ?? [process.pid];
+        const sessionTerminals = terminalRegistry.listSessionTerminals();
+        const processSeeds = sessionTerminals.flatMap(terminal => terminal.pids);
+        for (const root of params.readEndedProcessRoots?.() ?? []) {
+            if (root.owner.kind === 'terminal' && root.owner.sessionId) processSeeds.push(root.pid);
+        }
         let result = await scan({ includeProcessFacts: false });
         if (result.readProcessFacts) {
-            result = { ...result, processes: await result.readProcessFacts() };
+            result = { ...result, processes: await result.readProcessFacts(processSeeds) };
         }
         lastScannedProcesses = result.processes;
         generatedAt = now();
@@ -457,28 +466,22 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             internalProcessPids,
             internalEndpointUrls: params.internalEndpointUrls?.(),
         });
-        let backgroundPrograms: readonly SessionBackgroundProgramV1[] | undefined;
-        if (terminalRegistry.hasActiveSessionTerminals()) {
-            const activeSessionIds = new Set(terminalRegistry.listSessionTerminals().map((record) => record.sessionId));
-            const projected: SessionBackgroundProgramV1[] = [];
-            for (const sessionId of activeSessionIds) {
-                projected.push(
-                    ...projectSessionBackgroundPrograms({
-                        sessionId,
-                        terminalRegistry,
-                        snapshot,
-                        processes: result.processes,
-                        now: generatedAt,
-                    }),
-                );
-            }
-            if (projected.length > 0) {
-                backgroundPrograms = projected;
-            }
-        }
+        const sessionIds = new Set(sessionTerminals.map(record => record.sessionId));
+        const retainedOwnership = ownership?.rows.filter(row => {
+            const owner = row.owner;
+            if (owner?.kind !== 'terminal' || !owner.sessionId || !row.ownerEnded || row.level !== 'left_behind'
+                || !hasProcessOwnershipProof(row.evidence)) return false;
+            sessionIds.add(owner.sessionId);
+            return true;
+        });
+        const backgroundPrograms: readonly SessionBackgroundProgramV1[] = [...sessionIds].flatMap(sessionId =>
+            projectSessionBackgroundPrograms({
+                sessionId, terminalRegistry, snapshot, processes: result.processes, retainedOwnership, now: generatedAt,
+            }),
+        );
         let snapshotWithDiagnostics: NormalizedLocalServiceInventorySnapshot = {
             ...snapshot,
-            ...(backgroundPrograms ? { backgroundPrograms } : {}),
+            ...(backgroundPrograms.length > 0 ? { backgroundPrograms } : {}),
             diagnostics: [...result.diagnostics, ...workspaceDiagnostics],
         };
         onNative(snapshotWithDiagnostics);
@@ -604,6 +607,23 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         else loop?.pause();
         declarationWatch.setDemand(activeInventoryWatchers > 0);
     };
+
+    let terminalRefreshPending = false;
+    const unsubscribeTerminalDiscovery = subscribeProcessLaunchDiscovery(source => {
+        if (source !== terminalRegistry || terminalRefreshPending
+            || (summarySubscribers.size === 0 && activeInventoryWatchers === 0)) return;
+        terminalRefreshPending = true;
+        const refresh = () => {
+            terminalRefreshPending = false;
+            if (endpointCancellation.signal.aborted) return;
+            void refreshInventoryNow().catch(params.onError ?? (error => {
+                logger.debug('[DAEMON RUN] PTY inventory refresh failed', error);
+            }));
+        };
+        // Finish a snapshot already in flight before reading the invalidated facts.
+        if (currentRefresh) void currentRefresh.full.then(refresh, refresh);
+        else queueMicrotask(refresh);
+    });
 
     const inventoryRoutes = createLocalServiceInventoryRoutes({
         registry: inventoryRegistry,
@@ -861,6 +881,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             unsubscribeStartOperations?.();
             startOperations = undefined;
             unsubscribeInventorySummary();
+            unsubscribeTerminalDiscovery();
             summarySubscribers.clear();
             try {
                 await hostedWebStaticAssets?.stop();

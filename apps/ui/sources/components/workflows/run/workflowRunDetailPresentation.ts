@@ -1013,7 +1013,7 @@ export function isObservedCompletionTransition(params: Readonly<{
 
 /**
  * Calm, honest single-line summary for quiet `skipped` Runs (PLAN-D1 FD1-4):
- * discloses `0 agent turns` and honest placement (`runs on <machine>` or `uses sandbox compute`).
+ * Discloses placement using the Run facts available to this presenter.
  */
 export function formatQuietSkippedRunRowSubtitle(params: Readonly<{
     skippedReason?: string | null;
@@ -1026,7 +1026,7 @@ export function formatQuietSkippedRunRowSubtitle(params: Readonly<{
         : params.machineLabel?.trim()
             ? `runs on ${params.machineLabel.trim()}`
             : null;
-    const suffix = placement ? ` · 0 agent turns · ${placement}` : ' · 0 agent turns';
+    const suffix = placement ? ` · ${placement}` : '';
 
     switch (params.skippedReason) {
         case 'unchanged':

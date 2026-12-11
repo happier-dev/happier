@@ -12,7 +12,7 @@ export type DarwinExecFileBoundary = (
 export type DarwinLocalServiceScanResult = Readonly<{
     listeners: readonly LocalServiceListenerFact[];
     processes: ReadonlyMap<number, LocalServiceProcessFact>;
-    readProcessFacts?: () => Promise<ReadonlyMap<number, LocalServiceProcessFact>>;
+    readProcessFacts?: (additionalSeedPids?: readonly number[]) => Promise<ReadonlyMap<number, LocalServiceProcessFact>>;
     diagnostics: readonly LocalServiceInventoryDiagnostic[];
 }>;
 
@@ -201,7 +201,13 @@ async function readDarwinTcpListenOutput(
         });
         return { output: stdoutTextFromExecFileResult(result), degraded: false };
     } catch (error) {
-        return { output: stdoutTextFromExecFileError(error), degraded: true };
+        const output = stdoutTextFromExecFileError(error);
+        const failure = error as { code?: unknown; stderr?: unknown; killed?: unknown; signal?: unknown } | null;
+        const stderr = failure?.stderr;
+        // lsof also exits 1 when no files match. Empty stderr distinguishes that result.
+        const noMatches = failure?.code === 1 && !failure.killed && !failure.signal && output.length === 0
+            && (stderr === '' || (Buffer.isBuffer(stderr) && stderr.length === 0));
+        return { output, degraded: !noMatches };
     }
 }
 
@@ -233,9 +239,9 @@ export async function readDarwinLocalServiceListeners(input: Readonly<{
     const listenerPids = [...new Set(parsed.listeners
         .map((listener) => listener.pid)
         .filter((pid): pid is number => typeof pid === 'number' && Number.isInteger(pid) && pid > 0))];
-    const readProcessFacts = async (): Promise<ReadonlyMap<number, LocalServiceProcessFact>> => listenerPids.length > 0
+    const readProcessFacts = async (additionalSeedPids: readonly number[] = []): Promise<ReadonlyMap<number, LocalServiceProcessFact>> => listenerPids.length > 0 || additionalSeedPids.length > 0
         ? await projectLocalServiceProcessFacts({
-            seedPids: listenerPids,
+            seedPids: [...listenerPids, ...additionalSeedPids],
             onReadFailure: () => diagnostics.push({
                 code: 'darwin_process_fact_scan_failed',
                 severity: 'warning',

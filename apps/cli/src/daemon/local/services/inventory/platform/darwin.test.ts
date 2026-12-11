@@ -36,6 +36,17 @@ describe('Darwin local services', () => {
         expect(opened).not.toHaveBeenCalled();
         expect((await result.readProcessFacts?.())?.get(123)).toMatchObject({ cwd: '/Users/lee/repo/app' });
     });
+    it('reads terminal-root process facts when lsof found no matching sockets', async () => {
+        const result = await readDarwinLocalServiceListeners({
+            execFile: async () => {
+                throw Object.assign(new Error('no matching sockets'), { code: 1, stdout: '', stderr: '' });
+            },
+            includeProcessFacts: false,
+        });
+        expect(result.listeners).toEqual([]);
+        expect(result.diagnostics).toEqual([]);
+        expect((await result.readProcessFacts?.([99]))?.get(123)).toMatchObject({ pid: 123, ppid: 99 });
+    });
     it('measures listener clients from the same lsof scan and refuses partial zero evidence', async () => {
         // An accepted socket may move to a worker while its listener remains in the parent.
         const output = 'p123\nf3\nn*:5173\nTST=LISTEN\nf5\nn*:8080\nTST=LISTEN\np456\nf4\nn127.0.0.1:5173->127.0.0.1:55000\nTST=ESTABLISHED\n';

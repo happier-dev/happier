@@ -22,11 +22,13 @@ import {
     type LocalServiceInventoryLabelSource,
 } from './labels';
 import type { LocalServiceProcessFact } from './provenance';
+import type { ResolvedProcessOwnership } from '@/daemon/processes/ownership/types';
+import { redactProcessCommand } from '@/processes/redaction/redactProcessCommand';
 import type {
     NormalizedLocalServiceInventoryEntry,
     NormalizedLocalServiceInventorySnapshot,
 } from './scanner';
-import type { TerminalProcessRegistry, TerminalSessionRecord } from './terminalRegistry';
+import type { TerminalProcessRegistration, TerminalProcessRegistry, TerminalSessionRecord } from './terminalRegistry';
 
 export type LocalServiceInventorySubscriber = (event: LocalServiceInventoryRegistryEvent) => void;
 
@@ -87,6 +89,7 @@ export type ProjectSessionBackgroundProgramsInput = Readonly<{
     sessionId: string;
     terminalRegistry: TerminalProcessRegistry;
     snapshot: NormalizedLocalServiceInventorySnapshot;
+    retainedOwnership?: readonly ResolvedProcessOwnership[];
     processes: ReadonlyMap<number, LocalServiceProcessFact>;
     now?: number;
 }>;
@@ -437,11 +440,7 @@ function resolveOwningTerminalForPid(
 export function projectSessionBackgroundPrograms(
     input: ProjectSessionBackgroundProgramsInput,
 ): readonly SessionBackgroundProgramV1[] {
-    if (!input.terminalRegistry.hasActiveSessionTerminals(input.sessionId)) {
-        return [];
-    }
     const terminals = input.terminalRegistry.listSessionTerminals(input.sessionId);
-    if (terminals.length === 0) return [];
 
     const rootByPid = new Map<number, TerminalSessionRecord>();
     for (const record of terminals) {
@@ -460,13 +459,23 @@ export function projectSessionBackgroundPrograms(
         listenersByPid.set(pid, list);
     }
 
-    const matched: Array<{ proc: LocalServiceProcessFact; record: TerminalSessionRecord; isRoot: boolean }> = [];
+    const retainedByPid = new Map<number, TerminalProcessRegistration & { sessionId: string }>();
+    for (const row of input.retainedOwnership ?? []) {
+        const owner = row.owner;
+        if (owner?.kind !== 'terminal' || owner.sessionId !== input.sessionId || !row.workspacePath) continue;
+        retainedByPid.set(row.pid, { sessionId: owner.sessionId, terminalId: owner.terminalId, workspacePath: row.workspacePath });
+    }
+    const matched: Array<{ proc: LocalServiceProcessFact; record: TerminalProcessRegistration & { sessionId: string }; isRoot: boolean }> = [];
     const rootPidsWithDescendants = new Set<number>();
 
     for (const proc of input.processes.values()) {
         if (!Number.isInteger(proc.pid) || proc.pid <= 1) continue;
         const owner = resolveOwningTerminalForPid(proc.pid, rootByPid, input.processes);
-        if (!owner) continue;
+        if (!owner) {
+            const retained = retainedByPid.get(proc.pid);
+            if (retained) matched.push({ proc, record: retained, isRoot: false });
+            continue;
+        }
         matched.push({ proc, record: owner.record, isRoot: owner.isRoot });
         if (!owner.isRoot) {
             for (const rootPid of owner.record.pids) {
@@ -500,9 +509,11 @@ export function projectSessionBackgroundPrograms(
             });
         const primaryPreviewUrl = ports.find((p) => p.previewUrl)?.previewUrl;
         const primaryEntry = listenerEntries[0];
+        const command = redactProcessCommand(proc.censusRow?.argv ?? proc.command).trim()
+            || proc.censusRow?.name.trim() || 'Background process';
         const label = primaryEntry?.presentation?.displayName
             ?? primaryEntry?.classification?.displayName
-            ?? compactProgramLabel(proc.command);
+            ?? compactProgramLabel(command);
         const startedAt = typeof proc.processStartTimeMs === 'number' && Number.isFinite(proc.processStartTimeMs)
             ? Math.max(0, Math.trunc(proc.processStartTimeMs))
             : undefined;
@@ -515,7 +526,7 @@ export function projectSessionBackgroundPrograms(
             workspacePath: record.workspacePath,
             pid: proc.pid,
             ...(typeof proc.ppid === 'number' ? { ppid: proc.ppid } : {}),
-            command: proc.command,
+            command,
             label,
             ...(startedAt !== undefined ? { startedAt } : {}),
             ...(uptimeMs !== undefined ? { uptimeMs } : {}),

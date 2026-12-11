@@ -7,6 +7,7 @@ import {
     AutomationTriggerIdSchema,
     sealAutomationTriggerDefinitionStoredEnvelopeV1,
 } from "@happier-dev/protocol";
+import type { AutomationEventFilterV1 } from "@happier-dev/protocol/automations/automationEventFilterV1";
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
 import { McpUntrustedExternalEventEnvelopeV1Schema } from "@happier-dev/protocol/mcp/protocol2026V1";
 
@@ -62,7 +63,7 @@ function signStandardWebhook(params: Readonly<{
     return `v1,${digest}`;
 }
 
-async function seedOfflineAutomationTriggerFixture() {
+async function seedOfflineAutomationTriggerFixture(preflightFilter?: AutomationEventFilterV1) {
     const account = await db.account.create({
         data: { publicKey: randomUUID(), encryptionMode: "plain" },
     });
@@ -135,6 +136,7 @@ async function seedOfflineAutomationTriggerFixture() {
                         sourceConfig: { serverId: "linear-server", event: "issues.opened" },
                         displayLabel: "MCP event",
                         filter: null,
+                        ...(preflightFilter ? { preflightFilter } : {}),
                         maximumObservationAgeMs: null,
                     },
                 }),
@@ -379,6 +381,48 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             where: { automationId: fixture.automation.id },
         });
         expect(runs).toHaveLength(0);
+    });
+
+    it("settles a rejected preflight as a durable skipped Run and rejoins a webhook retry", async () => {
+        const fixture = await seedOfflineAutomationTriggerFixture({
+            v: 1,
+            all: [{ field: "/data/severity", op: "eq", value: "critical" }],
+        });
+        const now = new Date("2026-12-06T12:00:00.000Z");
+        const webhookId = "msg_preflight_rejected";
+        const webhookTimestamp = String(Math.floor(now.getTime() / 1_000));
+        const rawBody = Buffer.from(JSON.stringify({
+            eventId: "evt_preflight_rejected",
+            name: "issues.opened",
+            timestamp: now.toISOString(),
+            data: { severity: "low" },
+        }));
+        const request = {
+            headers: {
+                "webhook-id": webhookId,
+                "webhook-timestamp": webhookTimestamp,
+                "webhook-signature": signStandardWebhook({ webhookId, webhookTimestamp, rawBody }),
+            },
+            rawBody,
+            signingSecrets: [SIGNING_SECRET],
+            sourceIdentity: buildSep3415EventSourceIdentityV1({
+                serverId: "linear-server",
+                eventName: "issues.opened",
+                inputArgs: {},
+            }),
+            accountId: fixture.account.id,
+            automationId: fixture.automation.id,
+            triggerId: fixture.triggerId,
+            triggerRevision: 1,
+            eventRef: fixture.eventRef,
+            sourceSelectorId: fixture.sourceSelectorId,
+            now,
+        };
+
+        expect(await admitSep3415StandardWebhookV1(request)).toMatchObject({ kind: "admitted" });
+        expect(await admitSep3415StandardWebhookV1(request)).toMatchObject({ kind: "duplicate" });
+        const runs = await db.automationRun.findMany({ where: { automationId: fixture.automation.id } });
+        expect(runs).toMatchObject([{ state: "skipped", errorCode: "no_work" }]);
     });
 
     it("honors OQ-MCP-3 TTL renewal policy (Home sweep only when no Machine-only secret is required)", () => {
@@ -773,7 +817,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         };
 
         try {
-            // 1. D.1 preflightFilter rejection -> 0 runs admitted
+            // 1. D.1 preflightFilter rejection -> one terminal skipped Run
             const preflightFixture = await seedHttpEndpoint({
                 definitionOverrides: {
                     preflightFilter: { v: 1, all: [{ field: "/data/severity", op: "eq", value: "critical" }] },
@@ -786,7 +830,8 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 data: { severity: "low" },
             });
             expect(preflightRejectRes.statusCode).toBe(202);
-            expect(await db.automationRun.findMany({ where: { automationId: preflightFixture.automation.id } })).toHaveLength(0);
+            expect(await db.automationRun.findMany({ where: { automationId: preflightFixture.automation.id } }))
+                .toMatchObject([{ state: "skipped", errorCode: "no_work" }]);
 
             // Matching preflightFilter admits 1 run
             const preflightMatchRes = await postEvent(preflightFixture.opaqueRouteId, {
@@ -796,7 +841,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 data: { severity: "critical" },
             });
             expect(preflightMatchRes.statusCode).toBe(202);
-            expect(await db.automationRun.findMany({ where: { automationId: preflightFixture.automation.id } })).toHaveLength(1);
+            expect(await db.automationRun.findMany({ where: { automationId: preflightFixture.automation.id, state: "queued" } })).toHaveLength(1);
 
             // 2. overlapPolicy skip_duplicate -> 2nd distinct event while 1st run is active admits 0 new runs
             const overlapFixture = await seedHttpEndpoint({

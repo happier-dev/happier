@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createProcessOwnershipRuntime } from '@/daemon/processes/ownership/processOwnershipRuntime';
+import type { HappierProcessRoot } from '@/daemon/processes/ownership/types';
+import { processFactToCensusRow } from '@/processes/classification/projectProcessLineage';
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { configuration } from '@/configuration';
 import { formatProcessOwnerTag } from '@/processes/ownerTag';
@@ -141,6 +144,67 @@ describe('Services inventory admission', () => {
             expect(publications).toBe(firstPublicationCount + 1);
             expect(scans).toBe(3);
             expect(probes).toEqual([]);
+        } finally {
+            unsubscribe();
+            await runtime.stop();
+        }
+    });
+
+    it('pushes an empty passive summary awake on PTY registration and keeps its reparented child after exit', async () => {
+        const terminalRegistry = createTerminalProcessRegistry();
+        const cwd = '/tmp/bg-retained';
+        const scope = '123456789abc';
+        const terminal = { terminalKey: 'key', terminalId: 'tty-kept', sessionId: 'session-a', workspacePath: cwd, pids: [1001] };
+        const root: HappierProcessRoot = {
+            pid: 1001, start: { startTimeMs: 100 }, owner: { kind: 'terminal', terminalId: terminal.terminalId, sessionId: terminal.sessionId },
+            live: true, ownerCreatedAtMs: 100, ownerCreatedStartTimeMs: 100, workspacePath: cwd,
+        };
+        let phase: 'idle' | 'active' | 'ended' = 'idle';
+        function fact(pid: number, ppid: number, processStartTimeMs: number, command: string, ownerTag?: string): LocalServiceProcessFact {
+            const processFact = { pid, ppid, processStartTimeMs, command, cwd };
+            return { ...processFact, censusRow: { ...processFactToCensusRow(processFact),
+                principal: { kind: 'uid', value: 'test-user' }, ...(ownerTag ? { ownerTag } : {}) } };
+        }
+        const scan = vi.fn(async () => ({
+            listeners: [],
+            processes: new Map([
+                [process.pid, fact(process.pid, 1, 1, 'daemon')],
+                ...(phase === 'active' ? [[1001, fact(1001, 1, 100, 'bash')] as const] : []),
+                ...(phase !== 'idle' ? [[1002, {
+                    ...fact(1002, phase === 'active' ? 1001 : 1, 150, 'worker',
+                        `v1.${scope}.terminal.${terminal.terminalId}`),
+                    command: '',
+                }] as const] : []),
+                [9001, fact(9001, 1, 200, 'unrelated-worker')],
+            ]),
+            workspaces: [], diagnostics: [],
+        }));
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId: 'machine-retained', terminalRegistry, inventoryEnabled: () => true, startLoop: false, scan,
+            processOwnershipRuntime: createProcessOwnershipRuntime({ daemonScopeKey: scope, platform: 'linux',
+                listRoots: () => phase === 'idle' ? [] : [{ ...root, live: phase === 'active' }],
+            }),
+        });
+        const summaries: unknown[] = [];
+        const unsubscribe = runtime.subscribeSummary(summary => summaries.push(summary));
+        try {
+            await runtime.refreshInventoryNow();
+            expect(summaries.at(-1)).toMatchObject({ runningCount: 0 });
+            expect(scan).toHaveBeenCalledTimes(1);
+            phase = 'active';
+            terminalRegistry.registerTerminalProcesses(terminal);
+            await vi.waitFor(() => expect(summaries.at(-1)).toMatchObject({ runningCount: 1 }));
+            expect(runtime.inventoryRegistry.getSnapshot().backgroundPrograms?.map(row => row.pid)).toEqual([1002]);
+            expect(scan).toHaveBeenCalledTimes(2);
+
+            phase = 'ended';
+            terminalRegistry.unregister(terminal);
+            await vi.waitFor(() => {
+                expect(runtime.inventoryRegistry.getSnapshot().backgroundPrograms).toMatchObject([
+                    { terminalId: terminal.terminalId, sessionId: terminal.sessionId, pid: 1002, ppid: 1, command: 'worker' },
+                ]);
+            });
+            expect(runtime.inventoryRoutes.watcherCount()).toBe(0);
         } finally {
             unsubscribe();
             await runtime.stop();

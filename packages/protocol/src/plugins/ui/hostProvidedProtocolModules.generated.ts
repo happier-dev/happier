@@ -3486,6 +3486,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/workflows/builtins/taskWorkExamples': () => import('../../workflows/builtins/taskWorkExamples.js'),
     '@happier-dev/protocol/workflows/commandOutputV1': () => import('../../workflows/commandOutputV1.js'),
     '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1': () => import('../../workflows/composeWorkflowRunWorkerUpdateV1.js'),
+    '@happier-dev/protocol/workflows/extractCodeModeToolReferences': () => import('../../workflows/extractCodeModeToolReferences.js'),
     '@happier-dev/protocol/workflows/index': () => import('../../workflows/index.js'),
     '@happier-dev/protocol/workflows/invocationRecovery': () => import('../../workflows/invocationRecovery.js'),
     '@happier-dev/protocol/workflows/listing/workflowListFilterV1': () => import('../../workflows/listing/workflowListFilterV1.js'),

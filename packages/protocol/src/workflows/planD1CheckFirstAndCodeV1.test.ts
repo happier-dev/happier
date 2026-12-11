@@ -429,14 +429,14 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       },
       {
         key: 'check-first-dependency-advisory',
-        healthy: { input: [], trigger: { advisories: [] } },
-        actionable: { input: [], trigger: { advisories: [{ id: 'GHSA-1234', package: 'lodash' }] } },
+        healthy: { input: [], trigger: null },
+        actionable: { input: [{ id: 'GHSA-1234', package: 'lodash' }], trigger: null },
         dataField: 'advisories',
       },
       {
         key: 'check-first-flaky-test-evidence',
-        healthy: { input: [], trigger: { flakes: [] } },
-        actionable: { input: [], trigger: { flakes: [{ name: 'auth.spec.ts' }] } },
+        healthy: { input: [], trigger: null },
+        actionable: { input: [{ name: 'auth.spec.ts' }], trigger: null },
         dataField: 'flakes',
       },
     ];
@@ -539,7 +539,10 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       expect(checkBlock?.kind, `${key} first block must be code`).toBe('code');
       if (checkBlock?.kind !== 'code') continue;
       const runCheck = new AsyncFunction('input', 'steps', 'trigger', '"use strict";\n' + checkBlock.code);
-      await expect(runCheck([], {}, null), `${key} missing source data`).rejects.toThrow(/required/i);
+      await expect(runCheck(key === 'check-first-sentry-regression' ? [] : undefined, {}, null), `${key} missing source data`).rejects.toThrow(/required/i);
+      if (key === 'check-first-ci-failure') {
+        await expect(runCheck({ headSha: 'abc' }, {}, null)).rejects.toThrow(/required/i);
+      }
       if (key !== 'check-first-sentry-regression') {
         expect(template!.definition.inputs.some((inp) => inp.required === true), `${key} required input`).toBe(true);
       }

@@ -268,4 +268,62 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
         });
         expect(overlapTriggerAfter2.nextRunAt?.getTime()).toBe(secondDue.getTime() + 60_000);
     });
+
+    it.each([undefined, "keep_latest"] as const)("retains only the newest pending Session schedule tick (%s)", async (overlapPolicy) => {
+        const session = await db.session.create({
+            data: { accountId, tag: randomUUID(), metadata: "{}", active: true },
+        });
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const dueAt = new Date("2026-12-09T14:00:00.000Z");
+        const created = await createAutomation({
+            accountId,
+            input: {
+                automationId: randomUUID(),
+                name: "Session schedule policy",
+                scopeSessionId: session.id,
+                enabled: true,
+                executionRecipe: executionRecipe(),
+                assignments: [{ machineId: MACHINE_ID }],
+                triggers: [{
+                    triggerId,
+                    trigger: {
+                        kind: "schedule",
+                        enabled: true,
+                        schedule: { kind: "interval", everyMs: 60_000, scheduleExpr: null, timezone: null },
+                    },
+                }],
+            },
+        });
+        await db.automationTrigger.update({ where: { id: triggerId }, data: { nextRunAt: dueAt } });
+        await runAutomationScheduleWorkerPass({ now: dueAt });
+        const claim = await claimAutomationRun({
+            accountId, machineId: MACHINE_ID, leaseDurationMs: 30_000,
+            claimRequest: {
+                machineInstallationId: `installation-${MACHINE_ID}`,
+                nonce: randomUUID(), expiresAt: new Date(Date.now() + 300_000),
+            },
+        });
+        expect(claim.run?.triggerId).toBe(triggerId);
+        const middleDue = new Date(dueAt.getTime() + 60_000);
+        const lastDue = new Date(dueAt.getTime() + 120_000);
+        const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+        for (const due of [middleDue, lastDue]) {
+            await inTx((tx) => admitDueAutomationScheduleTriggersTx({
+                tx, accountId, now: due,
+                candidates: [{
+                    triggerId,
+                    expectedRevision: trigger.revision,
+                    expectedNextRunAt: due,
+                    ...(overlapPolicy ? { overlapPolicy } : {}),
+                }],
+            }));
+        }
+        const runs = await db.automationRun.findMany({
+            where: { automationId: created.id, triggerId },
+            orderBy: { causeScheduledFor: "asc" },
+            select: { state: true, causeScheduledFor: true },
+        });
+        expect(runs.filter((run) => run.state === "queued")).toEqual([{ state: "queued", causeScheduledFor: lastDue }]);
+        expect(runs[1]).toMatchObject({ state: "skipped", causeScheduledFor: middleDue });
+    });
 });

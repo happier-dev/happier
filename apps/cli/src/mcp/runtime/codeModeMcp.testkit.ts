@@ -69,7 +69,9 @@ export function codeModeStdioServer(source: string, tools: readonly (string | {
             ? { contents: [{ uri: params.uri, mimeType: 'text/plain', text: 'namespace, key' }] }
           : method === 'resources/read' ? { contents: [{ uri: params.uri, mimeType: 'text/html;profile=mcp-app',
             text: '<!doctype html><p>' + tools[0].name + ':' + (++resourceReads) + '</p>' }] }
-          : { content: [{ type: 'text', text: String(++calls) }], structuredContent: { received: params.arguments ?? {} } };
+          : method === 'tools/call'
+            ? { content: [{ type: 'text', text: String(++calls) }], structuredContent: { received: params.arguments ?? {} } }
+            : {};
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
       });
     `, JSON.stringify(tools.map(tool => {

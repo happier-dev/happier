@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
+import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
 import { withProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { stripCliApiTokenEnvironment } from '@/auth/cliApiToken';
 import { randomUUID } from 'node:crypto';
@@ -556,7 +557,9 @@ export function createTerminalPtySessionManager(params: Readonly<{
       await remainder.observeEnd(
         { kind: 'terminal', terminalId: session.terminalId, ...(session.sessionId ? { sessionId: session.sessionId } : {}) },
         captured,
-      );
+      ).finally(() => {
+        if (terminalRegistry && session.sessionId) invalidateProcessLaunchDiscovery(terminalRegistry);
+      });
     }).catch(() => { /* Shared observation owns diagnostics; terminal bytes never reach a durable sink. */ });
   };
 

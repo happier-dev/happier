@@ -18,7 +18,7 @@ export type LocalServicesScanResult = Readonly<{
     listeners: readonly LocalServiceListenerFact[];
     processes: ReadonlyMap<number, LocalServiceProcessFact>;
     /** The same socket observation's optional detail phase, owned by its refresh flight. */
-    readProcessFacts?: () => Promise<ReadonlyMap<number, LocalServiceProcessFact>>;
+    readProcessFacts?: (additionalSeedPids?: readonly number[]) => Promise<ReadonlyMap<number, LocalServiceProcessFact>>;
     workspaces: readonly LocalServiceWorkspaceFact[];
     diagnostics: readonly LocalServiceInventoryDiagnostic[];
     /** Private OS coverage facts consumed by the canonical ownership normalizer. */

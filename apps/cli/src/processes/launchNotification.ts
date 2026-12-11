@@ -4,17 +4,18 @@ export const PROCESS_LAUNCH_NOTIFICATION_PATH = '/processes/launch-notify';
 export const ProcessLaunchNotificationRequestSchema = z.strictObject({});
 export const ProcessLaunchNotificationResultSchema = z.strictObject({ accepted: z.literal(true) });
 
-const listeners = new Set<() => void>();
+type ProcessDiscoveryListener = (source?: object) => void;
+const listeners = new Set<ProcessDiscoveryListener>();
 /** What launch observation reads from a spawned child: its PID, else its `spawn` event. */
 type LaunchedChild = Readonly<{ pid?: number; once(event: 'spawn', listener: () => void): unknown }>;
 const observedChildren = new WeakSet<LaunchedChild>();
 
 /** A launch invalidates discovery, never supplies process identity or ownership. */
-export function invalidateProcessLaunchDiscovery(): void {
-    for (const listener of listeners) listener();
+export function invalidateProcessLaunchDiscovery(source?: object): void {
+    for (const listener of listeners) listener(source);
 }
 
-export function subscribeProcessLaunchDiscovery(listener: () => void): () => void {
+export function subscribeProcessLaunchDiscovery(listener: ProcessDiscoveryListener): () => void {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
 }

@@ -11,7 +11,7 @@ export type WindowsExecFileBoundary = (
 export type WindowsLocalServiceScanResult = Readonly<{
     listeners: readonly LocalServiceListenerFact[];
     processes: ReadonlyMap<number, LocalServiceProcessFact>;
-    readProcessFacts?: () => Promise<ReadonlyMap<number, LocalServiceProcessFact>>;
+    readProcessFacts?: (additionalSeedPids?: readonly number[]) => Promise<ReadonlyMap<number, LocalServiceProcessFact>>;
     diagnostics: readonly LocalServiceInventoryDiagnostic[];
 }>;
 
@@ -195,24 +195,19 @@ export async function readWindowsLocalServiceListeners(input: Readonly<{
     const pids = [...new Set(listeners
         .map((listener) => listener.pid)
         .filter((pid): pid is number => typeof pid === 'number' && Number.isInteger(pid) && pid > 0))];
-    if (pids.length === 0) {
-        return {
-            listeners,
-            processes: new Map(),
-            diagnostics,
-        };
-    }
-
-    const readProcessFacts = async () => await projectLocalServiceProcessFacts({
-        seedPids: pids,
-        onReadFailure: () => {
-            diagnostics.push({
-                code: 'windows_process_fact_scan_failed',
-                severity: 'warning',
-                message: 'Windows process fact scan failed.',
-            });
-        },
-    });
+    const readProcessFacts = async (additionalSeedPids: readonly number[] = []): Promise<ReadonlyMap<number, LocalServiceProcessFact>> => {
+        if (pids.length === 0 && additionalSeedPids.length === 0) return new Map();
+        return await projectLocalServiceProcessFacts({
+            seedPids: [...pids, ...additionalSeedPids],
+            onReadFailure: () => {
+                diagnostics.push({
+                    code: 'windows_process_fact_scan_failed',
+                    severity: 'warning',
+                    message: 'Windows process fact scan failed.',
+                });
+            },
+        });
+    };
 
     return {
         listeners,

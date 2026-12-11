@@ -26,14 +26,15 @@ describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run
         const code = `
             // happier.ignored.action()
             /* mcp.ignored.tool() */
-            const runs = await happier.workflows.run.list({ limit: 5 });
-            const issue = await mcp.sentry.get_issue({ id: "123" });
+            const url = "https://example.com"; const runs = await happier["workflows.run.list"]({ limit: 5 });
+            const issue = await mcp["sentry"].get_issue({ id: "123" });
+            await tools.call({ source: "happier", tool: "session.status.get" });
             return { outcome: "continue", runs, issue };
         `;
         const detected = extractUiCodeStepToolReferences(code);
-        expect(detected.happierActions).toEqual(['workflows.run.list']);
+        expect(detected.happierActions).toEqual(['workflows.run.list', 'session.status.get']);
         expect(detected.mcpTools).toEqual(['mcp.sentry.get_issue']);
-        expect(detected.all).toEqual(['workflows.run.list', 'mcp.sentry.get_issue']);
+        expect(detected.all).toEqual(['workflows.run.list', 'session.status.get', 'mcp.sentry.get_issue']);
     });
 
     it('discloses Code step placement and compute honestly without claiming free', () => {
@@ -46,33 +47,33 @@ describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run
         expect(sandboxText.toLowerCase()).not.toContain('free');
     });
 
-    it('formats calm quiet skipped run history rows with honest placement and 0 agent turns', () => {
+    it('formats calm quiet skipped run history rows with honest placement and no unsupported Agent turn count', () => {
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'no_work',
             machineLabel: 'mac-studio',
-        })).toBe('Nothing to do · 0 agent turns · runs on mac-studio');
+        })).toBe('Nothing to do · runs on mac-studio');
 
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'no_work',
             usesSandbox: true,
-        })).toBe('Nothing to do · 0 agent turns · uses sandbox compute');
+        })).toBe('Nothing to do · uses sandbox compute');
 
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'unchanged',
             machineLabel: 'dev-box',
-        })).toBe('Unchanged since last run · 0 agent turns · runs on dev-box');
+        })).toBe('Unchanged since last run · runs on dev-box');
 
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'overlap_coalesced',
-        })).toBe('Coalesced while previous run was active · 0 agent turns');
+        })).toBe('Coalesced while previous run was active');
 
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'stale',
-        })).toBe('Stale request · 0 agent turns');
+        })).toBe('Stale request');
 
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'abstain',
-        })).toBe('Abstained · left open for you · 0 agent turns');
+        })).toBe('Abstained · left open for you');
 
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'source_unavailable',

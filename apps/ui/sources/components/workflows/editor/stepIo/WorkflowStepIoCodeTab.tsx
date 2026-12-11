@@ -6,6 +6,7 @@ import {
     findWorkflowBlock,
     updateWorkflowBlock,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { extractCodeModeToolReferences } from '@happier-dev/protocol/workflows/extractCodeModeToolReferences';
 import type { WorkflowCodeLeafV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -28,35 +29,10 @@ export type CodeStepDetectedToolsV1 = Readonly<{
     all: readonly string[];
 }>;
 
-/**
- * Visibility-only static extractor for `happier.*` and `mcp.<server>.<tool>` calls
- * inside a `kind: 'code'` step script. Strictly for transparency in the 3-column
- * Step I/O overlay — never an allowlist or frozen-tool gate (PLAN-D1 r2 §9).
- */
 export function extractUiCodeStepToolReferences(code: string): CodeStepDetectedToolsV1 {
-    const stripped = code
-        .replace(/\/\*[\s\S]*?\*\//g, ' ')
-        .replace(/\/\/[^\n]*/g, '');
-    const happierSeen = new Set<string>();
-    const mcpSeen = new Set<string>();
-
-    for (const match of stripped.matchAll(/\bhappier((?:\.[A-Za-z_$][\w$-]*)+)/g)) {
-        const actionId = match[1]?.slice(1);
-        if (actionId) happierSeen.add(actionId);
-    }
-    for (const match of stripped.matchAll(/\bmcp\.([A-Za-z_$][\w$-]*)\.([A-Za-z_$][\w$-]*)/g)) {
-        const server = match[1];
-        const tool = match[2];
-        if (server && tool) mcpSeen.add(`mcp.${server}.${tool}`);
-    }
-
-    const happierActions = [...happierSeen];
-    const mcpTools = [...mcpSeen];
-    return {
-        happierActions,
-        mcpTools,
-        all: [...happierActions, ...mcpTools],
-    };
+    const { happierActions, mcpTools } = extractCodeModeToolReferences(code);
+    const qualifiedMcpTools = mcpTools.map((tool) => tool.qualified);
+    return { happierActions, mcpTools: qualifiedMcpTools, all: [...happierActions, ...qualifiedMcpTools] };
 }
 
 /**
