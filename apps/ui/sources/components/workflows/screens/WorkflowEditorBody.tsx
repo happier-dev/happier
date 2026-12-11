@@ -101,7 +101,7 @@ import type { EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import type { WorkflowProjectTargetControlHandle } from '../editor/WorkflowProjectTargetControl';
 import { WorkflowStepPlaceContext, type WorkflowStepPlace } from '../editor/WorkflowProjectTargetControl';
-import { WorkflowStepIoOverlay, type WorkflowStepIoCentreTab, type WorkflowTestStepRequest } from '../editor/stepIo/WorkflowStepIoOverlay';
+import { WorkflowStepIoOverlay, type WorkflowStepIoTab, type WorkflowTestStepRequest } from '../editor/stepIo/WorkflowStepIoOverlay';
 import { WorkflowStepIoCodeTab } from '../editor/stepIo/WorkflowStepIoCodeTab';
 import { WorkflowStepIoStepTab } from '../editor/stepIo/WorkflowStepIoStepTab';
 import { useWorkflowLibrarySummaries } from '../library/useWorkflowLibrarySummaries';
@@ -946,7 +946,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         blockId: string;
         /** The control that opened it: focus returns here. */
         anchorRef: React.RefObject<View | null>;
-        tab: WorkflowStepIoCentreTab;
+        tab: WorkflowStepIoTab;
     }> | null>(null);
     const [promptFocusByBlockId] = React.useState(() => ({ current: new Map<string, () => void>() }));
     /**
@@ -1280,7 +1280,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const openInspector = React.useCallback((
         blockId: string,
         anchorRef: React.RefObject<View | null>,
-        tab: WorkflowStepIoCentreTab = 'settings',
+        tab: WorkflowStepIoTab = 'settings',
     ) => {
         props.onCustomizeBlock(blockId);
         // Every block kind has Step options (04 §5.2): a step's, a leaf's or a container's.
@@ -1292,6 +1292,14 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // The Canvas edits in place through the same opener: a step opens on its Step tab, a container on Settings.
     // Its Edit control is the map's own, so focus returns to the Canvas frame rather than to a List control.
     const canvasStepAnchorRef = React.useRef<View | null>(null);
+    const openedDebugRun = React.useRef<string | null>(null);
+    const debugRunId = props.debugRun?.runId;
+    const debugBlockId = props.debugRun?.fromOccurrencePath.blockId;
+    React.useEffect(() => {
+        if (debugRunId === undefined || debugBlockId === undefined || openedDebugRun.current === debugRunId) return;
+        openedDebugRun.current = debugRunId;
+        openInspector(debugBlockId, canvasStepAnchorRef, 'output');
+    }, [debugRunId, debugBlockId, openInspector]);
     const openCanvasStep = React.useCallback((target: WorkflowFlowEditTarget) => {
         openInspector(target.blockId, canvasStepAnchorRef, target.kind === 'prompt' ? 'step' : 'settings');
     }, [openInspector]);

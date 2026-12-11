@@ -65,7 +65,7 @@ import {
 } from './workflowStepOccurrence';
 
 export type WorkflowStepIoCentreTab = 'step' | 'settings';
-type WorkflowStepIoTab = 'input' | WorkflowStepIoCentreTab | 'output';
+export type WorkflowStepIoTab = 'input' | WorkflowStepIoCentreTab | 'output';
 
 /** What Test step asks the host's one test-run start for (Plan D `OD-D1`): pins travel unchanged as mock outputs. */
 export type WorkflowTestStepRequest = Readonly<{
@@ -102,7 +102,7 @@ export function WorkflowStepIoOverlay(
   props: Readonly<{
     draftStore: WorkflowEditorDraftStore;
     blockId: string;
-    initialTab: WorkflowStepIoCentreTab;
+    initialTab: WorkflowStepIoTab;
     onChange: (
       next: WorkflowEditorDraft,
       label?: string,
@@ -178,7 +178,7 @@ export function WorkflowStepIoOverlay(
       : (JSON.parse(facts) as [string, string, string]);
   const hasStepTab = props.renderStepTab !== null && (kind === 'step' || kind === 'code');
   const [centreTab, setCentreTab] = React.useState<WorkflowStepIoCentreTab>(
-    props.initialTab,
+    props.initialTab === 'step' ? 'step' : 'settings',
   );
   const shownCentre: WorkflowStepIoCentreTab = hasStepTab
     ? centreTab

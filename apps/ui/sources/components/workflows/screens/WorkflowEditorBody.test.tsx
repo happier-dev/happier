@@ -549,6 +549,19 @@ async function selectPromptRow(screen: Awaited<ReturnType<typeof renderScreen>>,
     await flushHookEffects();
 }
 
+it.each([1440, 390])('opens the debugged step automatically at %s px and lets the author close it', async width => {
+    viewport.window = { width, height: 900 };
+    paneState.detailsAvailable = width > 390;
+    const harness = await loadHarness();
+    const screen = await renderBody(harness, { debugRun: {
+        runId: 'failed-run', fromOccurrencePath: { blockId: 'analyze', scope: [] }, sourceAttemptId: 'failed-attempt',
+    } });
+    expect(screen.findHostByTestId('workflow-editor-step-io-close')).not.toBeNull();
+    await screen.pressByTestIdAsync('workflow-editor-step-io-close');
+    expect(screen.findHostByTestId('workflow-editor-step-io-close')).toBeNull();
+    await screen.unmount();
+});
+
 it.each(['root', 'nested'] as const)('opens and closes Step options through every real %s block control', async location => {
     const harness = await loadHarness();
     const { WorkflowInspector } = await import('../editor/WorkflowInspector');
