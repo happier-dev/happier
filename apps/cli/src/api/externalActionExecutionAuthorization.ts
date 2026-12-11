@@ -1320,11 +1320,9 @@ async function prepareOriginalAccountAction(
   const accountId = workflowBinding?.accountId ?? publisherAccountId;
   const retainedRequester = input.requesterCustody ? readRequesterAccountActionContext(input.requesterCustody) : null;
   // Match the ordinary-child projection. Consent and Session creation defaults belong to the parent invocation.
-  const retainedInvocation = retainedRequester?.invocation ? (() => {
-    const { presentUserConfirmation: _confirmation, reviewedParent: _review,
-      actionRequestAttributionV1: _attribution, sessionCreationDefaults: _creationDefaults, ...caller } = retainedRequester.invocation;
-    return caller;
-  })() : undefined;
+  const retainedInvocation = projectChildExternalActionRequesterInvocation({
+    retainedInvocation: retainedRequester?.invocation,
+  });
   if (input.requesterCustody && (!retainedRequester || input.target.kind !== 'machine'
     || input.requesterCustody.binding.accountId !== accountId
     || input.requesterCustody.binding.serverIdentityId !== input.serverIdentityId
@@ -3364,6 +3362,40 @@ async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'in
 export function readExternalActionRequesterInvocation(context: ActionExecutorContext): ExternalActionRequesterInvocationV1 | undefined {
   return projectExternalActionRequesterInvocationContextV1({ ...context,
     actionCaller: context.actionCaller ?? { kind: 'host' } }) ?? undefined;
+}
+
+/**
+ * Project a child requester invocation from an admitted parent requester or
+ * fallback Action context. Strips parent-only consent, review, attribution and
+ * Session-creation defaults while preserving Agent Session provenance.
+ */
+export function projectChildExternalActionRequesterInvocation(input: Readonly<{
+  retainedInvocation?: ExternalActionRequesterInvocationV1;
+  fallbackContext?: ActionExecutorContext;
+  authority?: ActionExecutorContext['authority'];
+}>): ExternalActionRequesterInvocationV1 | undefined {
+  if (input.retainedInvocation) {
+    const {
+      presentUserConfirmation: _confirmation,
+      reviewedParent: _review,
+      actionRequestAttributionV1: _attribution,
+      sessionCreationDefaults: _creationDefaults,
+      ...caller
+    } = input.retainedInvocation;
+    return caller;
+  }
+  const fallback = input.fallbackContext;
+  if (!fallback) return undefined;
+  const sessionCaller = fallback.actionCaller?.kind === 'session' ? fallback.actionCaller : undefined;
+  return readExternalActionRequesterInvocation({
+    ...fallback,
+    ...(sessionCaller ? {
+      actionCaller: { kind: 'host' as const },
+      surface: fallback.surface ?? ('agent' as const),
+      defaultSessionId: fallback.defaultSessionId ?? sessionCaller.sessionId,
+    } : {}),
+    ...(input.authority !== undefined ? { authority: input.authority } : {}),
+  });
 }
 
 export async function dispatchManagedMachineSetup(params: Omit<Parameters<typeof dispatchManagedSessionStart>[0], 'input'> & Readonly<{

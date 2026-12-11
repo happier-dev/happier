@@ -8,7 +8,7 @@ import { deploymentUnavailableDiagnostic } from '../deploymentFailure';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { MachineServicesDetailResultV1Schema, type AccountSettings, type ActionExecutorContext } from '@happier-dev/protocol';
-import { dispatchOriginalAccountAction, readExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
+import { dispatchOriginalAccountAction, projectChildExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { SavedHealthCheckSourceRead } from './readSavedHealthCheckSource';
 import { HealthCheckSetupPreviewResultV1Schema, type HealthCheckSetupPreviewInputV1, type HealthCheckSetupPreviewResultV1, type HealthCheckSourceConfigV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
@@ -486,26 +486,15 @@ export function createSavedHealthChecksHost(input: Readonly<{
                             externalAuthorization.binding,
                             seed.externalActionContext?.authority ?? seed.approvalContext?.authority,
                         );
-                        const fallbackCaller = seed.initiatingActionCaller?.kind === 'session'
-                            ? { kind: 'host' as const }
-                            : seed.initiatingActionCaller ?? seed.approvalContext?.actionCaller;
-                        const fallbackDefaultSessionId = seed.initiatingActionCaller?.kind === 'session'
-                            ? seed.initiatingActionCaller.sessionId
-                            : seed.approvalContext?.defaultSessionId ?? seed.session?.id;
-                        const invocation = requester.invocation ? (() => {
-                            const {
-                                presentUserConfirmation: _confirmation,
-                                reviewedParent: _review,
-                                actionRequestAttributionV1: _attribution,
-                                sessionCreationDefaults: _creationDefaults,
-                                ...caller
-                            } = requester.invocation;
-                            return caller;
-                        })() : readExternalActionRequesterInvocation({
-                            ...(seed.approvalContext ?? {}),
-                            ...(fallbackCaller ? { actionCaller: fallbackCaller } : {}),
-                            ...(fallbackDefaultSessionId ? { defaultSessionId: fallbackDefaultSessionId } : {}),
-                            ...(seed.surface === 'agent' ? { surface: 'agent' as const } : {}),
+                        const invocation = projectChildExternalActionRequesterInvocation({
+                            retainedInvocation: requester.invocation,
+                            fallbackContext: {
+                                ...(seed.approvalContext ?? {}),
+                                ...(seed.initiatingActionCaller ? { actionCaller: seed.initiatingActionCaller } : {}),
+                                ...(seed.surface === 'agent' ? { surface: 'agent' as const } : {}),
+                                ...(seed.session?.id && !seed.approvalContext?.defaultSessionId
+                                    ? { defaultSessionId: seed.session.id } : {}),
+                            },
                             authority,
                         });
                         const dispatched = await dispatchOriginalAccountAction({

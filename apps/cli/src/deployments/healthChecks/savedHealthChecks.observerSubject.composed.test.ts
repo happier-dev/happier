@@ -916,4 +916,100 @@ describe('saved health-check observer -> subject machines.services.detail reques
         expect(executeSpy).not.toHaveBeenCalled();
         expect(probeRequests).toEqual([]);
     });
+
+    it('preserves the Agent Session marker when requester.invocation is absent and only approvalContext carries the Session caller', async () => {
+        const home = await createSubjectHomeServer({
+            homeId,
+            subjectMachineId,
+            subjectCustodianAccountId: 'subject-custodian-alice',
+            allowedAccounts: new Set(['requester-bob']),
+            onDetail: () => ({ ok: true, result: makeServiceDetail(serviceId) }),
+        });
+        const bobCredentials: StoredCredentials = {
+            token: makeToken('requester-bob', 'account'),
+            encryption: null,
+            credentialProvenance: 'stored_session',
+        };
+        const f = await createAdoptedSource({
+            v: 1,
+            subject: { kind: 'machineService', machineId: subjectMachineId, serviceId },
+            checks: [check],
+        }, observerMachineId);
+        const observerRootAuth = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1,
+            token: 'observer-root-agent-fallback',
+            binding: {
+                accountId: 'requester-bob',
+                custodianAccountId: 'installed-observer-owner',
+                actionId: ACTION_INVOKE_ACTION_ID_V1,
+                accountEncryptionMode: 'plain',
+                authentication: { kind: 'account', tokenEpoch: 7 },
+                machineId: observerMachineId,
+                installationId: f.observer.installationId,
+                serverIdentityId: homeId,
+                target: { kind: 'machine', machineId: observerMachineId },
+                requestId: `observer-agent-fallback-${randomUUID()}`,
+                requestEnvelopeDigest: 'd'.repeat(43),
+            },
+        });
+        // Admit requester context WITHOUT a pre-populated invocation so the fallback projection runs.
+        const admitted = await runWithServerHttpBaseUrl(home.url, () => admitRequesterAccountActionContext({
+            authorization: observerRootAuth,
+            credentials: bobCredentials,
+            serverId: homeId,
+            serverIdentityId: homeId,
+            serverHttpBaseUrl: home.url,
+            isCurrent: async () => true,
+        }));
+        expect(admitted).not.toBeNull();
+        try {
+            const http = createPluginHttpFixture({
+                requestStream: async ({ url }) => ({ status: 200, finalUrl: url, headers: {}, chunks: (async function* () {})(), dispose: async () => {} }),
+                request: async () => { throw new Error('Unexpected buffered probe'); },
+            });
+            const healthHost = createSavedHealthChecksHost({
+                serverId: homeId,
+                homeServerIdentityId: homeId,
+                sourceAccountId: 'installed-observer-owner',
+                resolveAdoptedDefinitionSet: () => f.owner,
+                readObserver: () => f.observer,
+                openDomainArtifact: async () => null,
+            });
+            const actions = { execute: vi.fn() } as unknown as Parameters<typeof healthHost.bind>[1]['actions'];
+            const service = healthHost.bind({
+                ...f.seed,
+                // initiatingActionCaller intentionally omitted; only approvalContext carries the Agent Session caller.
+                approvalContext: {
+                    surface: 'agent',
+                    authority: 'present_user',
+                    actionCaller: { kind: 'session', sessionId: 'sess-bob-agent-fallback' },
+                    serverId: homeId,
+                    serverIdentityId: homeId,
+                    externalActionExecutionAuthorization: admitted!.authorization,
+                },
+            }, { actions, http })!;
+
+            const results = await service.read({ sourceInstanceId: 'health:subject', checkIds: ['http'] });
+            expect(results).toHaveLength(1);
+            expect(results[0]!.result.status).toBe('up');
+
+            const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(home.readDeliveredBody());
+            const openedCodec = openManagedControllerActionCodecV1({
+                authorization: delivered.executionAuthorization,
+                machineId: subjectMachineId,
+                installationId: home.subjectInstallationId,
+                serverIdentityId: homeId,
+                installationPrivateKey: home.privateKey,
+                includeInvocation: true,
+            });
+            expect(openedCodec?.invocation).toMatchObject({
+                caller: { kind: 'host' },
+                surface: 'agent',
+                authority: 'present_user',
+                defaultSessionId: 'sess-bob-agent-fallback',
+            });
+        } finally {
+            await admitted?.dispose();
+        }
+    });
 });
