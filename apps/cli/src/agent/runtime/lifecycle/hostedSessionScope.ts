@@ -50,6 +50,8 @@ export type HostedSessionScope = {
    * when it adds the Session). Absent in a one-Session runner: its command ends the process.
    */
   readonly end?: (exitCode: number) => void;
+  /** The primary runner binds its lock release before the host can report that it ended. */
+  releaseRunnerOwnership?: () => Promise<void>;
   readonly httpTransport?: HostedSessionHttpTransport;
   readonly accountChangesCheckpoint?: SessionAccountChangesCheckpoint;
   /** Work a planned host hand-over saves before it releases this Session's held Agents. */

@@ -135,12 +135,25 @@ export async function startSessionHost(params: Readonly<{
       if (ended) return;
       ended = true;
       httpTransport.retire();
-      sessions.delete(request.trackingKey);
       const failureCause = session.scope?.failureCause;
       // Process-wide async resources can outlive the Session that first used them.
       if (session.scope) session.scope.termination = null;
-      resolveEnded({ exitCode, ...(failureCause ? { failureCause } : {}) });
-      reclaimIdleMemory();
+      const reportEnd = (): void => {
+        sessions.delete(request.trackingKey);
+        resolveEnded({ exitCode, ...(failureCause ? { failureCause } : {}) });
+        reclaimIdleMemory();
+      };
+      // The daemon can launch a replacement as soon as it receives this exit. A shared host
+      // stays alive, so its PID would still make an unreleased runner lock appear active.
+      const releaseRunnerOwnership = session.scope?.releaseRunnerOwnership;
+      if (releaseRunnerOwnership) {
+        void releaseRunnerOwnership().then(reportEnd, () => {
+          reportEnd();
+          logger.warn('[session-host] Session runner ownership release failed');
+        });
+      } else {
+        reportEnd();
+      }
     };
     const launch = request.launch ?? {};
     // Admission can throw while parsing policy, before the async command starts.

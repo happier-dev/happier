@@ -19,6 +19,8 @@ import { addLocalSessionHostSession, endLocalSessionHostSession, publishLocalSes
 import { FeaturesResponseSchema, PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { createRunnerAgentSessionBootstrapAuthorization } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
+import { claimSessionRunnerOwnership, withSessionRunnerOwnership } from '@/daemon/sessionRunnerLock';
+import { isSessionRunnerActive } from '@/daemon/sessions/isSessionRunnerActive';
 import { HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
 import { readRunnerAgentSessionBootstrap } from '@/agent/runtime/session/process/runnerAgentSessionBootstrap';
 import { PLUGIN_MANIFEST as codexManifest } from '../../../../../../packages/plugins/codex/src/manifest';
@@ -800,6 +802,46 @@ describe('session host', () => {
     turnB.resolve();
     expect(await settledWithin(endedB)).toEqual({ exitCode: 0 });
     expect(hostExit).not.toHaveBeenCalled();
+  });
+
+  it('makes a hosted runner replaceable before reporting its planned restart to the daemon', async () => {
+    const sessionId = 'capability-restart-session';
+    const armed = deferred();
+    const commandLeaving = deferred();
+    const commandLeft = deferred();
+    const siblingTurn = deferred();
+    await startHost(async argv => {
+      if (argv[0] !== sessionId) return sessionInTurn(siblingTurn)();
+      try {
+        await withSessionRunnerOwnership(async () => {
+          await claimSessionRunnerOwnership(sessionId);
+          const termination = registerRunnerTerminationHandlers({
+            process: hostProcess, exit: hostExit, onTerminate: () => undefined,
+          });
+          armed.resolve();
+          await termination.whenTerminated;
+          await commandLeaving.promise;
+        });
+      } finally {
+        commandLeft.resolve();
+      }
+    });
+    const sibling = add('capability-restart-sibling');
+    const ended = add(sessionId);
+    const readRunnerActive = () => isSessionRunnerActive({ sessionId, trackedSessions: [] });
+    try {
+      await armed.promise;
+      await expect(readRunnerActive()).resolves.toBe(true);
+      expect(host!.endSession(sessionId)).toEqual({ status: 'termination_requested' });
+      await expect(ended).resolves.toEqual({ exitCode: 0 });
+      await expect(readRunnerActive()).resolves.toBe(false);
+      expect(host!.watchSession('capability-restart-sibling')).toBe(sibling);
+      expect(hostExit).not.toHaveBeenCalled();
+    } finally {
+      commandLeaving.resolve();
+      siblingTurn.resolve();
+      await Promise.all([commandLeft.promise, sibling]);
+    }
   });
 
   it('ends only the Session whose own work raised a fatal error, and only on its own end', async () => {

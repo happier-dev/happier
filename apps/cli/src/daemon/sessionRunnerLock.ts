@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import { hashProcessCommand, readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 
+import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { configuration } from '@/configuration';
 import { ensureProtectedLocalStateDirectory } from '@/utils/fs/protectedLocalState';
 
@@ -27,15 +28,21 @@ const sessionRunnerOwnership = new AsyncLocalStorage<SessionRunnerOwnership>();
 /** Only primary CLI runners enter this scope; API clients and sidechains do not own runner locks. */
 export async function withSessionRunnerOwnership<T>(run: () => Promise<T>): Promise<T> {
   const ownership: SessionRunnerOwnership = { closed: false, claims: new Map() };
+  let release: Promise<void> | undefined;
+  const releaseOwnership = (): Promise<void> => {
+    ownership.closed = true;
+    return release ??= Promise.all([...ownership.claims.values()].map(async (claim) => {
+      const lock = await claim.catch(() => null);
+      await lock?.release();
+    })).then(() => undefined);
+  };
+  const hosted = readHostedSessionScope();
+  if (hosted?.end) hosted.releaseRunnerOwnership = releaseOwnership;
   return sessionRunnerOwnership.run(ownership, async () => {
     try {
       return await run();
     } finally {
-      ownership.closed = true;
-      await Promise.all([...ownership.claims.values()].map(async (claim) => {
-        const lock = await claim.catch(() => null);
-        await lock?.release();
-      }));
+      await releaseOwnership();
     }
   });
 }
