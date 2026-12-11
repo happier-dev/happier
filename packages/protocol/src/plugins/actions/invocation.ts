@@ -719,8 +719,8 @@ export function createPluginActionPresentUserGate<TAction>(deps: Readonly<{
     invocationAuthority?: ActionRequiredAuthority;
     sessionId?: string;
     signal?: AbortSignal;
-    /** Host-only replay fence for an already-approved durable intent. */
-    requireCurrentIntent?: true;
+    /** Host-only mandatory round, or consent that an exact reviewed child can supply. */
+    requireCurrentIntent?: true | 'ifUnreviewed';
     /** Private original Action evidence; never contributed Action input or a waiver. */
     reviewedChildContext?: ActionExecutorContext;
   }>): Promise<PluginActionPresentUserGateResult<TAction>>;
@@ -760,6 +760,7 @@ export function createPluginActionPresentUserGate<TAction>(deps: Readonly<{
       const initialPolicy = reviewedChildAdmitted ? undefined : evaluatePresentUserPolicy(initial.policy, args);
       if (initialPolicy && initialPolicy.outcome !== 'visible') return presentUserUnavailable(initialPolicy.code);
       const requiresCurrentIntent = args.requireCurrentIntent === true
+        || (args.requireCurrentIntent === 'ifUnreviewed' && !reviewedChildAdmitted)
         || initialPolicy?.requiresCurrentIntent;
       const reviewedChildAdmission = reviewedChildAdmitted ? { reviewedChild: true as const } : {};
       if (!requiresCurrentIntent) {

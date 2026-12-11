@@ -50,6 +50,7 @@ vi.mock('axios', () => ({
     default: {
         // The credential transport reads Axios defaults before the HTTP boundary.
         defaults: {},
+        interceptors: { request: { use: vi.fn() } },
         get: axiosGetMock,
         post: axiosPostMock,
     },
@@ -72,6 +73,18 @@ vi.mock('@/features/serverFeaturesClient', () => ({
         },
     })),
 }));
+
+const plainAccountCurrentness = {
+    status: 200,
+    data: {
+        mode: 'plain',
+        version: 1,
+        signingKeyFingerprint: null,
+        contentKeyFingerprint: null,
+        updatedAt: 0,
+        recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+    },
+};
 
 // In-memory Settings and resource persistence boundaries for the custody tests.
 // The companion resources test exercises the real HTTP/crypto/Action composition.
@@ -346,6 +359,7 @@ describe('createAccountPluginSecretCustodyRouter', () => {
             savedSecretCatalogState: catalogState });
         axiosGetMock.mockImplementation(async (url: string, config: { params?: unknown }) => {
             const path = new URL(url).pathname;
+            if (path === '/v1/account/encryption/currentness') return plainAccountCurrentness;
             if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
             if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 4 } };
             expect(path).toBe('/v1/account/saved-secrets/resources/materials');
@@ -915,6 +929,7 @@ describe('createAccountPluginSecretCustodyRouter', () => {
         resetActiveAccountSettingsSnapshotForTests();
         readStoredCredentialsMock.mockResolvedValue(credentials);
         axiosGetMock.mockImplementation(async (url: string) => {
+            if (url.endsWith('/v1/account/encryption/currentness')) return plainAccountCurrentness;
             if (url.endsWith('/v2/account/settings')) {
                 return { status: 200, data: { content: { t: 'plain', v: {} }, version: 4 } };
             }
@@ -974,6 +989,7 @@ describe('createAccountPluginSecretCustodyRouter', () => {
         resetActiveAccountSettingsSnapshotForTests();
         readStoredCredentialsMock.mockResolvedValue(credentials);
         axiosGetMock.mockImplementation((url: string) => {
+            if (url.endsWith('/v1/account/encryption/currentness')) return Promise.resolve(plainAccountCurrentness);
             if (url.endsWith('/v2/account/settings')) {
                 accountSettingsReads += 1;
                 if (accountSettingsReads === 1) {

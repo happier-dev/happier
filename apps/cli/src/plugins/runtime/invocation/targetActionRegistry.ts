@@ -1507,9 +1507,14 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     }
                     : {}),
             });
-            // A proposed shared save is admitted only by the reviewed current-intent round,
-            // so it takes that round even when the Action's own policy needs none.
+            // A shared save needs consent even when the Action's own policy needs none.
             const proposesSharedSave = readReviewedSharedSaveAdmission(preparedInput.input, () => {}) !== undefined;
+            const requiresIntentRound = invocation.requireCurrentIntent === true
+                || invocation.approvalContext?.actionAutomationAdmission?.selection.before.length
+                || [...(invocation.approvalContext?.actionAutomationAdmission?.selection.before ?? []),
+                    ...(invocation.approvalContext?.actionAutomationAdmission?.selection.after ?? [])]
+                    .some(row => row.consent && row.consent.status !== 'current');
+            const requireCurrentIntent = requiresIntentRound ? true : proposesSharedSave && 'ifUnreviewed';
             const assertSharedSaveCurrent = () => {
                 if (lifetime.signal.aborted || !indexed.isCurrent()) {
                     throw new PluginError({ code: 'plugin_action_generation_retired', message: 'Shared save Action authority retired' });
@@ -1523,12 +1528,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     ...(invocation.sessionId ? { sessionId: invocation.sessionId } : {}),
                     signal: lifetime.signal,
                     ...(invocation.replayPlacement ? { replayPlacement: invocation.replayPlacement } : {}),
-                    ...(invocation.requireCurrentIntent === true || proposesSharedSave
-                        || invocation.approvalContext?.actionAutomationAdmission?.selection.before.length
-                        || [...(invocation.approvalContext?.actionAutomationAdmission?.selection.before ?? []),
-                            ...(invocation.approvalContext?.actionAutomationAdmission?.selection.after ?? [])]
-                            .some(row => row.consent && row.consent.status !== 'current')
-                        ? { requireCurrentIntent: true as const } : {}),
+                    ...(requireCurrentIntent ? { requireCurrentIntent } : {}),
                     ...(invocation.approvalContext ? { approvalContext: invocation.approvalContext } : {}),
                     ...(invocation.requestCurrentIntent ? {
                         requestCurrentIntent: async (request: TargetActionCurrentIntentRequest) => {

@@ -12,7 +12,7 @@ import { createPluginInvocationSecretRedactor } from './services/logger';
 import { createTargetActionInvocationRegistry } from './targetActionRegistry';
 
 describe('reviewed shared-save Action admission', () => {
-    it.each(['reviewed', 'normalized', 'mutatedPurpose', 'replay', 'confirmedParent', 'cancel', 'stale', 'mismatch', 'proposedOnly', 'missingPurpose', 'wrongAudience', 'wrongId'] as const)(
+    it.each(['reviewed', 'normalized', 'mutatedPurpose', 'replay', 'confirmedParent', 'differentParent', 'cancel', 'stale', 'mismatch', 'proposedOnly', 'missingPurpose', 'wrongAudience', 'wrongId'] as const)(
         'uses real declaration and Account custody after %s admission', async scenario => {
             const pluginId = 'acme.shared-save';
             const occurrenceId = 'shared-save-1' as PluginRuntimeOccurrenceId;
@@ -76,8 +76,10 @@ describe('reviewed shared-save Action admission', () => {
                     ...(scenario === 'replay' ? { requireCurrentIntent: true, isApprovalRequiredByActionSettings: () => false } : {}),
                     // COR3-171 r4: the app's confirmation dialog carries consent for the exact
                     // action.invoke wrapper; the host admits this Action as its reviewed child.
-                    ...(scenario === 'confirmedParent' ? { approvalContext: { hostReviewedChild: createHostReviewedChildPortV1({
-                        actionId: 'action.invoke', input: { action: { pluginId, localId: 'save' }, input }, context: {}, reviewAdmitted: true,
+                    ...(scenario === 'confirmedParent' || scenario === 'differentParent' ? { approvalContext: { hostReviewedChild: createHostReviewedChildPortV1({
+                        actionId: 'action.invoke', input: { action: { pluginId, localId: 'save' },
+                            input: scenario === 'confirmedParent' ? input : { ...input, audience: { teamGrants: ['other-team'] } },
+                        }, context: {}, reviewAdmitted: true,
                     }) } } : {}),
                     requestCurrentIntent: async request => {
                         approvals++;
@@ -92,7 +94,7 @@ describe('reviewed shared-save Action admission', () => {
                 // Action whose own policy needs none (W2-PLATFORM-QA-164: Neon connections-save from the CLI).
                 expect(approvals).toBe(scenario === 'confirmedParent' ? 0 : 1);
                 if (scenario === 'reviewed' || scenario === 'normalized' || scenario === 'mutatedPurpose' || scenario === 'replay'
-                    || scenario === 'confirmedParent' || scenario === 'proposedOnly') {
+                    || scenario === 'confirmedParent' || scenario === 'differentParent' || scenario === 'proposedOnly') {
                     expect(result).toEqual({ status: 'executed', value: { ref: 'happier:shared-secret:v1:reviewed-resource', resourceRevision: 1 } });
                     expect(admissions.at(-1)).toMatchObject({ id: 'database', purpose: 'data.connection',
                         audience: { teamGrants: ['reviewed-team'] } });

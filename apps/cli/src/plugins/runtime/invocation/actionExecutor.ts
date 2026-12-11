@@ -345,8 +345,8 @@ export function createTargetActionExecutor(deps: Readonly<{
     signal?: AbortSignal;
     /** Immutable replay subject injected only by the host dispatcher. */
     replayPlacement?: TargetActionApprovalReplayPlacementV1;
-    /** Require consent for this admission even when the initial policy does not ask. */
-    requireCurrentIntent?: true;
+    /** Require consent when the initial policy does not ask. */
+    requireCurrentIntent?: true | 'ifUnreviewed';
     approvalContext?: ActionExecutorContext;
     requestCurrentIntent?: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
   }>;
@@ -520,7 +520,7 @@ export function createTargetActionExecutor(deps: Readonly<{
         ...(args.invocationAuthority === undefined ? {} : { invocationAuthority: args.invocationAuthority }),
         ...(args.sessionId === undefined ? {} : { sessionId: args.sessionId }),
         ...(args.signal === undefined ? {} : { signal: args.signal }),
-        ...(args.requireCurrentIntent === true ? { requireCurrentIntent: true as const } : {}),
+        ...(args.requireCurrentIntent ? { requireCurrentIntent: args.requireCurrentIntent } : {}),
         ...(args.approvalContext ? { reviewedChildContext: args.approvalContext } : {}),
       });
       if (admission.status !== 'admitted') {
