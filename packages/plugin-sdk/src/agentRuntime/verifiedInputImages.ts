@@ -3,9 +3,19 @@ import type { AgentSessionInputFilesService, AgentSessionVerifiedImageInput } fr
 
 type VerifiedAgentImage = AgentSessionVerifiedImageInput & Readonly<{ base64: string }>;
 
+export type AgentInputImageUnavailableSendResult = {
+  status: 'rejected';
+  retryable: false;
+  diagnostic: {
+    code: 'browser_media_unavailable';
+    message: string;
+    severity: 'error';
+  };
+};
+
 export class AgentInputImageUnavailableError extends Error {
-  readonly code: 'browser_media_unavailable' = 'browser_media_unavailable';
-  readonly retryable: false = false;
+  readonly code: AgentInputImageUnavailableSendResult['diagnostic']['code'] = 'browser_media_unavailable';
+  readonly retryable: AgentInputImageUnavailableSendResult['retryable'] = false;
 
   constructor(cause: 'attachment' | 'model' = 'attachment') {
     super(cause === 'model'
@@ -14,11 +24,11 @@ export class AgentInputImageUnavailableError extends Error {
     this.name = 'AgentInputImageUnavailableError';
   }
 
-  toSendResult() {
+  toSendResult(): AgentInputImageUnavailableSendResult {
     return {
-      status: 'rejected' as const,
+      status: 'rejected',
       retryable: this.retryable,
-      diagnostic: { code: this.code, message: this.message, severity: 'error' as const },
+      diagnostic: { code: this.code, message: this.message, severity: 'error' },
     };
   }
 }

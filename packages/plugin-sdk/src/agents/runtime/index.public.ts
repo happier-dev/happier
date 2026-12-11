@@ -273,7 +273,7 @@ export type { AgentSessionHooksService } from '../../agentRuntime/projections.js
 export { classifyManagedSessionHookRpcFailure } from '../../agentRuntime/managedHooks.js';
 export type { AgentSessionHostServices } from '../../agentRuntime/projections.js';
 export type { AgentSessionInputFilesService } from '../../agentRuntime/projections.js';
-export { AgentInputImageUnavailableError, readAgentInputImageReferences, resolveVerifiedAgentInputImages } from '../../agentRuntime/verifiedInputImages.js';
+export { AgentInputImageUnavailableError, readAgentInputImageReferences, resolveVerifiedAgentInputImages, type AgentInputImageUnavailableSendResult } from '../../agentRuntime/verifiedInputImages.js';
 export type { AgentSessionVerifiedImageInput } from '../../agentRuntime/projections.js';
 export type { AgentSessionHappierToolsService } from '../../agentRuntime/projections.js';
 export type { AgentSessionNativeHomeService } from '../../agentRuntime/projections.js';
