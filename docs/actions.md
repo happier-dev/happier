@@ -6330,6 +6330,9 @@ accepted duration.
 Account-backed Agent Session Actions use the requester's existing Home authority
 for reads and mutations. Home applies Session access and content disclosure to
 the final operands, including operands returned by Action hooks.
+Installed Agent Stop, Archive and Unarchive use a Machine held by the
+requester's Account. A share of another Account's Machine grants Machine access
+while custody stays with that Account.
 An Agent can answer permission prompts, set the permission mode, and change the
 approval reviewer only for its current Session.
 Workflow Review retains its admitted Review corpus. External MCP and plugin

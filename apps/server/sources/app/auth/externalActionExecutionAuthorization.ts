@@ -530,6 +530,10 @@ export async function resolveExternalActionExecutionMachineAdmissionInTx(
     const admission = await resolveExternalActionExecutionMachineAccessInTx(reader, input);
     if (admission.kind !== 'admitted' || !input.carrier) return admission;
     const origin = input.sessionActionOrigin ?? input.executionBinding?.sessionActionOrigin;
+    if (isExternalActionHomeRelayAccountEligible({ accountId: input.actorAccountId,
+        custodianAccountId: admission.custodianAccountId, sessionActionOrigin: origin })) return admission;
+    // Installed Agent lifecycle Actions use the requester's Account custody.
+    if (isLedSubtreeSessionLifecycleActionId(input.actionId)) return { kind: 'denied', code: 'custodian_only' };
     if (origin && input.carrier === 'select') {
         const source = input.sessionActionSource;
         const target = input.envelope?.target;
@@ -544,9 +548,7 @@ export async function resolveExternalActionExecutionMachineAdmissionInTx(
             || spec.surfaces.agent && spec.bindings.rpcMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TERMINATE))
             || readSessionOperationGetRpcMethodV1(input.actionId, origin)) return admission;
     }
-    return isExternalActionHomeRelayAccountEligible({ accountId: input.actorAccountId,
-        custodianAccountId: admission.custodianAccountId, sessionActionOrigin: origin })
-        ? admission : { kind: 'denied', code: 'access_denied' };
+    return { kind: 'denied', code: 'access_denied' };
 }
 
 /**

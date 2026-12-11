@@ -8,11 +8,13 @@ import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc'
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { auth, type ExternalActionExecutionAuthorizationMintInput } from './auth';
-import { resolveExternalActionExecutionMachineAdmissionInTx } from './externalActionExecutionAuthorization';
+import { projectExternalActionMachineAdmissionRefusalCause, resolveExternalActionExecutionMachineAdmissionInTx } from './externalActionExecutionAuthorization';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 
 describe('external Action mint availability classification', () => {
     let harness: LightSqliteHarness;
@@ -30,7 +32,8 @@ describe('external Action mint availability classification', () => {
     async function fixture() {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id,
-            metadata: encodePlainMachineStoredContent({ host: 'availability', platform: 'linux' }),
+            metadata: encodePlainMachineStoredContent({ host: 'availability', platform: 'linux',
+                happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
             installationId: crypto.randomUUID(), installationPublicKey: Uint8Array.from(tweetnacl.sign.keyPair().publicKey),
             active: true, lastActiveAt: new Date(),
@@ -63,6 +66,48 @@ describe('external Action mint availability classification', () => {
         expect(admission).toMatchObject({ kind: 'denied', code: 'invalid_envelope',
             failureCause: { phase: 'external_action.envelope_admission', errorClass: expect.stringMatching(/^\$?ZodError$/) } });
     });
+
+    it.each([
+        ['session.stop', 'custodian_only'],
+        ['session.archive', 'unsupported_operation'],
+        ['session.unarchive', 'unsupported_operation'],
+    ] as const)(
+        'requires requester-owned custody for installed %s on Full and Restricted Machines', async (actionId, code) => {
+            const { account: custodian, machine, envelope } = await fixture();
+            const { account: requester, machine: requesterMachine, envelope: ownEnvelope } = await fixture();
+            const session = await db.session.create({ data: { accountId: requester.id,
+                tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+            const origin = SessionActionRpcOriginV1Schema.parse({ v: 1,
+                caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+                sourceTurnId: 'lifecycle-turn', callerPermissionMode: 'default', requestId: envelope.requestId });
+            const request = { actorAccountId: requester.id, machineId: machine.id, actionId, envelope,
+                carrier: 'select' as const, sessionActionOrigin: origin,
+                sessionActionSource: { machineId: machine.id, installationId: machine.installationId! } };
+
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                actorAccountId: custodian.id, machineId: machine.id,
+                principal: { kind: 'account', accountId: requester.id }, level: 'view',
+            }))).toMatchObject({ kind: 'saved', readiness: 'ready' });
+            for (const accessClass of ['full', 'restricted'] as const) {
+                await db.machine.update({ where: { id: machine.id }, data: { accessClass } });
+                const admission = await resolveExternalActionExecutionMachineAdmissionInTx(db, request);
+                expect(admission, accessClass).toEqual({ kind: 'denied', code });
+                if (admission.kind === 'denied') {
+                    expect(projectExternalActionMachineAdmissionRefusalCause(admission))
+                        .toMatchObject({ phase: 'execution_authorization', errorCode: code });
+                }
+            }
+
+            const ownRequest = { actorAccountId: requester.id, machineId: requesterMachine.id, actionId,
+                envelope: ownEnvelope, carrier: 'select' as const };
+            const admitted = { kind: 'admitted', custodianAccountId: requester.id };
+            expect(await resolveExternalActionExecutionMachineAdmissionInTx(db, ownRequest)).toMatchObject(admitted);
+            expect(await resolveExternalActionExecutionMachineAdmissionInTx(db, { ...ownRequest,
+                sessionActionOrigin: { ...origin, requestId: ownEnvelope.requestId },
+                sessionActionSource: { machineId: requesterMachine.id, installationId: requesterMachine.installationId! },
+            })).toMatchObject(admitted);
+        },
+    );
 
     it('uses one current Machine row for installation admission and dispatch capability', async () => {
         const { account, machine, envelope, input } = await fixture();
