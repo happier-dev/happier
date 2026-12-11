@@ -57,7 +57,7 @@ async function measureManagedRows<T>(read: () => Promise<T>) {
                         const select: unknown = query && typeof query === 'object' ? Reflect.get(query, 'select') : undefined;
                         const readsControllerPresence = key === 'machine' && select !== null && typeof select === 'object'
                             && Reflect.get(select, 'active') === true && Reflect.get(select, 'installationId') === true
-                            && !('grants' in select);
+                            && !('grants' in select) && !('metadata' in select);
                         if (readsControllerPresence) controllerPresenceQueries += 1;
                         if (key === 'machine' && select && typeof select === 'object' && 'grants' in select) machineRoleReads += 1;
                         if (key === 'managedMachine') managedQueries += 1;
