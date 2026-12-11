@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 
@@ -39,10 +39,10 @@ describe('native referral webhook product matching', () => {
 });
 
 describe('native customer referral offers', () => {
-    let harness: LightSqliteHarness;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-native-referrals-' });
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-native-referrals-' });
     }, 120_000);
     afterAll(async () => harness?.close());
 
@@ -149,15 +149,25 @@ describe('native customer referral offers', () => {
                 transaction_id: 'apple-renewal', purchased_at_ms: applePurchaseAt + 30 * 86_400_000,
                 price_in_purchased_currency: 5.99 };
             const appleRewards = () => db.customerReferralReward.findMany({ where: { referrerId: appleReferrer.id } });
-            await notify(appleRenewal);
-            await expect(appleRewards()).resolves.toEqual([expect.objectContaining({ state: 'qualified', friendAmountMinor: 599 })]);
             const appleRefund = { ...appleRenewal, type: 'CANCELLATION', id: 'apple-refund', cancel_reason: 'CUSTOMER_SUPPORT',
                 price_in_purchased_currency: -5.99, event_timestamp_ms: appleRenewal.purchased_at_ms + 1_000 };
             await notify(appleRefund);
-            await expect(appleRewards()).resolves.toEqual([expect.objectContaining({ state: 'revoked' })]);
-            await notify({ ...appleRenewal, type: 'REFUND_REVERSED', id: 'apple-refund-reversed',
-                event_timestamp_ms: appleRenewal.purchased_at_ms + 2_000 });
+            const refundEntry = () => db.billingRevenueEntry.findUniqueOrThrow({ where: { id: 'revenuecat:event:apple-refund' } });
+            await expect(refundEntry()).resolves.toMatchObject({ relatedEntryId: null, grossCents: -599 });
+            await notify(appleRenewal);
+            await expect(appleRewards()).resolves.toEqual([expect.objectContaining({ state: 'pending', renewalOrderId: null })]);
+            await expect(refundEntry()).resolves.toMatchObject({ relatedEntryId: 'revenuecat:event:apple-payment-2', grossCents: -599 });
             await notify(appleRefund);
+            await expect(appleRewards()).resolves.toEqual([expect.objectContaining({ state: 'pending', renewalOrderId: null })]);
+            const reversal = { ...appleRenewal, type: 'REFUND_REVERSED', id: 'apple-refund-reversed',
+                event_timestamp_ms: appleRenewal.purchased_at_ms + 2_000 };
+            await notify(reversal);
+            await expect(appleRewards()).resolves.toEqual([expect.objectContaining({ state: 'qualified', friendAmountMinor: 599 })]);
+            const laterRefund = { ...appleRefund, id: 'apple-refund-again', event_timestamp_ms: appleRenewal.purchased_at_ms + 3_000 };
+            await notify(laterRefund);
+            await expect(appleRewards()).resolves.toEqual([expect.objectContaining({ state: 'revoked' })]);
+            await notify({ ...reversal, id: 'apple-refund-reversed-again', event_timestamp_ms: appleRenewal.purchased_at_ms + 4_000 });
+            await notify(laterRefund);
             await expect(appleRewards()).resolves.toEqual([expect.objectContaining({ state: 'qualified', friendAmountMinor: 599 })]);
             await db.account.delete({ where: { id: appleFirst.id } });
             expect((await offer(appleSecond.id, 'app_store')).json()).toEqual({ kind: 'web_discount' });

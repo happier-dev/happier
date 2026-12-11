@@ -168,18 +168,23 @@ describe('verified revenue movements on SQLite', () => {
         const secondAt = Date.parse('2026-02-05T12:00:00.000Z');
         const base = { app_user_id: account.id, transaction_id: 'same-transaction',
             original_transaction_id: 'original-series', currency: 'USD', environment: 'PRODUCTION' };
+        const secondRefund = { ...base, id: 'refund-two', type: 'CANCELLATION', cancel_reason: 'CUSTOMER_SUPPORT',
+            price_in_purchased_currency: -3.99, purchased_at_ms: secondAt,
+            event_timestamp_ms: Date.parse('2026-02-10T12:00:00.000Z') };
+        const refundKey = { id: 'revenuecat:event:refund-two' };
+        const readRefund = () => db.billingRevenueEntry.findUniqueOrThrow({ where: refundKey });
         try {
+            expect((await send(secondRefund)).statusCode).toBe(200);
             expect((await send({ ...base, id: 'renewal-one', type: 'RENEWAL',
                 price_in_purchased_currency: 2.99, commission_percentage: 0.3, tax_percentage: 0.05,
                 purchased_at_ms: firstAt, event_timestamp_ms: firstAt })).statusCode).toBe(200);
+            await expect(readRefund()).resolves.toMatchObject({ relatedEntryId: null });
             expect((await send({ ...base, id: 'renewal-two', type: 'RENEWAL',
                 price_in_purchased_currency: 3.99, purchased_at_ms: secondAt, event_timestamp_ms: secondAt })).statusCode).toBe(200);
-            expect((await send({ ...base, id: 'refund-two', type: 'CANCELLATION', cancel_reason: 'CUSTOMER_SUPPORT',
-                price_in_purchased_currency: -3.99, purchased_at_ms: secondAt,
-                event_timestamp_ms: Date.parse('2026-02-10T12:00:00.000Z') })).statusCode).toBe(200);
-            expect((await send({ ...base, id: 'refund-two', type: 'CANCELLATION', cancel_reason: 'CUSTOMER_SUPPORT',
-                price_in_purchased_currency: -3.99, purchased_at_ms: secondAt,
-                event_timestamp_ms: Date.parse('2026-02-10T12:00:00.000Z') })).statusCode).toBe(200);
+            await expect(readRefund()).resolves.toMatchObject({ relatedEntryId: 'revenuecat:event:renewal-two' });
+            // Before the migration, an early refund had no linked charge or stored purchase timestamp.
+            await db.billingRevenueEntry.update({ where: refundKey, data: { relatedEntryId: null, providerPurchasedAt: null } });
+            expect((await send(secondRefund)).statusCode).toBe(200);
             expect((await send({ ...base, id: 'refund-unlinked', transaction_id: 'missing-purchase',
                 type: 'CANCELLATION', cancel_reason: 'CUSTOMER_SUPPORT',
                 price_in_purchased_currency: -1.99, purchased_at_ms: firstAt,

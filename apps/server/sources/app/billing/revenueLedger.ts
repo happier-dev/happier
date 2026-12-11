@@ -272,9 +272,10 @@ export async function recordVerifiedPolarTeamOrders(
 export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: NodeJS.ProcessEnv): Promise<void> {
     if (!isServerFeatureEnabledForRequest('plans', env) || event.environment === 'SANDBOX' || event.store === 'TEST_STORE') return;
     const id = event.id && `revenuecat:event:${event.id}`;
+    const transactionId = event.transaction_id;
     const currency = verifiedCurrency(event.currency ?? undefined);
     const price = event.price_in_purchased_currency;
-    if (!id || !event.transaction_id || !currency || typeof price !== 'number' || !Number.isFinite(price)
+    if (!id || !transactionId || !currency || typeof price !== 'number' || !Number.isFinite(price)
         || !Number.isSafeInteger(Math.round(price * 100))) return;
     const isPurchase = event.type === 'INITIAL_PURCHASE' || event.type === 'RENEWAL' || event.type === 'NON_RENEWING_PURCHASE';
     const isRefund = event.type === 'CANCELLATION' && event.cancel_reason === 'CUSTOMER_SUPPORT';
@@ -298,14 +299,8 @@ export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: 
             await settleAppleReferralCreditInTx(tx, presentAccountId, nativeReferral.appleOffer, purchaseTime);
         }
         if (absoluteCents === 0) return;
-        let relatedEntryId: string | null = null;
-        if (!isPurchase) {
-            const purchases = await tx.billingRevenueEntry.findMany({ where: {
-                provider: 'revenuecat', kind: 'purchase', providerTransactionId: event.transaction_id,
-                ...(purchaseTime ? { occurredAt: purchaseTime } : {}),
-            }, select: { id: true } });
-            if (purchases.length === 1) relatedEntryId = purchases[0]!.id;
-        }
+        const transaction = { provider: 'revenuecat', providerTransactionId: transactionId, currency };
+        const relatedEntryId = isPurchase ? null : await findRevenueCatPurchaseInTx(tx, transaction, purchaseTime);
         const grossCents = isRefund ? -absoluteCents : absoluteCents;
         const deductionRate = (event.tax_percentage ?? 0) + (event.commission_percentage ?? 0);
         const validRates = [event.tax_percentage, event.commission_percentage]
@@ -324,26 +319,55 @@ export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: 
         const entry = await tx.billingRevenueEntry.upsert({ where: { id }, create: {
             id, accountId: presentAccountId, provider: 'revenuecat',
             kind: isPurchase ? 'purchase' : isRefund ? 'refund' : 'refund_reversed', externalId: event.id!,
-            providerTransactionId: event.transaction_id, relatedEntryId,
+            providerTransactionId: transactionId, relatedEntryId, providerPurchasedAt: isPurchase ? null : purchaseTime,
             grossCents, feeCents, feeEstimated: true, netCents: grossCents - feeCents,
             currency, featureKey: nativeReferral?.productId ?? event.product_id ?? null, occurredAt,
             nativeReferralChain: milestone ? chain : null, nativeReferralMilestone: milestone,
-        }, update: {}, select: { accountId: true, nativeReferralChain: true, featureKey: true, relatedEntryId: true } });
-        if (entry.relatedEntryId) {
+        }, update: {}, select: {
+            accountId: true, nativeReferralChain: true, featureKey: true, relatedEntryId: true, providerPurchasedAt: true,
+        } });
+
+        let correctedPurchaseId = entry.relatedEntryId;
+        if (isPurchase) {
+            const pending = { ...transaction, relatedEntryId: null, providerPurchasedAt: occurredAt,
+                kind: { in: ['refund', 'refund_reversed'] } };
+            const correction = await tx.billingRevenueEntry.findFirst({ where: pending, select: { id: true } });
+            if (correction && await findRevenueCatPurchaseInTx(tx, transaction, occurredAt) === id) {
+                await tx.billingRevenueEntry.updateMany({ where: pending, data: { relatedEntryId: id } });
+                correctedPurchaseId = id;
+            }
+        } else if (!correctedPurchaseId && (relatedEntryId || (purchaseTime && !entry.providerPurchasedAt))) {
+            // Older unlinked corrections can recover the missing purchase timestamp on replay.
+            const linked = await tx.billingRevenueEntry.updateMany({
+                where: { id, ...transaction, relatedEntryId: null,
+                    OR: [{ providerPurchasedAt: null }, { providerPurchasedAt: purchaseTime }] },
+                data: { relatedEntryId, providerPurchasedAt: purchaseTime },
+            });
+            if (linked.count > 0) correctedPurchaseId = relatedEntryId;
+        }
+        if (correctedPurchaseId) {
             const purchase = await tx.billingRevenueEntry.findUnique({
-                where: { id: entry.relatedEntryId },
+                where: { id: correctedPurchaseId },
                 select: { accountId: true, nativeReferralChain: true, featureKey: true, corrections: latestNativeCorrection },
             });
             if (purchase?.corrections[0]?.kind === 'refund') {
-                await revokeUnusedReferralRewardsForOrderInTx(tx, entry.relatedEntryId);
+                await revokeUnusedReferralRewardsForOrderInTx(tx, correctedPurchaseId);
             } else if (purchase?.accountId && purchase.nativeReferralChain && purchase.featureKey) {
                 await earnNativeReferralRewardInTx(tx, purchase.accountId, purchase.nativeReferralChain, purchase.featureKey);
             }
-        }
-        if (entry.accountId && entry.nativeReferralChain && entry.featureKey) {
+        } else if (entry.accountId && entry.nativeReferralChain && entry.featureKey) {
             await earnNativeReferralRewardInTx(tx, entry.accountId, entry.nativeReferralChain, entry.featureKey);
         }
-    }, { isolationLevel: nativeReferral || isRefund || isReversal ? 'Serializable' : undefined });
+    }, { isolationLevel: 'Serializable' });
+}
+
+async function findRevenueCatPurchaseInTx(tx: Tx, transaction: Readonly<{
+    provider: string; providerTransactionId: string; currency: string;
+}>, purchasedAt: Date | null): Promise<string | null> {
+    const purchases = await tx.billingRevenueEntry.findMany({ where: {
+        ...transaction, kind: 'purchase', ...(purchasedAt ? { occurredAt: purchasedAt } : {}),
+    }, take: 2, select: { id: true } });
+    return purchases.length === 1 ? purchases[0]!.id : null;
 }
 
 // The provider event timestamp decides the settlement, even when notifications are delivered out of order.

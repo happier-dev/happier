@@ -598,9 +598,11 @@ erDiagram
 Cloud Plans enables a server-only revenue and cost source. Verified Polar orders,
 refunds and dispute transitions, plus authenticated RevenueCat events, write
 idempotent `BillingRevenueEntry` movements. RevenueCat event IDs distinguish charged
-renewals even when their transaction IDs match; transaction IDs remain correlation
-fields. Financial rows keep their amounts after Account erasure, while the Account
-foreign key is set to null.
+renewals even when their transaction IDs match. The ledger preserves a correction's
+purchase timestamp so it can link the correction to the matching charge in either
+delivery order and reconcile referral eligibility in the same transaction. Financial
+rows keep their amounts after Account erasure, while the Account foreign key is set
+to null.
 
 `OperatorCostRateVersion` is the persisted rate authority. Deployment configuration
 can seed version 1 once. An active Home owner can inspect rate history and append a

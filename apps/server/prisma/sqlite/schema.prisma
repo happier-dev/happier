@@ -1735,6 +1735,7 @@ model BillingRevenueEntry {
     externalId     String
     relatedEntryId String?
     providerTransactionId String?
+    providerPurchasedAt DateTime?
     nativeReferralChain String?
     nativeReferralMilestone String?
     disputeId      String?
