@@ -1,6 +1,7 @@
 import { canonicalizeServerUrl, createServerUrlComparableKey } from './serverUrlCanonical';
 import { consumeWebServerUrlOverrideFromLocation, getActiveServerUrl, readWebServerEntry, isActiveServerSelectionExplicit, resolveUniqueServerProfileByUrl } from '../serverProfiles';
 import { setActiveServer, upsertAndActivateServer } from '../serverRuntime';
+import { readMcpOAuthAuthorizeReturnUrl } from '@/auth/routing/mcpOAuthAuthorizeReturnUrl';
 
 import { readWebServerUrlOverrideFromLocation, type WebServerUrlOverride } from './webServerUrlOverride';
 export { readWebServerUrlOverrideFromLocation, readWebDestinationServerIdFromLocation, type WebServerUrlOverride } from './webServerUrlOverride';
@@ -32,9 +33,14 @@ export async function commitWebServerUrlOverride(params: Readonly<{
 }
 
 /** Sign-in returns to the same entry Home even after admission cleans the browser URL. */
-export function resolveWebServerEntrySignInRoute(): '/' | `/?server=${string}` {
+export function resolveWebServerEntrySignInRoute(): '/' | `/?${string}` {
     const entry = readWebServerEntry();
-    return entry ? `/?server=${encodeURIComponent(entry.serverUrl)}` : '/';
+    const mcpReturnTo = readMcpOAuthAuthorizeReturnUrl();
+    const params = new URLSearchParams();
+    if (entry) params.set('server', entry.serverUrl);
+    if (mcpReturnTo) params.set('returnTo', mcpReturnTo.href);
+    const query = params.toString();
+    return query ? `/?${query}` : '/';
 }
 
 function normalizeServerUrl(raw: string): string | null {

@@ -1201,7 +1201,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         }
     });
 
-    it("AUDIT-W8B-W5: renders a Happier web sign-in redirect bridge returning to /oauth/mcp/authorize when an unauthenticated browser hits HTML authorize, and omits it once authenticated", async () => {
+    it("continues a fresh Web sign-in into Home consent without a cross-site session cookie", async () => {
         const account = await db.account.create({
             data: { publicKey: `pk-oauth-w8b-w5-${Date.now()}` },
         });
@@ -1242,6 +1242,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 .replace(/&quot;/gu, '"')
                 .replace(/&#39;/gu, "'");
             const signInUrl = new URL(decodedHref);
+            expect(signInUrl.searchParams.get("server")).toBe("https://home.happier.example");
             const returnToRaw = signInUrl.searchParams.get("returnTo");
             expect(returnToRaw).toBeTruthy();
             const returnToUrl = new URL(returnToRaw!);
@@ -1256,18 +1257,44 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             expect(returnToUrl.searchParams.get("scope")).toBe("mcp:tools");
             expect(returnToUrl.searchParams.get("resource")).toBe("https://home.happier.example/mcp");
 
-            // 2. Once authenticated via cookie, consent_token is minted and sign-in bridge is omitted
-            const authGet = await app.inject({
+            returnToUrl.searchParams.set("resume", "1");
+            const resumeUrl = returnToUrl.pathname + returnToUrl.search;
+            const signedOutResume = await app.inject({ method: "GET", url: resumeUrl, headers: { accept: "application/json" } });
+            expect(signedOutResume.statusCode).toBe(401);
+            const resume = await app.inject({
                 method: "GET",
-                url: `/oauth/mcp/authorize?${authorizeParams.toString()}`,
+                url: resumeUrl,
                 headers: {
-                    accept: "text/html,application/xhtml+xml",
-                    cookie: `happier_mcp_oauth_session=${encodeURIComponent(userSessionToken)}`,
+                    accept: "application/json",
+                    authorization: `Bearer ${userSessionToken}`,
                 },
             });
-            expect(authGet.statusCode).toBe(200);
-            expect(authGet.body).not.toContain('data-auth-required="true"');
-            expect(authGet.body).toMatch(/name="consent_token"\s+value="[^"]+"/u);
+            expect(resume.statusCode).toBe(200);
+            expect(resume.headers['set-cookie']).toBeUndefined();
+            const { consentToken } = resume.json();
+            expect(consentToken).toMatch(/^[a-zA-Z0-9_-]+$/u);
+            const homeConsent = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/authorize/continue",
+                headers: { "content-type": "application/x-www-form-urlencoded" },
+                payload: new URLSearchParams({ consent_token: consentToken }).toString(),
+            });
+            expect(homeConsent.statusCode).toBe(200);
+            expect(homeConsent.body).not.toContain('data-auth-required="true"');
+            expect(homeConsent.body).toContain(`name="consent_token" value="${consentToken}"`);
+            const explicitDenial = await app.inject({
+                method: "POST", url: "/oauth/mcp/authorize",
+                headers: { "content-type": "application/x-www-form-urlencoded" },
+                payload: new URLSearchParams({ ...Object.fromEntries(authorizeParams), consent_token: consentToken, decision: "deny" }).toString(),
+            });
+            expect(explicitDenial.statusCode).toBe(302);
+            expect(new URL(explicitDenial.headers.location!).searchParams.get("error")).toBe("access_denied");
+            const consumed = await app.inject({
+                method: "POST", url: "/oauth/mcp/authorize/continue",
+                headers: { "content-type": "application/x-www-form-urlencoded" },
+                payload: new URLSearchParams({ consent_token: consentToken }).toString(),
+            });
+            expect(consumed.statusCode).toBe(401);
         } finally {
             await app.close();
         }

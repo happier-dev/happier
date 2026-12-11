@@ -29,6 +29,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useAskHappierStarter } from '@/components/sessions/bots/useAskHappierOffer';
 import { resolveTerminalConnectPostAuthResume } from '@/auth/terminal/terminalConnectContinuation';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
+import { useMcpOAuthHomeContinuation } from '@/auth/routing/useMcpOAuthHomeContinuation';
 
 const stylesheet = StyleSheet.create({
     root: {
@@ -59,10 +60,11 @@ export function Home() {
         spawnServerId?: string | string[];
         draftId?: string | string[];
     }>();
-    const { serverId } = useActiveServerSnapshot();
+    const { serverId, serverUrl, runtimeOrigin } = useActiveServerSnapshot();
     const scope = useActiveServerAccountScope(serverId);
     const pendingSetup = usePendingSetupIntent();
     const firstRun = useFirstRunPersonalHome();
+    const mcpConsentPending = useMcpOAuthHomeContinuation(focused && isAuthenticated && !firstRun, scope !== null, runtimeOrigin ?? serverUrl);
     const { start: startAskHappier, ready: askHappierReady } = useAskHappierStarter();
     const keepBootstrapShell = shouldKeepDesktopPersonalHomeShell({
         isAuthenticated,
@@ -97,6 +99,7 @@ export function Home() {
             return;
         }
         if (applying.current) return;
+        if (mcpConsentPending) return;
         const admittedHome = phoneHomeArrival?.take();
         if (admittedHome) {
             applying.current = true;
@@ -159,7 +162,7 @@ export function Home() {
             if (interactive.current) apply();
             else setHomeVisible(true);
         }
-    }, [askHappierReady, firstRun, focused, homeVisible, isAuthenticated, keepBootstrapShell, params, pendingSetup,
+    }, [askHappierReady, firstRun, focused, homeVisible, isAuthenticated, keepBootstrapShell, mcpConsentPending, params, pendingSetup,
         phoneHomeArrival, router, scope, serverId, startAskHappier]);
 
     if (signedOutHosted) return null;

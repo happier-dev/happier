@@ -12,6 +12,7 @@ import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/M
 import { clearPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { resolveWizardAuthReturnToRoute } from '@/components/onboarding/state/wizardResume';
 import { Home } from './index';
 
 // Expo is the navigation boundary: a retained root owns local params while
@@ -37,10 +38,11 @@ afterEach(async () => {
     route.local = {}; route.global = {}; route.replace.mockReset();
 });
 
-async function renderRoot() {
+async function renderRoot(handleMcpRequest?: (path: string, init?: RequestInit) => Response) {
     const url = 'https://root-route-params.test';
     const catalog = createPromptLibraryCatalogBoundary();
     home = await createPlainArtifactHomeFixture(url, { handleRequest: async (path, init) => {
+        if (handleMcpRequest && path.startsWith('/oauth/mcp/authorize?')) return handleMcpRequest(path, init);
         if (path === '/v1/kv/bulk' && init?.method === 'POST') return Response.json({ values: [] });
         return catalog.handle(path, init);
     } });
@@ -52,6 +54,41 @@ async function renderRoot() {
         <MainAppTabStateProvider><Home /></MainAppTabStateProvider>
     </InjectedAuthProvider>);
 }
+
+it('returns a signed-in browser to the authorizing Home with only the bound consent token', async () => {
+    const authorize = new URL('https://root-route-params.test/oauth/mcp/authorize?response_type=code&state=connector-state');
+    const browser = await installBrowserRuntimeForTests({ url: `https://root-route-params.test/?returnTo=${encodeURIComponent(authorize.href)}` });
+    const request = vi.fn(() => Response.json({ consentToken: 'consent-fixture' }));
+    const submit = vi.spyOn(browser.window.HTMLFormElement.prototype, 'submit').mockImplementation(() => {});
+    try {
+        expect(new URL(resolveWizardAuthReturnToRoute(), browser.window.location.href).searchParams.get('returnTo')).toBe(authorize.href);
+        await renderRoot(request);
+        await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce());
+        expect(request).toHaveBeenCalledWith(expect.stringContaining('state=connector-state&resume=1'), expect.anything());
+        const form = submit.mock.contexts[0] as HTMLFormElement;
+        expect(form.action).toBe('https://root-route-params.test/oauth/mcp/authorize/continue');
+        expect(form.method).toBe('post');
+        expect([...form.querySelectorAll('input')].map(input => [input.name, input.value])).toEqual([['consent_token', 'consent-fixture']]);
+    } finally {
+        await standardCleanup();
+        browser.restore();
+    }
+});
+
+it('does not send Home credentials or submit consent to another origin', async () => {
+    const authorize = 'https://other-home.test/oauth/mcp/authorize?response_type=code';
+    const browser = await installBrowserRuntimeForTests({ url: `https://root-route-params.test/?returnTo=${encodeURIComponent(authorize)}` });
+    const request = vi.fn(() => Response.json({ consentToken: 'consent-fixture' }));
+    const submit = vi.spyOn(browser.window.HTMLFormElement.prototype, 'submit').mockImplementation(() => {});
+    try {
+        await renderRoot(request);
+        expect(request).not.toHaveBeenCalled();
+        expect(submit).not.toHaveBeenCalled();
+    } finally {
+        await standardCleanup();
+        browser.restore();
+    }
+});
 
 it('does not reinterpret another destination global id as a root Session deep link', async () => {
     route.global = { id: 'machine-a', serverId: 'other-home' };
