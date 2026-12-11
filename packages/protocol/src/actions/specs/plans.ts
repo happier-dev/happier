@@ -683,7 +683,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
   {
     id: 'session.export',
     title: 'Export sessions',
-    description: 'Export one session, selected messages of it, or every session as a Markdown or JSON file on this device.',
+    description: 'Export one session, selected messages, or all sessions as Markdown or JSON. CLI export requires a connected Happier app, which saves the file on its device.',
     safety: 'safe',
     sideEffectClass: 'read',
     approval: { result: 'none' },

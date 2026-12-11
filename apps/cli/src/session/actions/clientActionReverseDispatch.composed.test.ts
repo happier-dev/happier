@@ -73,6 +73,29 @@ describe('client Action reverse delivery', () => {
     })).resolves.toEqual(execution);
   });
 
+  it.each([{ all: true }, { sessionId: 'target-session', seqs: [2] }] as const)(
+    'sends CLI session export to an Account app without a mounted Session (%j)', async selection => {
+      const input = { ...selection, format: 'json' } as const;
+      const saved = { saved: true };
+      const actions = executor({
+        hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
+        callConnectedClientRpc: async (method, raw, options) => {
+          expect(method).toBe(RPC_METHODS.UI_ACTION_EXECUTE);
+          expect(options.principalAccountId).toBe('alice');
+          expect(UiActionDispatchRequestV1Schema.parse(raw)).toMatchObject({ actionId: 'session.export', input });
+          expect(UiActionDispatchRequestV1Schema.parse(raw).sessionId).toBeUndefined();
+          options.onIssued();
+          return { ok: true, answeringClientId: 'export-app', result: { v: 1, execution: { ok: true, result: saved } } };
+        },
+      });
+      const context = { surface: 'cli', authority: 'present_user', serverId: 'home', runtimeAccountId: 'alice',
+        defaultSessionId: 'sessionId' in selection ? selection.sessionId : null } as const;
+      await expect(actions.execute('session.export', input, context)).resolves.toEqual({ ok: true, result: saved });
+      await expect(executor(disconnectedClient).execute('session.export', input, context))
+        .resolves.toMatchObject({ ok: false, errorCode: 'unavailable', error: 'noClient' });
+    },
+  );
+
   it('routes Side Chat window Actions to the requester’s App and refuses another requester before delivery', async () => {
     const sessionId = 'shared-session';
     const target = { serverId: 'home', sessionId: 'target' };

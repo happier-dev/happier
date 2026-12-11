@@ -2301,7 +2301,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
 
 ### Input guidance
 
@@ -23229,13 +23229,13 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.export`
 
-**Export sessions** — Export one session, selected messages of it, or every session as a Markdown or JSON file on this device.
+**Export sessions** — Export one session, selected messages, or all sessions as Markdown or JSON. CLI export requires a connected Happier app, which saves the file on its device.
 
 - Safety: `safe`; side effect: `read`.
-- Approval: `required` result; `blocking` flow.
+- Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`.
+- Also surfaced on: `ui`, `cli`.
 
 ### Input guidance
 
@@ -24322,7 +24322,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
 
 ### Input guidance
 
@@ -24334,10 +24334,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 **List sessions leaving** — List sessions due to leave the cloud under the retention policy, with titles decrypted on this device.
 
 - Safety: `safe`; side effect: `read`.
-- Approval: `required` result; `blocking` flow.
+- Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
 
 ### Input guidance
 
@@ -24348,10 +24348,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 **Get retention summary** — Read the account session retention summary.
 
 - Safety: `safe`; side effect: `read`.
-- Approval: `required` result; `blocking` flow.
+- Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
 
 ### Input guidance
 
@@ -26478,10 +26478,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 **List supporter credits** — List the public supporter credits.
 
 - Safety: `safe`; side effect: `read`.
-- Approval: `required` result; `blocking` flow.
+- Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
 
 ### Input guidance
 
@@ -26492,10 +26492,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 **Get supporter profile** — Read the supporter profile: public name, public link and issue label.
 
 - Safety: `safe`; side effect: `read`.
-- Approval: `required` result; `blocking` flow.
+- Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
 
 ### Input guidance
 
@@ -26506,10 +26506,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 **Update supporter profile** — Change what the public supporter wall and credits show. Null turns a field off. Public, so agents ask first by default.
 
 - Safety: `safe`; side effect: `write`.
-- Approval: `none` result; `deferred` flow.
+- Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
 
 ### Input guidance
 
@@ -26523,10 +26523,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 **Show supporter ring** — Show or hide the supporter ring others see on your avatar. Agents ask first by default.
 
 - Safety: `safe`; side effect: `write`.
-- Approval: `none` result; `deferred` flow.
+- Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
 
 ### Input guidance
 

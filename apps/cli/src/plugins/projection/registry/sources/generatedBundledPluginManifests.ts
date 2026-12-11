@@ -2338,7 +2338,8 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "always-on",
       "checkout",
       "manage",
-      "restore"
+      "restore",
+      "refresh"
     ]
   },
   "boards": {
@@ -2884,6 +2885,8 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
   "session": {
     "hasRootCommand": false,
     "secondWords": [
+      "retention",
+      "export",
       "organization",
       "pending",
       "terminals",
@@ -3018,6 +3021,14 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "use",
       "creator",
       "following"
+    ]
+  },
+  "supporter": {
+    "hasRootCommand": false,
+    "secondWords": [
+      "profile",
+      "credits",
+      "ring"
     ]
   },
   "tasks": {

@@ -16,6 +16,20 @@ import { listCompiledActionCliCommands } from './actions/compiledCommands';
 import { parseCliArgs } from './parseArgs';
 
 describe('compiled Action commands in the one command registry', () => {
+  it.each([
+    ['billing refresh', 'billing.refresh'],
+    ['supporter profile get', 'supporter.profile.get'],
+    ['supporter profile update', 'supporter.profile.update'],
+    ['supporter credits list', 'supporter.credits.list'],
+    ['supporter ring set', 'supporter.ring.set'],
+    ['session retention leaving list', 'session.retention.leaving.list'],
+    ['session retention leaving dismiss', 'session.retention.leaving.dismiss'],
+    ['session retention summary get', 'session.retention.summary.get'],
+    ['session export', 'session.export'],
+  ])('admits %s as its approved Action', async (command, actionId) => {
+    expect(await resolveAdmittedActionCliCommand(command.split(' '))).toMatchObject({ actionId });
+  });
+
   it('retains the dedicated public plugin author workflows beside the compiled install aliases', async () => {
     for (const args of [
       ['plugins', 'create', 'qa-plugin'],
