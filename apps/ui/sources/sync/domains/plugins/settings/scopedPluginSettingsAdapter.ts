@@ -6,6 +6,7 @@ export {
     resolvePluginSettingBoundSetV1 as resolveScopedPluginSettingMutation,
 } from '@happier-dev/protocol/plugins/contributions/settings';
 import type { DaemonPluginSettingsMutation, DaemonPluginSettingsSnapshot } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 import type {
     MachinePluginSecretDeleteResult,
@@ -230,6 +231,7 @@ export type ScopedPluginSettingsAccountReadInput = Readonly<{
     pluginId: string;
     target: ScopedPluginSettingsAccountTarget;
     fields: readonly ScopedPluginSettingsField[];
+    signal?: AbortSignal;
 }>;
 
 export type ScopedPluginSettingsAccountWriteInput = ScopedPluginSettingsAccountReadInput & Readonly<{
@@ -267,6 +269,7 @@ export type ScopedPluginSettingsAccountRecordBoundary = Readonly<{
     readRecord(input: Readonly<{
         pluginId: string;
         target: ScopedPluginSettingsAccountTarget;
+        signal?: AbortSignal;
     }>): Promise<ScopedPluginSettingsAccountRecordRead>;
     writeRecord(input: Readonly<{
         pluginId: string;
@@ -583,10 +586,13 @@ export function createAccountScopedPluginSettingsTransport(
 
     async function read(input: ScopedPluginSettingsAccountReadInput): Promise<ScopedPluginSettingsReadResult> {
         try {
+            throwIfAborted(input.signal);
             const record = await boundary.readRecord({
                 pluginId: input.pluginId,
                 target: input.target,
+                ...(input.signal ? { signal: input.signal } : {}),
             });
+            throwIfAborted(input.signal);
             if (record.status === 'present') {
                 const adoption = adoptCanonicalServerIdentity({
                     target: input.target,
@@ -949,6 +955,7 @@ export function createScopedPluginSettingsAdapter(
                     pluginId: input.pluginId,
                     target: input.target,
                     fields: input.fields,
+                    ...(input.signal ? { signal: input.signal } : {}),
                 });
             }
             if (input.target.kind !== 'daemon') {

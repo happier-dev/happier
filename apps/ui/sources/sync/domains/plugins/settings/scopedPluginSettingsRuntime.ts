@@ -44,6 +44,7 @@ import {
     watchMachinePluginSettingsChanges,
 } from '@/sync/ops/machineContributionRegistryProjection';
 import { sync } from '@/sync/sync';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 import {
     createAccountScopedPluginSettingsTransport,
@@ -430,7 +431,7 @@ function readPluginSettingsAccountStorage(
 }
 
 async function readAccountRecord(
-    input: Readonly<{ pluginId: string; target: ScopedPluginSettingsAccountTarget }>,
+    input: Readonly<{ pluginId: string; target: ScopedPluginSettingsAccountTarget; signal?: AbortSignal }>,
     context: ActiveAccountRequestContext | null,
 ): Promise<ScopedPluginSettingsAccountRecordRead> {
     if (!context || !isCurrent(context)) return { status: 'unavailable' };
@@ -447,12 +448,13 @@ async function readAccountRecord(
             request: context.request,
         });
         const conditionalKey = buildHttpConditionalCacheKey(conditionalScope, path);
-        const wireData = await runCoalescedConditionalHttpRequest(conditionalKey, async () => {
+        const wireData = await runCoalescedConditionalHttpRequest(conditionalKey, async (sharedSignal) => {
             const cached = readConditionalHttpCache<ReturnType<typeof PluginAccountSettingsReadResponseV1Schema.parse>>(conditionalKey);
             const response = await serverFetch(
                 path,
                 {
                     method: 'GET',
+                    signal: sharedSignal,
                     headers: {
                         ...requestHeaders(context),
                         ...(cached ? { 'If-None-Match': cached.etag } : {}),
@@ -464,6 +466,7 @@ async function readAccountRecord(
                     expectedActiveServer: context.expectedActiveServer,
                 },
             );
+            throwIfAborted(sharedSignal);
             if (response.status === 304 && cached) {
                 return cached.value;
             }
@@ -474,12 +477,13 @@ async function readAccountRecord(
                 return null;
             }
             const body = await response.json().catch(() => null);
+            throwIfAborted(sharedSignal);
             const parsedWire = PluginAccountSettingsReadResponseV1Schema.safeParse(body);
             if (!parsedWire.success) return null;
             const etag = response.headers?.get?.('etag')?.trim();
             writeConditionalHttpCache(conditionalScope, conditionalKey, etag ? { etag, value: parsedWire.data } : null);
             return parsedWire.data;
-        });
+        }, input.signal);
         if (!isCurrent(context) || !wireData) return { status: 'unavailable' };
         const parsed = { success: true as const, data: wireData };
         if (parsed.data.status === 'absent') return { status: 'absent' };

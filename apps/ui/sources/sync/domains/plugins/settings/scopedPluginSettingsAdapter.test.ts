@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 
 import { describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 import {
     createAccountScopedPluginSettingsTransport,
@@ -574,7 +575,7 @@ describe('scoped plugin Settings adapter', () => {
         expect(writeRecord).not.toHaveBeenCalled();
     });
 
-    it('adopts one legacy server entry into the canonical identity in the existing Settings CAS', async () => {
+    it.each([false, true])('adopts a legacy server entry only if its read is still active (canceled=%s)', async (canceled) => {
         const fields = [{
             key: 'endpoint',
             redacted: false,
@@ -585,22 +586,41 @@ describe('scoped plugin Settings adapter', () => {
             },
         }];
         const target = { kind: 'account' as const, serverIdentityId: 'server-canonical' };
+        const controller = new AbortController();
+        const release = createDeferred<void>();
+        let recordSignal: AbortSignal | undefined;
         const writeRecord = vi.fn(async () => ({ status: 'updated' as const, revision: 8 }));
         const account = createAccountScopedPluginSettingsTransport({
-            readRecord: vi.fn(async () => ({
-                status: 'present' as const,
-                revision: 7,
-                values: {
-                    endpointDefault: 'https://default.example.test',
-                    endpointByServer: { 'server-legacy': 'https://legacy.example.test' },
-                },
-            })),
+            async readRecord(input: Readonly<{ target: typeof target; signal?: AbortSignal }>) {
+                recordSignal = input.signal;
+                await release.promise;
+                return {
+                    status: 'present',
+                    revision: 7,
+                    values: {
+                        endpointDefault: 'https://default.example.test',
+                        endpointByServer: { 'server-legacy': 'https://legacy.example.test' },
+                    },
+                };
+            },
             writeRecord,
         }, {
             resolveLegacyServerIdentityIds: () => ['server-legacy'],
         });
+        const adapter = createScopedPluginSettingsAdapter({
+            accountRead: account.read, accountWrite: account.write, daemonGet: vi.fn(), daemonSet: vi.fn(),
+        });
+        const reading = adapter.read({ pluginId: 'acme.settings', scope: { kind: 'account' }, target, fields, signal: controller.signal });
+        if (canceled) controller.abort();
+        release.resolve();
+        if (canceled) {
+            await expect(reading).resolves.toEqual({ status: 'unavailable', reason: 'transport' });
+            expect(writeRecord).not.toHaveBeenCalled();
+            expect(recordSignal?.aborted).toBe(true);
+            return;
+        }
 
-        await expect(account.read({ pluginId: 'acme.settings', target, fields })).resolves.toMatchObject({
+        await expect(reading).resolves.toMatchObject({
             status: 'ready',
             snapshot: {
                 revision: { kind: 'account', value: 8 },
