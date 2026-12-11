@@ -18,12 +18,18 @@ const { inHostedVoiceWrite } = await import("./inHostedVoiceWrite");
 const env = snapshotEnv();
 afterEach(() => restoreEnv(env));
 
+function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>(settle => { resolve = settle; });
+    return { promise, resolve };
+}
+
 it("admits another Account's transaction while keeping the same Account's transaction queued", async () => {
     applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres" });
     const accountA = { accountId: "account-a" };
     const accountB = { accountId: "account-b" };
-    const firstStarted = Promise.withResolvers<void>();
-    const releaseFirst = Promise.withResolvers<void>();
+    const firstStarted = deferred();
+    const releaseFirst = deferred();
     const first = inHostedVoiceWrite(async () => {
         firstStarted.resolve();
         await releaseFirst.promise;
@@ -49,8 +55,8 @@ it("admits an Account's lease writes while its capped mint waits for another Acc
     applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres" });
     const accountA = { accountId: "account-a", globalMintCap: true };
     const accountB = { accountId: "account-b", globalMintCap: true };
-    const firstStarted = Promise.withResolvers<void>();
-    const releaseFirst = Promise.withResolvers<void>();
+    const firstStarted = deferred();
+    const releaseFirst = deferred();
     const first = inHostedVoiceWrite(async () => {
         firstStarted.resolve();
         await releaseFirst.promise;
