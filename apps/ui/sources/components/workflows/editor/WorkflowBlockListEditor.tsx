@@ -498,7 +498,8 @@ export function WorkflowBlockListEditor(
         const container =
           block.kind === 'parallel' ||
           block.kind === 'loop' ||
-          block.kind === 'if';
+          block.kind === 'if' ||
+          block.kind === 'group';
         const leadingGap = onlyBlockId === undefined && (index > 0 || (block.runWhen !== undefined && block.runWhen !== 'success'));
         const row = (
           <WorkflowBlockListItem
@@ -529,20 +530,8 @@ export function WorkflowBlockListEditor(
               props.editingBlockId === undefined ||
               props.editingBlockId === block.id
             }
-            nestedEditing={
-              block.kind === 'parallel' ||
-              block.kind === 'loop' ||
-              block.kind === 'if'
-                ? props.editingBlockId
-                : undefined
-            }
-            nestedSelection={
-              block.kind === 'parallel' ||
-              block.kind === 'loop' ||
-              block.kind === 'if'
-                ? selectedBlockId
-                : null
-            }
+            nestedEditing={container ? props.editingBlockId : undefined}
+            nestedSelection={container ? selectedBlockId : null}
             visibleOrdinal={visibleOrdinals.get(block.id) ?? null}
             evaluatorOrdinal={
               block.kind === 'loop' && block.repetition.kind === 'evaluate'
@@ -606,6 +595,15 @@ export function WorkflowBlockListEditor(
             testID={`${testIDPrefix}-add-${list.kind}`}
           />
         </View>
+      ) : null}
+      {editable && list.kind === 'groupAlways' && blocks.length === 0 ? (
+        <WorkflowAddBlockMenu
+          composerScope={composerScope}
+          scopeLabel={scopeLabel}
+          onAdd={addBlock}
+          currentWorkflowRef={props.currentWorkflowRef}
+          testID={`${testIDPrefix}-add-${list.kind}`}
+        />
       ) : null}
       {list.kind === 'root' && blocks.length > 0 && onlyBlockId === undefined ? props.rootFoot ?? null : null}
     </View>
@@ -1223,6 +1221,51 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
               )}
               testIDPrefix={testIDPrefix}
             />
+          ) : null}
+
+          {block.kind === 'group' ? (
+            <View testID={`${testIDPrefix}-group-${block.id}`} style={workflowEditorStyles.blockBody}>
+              <WorkflowBlockHeading
+                nameEditor={nameEditorFor(block)}
+                kindMark={<Icon name={WORKFLOW_BLOCK_KIND_GLYPH.group} size={ICON_SIZE.xxs} />}
+                ordinal={ordinal}
+                selected={selected}
+                unnamed={resolveWorkflowUnnamedHeading(block)}
+                displayName={workflowBlockReferenceLabel(block)}
+                {...(focusRegistration === undefined ? {} : { focusRegistration })}
+                accessory={<WorkflowContainerOptionsControl
+                  optionsLabel={t('workflows.page.inspector.options')}
+                  {...(editable ? { onOpenOptions: (anchorRef) => customizeBlock(block, anchorRef) } : {})}
+                  testID={`${testIDPrefix}-group-${block.id}-summary`}
+                />}
+                actions={actions}
+                onSelect={() => onSelect(block.id)}
+                testID={`${testIDPrefix}-group-${block.id}-label`}
+                actionsTestID={`${testIDPrefix}-group-${block.id}-actions`}
+              />
+              <WorkflowContainerBody>
+                <WorkflowContainerLane label={t('workflows.sentence.inside')} labelTestID={`${testIDPrefix}-group-${block.id}-body-label`}>
+                  <WorkflowBlockListEditor
+                    {...props}
+                    list={{ kind: 'groupBody', groupId: block.id }}
+                    blocks={block.body}
+                    depth={depth + 1}
+                    scopeLabel={t('workflows.sentence.inside')}
+                  />
+                </WorkflowContainerLane>
+                {editable || (block.always?.length ?? 0) > 0 ? (
+                  <WorkflowContainerLane label={t('workflows.runWhen.always')} labelTestID={`${testIDPrefix}-group-${block.id}-always-label`}>
+                    <WorkflowBlockListEditor
+                      {...props}
+                      list={{ kind: 'groupAlways', groupId: block.id }}
+                      blocks={block.always ?? []}
+                      depth={depth + 1}
+                      scopeLabel={t('workflows.runWhen.always')}
+                    />
+                  </WorkflowContainerLane>
+                ) : null}
+              </WorkflowContainerBody>
+            </View>
           ) : null}
 
           {block.kind === 'loop' ? (

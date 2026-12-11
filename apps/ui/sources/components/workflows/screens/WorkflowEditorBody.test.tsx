@@ -562,6 +562,25 @@ it.each([1440, 390])('opens the debugged step automatically at %s px and lets th
     await screen.unmount();
 });
 
+it('shows a Group body and its first Always insertion point in the phone List', async () => {
+    viewport.window = { width: 390, height: 900 };
+    paneState.detailsAvailable = false;
+    const harness = await loadHarness();
+    const draft = buildDraft(harness);
+    const change = vi.fn();
+    const screen = await renderBody(harness, { view: 'steps', onChange: change, draft: { ...draft, blocks: [{
+        kind: 'group', id: 'release-group', body: [...draft.blocks],
+    }] } });
+    const group = screen.findByTestId('workflow-editor-group-release-group');
+    expect(group?.findAll(node => node.props.testID === 'workflow-editor-analyze-block').length).toBeGreaterThan(0);
+    await screen.pressByTestIdAsync('workflow-editor-add-groupAlways');
+    await screen.pressByTestIdAsync('selection-list:add-root:option:workflow-editor-add-groupAlways-wait');
+    expect(change.mock.lastCall?.[0].blocks[0]).toMatchObject({
+        id: 'release-group', body: [{ id: 'analyze' }], always: [{ kind: 'wait' }],
+    });
+    await screen.unmount();
+});
+
 it.each(['root', 'nested'] as const)('opens and closes Step options through every real %s block control', async location => {
     const harness = await loadHarness();
     const { WorkflowInspector } = await import('../editor/WorkflowInspector');
