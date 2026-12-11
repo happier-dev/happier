@@ -133,11 +133,11 @@ describe('UI qualified prompt-library Artifact authority', () => {
       if (!store.organization) throw new Error('Expected organization owner');
       const stored = f.boundary.read('current')!;
       f.boundary.replaceStoredRow({ ...stored, header: 'invalid-stored-header' });
-      await expect(store.organization.readArtifactHeader('current')).rejects.toBeDefined();
-      expect(await store.organization.readArtifactHeader('missing')).toBeNull();
+      await expect(store.organization.readArtifactHeaders(['current'])).rejects.toBeDefined();
+      expect(await store.organization.readArtifactHeaders(['missing'])).toEqual([]);
       const before = f.requests.length;
       const controller = new AbortController(); controller.abort();
-      await expect(store.organization.readArtifactHeader('current', controller.signal)).rejects.toBeDefined();
+      await expect(store.organization.readArtifactHeaders(['current'], controller.signal)).rejects.toBeDefined();
       expect(f.requests).toHaveLength(before);
     }, { serverId: f.home.id });
   });

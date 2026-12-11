@@ -97,10 +97,10 @@ function createStoredLibrary(initial: readonly PromptLibraryStoredArtifact[] = [
     },
     organization: { serverId: 'home', assertCurrent: () => {},
       readCatalog: async () => ({ catalog: { status: 'ready', rows: [{ record: folderRecord, revision: folderRevision }], tombstones: [], diagnostics: [] } }),
-      readArtifactHeader: async artifactId => {
+      readArtifactHeaders: async ids => ids.flatMap(artifactId => {
         const artifact = artifacts.get(artifactId);
-        return artifact?.header ? { header: artifact.header, owned: true } : null;
-      },
+        return artifact?.header ? [{ artifactId, header: artifact.header, owned: true }] : [];
+      }),
       writeRecord: async input => {
         if (input.expectedRevision !== folderRevision) return { status: 'conflict', revision: folderRevision };
         folderRecord = input.record; folderRevision++;
@@ -480,7 +480,8 @@ describe('createActionExecutor (prompt library actions)', () => {
         record = input.record; folderRevision++;
         return { status: 'updated' as const, revision: folderRevision, cursor: folderRevision };
       },
-      readArtifactHeader: async (id: string) => artifacts.has(id) ? { header: artifacts.get(id)!.header, owned: true } : null,
+      readArtifactHeaders: async (ids: readonly string[]) => ids.flatMap(artifactId => artifacts.has(artifactId)
+        ? [{ artifactId, header: artifacts.get(artifactId)!.header, owned: true }] : []),
     };
     const store = { organization: port, read: async (id: string) => artifacts.get(id) ?? null, update: async () => {},
       create: async (input: { header: Readonly<Record<string, unknown>>; body: string }) => {
@@ -821,10 +822,10 @@ describe('createActionExecutor (prompt library actions)', () => {
       organization: {
         serverId: 'home', assertCurrent: () => {},
         readCatalog: async () => ({ catalog: { status: 'ready' as const, rows: [{ record, revision: 4 }], tombstones: [], diagnostics: [] } }),
-        readArtifactHeader: async (artifactId: string) => {
+        readArtifactHeaders: async (ids: readonly string[]) => ids.flatMap(artifactId => {
           const artifact = artifacts.get(artifactId);
-          return artifact ? { header: artifact.header, owned: true } : null;
-        },
+          return artifact ? [{ artifactId, header: artifact.header, owned: true }] : [];
+        }),
         writeRecord: async () => {
           if (writerUnavailable) throw Object.assign(new Error('private transport material'), { details: { secret: 'private transport material' } });
           return { status: 'conflict' as const, revision: 5 };
@@ -863,7 +864,7 @@ describe('createActionExecutor (prompt library actions)', () => {
         ? { status: 'unavailable' as const, reason: 'encryption-material-unavailable' as const }
         : { status: 'ready' as const, rows: [{ record, revision: 7 }], tombstones: [], diagnostics: [] } }),
       writeRecord: async () => { throw new Error('A folder read must not mutate its catalog'); },
-      readArtifactHeader: async () => { throw new Error('Folder reads must include empty folders independently of Artifact availability'); },
+      readArtifactHeaders: async ids => ids.map(artifactId => ({ artifactId, header: {}, owned: true })),
     } });
     for (const surface of ['ui', 'agent', 'mcp', 'cli', 'rpc'] as const) {
       const context = { surface, serverId: 'home' };
@@ -874,6 +875,8 @@ describe('createActionExecutor (prompt library actions)', () => {
         status: 'ready', items: [{ id: 'parent', name: 'Parent', parentId: null }, { id: 'empty', name: 'Empty child', parentId: 'parent' }],
         revision: 7, coverage: 'complete', nextCursor: null,
       } });
+      expect(await executor.execute('artifact.folders.list', { artifactIds: ['private'] }, context))
+        .toMatchObject({ ok: true, result: { placements: [{ artifactId: 'private', folderId: 'parent' }] } });
     }
     expect(await executor.execute('artifact.folders.read', { folderId: 'missing' }, { surface: 'cli', serverId: 'home' }))
       .toEqual({ ok: true, result: { status: 'not_found', revision: 7, coverage: 'complete' } });
@@ -894,7 +897,7 @@ describe('createActionExecutor (prompt library actions)', () => {
     };
     const executor = createExecutor({ artifactFolders: {
       serverId: 'home', assertCurrent: () => {}, readCatalog: async () => ({ catalog }),
-      writeRecord: async () => { throw new Error('read-only'); }, readArtifactHeader: async () => null,
+      writeRecord: async () => { throw new Error('read-only'); }, readArtifactHeaders: async () => [],
     } });
     const context = { surface: 'cli' as const, serverId: 'home' };
     expect(await executor.execute('artifact.folders.list', {}, context))
@@ -916,7 +919,7 @@ describe('createActionExecutor (prompt library actions)', () => {
         // A host-profile resolution boundary admits its known alias, never a foreign Home.
         matchesServerId: (serverId: string) => serverId === 'home' || serverId === 'home-alias',
         readCatalog: async () => ({ catalog: { status: 'ready' as const, rows: [{ record, revision }], tombstones: [], diagnostics: [] } }),
-        readArtifactHeader: async () => ({ header: sharedHeader, owned: false }),
+        readArtifactHeaders: async (ids: readonly string[]) => ids.map(artifactId => ({ artifactId, header: sharedHeader, owned: false })),
         writeRecord: async (request: { record: PromptLibraryRecordV1; expectedRevision: number | 'absent' }) => {
           if (request.expectedRevision !== revision) return { status: 'conflict' as const, revision };
           record = request.record; revision++;
@@ -962,7 +965,7 @@ describe('createActionExecutor (prompt library actions)', () => {
         ? { status: 'unavailable' as const, reason: 'unreachable' as const }
         : { status: 'ready' as const, rows: [{ record, revision: 2 }], tombstones: [], diagnostics: [] } }),
       writeRecord: async () => { writes++; return { status: 'updated' as const, revision: 3, cursor: 3 }; },
-      readArtifactHeader: async () => null,
+      readArtifactHeaders: async () => [],
     } };
     const executor = createExecutor(deps);
     const request = { folderId: 'one', name: 'Changed', expectedRevision: 1 };
@@ -1426,7 +1429,7 @@ describe('createActionExecutor (prompt library actions)', () => {
       organization: {
         serverId: 'home', assertCurrent: () => {},
         readCatalog: async () => ({ catalog: { status: 'ready' as const, rows: [{ record: folderRecord, revision: 1 }], tombstones: [], diagnostics: [] } }),
-        readArtifactHeader: async () => stored ? { header: stored.header, owned: true } : null,
+        readArtifactHeaders: async (ids: readonly string[]) => ids.flatMap(artifactId => stored ? [{ artifactId, header: stored.header, owned: true }] : []),
         writeRecord: async () => { throw new Error('This inventory fixture does not request organization mutations'); },
       },
     };

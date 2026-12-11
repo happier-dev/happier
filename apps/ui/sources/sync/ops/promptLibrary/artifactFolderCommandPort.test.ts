@@ -18,6 +18,34 @@ afterEach(() => {
 });
 
 describe('folder command Account port', () => {
+    it('resolves requested placements through one header batch and omits inaccessible artifacts', async () => {
+        const boundary = createPromptLibraryCatalogBoundary({ revision: 4, records: [{ key: 'folders', value: {
+            v: 1, folders: [{ id: 'legacy', name: 'Legacy' }, { id: 'personal', name: 'Personal' }],
+            artifactHeadersById: { moved: { folderId: 'personal' }, missing: { folderId: 'personal' } },
+        } }] });
+        const fixture = await createPlainArtifactHomeFixture('https://folder-placement.test', { handleRequest: boundary.handle });
+        for (const [id, folderId] of [['owned', 'legacy'], ['moved', 'legacy'], ['unfiled', null]] as const) {
+            await fixture.boundary.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
+                id, header: encodePlainArtifactStoredContent({ v: 1, kind: 'role.v1', folderId }),
+                body: encodePlainArtifactStoredContent({ body: 'unchanged' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            }) });
+        }
+        const account = await captureLazyActionAccountContext(fixture.home.id);
+        const port = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account).organization;
+        try {
+            const list = (input: unknown) => executeArtifactFolderActionV1({ port, actionId: 'artifact.folders.list', input });
+            expect(await list({})).not.toHaveProperty('placements');
+            expect(await list({ artifactIds: [] })).toMatchObject({ placements: [] });
+            expect(fixture.requests.filter(request => request.path.startsWith('/v1/artifacts'))).toEqual([]);
+            expect(await list({ artifactIds: ['owned', 'moved', 'unfiled', 'missing', 'owned'] })).toMatchObject({ placements: [
+                { artifactId: 'owned', folderId: 'legacy' }, { artifactId: 'moved', folderId: 'personal' },
+                { artifactId: 'unfiled', folderId: null },
+            ] });
+            expect(fixture.requests.filter(request => request.path.startsWith('/v1/artifacts')))
+                .toEqual([{ path: '/v1/artifacts/read', method: 'POST', projection: 'headers' }]);
+        } finally { account.dispose(); await fixture.dispose(); }
+    });
+
     it('deletes a selected folder without reading the Account-wide Artifact inventory', async () => {
         const boundary = createPromptLibraryCatalogBoundary({ revision: 4, records: [{ key: 'folders', value: {
             v: 1, folders: [{ id: 'selected', name: 'Selected' }, { id: 'child', name: 'Child', parentId: 'selected' },

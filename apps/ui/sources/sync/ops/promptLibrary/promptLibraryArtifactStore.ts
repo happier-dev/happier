@@ -211,13 +211,18 @@ export function createUiPromptLibraryArtifactStore(
       const { writePromptLibraryRecordAndPublishInContext } = await import('@/sync/api/account/apiPromptLibraryCatalog');
       return await writePromptLibraryRecordAndPublishInContext(account, input, signal);
     },
-    readArtifactHeader: async (artifactId, signal) => {
-      const artifact = await account.readArtifactHeader(artifactId, { signal });
+    readArtifactHeaders: async (artifactIds, signal) => {
+      const results = await account.readArtifactHeaders(artifactIds, { signal });
       account.assertCurrent();
-      if (!artifact) return null;
-      if (!artifact.isDecrypted || !artifact.rawHeader || artifact.access === undefined)
-        throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
-      return { header: artifact.rawHeader, owned: artifact.access === 'owner' };
+      throwIfAborted(signal);
+      return results.flatMap(result => {
+        if (result.status === 'rejected') throw result.reason;
+        const artifact = result.value;
+        if (!artifact) return [];
+        if (!artifact.isDecrypted || !artifact.rawHeader || artifact.access === undefined)
+          throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+        return [{ artifactId: artifact.id, header: artifact.rawHeader, owned: artifact.access === 'owner' }];
+      });
     },
   } : undefined;
   return {

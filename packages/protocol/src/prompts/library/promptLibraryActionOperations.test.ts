@@ -30,7 +30,7 @@ function emptyOrganizationPort(): ArtifactFolderActionPortV1 {
     readCatalog: async () => ({ catalog: { status: 'ready', rows: [
       { record: { key: 'folders', value: { v: 1, folders: [] } }, revision: 1 },
     ], tombstones: [], diagnostics: [] } }),
-    readArtifactHeader: async () => null,
+    readArtifactHeaders: async () => [],
     writeRecord: async () => { throw new Error('Read-only inventory fixture'); },
   };
 }
@@ -350,7 +350,8 @@ describe('prompt library action operations', () => {
         readCatalog: async () => ({ catalog: {
           status: 'ready', rows: [{ record: folderRecord, revision: folderRevision }], tombstones: [], diagnostics: [],
         } satisfies PromptLibraryCatalogSnapshotV1 }),
-        readArtifactHeader: async () => stored ? { header: stored.header ?? {}, owned: true } : null,
+        readArtifactHeaders: async (ids: readonly string[]) => ids.flatMap(artifactId => stored
+          ? [{ artifactId, header: stored.header ?? {}, owned: true }] : []),
         writeRecord: async (input: Readonly<{ record: PromptLibraryRecordV1; expectedRevision: number | 'absent' }>) => {
           if (input.expectedRevision !== folderRevision) return { status: 'conflict' as const, revision: folderRevision };
           if (input.record.key !== 'folders') throw new Error('wrong-domain');
