@@ -1882,9 +1882,11 @@ export class AcpBackend implements CatalogAcpBackend {
       // any other error — or implements it without advertising
       // `sessionCapabilities.fork` — would be forked on an unnegotiated method.
       if (!this.negotiatedSessionCapabilities.forkSession) {
-        throw new Error(
-          `${this.transport.agentName} did not negotiate ACP session/fork support during initialize`,
-        );
+        throw new PluginError({
+          code: 'agent_session_fork_unavailable',
+          message: `${this.transport.agentName} did not negotiate ACP session/fork support during initialize`,
+          effectAttempted: false,
+        });
       }
 
       const request: ForkSessionRequest = {

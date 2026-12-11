@@ -169,6 +169,7 @@ it.each([
       source: { sessionId: 'host-parent', providerSessionId: 'kiro-parent', cwd,
         target: { turnId: 'host-first', providerCheckpoint: { kind: 'kiro_user_message_id', messageId: 'kiro-native-first' } } } })).rejects.toMatchObject({
       code: 'agent_session_fork_unavailable',
+      data: { effectAttempted: false },
       diagnostic: { code: 'agent_session_fork_unavailable' },
     });
     expect(existsSync(fixture.forkRequest)).toBe(false);

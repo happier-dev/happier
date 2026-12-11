@@ -3157,6 +3157,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           code: 'agent_session_fork_unavailable',
           message: 'The ACP peer did not negotiate support for the requested native fork.',
           retryable: false,
+          effectAttempted: false,
         });
       }
       if (fork?.resumeSource) {

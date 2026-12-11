@@ -243,7 +243,10 @@ describe('AcpBackend forkSession', () => {
 
       try {
         await expect(backend.forkSession({ sessionId: ' parent\nsession ' }))
-          .rejects.toThrow(/did not negotiate ACP session\/fork support during initialize/);
+          .rejects.toMatchObject({
+            code: 'agent_session_fork_unavailable',
+            data: { effectAttempted: false },
+          });
 
         const methods = readCalledMethods(dir);
         expect(methods).toContain('initialize');
