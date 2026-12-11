@@ -410,6 +410,7 @@ export function startFileWatcher(
     })();
 
     return Object.assign(() => { abortController.abort(); }, {
+        done: observationTask,
         async dispose() { abortController.abort(); await observationTask; },
     });
 }

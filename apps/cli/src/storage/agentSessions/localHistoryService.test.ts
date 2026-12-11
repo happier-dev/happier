@@ -1,14 +1,67 @@
-import { mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { watch } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { LocalHistorySource } from './inventory';
 import { createLocalHistoryService } from './localHistoryService';
 
+vi.mock('node:fs', async (importOriginal) => {
+    const fs = await importOriginal<typeof import('node:fs')>();
+    return { ...fs, watch: vi.fn(fs.watch) };
+});
+
 const dayMs = 86_400_000;
 
 describe('Local History native keep', () => {
+    it('observes native retention edits again after a filesystem watcher error and a refresh', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-local-history-'));
+        const nativeDir = join(directory, 'native');
+        const config = join(nativeDir, 'retention');
+        const initial = Date.UTC(2025, 0, 1);
+        const publish = vi.fn<(notice: number | null) => void>();
+        await mkdir(nativeDir);
+        await writeFile(config, '365');
+        const source: LocalHistorySource = {
+            key: { agentId: 'fixture', sourceKey: 'native' }, label: 'Fixture', storage: 'files',
+            async listMetadata() { return []; },
+            async describe() { return []; },
+            retention: {
+                async read() {
+                    return { currentDays: Number(await readFile(config, 'utf8')), never: false, defaultDays: 365,
+                        minDays: 1, neverDays: 36500, presets: [30, 365], writable: true, watchPaths: [config] };
+                },
+            },
+            async keep() { return { activityMs: initial, touchedMtimeMs: initial }; },
+        };
+        const service = createLocalHistoryService({
+            machineId: 'machine', activeServerDir: directory, now: () => initial,
+            discover: async () => [source], publishKeptDueAtMs: publish,
+        });
+        try {
+            await service.keep({ items: [{ source: source.key, remoteSessionId: 'session' }] });
+            expect(publish).toHaveBeenLastCalledWith(initial + 358 * dayMs);
+            const nativeWatch = vi.mocked(watch).mock;
+            const watcher = await vi.waitFor(() => {
+                const index = nativeWatch.calls.findIndex(([path]) => path === nativeDir);
+                const result = nativeWatch.results[index];
+                if (result?.type !== 'return') throw new Error('Native watch has not attached');
+                return result.value;
+            });
+            // Inject an asynchronous OS watcher failure after native attachment.
+            const closed = new Promise<void>(resolve => { watcher.once('close', resolve); });
+            watcher.emit('error', new Error('Native watch failed'));
+            await closed;
+            await service.refreshKeptNotices();
+            await writeFile(config, '30');
+            await vi.waitFor(() => expect(publish).toHaveBeenLastCalledWith(initial + 23 * dayMs));
+        } finally {
+            service.dispose();
+            await rm(directory, { force: true, recursive: true });
+        }
+    });
+
     it.each(['never', 'letGo'] as const)('preserves only the omitted source reminder when the earlier keep changes to %s', async withdrawal => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-local-history-'));
         const initial = Date.UTC(2025, 0, 1);

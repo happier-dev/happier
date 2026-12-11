@@ -113,7 +113,7 @@ export function createLocalHistoryService(deps: Readonly<{
     }
 
     const lifetime = new AbortController();
-    const watches = new Map<string, () => void>();
+    const watches = new Map<string, ReturnType<typeof startFileWatcher>>();
     const reportWatchUnavailable = () => logger.debug('[localHistory] kept-session retention watch unavailable');
 
     async function refreshKeptNotices() {
@@ -142,11 +142,16 @@ export function createLocalHistoryService(deps: Readonly<{
             for (const path of paths) {
                 if (watches.has(path)) continue;
                 try {
-                    watches.set(path, startFileWatcher(path, async () => {
+                    const stop = startFileWatcher(path, async () => {
                         await refreshKeptNotices().catch(() => {
                             if (!lifetime.signal.aborted) logger.debug('[localHistory] kept-session retention refresh unavailable');
                         });
-                    }, { recovery: 'events', onWatcherUnavailable: reportWatchUnavailable }));
+                    }, { recovery: 'events', onWatcherUnavailable: reportWatchUnavailable });
+                    watches.set(path, stop);
+                    const forget = () => {
+                        if (watches.get(path) === stop) watches.delete(path);
+                    };
+                    void stop.done.then(forget, forget);
                 } catch {
                     reportWatchUnavailable();
                 }
