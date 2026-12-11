@@ -4361,7 +4361,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             routing: { recipient: { mode: 'scm_diff_summary', recipient: null, target } } }, materializationIntent: 'userEdit' });
         let tree: renderer.ReactTestRenderer | undefined;
         try {
-            tree = (await renderScreen(<AppPaneProvider><SessionView id="s1" routeServerId={home.id} /></AppPaneProvider>)).tree;
+            tree = (await renderScreen(<AppPaneProvider><SessionView id="s1" routeServerId={scope.serverId} /></AppPaneProvider>)).tree;
             const mounted = tree;
             if (!mounted) throw new Error('SessionView did not mount');
             const binding = mounted.root.findAll(node => typeof node.type === 'function'
