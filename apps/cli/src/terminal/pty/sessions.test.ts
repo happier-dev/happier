@@ -479,9 +479,10 @@ describe('finite natural tree settlement', () => {
 });
 
 it('settles an interactive holder terminal when its presenter exits during Stop', async () => {
-  const pty = Object.assign(new FakePty(5001), {
+  const fixturePty = new FakePty(5001);
+  const pty = Object.assign(fixturePty, {
     terminateTree: async () => {
-      pty.emitExit({ exitCode: 0 });
+      fixturePty.emitExit({ exitCode: 0 });
       return false;
     },
   });
