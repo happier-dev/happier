@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { Server } from 'socket.io';
 import { expect, it } from 'vitest';
 import axios from 'axios';
 import { createActionExecutor } from '@happier-dev/protocol';
@@ -10,7 +11,11 @@ import { createAccountKvHttpFixture } from '../../../../ui/sources/dev/testkit/f
 import { Encryption } from '../../../../ui/sources/sync/encryption/encryption';
 import { createAccountKvJsonTransport } from '../../../../ui/sources/sync/ops/account/accountKvJsonTransport';
 import { encodeBase64, encrypt } from '@/api/encryption';
-import { buildUsageSourceDismissalsKvKey } from '@happier-dev/protocol/usage/usageSources';
+import type { ClientToServerEvents, ServerToClientEvents } from '@/api/types';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
+import { USAGE_SOURCE_ACTION_INPUT_SCHEMAS, USAGE_SOURCE_GET_ACTION_ID, buildUsageSourceDismissalsKvKey } from '@happier-dev/protocol/usage/usageSources';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { handleActionsCommand } from '@/cli/commands/actions';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -147,13 +152,34 @@ it.each(['cli', 'agent'] as const)('persists a %s Usage Sources dismissal throug
         coverage: 'unknown', pendingCount: 0, asOfMs: null } as const;
     const storage = createAccountKvHttpFixture();
     const server = createServer(async (request, response) => {
-        if (request.url === '/v1/account/encryption/currentness') {
+        if (request.url === `/v1/machines/${machineId}`) {
+            response.setHeader('Content-Type', 'application/json');
+            response.end(JSON.stringify({ machine: { id: machineId, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } }));
+        } else if (request.url === '/v1/account/encryption/currentness') {
             response.setHeader('Content-Type', 'application/json');
             response.end(JSON.stringify(createAccountEncryptionCurrentnessFixture({ mode: 'plain' })));
+        } else if (request.url === '/v1/account/encryption') {
+            response.setHeader('Content-Type', 'application/json');
+            response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
         } else if (!await storage.handle(request, response)) {
             response.statusCode = 404;
             response.end();
         }
+    });
+    // Sources reads use the authenticated Home RPC ingress, including on an owned Machine.
+    const sockets = new Server<ClientToServerEvents, ServerToClientEvents>(server, { path: '/v1/updates' });
+    sockets.on('connection', socket => {
+        socket.on(SOCKET_RPC_EVENTS.CALL, (request, acknowledge) => {
+            const target = USAGE_SOURCE_ACTION_INPUT_SCHEMAS[USAGE_SOURCE_GET_ACTION_ID].safeParse(request.params);
+            if (request.method !== `${machineId}:${USAGE_SOURCE_GET_ACTION_ID}` || !target.success
+                || target.data.serverId !== serverId || target.data.machineId !== machineId) {
+                acknowledge({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE });
+                return;
+            }
+            const sources = [source];
+            acknowledge({ ok: true, result: { sources: sources.filter(row =>
+                target.data.sourceId === undefined || row.sourceId === target.data.sourceId) } });
+        });
     });
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -163,7 +189,7 @@ it.each(['cli', 'agent'] as const)('persists a %s Usage Sources dismissal throug
         const options = {
             credentials, serverId, serverApiUrl: base,
             actionsSettingsProvider: { getActionsSettings: () => actionsSettings },
-            machineActionDirectTargetTransport: { machineId, invoke: async () => ({ sources: [source] }) },
+            pluginActionExecutionOwner: 'current_process' as const,
         };
         const execute = () => createCliActionExecutorFromCredentials(options);
         const context = { surface, serverId,
@@ -192,12 +218,11 @@ it.each(['cli', 'agent'] as const)('persists a %s Usage Sources dismissal throug
                 summary: { sourceCount: 0, dismissedSourceIds: [source.sourceId] } } });
             expect(JSON.stringify(inventory)).not.toContain(source.root.path);
         }
-        const port = createAccountKvJsonTransport({ key: buildUsageSourceDismissalsKvKey(machineId), credentials: { token },
+        const port = createAccountKvJsonTransport({ encryption: null, key: buildUsageSourceDismissalsKvKey(machineId), credentials: { token },
             request: (path, init) => fetch(`${base}${path}`, init), shouldContinue: () => true });
         await expect(port.read()).resolves.toMatchObject({ value: { v: 1, sourceIds: [input.sourceId] } });
     } finally {
-        server.closeAllConnections();
-        await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+        await new Promise<void>(resolve => sockets.close(() => resolve()));
     }
 });
 
