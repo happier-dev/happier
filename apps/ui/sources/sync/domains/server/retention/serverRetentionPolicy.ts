@@ -33,8 +33,8 @@ export function normalizeLegacyServerRetentionPolicy(policy: LegacyServerRetenti
             if (domainPolicy.mode === 'delete_older_than') {
                 return [{ id, policy: { mode: 'delete_older_than' as const, days: domainPolicy.days } }];
             }
-            if (domainPolicy.mode === 'delete_inactive') {
-                return [{ id, policy: { mode: 'delete_inactive' as const, inactivityDays: domainPolicy.inactivityDays } }];
+            if (domainPolicy.mode === 'delete_inactive' || domainPolicy.mode === 'remove_cloud_copy') {
+                return [{ id, policy: { mode: domainPolicy.mode, inactivityDays: domainPolicy.inactivityDays } }];
             }
             return [];
         });

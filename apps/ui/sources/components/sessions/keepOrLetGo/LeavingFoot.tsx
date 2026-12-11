@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
@@ -8,14 +9,20 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { reanimatedMotionTokens as motionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { HAPPIER_TERMS_OF_SALE_URL } from '@/constants/legalUrls';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { useLeavingSessionsValue, type LeavingSessionsEntry } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { useLeavingFootDismissal, writeLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useMachineListForServerSelection } from '@/sync/store/hooks';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { openExternalUrl } from '@/utils/url/openExternalUrl';
 
 import { formatLeavingDate } from './keepOrLetGoCopy';
 import { showKeepOrLetGoSheet } from './KeepOrLetGoSheet';
@@ -70,6 +77,7 @@ function FootArrival(props: Readonly<{ children: React.ReactNode; style: React.C
 }
 
 const MachineLeavingFoot = React.lazy(() => import('./MachineLeavingFoot'));
+const selectAccountRetentionDays = (entry: LeavingSessionsEntry) => entry.data?.rule.retentionDays;
 
 function selectKeptDeparturePublications(machines: readonly Machine[]): string {
     return JSON.stringify(machines.flatMap(machine => {
@@ -102,10 +110,17 @@ export const LeavingFoot = React.memo(function LeavingFoot() {
     const styles = stylesheet;
     const view = useLeavingSessionsView();
     const activeServer = useActiveServerSnapshot();
-    const serverId = view?.serverId ?? activeServer.serverId;
+    const serverId = activeServer.serverId;
     // The dismissal owner reads what its writer stores (device-local, scoped to this Home), with the legacy setting under it.
     const dismissal = useLeavingFootDismissal(serverId);
-    const nowMs = Date.now();
+    const features = useServerFeaturesRuntimeSnapshot();
+    const policy = features.status === 'ready' ? features.features.capabilities.server.retention : undefined;
+    const accountRetentionDays = useLeavingSessionsValue(selectAccountRetentionDays);
+    const policyStartsAt = policy?.enabled && policy.sessions.mode === 'remove_cloud_copy'
+        && dismissal?.policyStartsAt !== policy.startsAt ? policy.startsAt : undefined;
+    const readPolicyDeadline = React.useCallback((now: number) =>
+        policyStartsAt !== undefined && policyStartsAt > now ? policyStartsAt : null, [policyStartsAt]);
+    const nowMs = useSessionListRuntimeDeadlineNowMs(readPolicyDeadline, policyStartsAt !== undefined);
 
     const showLeaving = view !== null
         && !(dismissal?.leavingThrough !== undefined && dismissal.leavingThrough >= view.newestLeavesAt);

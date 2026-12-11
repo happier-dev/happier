@@ -25898,7 +25898,7 @@ const enKeepOrLetGo = {
         review: 'Review',
         dismiss: 'Dismiss',
         learnMore: 'Learn more',
-        policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `From ${date}, ${serverName} keeps sessions for ${days} days after their last activity. Older ones move off the cloud and stay in your list.`,
+        policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `From ${date}, ${serverName} keeps sessions for at least ${days} days after their last activity. When a cloud copy leaves, the session stays in your list under External.`,
         rowLeaves: ({ date }: { date: string }) => `Leaves ${date}`,
         rowLeavingNow: 'Leaving now',
         sheetTitle: "Moving off Happier Cloud",

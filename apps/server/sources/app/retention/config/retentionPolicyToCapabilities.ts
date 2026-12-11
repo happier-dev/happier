@@ -14,7 +14,6 @@ function toAgePolicyCapability(policy: RetentionPolicy['domains'][Exclude<keyof 
 export function retentionPolicyToCapabilities(policy: RetentionPolicy): ServerRetentionCapabilities {
     const enabled = resolveEffectiveRetentionEnabled(policy);
     const domains = resolveEffectiveRetentionDomains(policy);
-    // The strict v1 shape describes Session row retention. V2 also discloses cloud-copy removal.
     const sessions =
         domains.sessions.mode === 'delete_inactive'
             ? {
@@ -22,7 +21,7 @@ export function retentionPolicyToCapabilities(policy: RetentionPolicy): ServerRe
                 inactivityDays: domains.sessions.inactivityDays,
                 requires: ['updatedAt', 'lastActiveAt'] as ['updatedAt', 'lastActiveAt'],
             }
-            : { mode: 'keep_forever' as const };
+            : domains.sessions;
 
     return {
         policyVersion: 1,

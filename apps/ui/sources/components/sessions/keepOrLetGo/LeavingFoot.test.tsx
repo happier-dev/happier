@@ -169,9 +169,9 @@ describe('LeavingFoot', () => {
         expect(footCommits).toBe(settledCommits);
     });
 
-    it.each([false, true])('hides the foot without due sessions (paid only: %s)', async (paidOnly) => {
+    it.each([false, true])('announces future session retention even before the leaving window (keep forever: %s)', async (keepForever) => {
         leavingResponse = () => new Response(JSON.stringify({ error: 'Retention notice unavailable' }), { status: 404 });
-        if (paidOnly) {
+        if (keepForever) {
             leavingResponse = () => Response.json({ ...leavingPage([]), newestLeavesAt: null });
         }
         const withRetention = (startsAt: number) => {
@@ -187,7 +187,7 @@ describe('LeavingFoot', () => {
                             startsAt,
                             noticeDays: 7,
                             enabled: true,
-                            sessions: paidOnly ? { mode: 'keep_forever' } : { mode: 'delete_inactive', inactivityDays: 60, requires: ['updatedAt', 'lastActiveAt'] },
+                            sessions: keepForever ? { mode: 'keep_forever' } : { mode: 'remove_cloud_copy', inactivityDays: 60 },
                             accountChanges: { mode: 'keep_forever' },
                             voiceSessionLeases: { mode: 'keep_forever' },
                             userFeedItems: { mode: 'keep_forever' },
@@ -212,7 +212,14 @@ describe('LeavingFoot', () => {
         const screen = await renderScreen(<LeavingSessionsProvider enabled><LeavingFoot /></LeavingSessionsProvider>);
         await flush();
         expect(screen.findByTestId('leaving-foot')).toBeNull();
-        expect(screen.findByTestId('leaving-foot-policy')).toBeNull();
+        if (keepForever) {
+            expect(screen.findByTestId('leaving-foot-policy')).toBeNull();
+        } else {
+            expect(screen.findByTestId('leaving-foot-policy')).not.toBeNull();
+            expect(screen.getTextContent()).toContain('60 days');
+            await act(async () => screen.pressByTestId('leaving-foot-policy-dismiss'));
+            expect(screen.findByTestId('leaving-foot-policy')).toBeNull();
+        }
         expect(reads.features).toBe(featureReadsBefore);
         expect(reads.other).toBe(0);
     });

@@ -65,7 +65,7 @@ describe('retention/readRetentionPolicyFromEnv', () => {
         expect(() => readRetentionPolicyFromEnv(env)).toThrow('HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS');
         const policy = readRetentionPolicyFromEnv({ ...env, HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: '30' });
         expect(policy.domains.sessions).toEqual({ mode: 'remove_cloud_copy', inactivityDays: 30 });
-        expect(retentionPolicyToCapabilities(policy).sessions).toEqual({ mode: 'keep_forever' });
+        expect(retentionPolicyToCapabilities(policy).sessions).toEqual({ mode: 'remove_cloud_copy', inactivityDays: 30 });
     });
 
 

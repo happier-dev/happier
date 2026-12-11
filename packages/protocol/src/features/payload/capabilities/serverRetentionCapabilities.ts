@@ -24,6 +24,10 @@ export const AgeBasedRetentionPolicySchema = lazyZodSchema(() => z.discriminated
 export const SessionRetentionPolicySchema = lazyZodSchema(() => z.discriminatedUnion('mode', [
   KeepForeverRetentionPolicySchema,
   DeleteInactiveSessionsRetentionPolicySchema,
+  z.object({
+    mode: z.literal('remove_cloud_copy'),
+    inactivityDays: z.number().check(z.int(), z.minimum(1)),
+  }),
 ]));
 
 export const ServerRetentionCapabilitiesSchema = lazyZodSchema(() => z.object({
