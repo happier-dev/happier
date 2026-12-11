@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { runNodeCapture } from '../testkit/core/run_node_capture.mjs';
 import { registeredBudgets } from './journeys/registry.mjs';
+import { summarizeHowYouWorkEvidenceRequest } from './journeys/usage.mjs';
 import { budgetsFromRuns, censusRouteKey, checkCensusBudgets, summarizeCensusFlow } from './request-census.mjs';
 
 const frame = (type, extra = '') => ({ direction: 'received', opcode: 1, payload: `42["update",{"body":{"t":"${type}"${extra}}}]` });
@@ -78,6 +79,44 @@ test('How you work budgets one evidence POST for retained records and two for un
     assert.deepEqual(exceedsEvidenceBudget(2, retained), [{ flow: journey, metric: `routes:${route}`, budget: 1, observed: 2 }]);
     assert.deepEqual(exceedsEvidenceBudget(2, unconverted), []);
     assert.deepEqual(exceedsEvidenceBudget(3, unconverted), [{ flow: journey, metric: `routes:${route}`, budget: 2, observed: 3 }]);
+  }
+});
+
+test('retained How You Work rereads compact and transcript evidence only for the revised fixture Sessions', () => {
+  const flow = 'usageHowYouWork';
+  const route = 'POST /v2/usage/session-evidence';
+  const demand = ({ sessionIds, includeTranscriptEvidence = false } = {}) => ({
+    method: 'POST', url: '/v2/usage/session-evidence', status: 200, encodedBytes: 10, decodedBytes: 20,
+    usageEvidence: summarizeHowYouWorkEvidenceRequest(JSON.stringify({
+      ...(sessionIds === undefined ? { readWorkFacts: true } : {}),
+      requests: [{ query: { includeSessionEvidence: true, includeTranscriptEvidence }, sessionIds }],
+    })),
+  });
+  const changed = ['revised-one', 'revised-two'];
+  const discovery = demand();
+  const compact = demand({ sessionIds: changed });
+  const transcripts = demand({ sessionIds: [...changed].reverse(), includeTranscriptEvidence: true });
+  for (const fixture of ['small', 'large']) {
+    const check = (requests, revisedUsageSessionIds = []) => {
+      const observed = summarizeCensusFlow({ flow, requests, revisedUsageSessionIds, includeRequests: true });
+      assert.doesNotMatch(JSON.stringify(observed), /revised-one|revised-two|unchanged-other/u);
+      return checkCensusBudgets({ flows: { [flow]: { status: 'ok', ...observed } } }, registeredBudgets(fixture, [flow]));
+    };
+    assert.equal(check([discovery]).ok, true);
+    assert.equal(check([discovery, compact, transcripts], changed).ok, true);
+    for (const [requests, revisions] of [
+      [[discovery, compact, transcripts], []],
+      [[discovery, compact], changed],
+      [[discovery, compact, transcripts, transcripts], changed],
+      [[discovery, compact, { ...transcripts, decodedBytes: undefined }], changed],
+      [[discovery, demand({ sessionIds: ['revised-one', 'unchanged-other'] }), transcripts], changed],
+    ]) {
+      const invalid = check(requests, revisions);
+      assert.equal(invalid.ok, false);
+      assert.ok(invalid.failures.some(failure => failure.metric.startsWith('usageEvidence:')));
+    }
+    const oversized = check([discovery, compact, { ...transcripts, decodedBytes: 2_000_000 }], changed);
+    assert.ok(oversized.failures.some(failure => failure.metric === `routeBytes:${route}:decoded`));
   }
 });
 

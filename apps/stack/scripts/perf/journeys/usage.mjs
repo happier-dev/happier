@@ -106,7 +106,15 @@ const definitions = {
     const rhythmTitle = rhythm.testId.replace(/\.body\..+$/u, '.frame.title');
     return { steps: [open(usagePath('overview')), browser('wait', selector(rhythmTitle)), scroll(rhythmTitle), viewReady('overview', rhythm)] };
   }],
-  usageHowYouWork: ['open How you work', 'observe the seeded activity', view('how-you-work', 'howYouWork')],
+  usageHowYouWork: ['open How you work', 'observe the seeded activity', fixture => {
+    const journey = view('how-you-work', 'howYouWork')(fixture);
+    const revisedUsageSessionIds = fixture.howYouWork.revisedSessionIds ?? [];
+    if (!Array.isArray(revisedUsageSessionIds) || revisedUsageSessionIds.some(id => typeof id !== 'string' || !id)
+      || new Set(revisedUsageSessionIds).size !== revisedUsageSessionIds.length) {
+      throw new Error('Retained How You Work fixture requires distinct revised Session IDs');
+    }
+    return { ...journey, revisedUsageSessionIds };
+  }],
   usagePlans: ['open Plans', 'observe the seeded allowance', view('plans')],
   usagePlansPoolComparison: ['ask the seeded pool to compare at Now', 'observe both candidates', fixture => poolComparison(fixture, false)],
   usagePlansPoolComparisonRerender: ['open and dismiss the rule menu after the comparison settles', 'observe the same candidates', fixture => poolComparison(fixture, true)],
@@ -193,10 +201,15 @@ export function summarizeHowYouWorkEvidenceRequest(postData) {
     if (body.readWorkFacts === true && sessionIds === undefined && candidateSessionIds === undefined) {
       return { kind: 'discovery' };
     }
-    if (body.readWorkFacts !== undefined || query?.includeSessionEvidence !== true || query.includeTranscriptEvidence !== true
-      || !Array.isArray(sessionIds)
+    if (body.readWorkFacts !== undefined || query?.includeSessionEvidence !== true || candidateSessionIds !== undefined
+      || !Array.isArray(sessionIds) || !sessionIds.length
       || !sessionIds.every(id => typeof id === 'string' && id.length > 0)) return;
-    return { kind: 'exact', sessions: sessionIds.length, distinctSessions: new Set(sessionIds).size };
+    return {
+      kind: query.includeTranscriptEvidence === true ? 'exact' : 'compact',
+      sessions: sessionIds.length,
+      distinctSessions: new Set(sessionIds).size,
+      sessionIds,
+    };
   } catch {
     // Missing or malformed data is counted as an unclassified evidence POST.
   }
@@ -222,7 +235,11 @@ function howYouWorkFixtureBudgets(retained) {
       ...(fixture === 'large' ? { usageEvidence: { ...warmShape, exact: 1, transcriptSessions: 800, distinctTranscriptSessions: 800 } } : {}),
     }];
   }));
-  return { ...retained, large: { ...retained.large, usageEvidence: warmShape }, ...unconverted };
+  const retainedShape = { discovery: 1, unclassified: 0, sessionPatches: 0, retainedMismatches: 0 };
+  return {
+    ...Object.fromEntries(Object.entries(retained).map(([fixture, budget]) => [fixture, { ...budget, usageEvidence: retainedShape }])),
+    ...unconverted,
+  };
 }
 
 // Cut 91 (466a68ba197). Each budget is the maximum across two quiet captures

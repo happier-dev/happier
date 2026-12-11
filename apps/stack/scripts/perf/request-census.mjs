@@ -59,10 +59,17 @@ function summarizeProbe(probe) {
 // One flow window: requests started inside it, socket frames received/sent inside
 // it and, when the browser probe ran, the React work it recorded.
 export function summarizeCensusFlow({ flow = 'unspecified', requests = [], frames = [], probe = null, preflights = [], assets = [],
-  pushWindows = [], rpcCalls = [], usableAt = null, includeRequests = false, wholeFlow = false }) {
+  pushWindows = [], rpcCalls = [], usableAt = null, includeRequests = false, wholeFlow = false, revisedUsageSessionIds = [] }) {
   const routes = {}, routeClasses = {}, socket = {}, wakeKinds = {}, routeBytes = {}, socketBytes = {}, routeFields = {}, socketFields = {};
   const usageEvidence = flow === 'usageHowYouWork' ? {
     discovery: 0, exact: 0, transcriptSessions: 0, distinctTranscriptSessions: 0, unclassified: 0, sessionPatches: 0,
+  } : null;
+  const retainedEvidence = usageEvidence && revisedUsageSessionIds !== null ? {
+    remaining: { compact: new Set(revisedUsageSessionIds), exact: new Set(revisedUsageSessionIds) },
+    revisedSessions: revisedUsageSessionIds.length,
+    compactSessions: 0,
+    rereadRequests: 0,
+    unexpectedSessions: 0,
   } : null;
   const bytes = { up: 0, httpEncoded: 0, httpDecoded: 0, preflights: preflights.length, preflightEncoded: 0,
     assets: assets.length, assetsCached: 0, assetEncoded: 0, assetDecoded: 0, wsUp: 0, wsDown: 0, wsFramesUp: 0, wsFramesDown: 0, wsDownMaxFrame: 0, wsDownFramesOver1KiB: 0,
@@ -84,7 +91,17 @@ export function summarizeCensusFlow({ flow = 'unspecified', requests = [], frame
             usageEvidence.transcriptSessions += demand.sessions;
             usageEvidence.distinctTranscriptSessions += demand.distinctSessions;
           }
-        } else usageEvidence.unclassified++;
+        } else if (demand?.kind !== 'compact' || !retainedEvidence) usageEvidence.unclassified++;
+        if (retainedEvidence && demand?.sessionIds &&
+            (demand.kind === 'compact' || demand.kind === 'exact')) {
+          const complete = request.status === 200 && request.decodedBytes > 0;
+          const remaining = retainedEvidence.remaining[demand.kind];
+          for (const id of demand.sessionIds) {
+            if (!complete || !remaining.delete(id)) retainedEvidence.unexpectedSessions++;
+          }
+          if (complete && demand.kind === 'compact') retainedEvidence.compactSessions += demand.sessions;
+          retainedEvidence.rereadRequests++;
+        }
       } else if (key.startsWith('PATCH /v2/sessions/') || key.startsWith('PATCH /v1/sessions/')) {
         usageEvidence.sessionPatches++;
       }
@@ -150,6 +167,14 @@ export function summarizeCensusFlow({ flow = 'unspecified', requests = [], frame
     if (row.type === 'account-change') {
       for (const kind of accountChangeKinds(frame.payload)) wakeKinds[kind] = (wakeKinds[kind] ?? 0) + 1;
     }
+  }
+  if (retainedEvidence) {
+    // IDs stay in this capture. The registry gets only counts and exact-match failures.
+    usageEvidence.retainedMismatches = retainedEvidence.unexpectedSessions
+      + retainedEvidence.remaining.compact.size + retainedEvidence.remaining.exact.size;
+    usageEvidence.revisedSessions = retainedEvidence.revisedSessions;
+    usageEvidence.compactSessions = retainedEvidence.compactSessions;
+    usageEvidence.rereadRequests = retainedEvidence.rereadRequests;
   }
   const repeatReadsAfterSocket = repeatedReadsAfter(requests, firstSocketEventAt);
   const { attribution, requestDetails } = summarizeRequestAttribution({ flow, requests, frames, rpcCalls, pushWindows, usableAt, includeRequests });
@@ -372,7 +397,10 @@ export function checkCensusBudgets(run, budgets) {
     for (const group of COUNT_GROUPS) {
       if (group === 'repeatReadsAfterSocket' && !budget[group]) continue;
       for (const key of new Set([...Object.keys(budget[group] ?? {}), ...Object.keys(observed[group] ?? {})])) {
-        compare(`${group}:${key}`, observed[group]?.[key], budget[group]?.[key]);
+        const identifiedRereads = group === 'routes' && key === howYouWorkEvidenceRoute
+          && budget.usageEvidence?.retainedMismatches === 0 && observed.usageEvidence?.retainedMismatches === 0
+          ? observed.usageEvidence.rereadRequests : 0;
+        compare(`${group}:${key}`, (observed[group]?.[key] ?? 0) - identifiedRereads, budget[group]?.[key]);
       }
     }
     for (const metric of byteMetrics) {
@@ -624,6 +652,7 @@ function recorder(cdp, serverOrigin, { shapes = false, includeRequests = false, 
       window.includeRequests = includeRequests;
     },
     setPhase(value) { phase = value; },
+    setRevisedUsageSessionIds(ids) { window.revisedUsageSessionIds = ids; },
     // A document load replaces the page, so its probe starts counting at the new document.
     async stop(collectFlow) {
       const done = window; window = null;
@@ -936,6 +965,9 @@ async function runAttached(options, cdp) {
         await prepare(async () => { await runSteps(definition.prepare); await settle(); });
       }
       await measure(flow, async () => {
+        if (flow === 'usageHowYouWork') {
+          rec.setRevisedUsageSessionIds(options.fixture?.endsWith('-unconverted') ? null : definition.revisedUsageSessionIds);
+        }
         // Use the browser's absolute monotonic time across document navigations.
         const start = measureAde ? await evaluate(cdp, 'performance.timeOrigin + performance.now()') : null;
         await runSteps(definition.steps);
