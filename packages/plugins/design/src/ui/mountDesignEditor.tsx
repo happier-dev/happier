@@ -1037,16 +1037,21 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       rows.push(...page.rows.map(row => ({ artifactId: row.id, title: row.title })));
       cursor = page.cursor;
     } while (cursor);
-    return rows;
+    return rows.length ? rows : [{ title: 'Personal library' }];
   }
 
   /** Save to library reads the saved Work, so it runs after this Work's pending writes. */
   async function saveToLibrary(request: DesignLibrarySaveRequest) {
     await pending;
-    const systemRef = { serverId: input.serverId, artifactId: request.destination.artifactId };
-    const listed = await input.executeAction(DESIGN_BLOCK_ACTION_IDS.list, { ref: systemRef, includeLayerTrees: false }, options);
+    const { artifactId, title: libraryTitle } = request.destination;
+    const systemRef = artifactId ? { serverId: input.serverId, artifactId } : undefined;
+    const destination = systemRef ? {
+      ref: systemRef,
+      expectedRevision: readRevision(await input.executeAction(DESIGN_BLOCK_ACTION_IDS.list,
+        { ref: systemRef, includeLayerTrees: false }, options)),
+    } : { createSystem: { title: libraryTitle } };
     const result = await input.executeAction(DESIGN_BLOCK_ACTION_IDS.put, {
-      ref: systemRef, expectedRevision: readRevision(listed), blockId: globalThis.crypto.randomUUID(), title: request.title,
+      ...destination, blockId: globalThis.crypto.randomUUID(), title: request.title,
       ...(request.category ? { category: request.category } : {}),
       fromWork: { ref: artifactBasis().ref, frameId: request.frameId, nodeId: request.nodeId },
     }, options);

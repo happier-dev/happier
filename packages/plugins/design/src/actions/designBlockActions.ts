@@ -13,7 +13,7 @@ import { designBlockAssetIds, DesignBlockV1Schema, DesignSystemV1Schema, type De
 import { collectDesignLayerSubtree, editDesignWorkLayers, type DesignLayerEditV1, type DesignParameterV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import {
-    completed, conflict, defineDesignAccountAction, designArtifactRef, designArtifactRevision,
+    completed, conflict, createDesignSnapshotArtifact, defineDesignAccountAction, designArtifactRef, designArtifactRevision,
     openWork, readMutation, save, saveDesignPackageContent, type OpenArtifactWork,
 } from './designActions.js';
 
@@ -34,6 +34,7 @@ const fromWork = z.strictObject({ ref, frameId: designId, nodeId: designId });
 const putInput = z.union([
     z.strictObject({ ...blockMutation, ...metadata, parameters: DesignBlockV1Schema.shape.parameters, layerTree: DesignLayerTreeV1Schema }),
     z.strictObject({ ...blockMutation, ...metadata, fromWork }),
+    z.strictObject({ blockId: designId, ...metadata, fromWork, createSystem: z.strictObject({ title: z.string().trim().min(1) }) }),
 ]);
 
 type Ref = z.infer<typeof ref>;
@@ -76,19 +77,26 @@ function requireAsset(assets: ReadonlyMap<string, DesignPackageAssetV1> | undefi
     return asset;
 }
 
-function saveSystem(context: PluginAccountActionContext, basis: SystemBasis, blocks: DesignBlockV1[], added?: Parameters<typeof mergeDesignPackageMedia>[1]) {
-    const { assets, fontFaces } = mergeDesignPackageMedia(basis.media, added);
-    const system = DesignSystemV1Schema.safeParse({ ...basis.system, blocks,
-        assets: [...new Set([...basis.system.assets, ...(added?.assets ?? []).map(asset => asset.assetId)])] });
+function saveSystem(context: PluginAccountActionContext, target: SystemBasis | { title: string }, blocks: DesignBlockV1[], added?: Parameters<typeof mergeDesignPackageMedia>[1]) {
+    const basis = 'artifact' in target ? target : undefined;
+    const previous = basis?.system ?? { v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '',
+        tokenModes: [], provenance: [], specimens: [], assets: [] };
+    const { assets, fontFaces } = mergeDesignPackageMedia(basis?.media, added);
+    const system = DesignSystemV1Schema.safeParse({ ...previous, blocks,
+        assets: [...new Set([...previous.assets, ...(added?.assets ?? []).map(asset => asset.assetId)])] });
     if (!system.success) invalid('The block references images outside the Design System.');
     const snapshot = JSON.stringify(system.data);
-    if (basis.media || assets.size > 0) {
-        return saveDesignPackageContent(context, basis.artifact, encodeDesignPackageV1({
+    if ('title' in target) {
+        return createDesignSnapshotArtifact(context, { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: target.title },
+            snapshot, assets.size > 0 ? { assets, fontFaces } : undefined);
+    }
+    if (target.media || assets.size > 0) {
+        return saveDesignPackageContent(context, target.artifact, encodeDesignPackageV1({
             snapshot, assets: [...assets.values()], fontFaces,
         }));
     }
     return context.services.actions.execute('artifact.update', {
-        artifactId: basis.artifact.artifactId, expectedRevision: basis.artifact.revision, header: basis.artifact.header, body: snapshot,
+        artifactId: target.artifact.artifactId, expectedRevision: target.artifact.revision, header: target.artifact.header, body: snapshot,
     }, { signal: context.signal }).then(completed);
 }
 
@@ -201,8 +209,9 @@ export const designBlockActions = {
         return { revision: artifact.revision, blocks };
     }),
     [ids.put]: defineDesignAccountAction(ids.put, 'Save reusable Design block', putInput, true, async (input, context) => {
-        const basis = await openSystemMutation(context, input);
-        const installed = new Set(basis.system.assets);
+        const target = 'createSystem' in input ? input.createSystem : await openSystemMutation(context, input);
+        const basis = 'artifact' in target ? target : undefined;
+        const installed = new Set(basis?.system.assets);
         let tree: DesignLayerTreeV1;
         let added: Parameters<typeof mergeDesignPackageMedia>[1];
         let parameters = 'parameters' in input ? input.parameters : undefined;
@@ -213,21 +222,21 @@ export const designBlockActions = {
             parameters = designBlockParameters(tree, source.work.parameters);
             const faces = collectDesignFontFaces(source.media?.fontFaces, [{ layerTree: tree }]);
             const ids = new Set([...designBlockAssetIds(tree, parameters), ...faces.map(face => face.assetId)]);
-            const assets = [...ids].filter(id => !installed.has(id) || !basis.media?.assets.has(id))
+            const assets = [...ids].filter(id => !installed.has(id) || !basis?.media?.assets.has(id))
                 .map(id => requireAsset(source.media?.assets, id));
             added = { assets, faces };
         } else {
             tree = input.layerTree;
-            for (const id of designBlockAssetIds(tree, parameters)) requireAsset(basis.media?.assets, id);
+            for (const id of designBlockAssetIds(tree, parameters)) requireAsset(basis?.media?.assets, id);
         }
         if (tree.roots.length === 0) invalid('A reusable Design block needs at least one layer.');
-        const blocks = basis.system.blocks ?? [];
+        const blocks = basis?.system.blocks ?? [];
         const prior = blocks.find(block => block.id === input.blockId);
         const block: DesignBlockV1 = { id: input.blockId, title: input.title,
             ...(input.category === undefined ? {} : { category: input.category }),
             ...(input.description === undefined ? {} : { description: input.description }),
-            revision: Math.max(basis.artifact.revision.bodyVersion, (prior?.revision ?? 0) + 1), layerTree: tree, ...(parameters?.length ? { parameters } : {}) };
-        const saved = await saveSystem(context, basis, prior ? blocks.map(entry => entry === prior ? block : entry) : [...blocks, block], added);
+            revision: Math.max(basis?.artifact.revision.bodyVersion ?? 1, (prior?.revision ?? 0) + 1), layerTree: tree, ...(parameters?.length ? { parameters } : {}) };
+        const saved = await saveSystem(context, target, prior ? blocks.map(entry => entry === prior ? block : entry) : [...blocks, block], added);
         return { ...saved, block };
     }),
     [ids.delete]: defineDesignAccountAction(ids.delete, 'Delete reusable Design block', z.strictObject(blockMutation), true,

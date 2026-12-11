@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { ArtifactActionInputSchemasV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
 import {
   DESIGN_ACTION_IDS,
   DESIGN_BLOCK_ACTION_IDS,
 } from '../actions/designActionIds.js';
+import { designBlockActions } from '../actions/designBlockActions.js';
 import { stampDesignBlockProvenance } from '../artifacts/designBlocks.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
@@ -94,6 +97,53 @@ const button = (root: ParentNode, text: string) =>
   );
 
 describe('Studio component library', () => {
+  it('lets a first-time designer save the selected layer to a Personal library', async () => {
+    const work = createPricingWork();
+    const nodeId = layerIdByName(work, frameId, 'Hero');
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const create = vi.fn((value: unknown) => {
+      const { header, body } = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
+      expect(header).toMatchObject({ kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Personal library' });
+      expect(JSON.parse(body as string).blocks).toMatchObject([{ title: 'Hero' }]);
+      return { artifactId: 'personal', revision };
+    });
+    const context = {
+      signal: new AbortController().signal,
+      accountScope: { serverId: 'home', accountId: 'designer' },
+      services: { actions: { async execute(id: string, value: unknown) {
+        if (id === 'artifact.get') {
+          expect(value).toEqual({ artifactId: 'work' });
+          return { artifact: { artifactId: 'work', revision, body: JSON.stringify(work),
+            header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Pricing' } } };
+        }
+        if (id === 'artifact.create') return create(value);
+        throw new Error(id);
+      } } },
+    } as unknown as PluginAccountActionContext;
+    const { host, statuses } = await mount(work, async (id, value) => {
+      if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+      if (id === 'artifact.list') return { items: [], nextCursor: null };
+      if (id === DESIGN_BLOCK_ACTION_IDS.put) {
+        expect(value).toMatchObject({
+          createSystem: { title: 'Personal library' },
+          title: 'Hero',
+          fromWork: { ref: home('work'), frameId, nodeId },
+        });
+        return designBlockActions[DESIGN_BLOCK_ACTION_IDS.put].run(value as Parameters<typeof designBlockActions[typeof DESIGN_BLOCK_ACTION_IDS.put]['run']>[0], context);
+      }
+      throw new Error(id);
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
+    await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
+    const dialog = host.querySelector('[role=dialog][aria-label="Save to library"]')!;
+    const save = button(dialog, 'Save to library')!;
+    expect(create).not.toHaveBeenCalled();
+    expect(save.disabled).toBe(false);
+    await act(async () => save.click());
+    expect(statuses.at(-1)).toBe('Saved Hero to Personal library.');
+    expect(create).toHaveBeenCalledOnce();
+  });
+
   it('reads each placed library once, then updates a placement behind it as one undoable edit', async () => {
     const base = createPricingWork();
     const nodeId = layerIdByName(base, frameId, 'Start a Team');

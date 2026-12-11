@@ -12,7 +12,7 @@ import { DesignMenu } from './DesignMenu.js';
 import type { DesignLibraryPlacement } from './designLibraryPlacements.js';
 
 export type DesignLibraryDestination = Readonly<{
-  artifactId: string;
+  artifactId?: string;
   title: string;
   context?: string;
 }>;
@@ -312,7 +312,7 @@ export function DesignSaveToLibrary({
               {(close) =>
                 destinations.map((row) => (
                   <button
-                    key={row.artifactId}
+                    key={row.artifactId ?? row.title}
                     type="button"
                     role="menuitemradio"
                     aria-checked={row.artifactId === destination?.artifactId}
