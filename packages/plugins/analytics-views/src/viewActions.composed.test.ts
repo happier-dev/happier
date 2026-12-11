@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DatabaseStatementReadSavedQueryInputV1Schema, type SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
+import { DatabaseStatementReadSavedQueryInputV1Schema, encodeAnalyticsViewArtifact, type SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
 import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1, parsePluginHostActionInvocation, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
@@ -95,7 +95,7 @@ describe('hosted view edits through the Artifact transaction', () => {
 });
 
 describe('analytics view through declared Actions and the WorkBoard owner', () => {
-    it('opens the hosted checkout-conversion detail as a period chart', async () => {
+    it('opens hosted checkout conversion with the requested period in the chart and its detail context', async () => {
         const kit = await createPluginTestkit({ manifest: registeredPlugin.manifest, module: registeredPlugin });
         const resource = kit.registration('resources', ANALYTICS_VIEW_DETAIL_RESOURCE_ID);
         if (!resource) throw new Error('The saved-view detail is unavailable');
@@ -104,18 +104,35 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
         const checkout = { kind: 'product-analytics', query: { operation: 'funnel', input: {
             ...window, steps: [{ event: 'checkout_started' }, { event: 'purchase' }],
         } } } as const;
+        const range = { from: bucketMs, to: 2 * bucketMs };
+        const authored = encodeAnalyticsViewArtifact({ title: 'Checkout', source: checkout,
+            presentation: { kind: 'chart', measure: 'conversionFromStart' } });
+        const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
+        const execute = async (action: string, input: unknown): Promise<unknown> => {
+            if (action === 'artifact.get') return { artifact: { ...authored, artifactId, revision,
+                ownerAccountId: surface.accountId, access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
+            } };
+            if (action !== DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1) return unavailable();
+            expect(input).toMatchObject({ operation: 'funnel', input: { since: range.from, until: range.to } });
+            return { ok: true, result: { definition: null, steps: [],
+                conversionBuckets: [{ at: range.from, conversionFromStart: 0.4 }],
+            } };
+        };
         try {
             const result = await resource.read(createTestResourceInvocationContext({
-                context: { kind: 'surface', mountInstanceKey: 'checkout', launchInput: { artifactId } },
-                readAction: async () => ({ ok: true, result: {
-                    title: 'Checkout', source: checkout, measure: 'conversionFromStart',
-                    chart: { style: 'line', rows: [{ key: new Date(window.since).toISOString(), value: 0.4, partial: false }], hasMore: false },
-                } }),
+                context: { kind: 'surface', mountInstanceKey: 'checkout', launchInput: { artifactId, range } },
+                readAction: async (ref, input) => ({ ok: true, result: await kit.invokeAction(ref.localId, input, {
+                    requesterAccount: { accountId: surface.accountId }, services: { actions: {
+                        execute: execute as ActionsService['execute'], observe: unavailable,
+                        executeAdmittedTargetedOperation: unavailable, observeAdmittedTargetedOperation: unavailable,
+                        executeWithExecutionOrigin: unavailable, executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
+                    } },
+                }) }),
             }));
             const detail = JSON.parse(String(result));
-            expect(detail).toMatchObject({ detail: { dimensions: ['period'], period: { from: 0, to: bucketMs } } });
+            expect(detail).toMatchObject({ detail: { dimensions: ['period'], period: range } });
             expect(detail.document.root.children).toEqual(expect.arrayContaining([expect.objectContaining({
-                kind: 'chart', data: { kind: 'value', value: { rows: [expect.objectContaining({ value: 0.4 })] } },
+                kind: 'chart', data: { kind: 'value', value: { rows: [{ key: new Date(range.from).toISOString(), value: 0.4, partial: false }] } },
             })]));
         } finally {
             await kit.dispose();

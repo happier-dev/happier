@@ -29,13 +29,14 @@ const collectorActions = {
 export async function readProductAnalyticsChart(view: ProductView, context: ProductReadContext, range?: AnalyticsViewSeriesInputV1['range']) {
     const { collectorMachineId, query: savedQuery } = view.source;
     const query = withPeriod(savedQuery, range);
+    const source = range ? { ...view.source, query } : view.source;
     if (query.operation === 'funnel') {
         const output = await executeHostedAnalytics(query, context);
         if (isPluginActionApprovalRequestCreated(output)) return output;
         const { invokedAtMs } = context;
         const { since, until, bucketMs } = query.input;
         const buckets = schemas.funnelRead.hostedResult.parse((output as { result: unknown }).result).conversionBuckets ?? [];
-        return { title: view.title, source: view.source, observedAtMs: invokedAtMs, measure: view.presentation.measure,
+        return { title: view.title, source, observedAtMs: invokedAtMs, measure: view.presentation.measure,
             chart: { style: 'line' as const, rows: chartBuckets(buckets, bucket => bucket.conversionFromStart,
                 since, Math.min(until, invokedAtMs), bucketMs!), hasMore: false } };
     }
@@ -56,7 +57,7 @@ export async function readProductAnalyticsChart(view: ProductView, context: Prod
             hasMore: false,
         }
         : chartBreakdown(collectorMachineId ? output as BreakdownResult : schemas.breakdown.result.parse(hostedResult), measure);
-    return { title: view.title, source: range ? { ...view.source, query } : view.source, observedAtMs: invokedAtMs, measure, chart: result };
+    return { title: view.title, source, observedAtMs: invokedAtMs, measure, chart: result };
 }
 
 function withPeriod(query: ProductView['source']['query'], range: AnalyticsViewSeriesInputV1['range'] | undefined): ProductView['source']['query'] {
