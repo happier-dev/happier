@@ -62,11 +62,17 @@ describe("Billing queue facts", () => {
     it("keeps unavailable store charge signals unknown while reporting observed cancellation", async () => {
         const now = new Date("2026-12-04T20:00:00Z");
         const expires = new Date(now.getTime() + 15 * 86_400_000).toISOString();
-        const env = { HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
+        const storeProductId = "plus.monthly";
+        const env = { HAPPIER_PLANS__CONFIG: JSON.stringify({
+            ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
+            plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map(plan => plan.id === "plus"
+                ? { ...plan, prices: plan.prices.map(price => ({ ...price, storeProductId })) }
+                : plan),
+        }) };
         const account = await db.account.create({ data: { id: randomUUID(), publicKey: `pk-${randomUUID()}` }, select: { id: true } });
         const revenueCat: RevenueCatClient = { readSubscriber: async () => ({
-            entitlements: { plus: { product_identifier: "plus.monthly" } },
-            subscriptions: { "plus.monthly": {
+            entitlements: { plus: { product_identifier: storeProductId } },
+            subscriptions: { [storeProductId]: {
                 purchase_date: now.toISOString(), store: "app_store", is_sandbox: false, refunded_at: null,
                 expires_date: expires, grace_period_expires_date: null, unsubscribe_detected_at: now.toISOString(),
             } },

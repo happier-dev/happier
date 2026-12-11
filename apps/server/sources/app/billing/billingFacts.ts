@@ -1,3 +1,5 @@
+import { readPlanStoreProductId, type PlansConfigV1 } from "@happier-dev/protocol/plans/accountPlanV1";
+
 import { isSandboxPlanSource } from "@/app/plans/accountPlanState";
 
 import type { DerivedBillingFacts, DerivedPlanFacts } from "./reconcileBilling";
@@ -48,19 +50,32 @@ export function qualifiesForSupporterPack(kind: string | null, planOrder: readon
     return kind === "supporter" || (kind !== null && kind !== "lite" && planOrder.includes(kind));
 }
 
-/** Monthly-only launch rule: ignore yearly store product identifiers when granting a plan. */
-const YEARLY_PRODUCT_IDENTIFIER = /(?:^|[._-])(?:year|yearly|annual)(?:$|[._-])/i;
+export function isMonthlyBillingPeriod(interval: string | null | undefined, count: number | null): boolean {
+    return interval?.toLowerCase() === "month" && count === 1;
+}
+
+type BillingPlan = Pick<PlansConfigV1["plans"][number], "id" | "prices">;
+
+/** RevenueCat v1 exposes the exact store product identifier, including the Play base plan. */
+export function isMonthlyRevenueCatPlanProduct(plan: BillingPlan, store: string, productId: string): boolean {
+    if (store !== "app_store" && store !== "play_store") return false;
+    return plan.prices.some(price => isMonthlyBillingPeriod(price.interval, 1)
+        && readPlanStoreProductId(price, store) === productId);
+}
 
 /** Entitlement ids identify Happier products. Only production purchases earn a permanent number. */
-export function deriveRevenueCatFacts(subscriber: RevenueCatSubscriber | null, planOrder: readonly string[], now: Date): DerivedBillingFacts & { subscriberTerms: readonly SubscriberTerm[] } {
+export function deriveRevenueCatFacts(subscriber: RevenueCatSubscriber | null, plans: readonly BillingPlan[], now: Date): DerivedBillingFacts & { subscriberTerms: readonly SubscriberTerm[] } {
+    const planOrder = plans.map(({ id }) => id);
     const facts: DerivedBillingFacts[] = [];
     const subscriberTerms: SubscriberTerm[] = [];
     for (const [kind, entitlement] of Object.entries(subscriber?.entitlements ?? {})) {
-        const isPlan = planOrder.includes(kind);
-        if (!isPlan && kind !== "supporter") continue;
+        const plan = plans.find(({ id }) => id === kind);
+        if (!plan && kind !== "supporter") continue;
         const subscription = subscriber?.subscriptions[entitlement.product_identifier];
+        // The native standalone Supporter offer is a one-time purchase.
+        if (plan && (!subscription || !isMonthlyRevenueCatPlanProduct(plan, subscription.store, entitlement.product_identifier))) continue;
         const qualifies = qualifiesForSupporterPack(kind, planOrder);
-        const purchases = qualifies
+        const purchases = kind === "supporter"
             ? (subscriber?.non_subscriptions[entitlement.product_identifier] ?? []).filter(item => !item.is_sandbox)
             : [];
         const expiry = subscription?.expires_date ? new Date(subscription.expires_date) : null;
@@ -69,10 +84,10 @@ export function deriveRevenueCatFacts(subscriber: RevenueCatSubscriber | null, p
         const endsAt = !sandbox && grace && expiry && grace > expiry ? grace : expiry;
         const live = Boolean(subscription && !subscription.refunded_at && (endsAt ? endsAt > now : !sandbox));
         const store = subscription?.store === "play_store" ? "play" : "app_store";
-        const productionSubscription = qualifies && subscription && !sandbox ? subscription : null;
+        const productionSubscription = plan && qualifies && subscription && !sandbox ? subscription : null;
         const dates = purchases.map((item) => Date.parse(item.purchase_date));
         if (productionSubscription) dates.push(Date.parse(productionSubscription.purchase_date));
-        const currentPlan = isPlan && live && !YEARLY_PRODUCT_IDENTIFIER.test(entitlement.product_identifier);
+        const currentPlan = plan && live;
         if (currentPlan && !sandbox && subscription?.ownership_type?.toLowerCase() !== "family_shared"
             && (expiry === null || expiry > now)) {
             subscriberTerms.push({ planId: kind, endsAt: expiry });
@@ -89,7 +104,7 @@ export function deriveRevenueCatFacts(subscriber: RevenueCatSubscriber | null, p
                 earned: Boolean(productionSubscription && !productionSubscription.refunded_at) || purchases.some((item) => !item.refunded_at),
                 revoked: Boolean(productionSubscription?.refunded_at) || purchases.some((item) => item.refunded_at),
                 recurringActive: live && productionSubscription !== null,
-                kind: isPlan ? "plan" : subscription ? "supporter_monthly" : "supporter_once",
+                kind: plan ? "plan" : "supporter_once",
                 firstPurchaseAt: dates.length ? new Date(Math.min(...dates)) : null,
                 latestRecurringPurchaseAt: live && productionSubscription ? new Date(productionSubscription.purchase_date) : null,
             },

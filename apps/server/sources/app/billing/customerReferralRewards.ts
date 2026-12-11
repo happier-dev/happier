@@ -492,7 +492,7 @@ export async function schedulePlayReferralCredits(
         if (!reward) continue;
         try {
             const subscriber = knownSubscriber ?? await revenueCat.readSubscriber(referrerId);
-            const { plan } = deriveRevenueCatFacts(subscriber, config.plans.map(({ id }) => id), now);
+            const { plan } = deriveRevenueCatFacts(subscriber, config.plans, now);
             if (plan?.source !== 'play' || !plan.renews || plan.voiceBillingBlocked || !plan.endsAt) continue;
             const productId = subscriber?.entitlements[plan.planId]?.product_identifier;
             const subscription = productId === undefined ? undefined : subscriber?.subscriptions[productId];

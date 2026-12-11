@@ -1,6 +1,6 @@
 import type { PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { BACKUP_VAULT_TIER_IDS, resolveBackupVaultTierByProductId, type BackupVaultConfig } from '@/app/plans/backupVaultConfig';
-import { LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
+import { isMonthlyBillingPeriod, LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
 import type { PolarOrder, PolarSubscription } from './polarClient';
 
 export function productKind(item: PolarSubscription | PolarOrder): string | null {
@@ -41,11 +41,13 @@ export function isIdentifiedLiveBackupVaultSubscription(subscription: PolarSubsc
 
 /** Monthly-only launch rule: missing, yearly and annual intervals never grant access. */
 export function isMonthlySubscription(item: PolarSubscription): boolean {
-    if (item.recurring_interval?.toLowerCase() !== 'month') return false;
+    // Older subscription responses omit the count for a single interval.
+    const { recurring_interval_count: count = 1 } = item;
+    if (!isMonthlyBillingPeriod(item.recurring_interval, count)) return false;
     const metadataInterval = item.product?.metadata?.happier_interval ?? item.metadata?.happier_interval;
     if (typeof metadataInterval === 'string') {
         const normalized = metadataInterval.toLowerCase();
-        if (normalized === 'year' || normalized === 'annual') return false;
+        if (normalized !== 'month' && normalized !== 'monthly') return false;
     }
     return true;
 }

@@ -7,7 +7,10 @@ import type { RevenueCatSubscriber } from "./revenueCatClient";
 describe("Voice eligibility from verified billing facts", () => {
     const now = new Date("2026-12-03T20:00:00Z");
     const expiry = "2027-01-03T20:00:00Z";
-    const plans = [{ id: "pro", prices: [] }];
+    const monthlyPlan = (id: string, storeProductId: string) => ({
+        id, prices: [{ interval: "month" as const, amountMinor: 699, currency: "usd", storeProductId }],
+    });
+    const plans = [monthlyPlan("pro", "pro-monthly")];
 
     it("keeps paid plan access and blocks Voice only for past-due Polar subscriptions", () => {
         for (const [status, cancelAtPeriodEnd, blocked] of [
@@ -31,17 +34,17 @@ describe("Voice eligibility from verified billing facts", () => {
                 expires_date: "2026-12-02T20:00:00Z", grace_period_expires_date: expiry,
             } },
         };
-        expect(deriveRevenueCatFacts(subscriber, ["pro"], now).plan).toMatchObject({
+        expect(deriveRevenueCatFacts(subscriber, plans, now).plan).toMatchObject({
             planId: "pro", endsAt: new Date(expiry), voiceBillingBlocked: true,
         });
         const subscription = subscriber.subscriptions["pro-monthly"];
         subscription.expires_date = "2026-12-20T20:00:00Z";
-        expect(deriveRevenueCatFacts(subscriber, ["pro"], now).plan).toMatchObject({ voiceBillingBlocked: true });
+        expect(deriveRevenueCatFacts(subscriber, plans, now).plan).toMatchObject({ voiceBillingBlocked: true });
         subscription.expires_date = expiry;
         subscription.grace_period_expires_date = null;
-        expect(deriveRevenueCatFacts(subscriber, ["pro"], now).plan).toMatchObject({ voiceBillingBlocked: false });
+        expect(deriveRevenueCatFacts(subscriber, plans, now).plan).toMatchObject({ voiceBillingBlocked: false });
         subscription.unsubscribe_detected_at = now.toISOString();
-        expect(deriveRevenueCatFacts(subscriber, ["pro"], now).plan).toMatchObject({ renews: false, voiceBillingBlocked: false });
+        expect(deriveRevenueCatFacts(subscriber, plans, now).plan).toMatchObject({ renews: false, voiceBillingBlocked: false });
     });
 
     it("preserves the canonical winning billing source and its non-Voice expiry", () => {
@@ -52,7 +55,7 @@ describe("Voice eligibility from verified billing facts", () => {
         const grace = deriveRevenueCatFacts({ entitlements: { pro: { product_identifier: "pro-monthly" } }, non_subscriptions: {},
             subscriptions: { "pro-monthly": { store: "app_store", is_sandbox: false,
                 purchase_date: "2026-11-02T20:00:00Z", expires_date: "2026-12-02T20:00:00Z", grace_period_expires_date: expiry } },
-        }, ["pro"], now);
+        }, plans, now);
         expect(combineBillingFacts([grace, valid], ["pro"]).plan).toMatchObject({
             source: "app_store", endsAt: new Date(expiry), voiceBillingBlocked: true,
         });
@@ -70,7 +73,7 @@ describe("Voice eligibility from verified billing facts", () => {
             subscriptions: { "paid-monthly": {
                 store: "app_store", is_sandbox: false, purchase_date: now.toISOString(), expires_date: expiry,
             } },
-        }, [planId], now);
+        }, [monthlyPlan(planId, "paid-monthly")], now);
         for (const facts of [polar, revenueCat]) {
             expect(facts.plan?.planId).toBe(planId);
             expect(facts.supporter).toMatchObject({
@@ -107,6 +110,33 @@ describe("Voice eligibility from verified billing facts", () => {
                     purchase_date: "2026-11-03T20:00:00Z", expires_date: expiry,
                 },
             },
-        }, ["pro"], now).plan).toBeNull();
+        }, plans, now).plan).toBeNull();
     });
+
+    it.each([3, 12])("does not grant a plan or recurring Supporter access for a %i-month Polar subscription", count => {
+        const facts = deriveBillingFacts({
+            plans, orders: [], subscriptions: [{
+                id: "multimonth", status: "active", recurring_interval: "month", recurring_interval_count: count,
+                current_period_end: expiry, product: { metadata: { happier_kind: "pro" } },
+            }],
+        });
+        expect(facts.plan).toBeNull();
+        expect(facts.subscriberTerms).toEqual([]);
+        expect(facts.supporter).toMatchObject({ earned: false, recurringActive: false });
+    });
+
+    it.each(["pro:quarterly", "pro:monthly-3", "pro:monthly-12", "pro:weekly"])(
+        "does not grant a plan or recurring Supporter access for RevenueCat SKU %s", productId => {
+            const facts = deriveRevenueCatFacts({
+                entitlements: { pro: { product_identifier: productId } },
+                subscriptions: { [productId]: {
+                    store: "play_store", is_sandbox: false, purchase_date: now.toISOString(), expires_date: expiry,
+                } },
+                non_subscriptions: {},
+            }, [monthlyPlan("pro", "pro:monthly")], now);
+            expect(facts.plan).toBeNull();
+            expect(facts.subscriberTerms).toEqual([]);
+            expect(facts.supporter).toMatchObject({ earned: false, recurringActive: false });
+        },
+    );
 });

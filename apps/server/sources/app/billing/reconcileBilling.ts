@@ -32,7 +32,7 @@ import {
     schedulePolarReferralCreditsForRenewal,
     settlePolarCustomerReferralCreditsInTx,
 } from './customerReferralRewards';
-import { combineBillingFacts, deriveRevenueCatFacts, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickBillingPlan, qualifiesForSupporterPack } from "./billingFacts";
+import { combineBillingFacts, deriveRevenueCatFacts, isMonthlyRevenueCatPlanProduct, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickBillingPlan, qualifiesForSupporterPack } from "./billingFacts";
 import { isOccupyingPolarSubscription, type SubscriberTerm } from "./subscriberIntake";
 import { providerPlanProjectionSelect, readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx,
     type QueueProviderFacts, type QueueProviderHealth } from "./providerPlanCandidates";
@@ -181,7 +181,7 @@ export function deriveBillingFacts(input: Readonly<{
             voiceBillingBlocked: isPolarSubscriptionPastDue(subscription) });
     }
 
-    const supportSubscriptions = subscriptions.filter(({ kind }) => isSupportKind(kind));
+    const supportSubscriptions = subscriptions.filter(({ item, kind }) => isSupportKind(kind) && isMonthlySubscription(item));
     const supportOrders = orders.filter(({ kind }) => isSupportKind(kind));
     const liveSupportSubscriptions = supportSubscriptions.filter(({ item }) => LIVE_SUBSCRIPTION_STATUSES.has(item.status));
     const paidOrders = supportOrders.filter(({ item }) => PAID_ORDER_STATUSES.has(item.status));
@@ -235,10 +235,12 @@ function deriveQueueProviderFacts(input: Readonly<{
             .map(subscription => subscription.current_period_end)),
     } : null;
     const storeSubscriptions = Object.entries(input.subscriber?.entitlements ?? {})
-        .filter(([kind]) => input.planOrder.includes(kind))
-        .map(([, entitlement]) => input.subscriber?.subscriptions[entitlement.product_identifier])
-        .filter((subscription): subscription is NonNullable<typeof subscription> =>
-            subscription !== undefined && !subscription.is_sandbox && !subscription.refunded_at);
+        .flatMap(([kind, { product_identifier: productId }]) => {
+            const plan = input.plans.find(({ id }) => id === kind);
+            const subscription = input.subscriber?.subscriptions[productId];
+            return plan && subscription && !subscription.is_sandbox && !subscription.refunded_at
+                && isMonthlyRevenueCatPlanProduct(plan, subscription.store, productId) ? [subscription] : [];
+        });
     const cancellingStore = storeSubscriptions.filter(subscription => subscription.unsubscribe_detected_at);
     const revenueCat: QueueProviderHealth | null = input.revenueCatVerifiedAt ? {
         lastVerifiedAt: input.revenueCatVerifiedAt.toISOString(), statuses: null, livePlanSubscriptionCount: null, pastDue: null,
@@ -380,7 +382,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         const subscriber = storeRead?.subscriber ?? null;
         const plans = table.config?.plans ?? [];
         const polar = deriveBillingFacts({ subscriptions, orders, plans });
-        const revenueCat = deriveRevenueCatFacts(subscriber, table.planOrder, now);
+        const revenueCat = deriveRevenueCatFacts(subscriber, plans, now);
         const voicePackOrders = isAccountIdForStorageKey(id) && deps.polar
             ? await readPolarVoicePackOrders(deps.polar, orders, deps.env, knownPackOrders.get(id) ?? [], id) : [];
         const addOns = addOnConfig && deps.polar ? {
