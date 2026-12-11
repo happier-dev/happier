@@ -109,7 +109,7 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
                     nextSequence: "1",
                     frontier: { nextBlockOrdinal: 1, paused: false },
                     observationFingerprint: "ci-sha-123:test-unit",
-                    observationFingerprintRevision: 1,
+                    observationFingerprintRevision: { headerVersion: 1, bodyVersion: 1 },
                 },
             }),
         );

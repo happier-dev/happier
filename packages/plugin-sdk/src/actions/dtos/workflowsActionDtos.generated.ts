@@ -1078,7 +1078,7 @@ export type WorkflowsActionResultById = {
             };
             endFingerprint?: string | undefined;
             observationFingerprint?: string | undefined;
-            observationFingerprintRevision?: number | undefined;
+            observationFingerprintRevision?: ActionDtoShape_fd53b42ff78cf321;
         };
         result?: JsonValue | undefined;
         usage?: ActionDtoShape_1eb71fe3d50135eb;

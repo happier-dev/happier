@@ -1266,6 +1266,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             && candidate.inputs === baseline.inputs
             && candidate.roles === baseline.roles
             && candidate.finalOutput === baseline.finalOutput
+            && candidate.observationFingerprint === baseline.observationFingerprint
             && candidate.captureProvenance === baseline.captureProvenance;
         for (let i = 0; i < candidate.blocks.length; i += 1) {
             const candBlock = candidate.blocks[i]!;
@@ -1979,7 +1980,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const selectDraftIsEmpty = React.useCallback((value: WorkflowEditorDraft | null) => {
         if (value === null) return true;
         if (isSaved || hasDescription) return false;
-        if (value.name.length > 0 || value.inputs.length > 0 || value.blocks.length !== 1 || value.captureProvenance !== undefined) {
+        if (value.name.length > 0 || value.inputs.length > 0 || value.blocks.length !== 1
+            || value.captureProvenance !== undefined || value.observationFingerprint !== undefined) {
             return false;
         }
         const first = value.blocks[0]!;

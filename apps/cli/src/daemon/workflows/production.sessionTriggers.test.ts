@@ -10,9 +10,11 @@ import {
   DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1,
   admitAgentStartV1, AutomationStoredWorkflowDefinitionV2Schema,
   AutomationTriggerIdSchema, AutomationSourceSelectorIdV1Schema, deriveAutomationOccurrenceKeyV1, PluginJsonValueV2Schema,
+  materializeWorkflowAcceptedSnapshotV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
-  type WorkflowDefinitionV1,
+  type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionV1,
 } from '@happier-dev/protocol';
+import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -77,11 +79,13 @@ function claim(source: WorkflowDefinitionV1, previous?: string): WorkflowClaimFo
   };
 }
 
-function previousCheckpoint(endFingerprint?: string) {
+function previousCheckpoint(endFingerprint?: string, observation?: Readonly<{ value: string; revision: WorkflowArtifactRevisionV1 }>) {
   // Deliberately construct the old/new wire bytes, including an absent value.
   return JSON.stringify({ t: 'plain', v: { v: 2, binding: { v: 1, purpose: 'checkpoint', accountId, runId: previousRunId },
     content: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: 'previous-root', nextSequence: '1',
-      frontier: { nextBlockOrdinal: 1, paused: false }, ...(endFingerprint ? { endFingerprint } : {}) } } });
+      frontier: { nextBlockOrdinal: 1, paused: false }, ...(endFingerprint ? { endFingerprint } : {}),
+      ...(observation ? { observationFingerprint: observation.value, observationFingerprintRevision: observation.revision } : {}),
+    } } });
 }
 
 function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorkspaceTarget = async () => ({ ok: true, workspaceTarget: { project } }),
@@ -133,6 +137,60 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
 afterEach(() => vi.restoreAllMocks());
 
 describe('scoped workflow claim admission', () => {
+  it.each([
+    { sourceKind: 'saved', bodyVersion: 4, expectedState: 'succeeded' },
+    { sourceKind: 'automation', bodyVersion: 3, expectedState: 'skipped' },
+    { sourceKind: 'automation', bodyVersion: 4, expectedState: 'succeeded' },
+  ] as const)('uses the accepted $sourceKind body version $bodyVersion to settle an observation as $expectedState',
+    async ({ sourceKind, bodyVersion, expectedState }) => {
+      const fingerprint = 'same-check-failure';
+      const revision = { headerVersion: 2, bodyVersion };
+      const source: WorkflowAcceptedSnapshotV1['source'] = sourceKind === 'saved'
+        ? { kind: 'saved', definitionId: 'workflow-1', revision, savedBy: null }
+        : { kind: 'automation', automationId: 'automation-1', definitionId: 'workflow-1', revision, savedBy: null };
+      const authored: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {},
+        observationFingerprint: { kind: 'literal', value: fingerprint },
+        blocks: [{ kind: 'if', id: 'check', when: { kind: 'compare', operator: 'eq',
+          left: { kind: 'literal', value: true }, right: { kind: 'literal', value: false } },
+        then: [{ kind: 'finish', id: 'empty', outcome: 'no_work' }], otherwise: [] }],
+      };
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: authored, context: {
+        source, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project }, origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
+      }, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
+      }));
+      const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, acceptedEnvelope,
+        origin: source.kind === 'automation' ? { kind: 'automation', automationId: source.automationId } : { kind: 'direct' } });
+      const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId,
+        storage: { ...storage, execute: async operation => operation.operation === 'run-key.census' && operation.runId === previousRunId
+          ? createPlainWorkflowRunKeyCensusFixture({ runId: previousRunId, accountId }) : storage.execute(operation) },
+        resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+        resolveAccountEncryption: async () => ({ kind: 'available', witness }), isAcceptedAuthorizationCurrent: async () => true,
+        execution: execution(), onCommittedTransition: () => {},
+      });
+      const previous = previousCheckpoint(undefined, { value: fingerprint, revision: { headerVersion: 2, bodyVersion: 3 } });
+      const triggerId = AutomationTriggerIdSchema.parse('check-first-schedule');
+      const scheduledFor = 1_800_000_000_000;
+      const automationCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId,
+        triggerRevision: 7, occurredAt: scheduledFor, evidence: { scheduledFor },
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }) });
+      await expect(coordinate({ runId, attempt: 0, expectedRevision: storage.run().revision, acceptedEnvelope,
+        accountCurrentness: witness, ...(source.kind === 'automation' ? { automationCause } : {}),
+        lastSucceededRun: { runId: previousRunId, checkpointEnvelope: previous },
+      })).resolves.toMatchObject(expectedState === 'skipped' ? { state: 'skipped', reason: 'unchanged' } : { state: 'succeeded' });
+      const settled = openWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'checkpoint', accountId, runId },
+        envelope: parseWorkflowStoredContentEnvelopeV1(storage.checkpointEnvelope()),
+      });
+      expect(settled.kind).toBe('available');
+      if (settled.kind !== 'available') throw new Error('terminal checkpoint unavailable');
+      expect(settled.content.observationFingerprintRevision).toEqual(expectedState === 'succeeded' ? revision : undefined);
+      expect(settled.content.observationFingerprint).toBe(expectedState === 'succeeded' ? fingerprint : undefined);
+    });
+
   it('surfaces a typed installed Team arm refusal before reading any private material', async () => {
     const { runInstalledRestrictedWorkflowFirstStart } = await import('./runInstalledRestrictedWorkflowFirstStart');
     const claimRun = vi.fn(async () => { throw Object.assign(new AxiosError('Home refused the retained arm'), {

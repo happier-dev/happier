@@ -289,14 +289,14 @@ describe('result field consumers and rename-with-consumers', () => {
     { label: 'parallel branch', container: { kind: 'parallel', id: 'group', failurePolicy: 'fail_stop', branches: [{ id: 'branch', blocks: [check] }] }, path: [0, 'results', 'check', 'fixed'], output: [{ branchId: 'branch', status: 'completed', results: { check: { passed: true } } }] },
     { label: 'conditional', container: { kind: 'if', id: 'group', when: { kind: 'exists', value: { kind: 'literal', value: true } }, then: [check], otherwise: [] }, path: ['check', 'fixed'], output: { check: { passed: true } } },
   ] satisfies readonly { label: string; container: WorkflowBlock; path: (string | number)[]; output: JsonValue }[])(
-    'repairs $label consumers and final output through the Action rename', ({ container, path, output }) => {
+    'repairs $label consumers, final output and fingerprint through the Action rename', ({ container, path, output }) => {
       const reference = { kind: 'result' as const, producer: { blockId: 'group', scope: { kind: 'current' as const } }, path };
       const untouched = { kind: 'literal' as const, value: { check: { fixed: true } } };
       const draft: WorkflowDefinitionDraftV1 = {
         name: 'Release', defaults: {}, inputs: [], blocks: [container, {
           kind: 'wait', id: 'reader', document: { text: 'Read', references: [], attachments: [] }, result: { kind: 'text' },
           onlyWhen: { kind: 'all', conditions: [{ kind: 'exists', value: reference }, { kind: 'exists', value: untouched }] },
-        }], finalOutput: reference,
+        }], finalOutput: reference, observationFingerprint: reference,
       };
       expect(validateDraft(draft).valid).toBe(true);
       expect(listWorkflowResultFieldConsumers(draft, 'check', 'fixed')).toEqual([{ blockId: 'reader' }, { finalOutput: true }]);
@@ -306,6 +306,7 @@ describe('result field consumers and rename-with-consumers', () => {
       if (!applied.ok) throw new Error('expected rename');
       const repairedPath = [...path.slice(0, -1), 'passed'];
       expect(applied.draft.finalOutput?.path).toEqual(repairedPath);
+      expect(applied.draft.observationFingerprint).toEqual({ ...reference, path: repairedPath });
       expect(applied.draft.blocks[1]).toMatchObject({ onlyWhen: { conditions: [{ value: { path: repairedPath } }, { value: untouched }] } });
       expect(readWorkflowValuePathV1(output, repairedPath)).toBe(true);
       expect(validateDraft(applied.draft).valid).toBe(true);

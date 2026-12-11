@@ -47,6 +47,7 @@ export function buildWorkflowDefinitionCandidate(draft: WorkflowEditorDraft): un
     ...(draft.alwaysAtEnd === undefined ? {} : { alwaysAtEnd: draft.alwaysAtEnd }),
     ...(draft.roles === undefined ? {} : { roles: draft.roles }),
     ...(draft.finalOutput === undefined ? {} : { finalOutput: draft.finalOutput }),
+    ...(draft.observationFingerprint === undefined ? {} : { observationFingerprint: draft.observationFingerprint }),
   };
 }
 
@@ -156,6 +157,7 @@ export function buildWorkflowEditorDraftFromDefinition(params: Readonly<{
     ...(params.definition.alwaysAtEnd === undefined ? {} : { alwaysAtEnd: params.definition.alwaysAtEnd }),
     ...(params.captureProvenance === undefined ? {} : { captureProvenance: params.captureProvenance }),
     ...(params.definition.roles === undefined ? {} : { roles: params.definition.roles }),
+    ...(params.definition.observationFingerprint === undefined ? {} : { observationFingerprint: params.definition.observationFingerprint }),
   };
   return params.definition.finalOutput === undefined
     ? withInputs

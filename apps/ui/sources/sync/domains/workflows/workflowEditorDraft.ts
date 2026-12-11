@@ -93,7 +93,7 @@ export function insertWorkflowStarterExample(
     return next;
   };
   const inputs = new Map(definition.inputs.map((input) => [input.name, unique(input.name, takenInputs, '_')]));
-  const { blocks: invocationBlocks, remapResult } = copyWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition), takenIds, inputs);
+  const { blocks: invocationBlocks, remapResult, remapReference } = copyWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition), takenIds, inputs);
   const blocks = invocationBlocks.slice(0, definition.blocks.length);
   const failureEnd = definition.blocks.length + (definition.onRunFailure?.length ?? 0);
   const onRunFailure = invocationBlocks.slice(definition.blocks.length, failureEnd);
@@ -101,6 +101,7 @@ export function insertWorkflowStarterExample(
   const blankDraft = createWorkflowEditorDraft({ draftId: draft.draftId });
   const replacedPlaceholder = draft.blocks.length === 1 && pluginJsonValuesEqual(draft.blocks[0], blankDraft.blocks[0])
     && !draft.onRunFailure?.length && !draft.alwaysAtEnd?.length
+    && draft.observationFingerprint === undefined
     && (draft.finalOutput === undefined || pluginJsonValuesEqual(draft.finalOutput, blankDraft.finalOutput));
   const base = replacedPlaceholder ? setWorkflowFinalOutput(draft, null) : draft;
   // A recipe is one structural command: preserve its positional cleanup siblings
@@ -112,6 +113,8 @@ export function insertWorkflowStarterExample(
   const projected: WorkflowEditorDraft = { ...next,
     ...(draft.name.length === 0 && title !== undefined ? { name: title } : {}),
     ...(base.finalOutput === undefined && definition.finalOutput !== undefined ? { finalOutput: remapResult(definition.finalOutput) } : {}),
+    ...(base.observationFingerprint === undefined && definition.observationFingerprint !== undefined
+      ? { observationFingerprint: remapReference(definition.observationFingerprint) } : {}),
   };
   return { draft: projected, before: draft, rootIds: blocks.map((block) => block.id), inputNames: [...inputs.values()], replacedPlaceholder,
     ...(example.trigger === undefined ? {} : { trigger: example.trigger }),

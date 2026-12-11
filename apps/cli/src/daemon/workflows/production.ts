@@ -11,6 +11,7 @@ import { WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavail
 import { applyWorkflowInvocationFactV1, classifyWorkflowHoldV1, isTerminalWorkflowInvocationLifecycleV1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFactV1Schema, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowOperationErrorCodeV1Schema, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { getWorkflowActionOutputKindV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { parseActionExecuteFailure, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -2736,6 +2737,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       return { state: 'cancelled', ...(initial.run.errorCode ? { reason: initial.run.errorCode } : {}) };
     }
     const inputs = accepted.inputs;
+    const workflowRevision = accepted.source.kind === 'saved' || accepted.source.kind === 'automation'
+      ? accepted.source.revision
+      : undefined;
     if (initial.run.machineId !== params.machineId
       || accepted.machineId !== params.machineId
       || accepted.workspaceTarget.project.machineId !== params.machineId) {
@@ -2918,7 +2922,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             directory: record.workspace.descriptor.directory }
         : null;
     };
-    const workflowRevision = accepted.source.kind === 'saved' ? accepted.source.revision : undefined;
     const runStartupScope = createWorkflowRunSessionStartupScope({
       ...(claim.signal ? { signal: claim.signal } : {}),
     });
@@ -3193,7 +3196,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }),
     });
     claim.registerReviewHoldRefresh?.(coordinator.refreshReviewHolds);
-    let previousObservationFingerprint: Readonly<{ fingerprint: string; workflowRevision?: number }> | undefined;
+    let previousObservationFingerprint: Readonly<{ fingerprint: string; workflowRevision?: WorkflowArtifactRevisionV1 }> | undefined;
     if (accepted.definition.observationFingerprint !== undefined && claim.lastSucceededRun) {
       try {
         const previous = claim.lastSucceededRun;

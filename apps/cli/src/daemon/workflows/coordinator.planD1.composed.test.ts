@@ -6,6 +6,7 @@ import { createActionExecutor } from '@happier-dev/protocol';
 import { isAcceptedCommandExitCodeV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { runWorkflowCodeStep } from '@/codeMode/runWorkflowCodeStep';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 import {
@@ -770,8 +771,8 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     const runWith = async (opts: {
       runId: string;
       failRepair?: boolean;
-      previousObservationFingerprint?: { fingerprint: string; workflowRevision?: number };
-      workflowRevision?: number;
+      previousObservationFingerprint?: { fingerprint: string; workflowRevision?: WorkflowArtifactRevisionV1 };
+      workflowRevision?: WorkflowArtifactRevisionV1;
       bypassObservationDedupe?: boolean;
     }) => {
       const store = createInMemoryWorkflowCoordinatorStore();
@@ -803,13 +804,13 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     };
 
     // 1. Interrupted/failed repair does NOT commit observationFingerprint
-    const failed = await runWith({ runId: 'd1-r1-failed', failRepair: true, workflowRevision: 1 });
+    const failed = await runWith({ runId: 'd1-r1-failed', failRepair: true, workflowRevision: { headerVersion: 1, bodyVersion: 1 } });
     expect(failed.outcome.state).not.toBe('succeeded');
     expect(failed.outcome.observationFingerprint).toBeUndefined();
     expect(failed.agentCalls).toEqual(['repair']);
 
     // 2. Retry succeeds and emits observationFingerprint for persistent checkpoint commit
-    const succeeded = await runWith({ runId: 'd1-r1-succeeded', workflowRevision: 1 });
+    const succeeded = await runWith({ runId: 'd1-r1-succeeded', workflowRevision: { headerVersion: 1, bodyVersion: 1 } });
     expect(succeeded.outcome.state).toBe('succeeded');
     expect(succeeded.outcome.observationFingerprint).toBe('sha-abc:fail');
     expect(succeeded.agentCalls).toEqual(['repair']);
@@ -817,8 +818,8 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     // 3. Same revision + committed fingerprint settles skipped/unchanged with 0 Agent steps
     const unchanged = await runWith({
       runId: 'd1-r1-unchanged',
-      workflowRevision: 1,
-      previousObservationFingerprint: { fingerprint: 'sha-abc:fail', workflowRevision: 1 },
+      workflowRevision: { headerVersion: 1, bodyVersion: 1 },
+      previousObservationFingerprint: { fingerprint: 'sha-abc:fail', workflowRevision: { headerVersion: 1, bodyVersion: 1 } },
     });
     expect(unchanged.outcome).toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
     expect(unchanged.agentCalls).toEqual([]);
@@ -826,8 +827,8 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     // 4. "Run again anyway" bypasses dedupe and runs Agent
     const bypassed = await runWith({
       runId: 'd1-r1-bypass',
-      workflowRevision: 1,
-      previousObservationFingerprint: { fingerprint: 'sha-abc:fail', workflowRevision: 1 },
+      workflowRevision: { headerVersion: 1, bodyVersion: 1 },
+      previousObservationFingerprint: { fingerprint: 'sha-abc:fail', workflowRevision: { headerVersion: 1, bodyVersion: 1 } },
       bypassObservationDedupe: true,
     });
     expect(bypassed.outcome.state).toBe('succeeded');
@@ -836,11 +837,20 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     // 5. New workflow revision runs Agent even for same fingerprint
     const newRev = await runWith({
       runId: 'd1-r1-rev2',
-      workflowRevision: 2,
-      previousObservationFingerprint: { fingerprint: 'sha-abc:fail', workflowRevision: 1 },
+      workflowRevision: { headerVersion: 1, bodyVersion: 2 },
+      previousObservationFingerprint: { fingerprint: 'sha-abc:fail', workflowRevision: { headerVersion: 1, bodyVersion: 1 } },
     });
     expect(newRev.outcome.state).toBe('succeeded');
     expect(newRev.agentCalls).toEqual(['repair']);
+
+    // Older unversioned checkpoints cannot suppress a known accepted revision.
+    const unversionedCheckpoint = await runWith({
+      runId: 'd1-r1-unversioned-checkpoint',
+      workflowRevision: { headerVersion: 1, bodyVersion: 2 },
+      previousObservationFingerprint: { fingerprint: 'sha-abc:fail' },
+    });
+    expect(unversionedCheckpoint.outcome.state).toBe('succeeded');
+    expect(unversionedCheckpoint.agentCalls).toEqual(['repair']);
 
     // 6. D1-C01: A resumed Run whose frontier starts AFTER the observationFingerprint producer
     // must still compare against previousObservationFingerprint (skipping if unchanged) and
@@ -891,8 +901,8 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       definition,
       executionTarget: { kind: 'session' },
       authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
-      workflowRevision: 1,
-      previousObservationFingerprint: { fingerprint: 'sha-abc:fail', workflowRevision: 1 },
+      workflowRevision: { headerVersion: 1, bodyVersion: 1 },
+      previousObservationFingerprint: { fingerprint: 'sha-abc:fail', workflowRevision: { headerVersion: 1, bodyVersion: 1 } },
     });
     expect(resumedSkipped).toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
     expect(resumedAgentCalls).toEqual([]);
@@ -903,8 +913,8 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       definition,
       executionTarget: { kind: 'session' },
       authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
-      workflowRevision: 2,
-      previousObservationFingerprint: { fingerprint: 'sha-abc:fail', workflowRevision: 1 },
+      workflowRevision: { headerVersion: 1, bodyVersion: 2 },
+      previousObservationFingerprint: { fingerprint: 'sha-abc:fail', workflowRevision: { headerVersion: 1, bodyVersion: 1 } },
     });
     expect(resumedProceed.state).toBe('succeeded');
     expect(resumedProceed.observationFingerprint).toBe('sha-abc:fail');

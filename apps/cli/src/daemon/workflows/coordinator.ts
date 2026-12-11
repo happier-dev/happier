@@ -1,5 +1,6 @@
 import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, projectWorkflowLoopItemDisplayLabelV1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { prepareWorkflowExecutionSeed, WorkflowExecutionSeedError } from './executionSeed';
 import { validateWorkflowDecisionModeResultV1 } from './decisionMode';
 import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
@@ -1056,9 +1057,9 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
     hasApprovedOperation?: boolean;
     cancelCleanup?: true;
     /** Persisted observation fingerprint from the last succeeded Run's checkpoint. */
-    previousObservationFingerprint?: Readonly<{ fingerprint: string; workflowRevision?: number }>;
+    previousObservationFingerprint?: Readonly<{ fingerprint: string; workflowRevision?: WorkflowArtifactRevisionV1 }>;
     /** Current Workflow definition revision for revision-scoped fingerprint deduplication. */
-    workflowRevision?: number;
+    workflowRevision?: WorkflowArtifactRevisionV1;
     /** Bypasses observation fingerprint deduplication ("Run again anyway"). */
     bypassObservationDedupe?: boolean;
     signal?: AbortSignal;
@@ -1172,9 +1173,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           );
           if (typeof rawFingerprint !== 'string' || rawFingerprint.length === 0) return false;
           resolvedObservationFingerprint = rawFingerprint;
-          const sameRevision = workflowRevision === undefined
-            || previousObservationFingerprint?.workflowRevision === undefined
-            || previousObservationFingerprint.workflowRevision === workflowRevision;
+          const sameRevision = sameStrictJsonValue(previousObservationFingerprint?.workflowRevision, workflowRevision);
           if (
             !bypassObservationDedupe
             && sameRevision

@@ -238,9 +238,10 @@ describe('Workflow stored Account content', () => {
       checkpoint: nonCanonicalCheckpoint }))
       .toThrow();
   });
-  it.each(['plain', 'e2ee'] as const)('round-trips final-panel fingerprint under the exact Run binding (%s)', (mode) => {
+  it.each(['plain', 'e2ee'] as const)('round-trips final-panel and revision-scoped observation fingerprints under the exact Run binding (%s)', (mode) => {
     const checkpoint = { kind: 'happier.workflow-checkpoint.v1' as const, rootRecordId: 'row-1',
-      nextSequence: '1', frontier: { nextBlockOrdinal: 1, paused: false }, endFingerprint: 'F-b' };
+      nextSequence: '1', frontier: { nextBlockOrdinal: 1, paused: false }, endFingerprint: 'F-b',
+      observationFingerprint: 'same-ci-failure', observationFingerprintRevision: { headerVersion: 1, bodyVersion: 3 } };
     const envelope = mode === 'plain'
       ? sealWorkflowCheckpointStoredEnvelopeV1({ mode, binding: checkpointBinding, checkpoint })
       : sealWorkflowCheckpointStoredEnvelopeV1({ mode, binding: checkpointBinding, checkpoint, runDataKey, randomBytes });

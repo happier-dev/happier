@@ -36,6 +36,7 @@ export type WorkflowDefinitionDraftV1 = Readonly<{
   alwaysAtEnd?: readonly WorkflowBlock[];
   roles?: WorkflowDefinitionV1['roles'];
   finalOutput?: WorkflowAuthoredResultReference;
+  observationFingerprint?: WorkflowDefinitionV1['observationFingerprint'];
 }>;
 
 export type WorkflowBlockListRef =
@@ -501,7 +502,11 @@ export function copyWorkflowBlocks(
   blocks: readonly WorkflowBlock[],
   takenIds: ReadonlySet<string>,
   inputs: ReadonlyMap<string, string> = new Map(),
-): Readonly<{ blocks: readonly WorkflowBlock[]; remapResult: (ref: WorkflowAuthoredResultReference) => WorkflowAuthoredResultReference }> {
+): Readonly<{
+  blocks: readonly WorkflowBlock[];
+  remapResult: (ref: WorkflowAuthoredResultReference) => WorkflowAuthoredResultReference;
+  remapReference: (ref: WorkflowValueReference) => WorkflowValueReference;
+}> {
   const occupied = new Set(takenIds);
   const ids = new Map<string, string>();
   for (const block of walkWorkflowBlocks(blocks)) {
@@ -549,7 +554,7 @@ export function copyWorkflowBlocks(
       ? { ...rewritten, id, branches: rewritten.branches.map((branch) => ({ ...branch, id: ids.get(branch.id)! })) }
       : { ...rewritten, id };
   };
-  return { blocks: blocks.map(copy), remapResult: result };
+  return { blocks: blocks.map(copy), remapResult: result, remapReference: reference };
 }
 
 /** A place that reads a named result field: a block, or the workflow's final output. */
@@ -679,6 +684,10 @@ export function renameWorkflowResultField<TDraft extends WorkflowDefinitionDraft
       next = { ...next, finalOutput: rename(next.finalOutput) as WorkflowAuthoredResultReference };
     }
   }
+  if (next.observationFingerprint !== undefined) {
+    const observationFingerprint = rename(next.observationFingerprint);
+    if (observationFingerprint !== next.observationFingerprint) next = { ...next, observationFingerprint };
+  }
   return next;
 }
 
@@ -793,13 +802,15 @@ function removePreparedWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
   const removal: WorkflowBlockRemoval | null = removedIndex < 0
     ? null
     : { list: listRef, index: removedIndex, block: removed };
-  const finalOutput = draft.finalOutput?.producer.blockId === blockId ? undefined : draft.finalOutput;
-  const next: TDraft = finalOutput === draft.finalOutput
-    ? updated
-    : { ...updated, ...(finalOutput === undefined ? {} : { finalOutput }) };
-  if (finalOutput === undefined && draft.finalOutput !== undefined) {
+  let next = updated;
+  if (next.finalOutput?.producer.blockId === blockId) {
     const { finalOutput: _dropped, ...rest } = next;
-    return { draft: rest as TDraft, removed, removal };
+    next = rest as TDraft;
+  }
+  const observation = next.observationFingerprint;
+  if (observation !== undefined && 'producer' in observation && observation.producer.blockId === blockId) {
+    const { observationFingerprint: _dropped, ...rest } = next;
+    next = rest as TDraft;
   }
   return { draft: next, removed, removal };
 }
@@ -809,9 +820,8 @@ function removePreparedWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
  *
  * The index is clamped to the list's current length, because the author may
  * have added or removed siblings before pressing Undo; restoring must not throw
- * away that work or fail. A `finalOutput` binding this removal cleared is not
- * resurrected: that selection is the author's, and re-deriving it here would be
- * a second decision-maker for it.
+ * away that work or fail. The editor's draft history owns restoring any
+ * definition-level reference cleared by the removal.
  */
 export function restoreWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
   draft: TDraft,

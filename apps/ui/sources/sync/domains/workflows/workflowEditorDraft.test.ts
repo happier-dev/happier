@@ -9,8 +9,8 @@ import { WORKFLOW_STARTER_EXAMPLES_V1} from '@happier-dev/protocol/workflows/bui
 import { AutomationTriggerDefinitionInputSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { act, renderHook } from '@/dev/testkit';
 import { useWorkflowEditorHistory } from '@/components/workflows/editor/useWorkflowEditorHistory';
-import { validateWorkflowEditorDraft } from './workflowAuthoring';
-import { collectWorkflowBlockIds, createWorkflowBlock, findWorkflowBlock, findWorkflowBlockListRef, insertWorkflowBlock, moveWorkflowBlock, resolvePreviousResultInputForInsertion, removeWorkflowBlock, setWorkflowDefaultField, setWorkflowFinalOutput, setWorkflowStepExecutionField, setWorkflowStepText, setWorkflowStepTimeout, updateWorkflowBlock, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } from './workflowAuthoring';
+import { collectWorkflowBlockIds, createWorkflowBlock, findWorkflowBlock, findWorkflowBlockListRef, insertWorkflowBlock, moveWorkflowBlock, resolvePreviousResultInputForInsertion, removeWorkflowBlock, setWorkflowBlockName, setWorkflowDefaultField, setWorkflowFinalOutput, setWorkflowStepExecutionField, setWorkflowStepText, setWorkflowStepTimeout, updateWorkflowBlock, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
 function step(id: string, text = `${id} prompt`): WorkflowStep {
   return { kind: 'step', id, document: { text, references: [], attachments: [] }, input: [], result: { kind: 'text' } };
@@ -21,6 +21,34 @@ function draftWith(blocks: readonly WorkflowBlock[]): WorkflowEditorDraft {
 }
 
 describe('workflow block creation', () => {
+  it('keeps the catalog observation through opening, editing and saving a Workflow draft', () => {
+    const example = WORKFLOW_STARTER_EXAMPLES_V1.find(entry => entry.key === 'check-first-ci-failure')!;
+    const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'check-first', name: 'CI check', definition: example.definition });
+    expect(draft.observationFingerprint).toEqual(example.definition.observationFingerprint);
+
+    const edited = setWorkflowBlockName(draft, 'check', 'Inspect CI failure');
+    const saved = validateWorkflowEditorDraft(edited).normalizedDefinition;
+    expect(saved?.blocks[0]?.name).toBe('Inspect CI failure');
+    expect(saved?.observationFingerprint).toEqual(example.definition.observationFingerprint);
+  });
+
+  it('keeps a starter fingerprint attached to the inserted producer when block ids collide', () => {
+    const example = WORKFLOW_STARTER_EXAMPLES_V1.find(entry => entry.key === 'check-first-ci-failure')!;
+    const selected = materializeWorkflowStarterExample(example, { session: { sessionId: 'session-a', machineId: 'machine-a' } });
+    if (selected.status !== 'ready') throw new Error('Expected materialized example');
+    const existing = setWorkflowDefaultField(draftWith([step('check')]), 'agentTarget',
+      { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
+    const inserted = draftOwner.insertWorkflowStarterExample(existing, selected.example);
+    expect(inserted.rootIds[0]).toBe('check-2');
+    expect(validateWorkflowEditorDraft(inserted.draft).normalizedDefinition?.observationFingerprint).toEqual({
+      kind: 'result', producer: { blockId: 'check-2', scope: { kind: 'current' } }, path: ['fingerprint'],
+    });
+
+    const another = draftOwner.insertWorkflowStarterExample(inserted.draft, selected.example);
+    expect(another.rootIds[0]).toBe('check-3');
+    expect(another.draft.observationFingerprint).toEqual(inserted.draft.observationFingerprint);
+  });
+
   it('keeps an ordinary catalog recipe unchanged without Session context and binds it when that context is supplied', () => {
     const example = WORKFLOW_STARTER_EXAMPLES_V1.find(entry => entry.key === 'ask-once')!;
     const session = { sessionId: 'session-a', machineId: 'machine-a' };

@@ -1257,6 +1257,21 @@ reject these new fields. No epoch, migration, gate or compatibility adapter is
 added. The scoped-clean 0.2 frontier at
 `253d4138e2a19c777fd7df027e5b35be3a769002` has no Workflow reference owner.
 
+## Workflow observation checkpoints (unreleased 0.3)
+
+A successful check-first Run records its observation fingerprint with the
+accepted Workflow artifact revision, `{ headerVersion, bodyVersion }`, when
+the source supplies one. A scheduled Run on a saved Workflow uses the accepted
+revision frozen during admission. A changed revision or an older checkpoint
+without a revision leaves a versioned observation eligible to run again.
+Checkpoints without revision information remain readable, and unversioned
+observations can still compare with each other.
+
+Load matching 0.3 Protocol, daemon and SDK readers before using the revised
+checkpoint contract. Earlier development readers expected a numeric revision.
+The inspected 0.2 frontier at `925f6a1937210baf971b51d886704dd26099d0f9` has
+no Workflow checkpoint contract.
+
 ## Simulator device Actions (unreleased 0.3)
 
 Simulator discovery optionally carries device state, runtime identity, AVD name,

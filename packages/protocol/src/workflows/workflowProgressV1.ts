@@ -25,6 +25,7 @@ import { ExecutionRunResumeHandleProviderSessionV1Schema } from '../execution/ru
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { normalizeExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import {
+  WorkflowArtifactRevisionV1Schema,
   WorkflowDefinitionIdV1Schema,
   WorkflowInvocationRecordIdSchema,
   WorkflowMachineIdV1Schema,
@@ -955,7 +956,7 @@ export const WorkflowCheckpointEnvelopeV1Schema = lazyZodSchema(() => z.strictOb
   /** Committed observation fingerprint from the last accepted handoff (succeeded Run). */
   observationFingerprint: z.optional(z.string().check(z.minLength(1))),
   /** Workflow definition revision that committed `observationFingerprint`. */
-  observationFingerprintRevision: z.optional(z.number().check(z.int(), z.nonnegative(), z.int())),
+  observationFingerprintRevision: z.optional(WorkflowArtifactRevisionV1Schema),
   rootRecordId: WorkflowInvocationRecordIdSchema,
   nextSequence: WorkflowDecimalV1Schema,
   frontier: z.strictObject({

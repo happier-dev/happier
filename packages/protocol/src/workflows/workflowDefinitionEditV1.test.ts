@@ -11,6 +11,7 @@ import {
   type WorkflowDefinitionDraftV1, type WorkflowDefinitionEditOpV1,
 } from './workflowDefinitionEditV1.js';
 import { WorkflowBlockSchema, type WorkflowBlock } from './workflowV1.js';
+import { WORKFLOW_STARTER_EXAMPLES_V1 } from './builtins/examples.js';
 
 function fixture(): WorkflowDefinitionDraftV1 {
   const first = createWorkflowBlock('step', new Set());
@@ -20,6 +21,16 @@ function fixture(): WorkflowDefinitionDraftV1 {
 }
 
 describe('typed workflow definition edits', () => {
+  it('clears the catalog observation only when its producer is removed', () => {
+    const example = WORKFLOW_STARTER_EXAMPLES_V1.find(entry => entry.key === 'check-first-ci-failure')!;
+    const draft: WorkflowDefinitionDraftV1 = { ...example.definition, name: 'CI check' };
+    expect(draft.observationFingerprint).toBeDefined();
+    expect(removeWorkflowBlock(draft, 'decide').draft.observationFingerprint).toEqual(draft.observationFingerprint);
+    const removal = removeWorkflowBlock(draft, 'check');
+    expect(removal.removed?.id).toBe('check');
+    expect(removal.draft).not.toHaveProperty('observationFingerprint');
+  });
+
   it('moves an existing step to the exact slot in a Group Always list', () => {
     const base = fixture();
     const [step, sibling] = base.blocks;
