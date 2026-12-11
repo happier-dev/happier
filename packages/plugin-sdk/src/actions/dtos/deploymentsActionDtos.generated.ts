@@ -1608,11 +1608,11 @@ export type DeploymentsActionResultById = {
                 dropoffFromPrevious: number;
                 medianSecondsFromPrevious: null | number;
             }[];
-            medianSecondsToConvert?: null | number | undefined;
             conversionBuckets?: undefined | {
                 at: number;
                 conversionFromStart: number;
             }[];
+            medianSecondsToConvert?: null | number | undefined;
             activeFunnelId?: string | undefined;
             funnels?: ActionDtoShape_c87fe0fe11d398ef;
         } & {

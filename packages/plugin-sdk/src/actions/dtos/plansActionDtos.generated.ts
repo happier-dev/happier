@@ -342,17 +342,25 @@ export type PlansActionResultById = {
     readonly "billing.restore": {
         restored: true;
     };
-    readonly "billing.refresh": void;
+    readonly "billing.refresh": {
+        ok: true;
+    };
     readonly "supporter.profile.get": ActionDtoShape_2125ac3f6493ddd6;
-    readonly "supporter.profile.update": void;
+    readonly "supporter.profile.update": {
+        ok: true;
+    };
     readonly "supporter.credits.list": {
         supporters: {
             name: string;
             link?: string | undefined;
         }[];
     };
-    readonly "supporter.ring.set": void;
-    readonly "supporter.ask.close": void;
+    readonly "supporter.ring.set": {
+        visible: boolean;
+    };
+    readonly "supporter.ask.close": {
+        ok: true;
+    };
     readonly "github.star.status": {
         login: string;
         source: 'gh' | 'github';
@@ -375,7 +383,9 @@ export type PlansActionResultById = {
             title: null | string;
         }[];
     };
-    readonly "session.retention.leaving.dismiss": void;
+    readonly "session.retention.leaving.dismiss": {
+        dismissed: true;
+    };
     readonly "session.retention.summary.get": {
         rule: null | {
             retentionDays: number;
