@@ -97,10 +97,11 @@ if (cloud) {
 }
 function paintCapacity(body) {
   const plans = Array.isArray(body?.plans) ? body.plans : null;
-  if (!plans || !plans.every((plan) => typeof plan?.id === 'string' && typeof plan.full === 'boolean')) return;
+  // A plan without a capacity limit carries no `full` fact (PlanDefinitionV1 `full` is optional): only `true` is full.
+  if (!plans || !plans.every((plan) => typeof plan?.id === 'string' && (plan.full === undefined || typeof plan.full === 'boolean'))) return;
   const cta = (id) => $$('[data-plan-cta]').find((cell) => cell.dataset.planCta === id);
   for (const plan of plans) {
-    if (!plan.full) continue;
+    if (plan.full !== true) continue;
     const cell = cta(plan.id); if (!cell) continue;
     const full = document.createElement('p'); full.className = 'cc__full'; full.textContent = 'Beta full';
     cell.replaceChildren(full);
