@@ -13,7 +13,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { captureServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { fetchAccountEncryptionCurrentness, AccountEncryptionCurrentnessReadinessError } from '@/sync/api/account/apiAccountEncryptionMode';
-import { prepareApiTokenEncryptionAccess } from '@/sync/ops/account/prepareApiTokenEncryptionAccess';
+import { issuesApiTokenContentRoot, prepareApiTokenEncryptionAccess } from '@/sync/ops/account/prepareApiTokenEncryptionAccess';
 import { HappyError } from '@/utils/errors/errors';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -86,6 +86,11 @@ export type ApiTokenSettingsState = Readonly<{
     phase: 'idle' | 'loading' | 'ready' | 'error';
     tokens: readonly ApiTokenSettingsToken[];
     encryptionAvailability: ApiTokenEncryptionAvailability;
+    /**
+     * A full-access token issued now also receives the current content root (v2), so it can open content saved
+     * later. Published with each availability check; absent means only the original content key (v1).
+     */
+    encryptionIssuesContentRoot?: boolean;
     recoveryTokenId: string | null;
     isRefreshing: boolean;
     listError: ApiTokenSettingsErrorCode | null;
@@ -179,6 +184,7 @@ const INITIAL_STATE: ApiTokenSettingsState = Object.freeze({
     phase: 'idle',
     tokens: [],
     encryptionAvailability: 'unchecked',
+    encryptionIssuesContentRoot: false,
     recoveryTokenId: null,
     isRefreshing: false,
     listError: null,
@@ -499,11 +505,12 @@ export function createApiTokenSettingsController(
         publish({ ...state, createPending: false, createError: null });
     };
 
-    const publishEncryptionAvailability = (availability: ApiTokenEncryptionAvailability): void => {
+    const publishEncryptionAvailability = (availability: ApiTokenEncryptionAvailability, issuesContentRoot = false): void => {
         const available = availability === 'ready';
         publish({
             ...state,
             encryptionAvailability: availability,
+            encryptionIssuesContentRoot: available && issuesContentRoot,
             createDraft: !available && state.createDraft.encryptionAccess === true
                 ? { ...state.createDraft, encryptionAccess: false }
                 : state.createDraft,
@@ -591,7 +598,8 @@ export function createApiTokenSettingsController(
                         : currentness.recipientEnvelopeReadiness?.status === 'available'
                             && ('secret' in credentials || 'encryption' in credentials)
                             ? 'ready'
-                            : 'unavailable');
+                            : 'unavailable',
+                    currentness.mode === 'e2ee' && issuesApiTokenContentRoot({ currentness }));
                 }
             } catch (error) {
                 // Optional encrypted creation stays hidden; ordinary creation remains usable.

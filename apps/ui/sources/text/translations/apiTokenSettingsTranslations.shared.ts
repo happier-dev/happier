@@ -11,7 +11,7 @@ export const english = {
         encryption: {
             choice: "Encryption access",
             consequence: "This token can read all encrypted content in this Account, including content created later. Revoking the token cannot take back content it already opened. Rotate your recovery key to protect future content from an exposed key.",
-            limitedConsequence: "With limited access, this token can read encrypted content saved with this Account’s original key: everything until the Account switches to its current encryption format, and nothing saved after the switch. Revoking the token cannot take back content it already opened. Rotate your recovery key to protect future content from an exposed key.",
+            originalKeyConsequence: "This token can read encrypted content saved with this Account’s original key: everything until the Account switches to its current encryption format, and nothing saved after the switch. Revoking the token cannot take back content it already opened. Rotate your recovery key to protect future content from an exposed key.",
             enabled: "Encryption access enabled",
             bearerOnly: "API access only",
             unknown: "Encryption access unavailable",

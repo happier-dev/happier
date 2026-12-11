@@ -324,8 +324,10 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                             {state.encryptionAvailability === 'ready' ? (
                                 <Item
                                     title={t('settingsApiTokens.encryption.choice')}
-                                    // A limited grant is issued only the original content key (v1), never the content root.
-                                    subtitle={t(limited ? 'settingsApiTokens.encryption.limitedConsequence' : 'settingsApiTokens.encryption.consequence')}
+                                    // Only a full grant on a switched Account receives the content root (v2); otherwise the original content key (v1).
+                                    subtitle={t(!limited && state.encryptionIssuesContentRoot
+                                        ? 'settingsApiTokens.encryption.consequence'
+                                        : 'settingsApiTokens.encryption.originalKeyConsequence')}
                                     subtitleLines={0}
                                     rightElement={<Switch
                                         testID="settings-api-tokens-encryption-access"

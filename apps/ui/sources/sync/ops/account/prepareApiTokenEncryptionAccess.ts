@@ -12,6 +12,17 @@ import { encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 
+/** Whether a token issued now also receives the Account's current content root (v2), not only its original content key (v1). */
+export function issuesApiTokenContentRoot(params: Readonly<{
+    currentness: AccountEncryptionCurrentnessResponse;
+    restricted?: boolean;
+}>): boolean {
+    return !params.restricted && admitAccountWritePolicy({
+        mode: 'e2ee',
+        accountScopedWriteV2At: params.currentness.accountScopedWriteV2At ?? null,
+    }).writeRule === 'current';
+}
+
 export async function prepareApiTokenEncryptionAccess(params: Readonly<{
     credentials: AuthCredentials;
     currentness: AccountEncryptionCurrentnessResponse;
@@ -30,8 +41,7 @@ export async function prepareApiTokenEncryptionAccess(params: Readonly<{
         || !params.currentness.contentKeyFingerprint) {
         throw new Error('api_token_encryption_not_ready');
     }
-    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: params.currentness.accountScopedWriteV2At ?? null });
-    const writeV2 = !params.restricted && writePolicy.writeRule === 'current';
+    const writeV2 = issuesApiTokenContentRoot(params);
     const rotatedFingerprint = writeV2 ? params.currentness.rotatedContentKeyFingerprint : undefined;
     const encryption = await (rotatedFingerprint
         ? resolveScopedAccountEncryption({

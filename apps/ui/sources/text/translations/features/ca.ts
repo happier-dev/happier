@@ -3724,7 +3724,7 @@ const apiTokenSettingsTranslations = { ca: translated({
             encryption: {
                 choice: "Accés al xifratge",
                 consequence: "Aquest testimoni pot llegir tot el contingut xifrat del compte, inclòs el que es creï més endavant. Revocar-lo no permet recuperar el contingut que ja ha obert. Rota la clau de recuperació per protegir el contingut futur d’una clau exposada.",
-                limitedConsequence: "Amb accés limitat, aquest testimoni pot llegir el contingut xifrat desat amb la clau original d’aquest compte: tot fins que el compte canviï al seu format de xifratge actual, i res desat després del canvi. Revocar-lo no recupera el contingut que ja ha obert. Canvia la clau de recuperació per protegir el contingut futur si una clau s’ha exposat.",
+                originalKeyConsequence: "Aquest testimoni pot llegir el contingut xifrat desat amb la clau original d’aquest compte: tot fins que el compte canviï al seu format de xifratge actual, i res desat després del canvi. Revocar-lo no recupera el contingut que ja ha obert. Canvia la clau de recuperació per protegir el contingut futur si una clau s’ha exposat.",
                 enabled: "Accés al xifratge activat",
                 bearerOnly: "Només accés API",
                 unknown: "Accés al xifratge no disponible",

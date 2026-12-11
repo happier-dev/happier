@@ -3761,7 +3761,7 @@ const apiTokenSettingsTranslations = { fr: translated({
             encryption: {
                 choice: "Accès au chiffrement",
                 consequence: "Ce jeton peut lire tout le contenu chiffré de ce compte, y compris le contenu créé plus tard. Le révoquer ne permet pas de reprendre le contenu déjà déchiffré. Renouvelez votre clé de récupération pour protéger le contenu futur si une clé a été exposée.",
-                limitedConsequence: "Avec un accès limité, ce jeton peut lire le contenu chiffré enregistré avec la clé d’origine de ce compte : tout jusqu’à ce que le compte passe à son format de chiffrement actuel, et rien de ce qui est enregistré après. Le révoquer ne permet pas de reprendre le contenu déjà déchiffré. Renouvelez votre clé de récupération pour protéger le contenu futur si une clé a été exposée.",
+                originalKeyConsequence: "Ce jeton peut lire le contenu chiffré enregistré avec la clé d’origine de ce compte : tout jusqu’à ce que le compte passe à son format de chiffrement actuel, et rien de ce qui est enregistré après. Le révoquer ne permet pas de reprendre le contenu déjà déchiffré. Renouvelez votre clé de récupération pour protéger le contenu futur si une clé a été exposée.",
                 enabled: "Accès au chiffrement activé",
                 bearerOnly: "Accès API uniquement",
                 unknown: "Accès au chiffrement inconnu",

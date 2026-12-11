@@ -253,15 +253,20 @@ describe('ApiTokenCreateModal', () => {
 
     it('states what encryption access opens for the chosen access, full or limited', async () => {
         const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
-        const full = { ...createState(null), encryptionAvailability: 'ready' as const };
+        const full = { ...createState(null), encryptionAvailability: 'ready' as const, encryptionIssuesContentRoot: true };
         const fullScreen = await renderScreen(<ApiTokenCreateModal controller={createController(full)} onClose={vi.fn()} setChrome={vi.fn()} />);
         expect(fullScreen.getTextContent()).toContain('settingsApiTokens.encryption.consequence');
-        expect(fullScreen.getTextContent()).not.toContain('settingsApiTokens.encryption.limitedConsequence');
+        expect(fullScreen.getTextContent()).not.toContain('settingsApiTokens.encryption.originalKeyConsequence');
+        // Before the Account's switch, even a full-access token is issued only the original content key.
+        const beforeSwitch: ApiTokenSettingsState = { ...full, encryptionIssuesContentRoot: false };
+        const beforeSwitchScreen = await renderScreen(<ApiTokenCreateModal controller={createController(beforeSwitch)} onClose={vi.fn()} setChrome={vi.fn()} />);
+        expect(beforeSwitchScreen.getTextContent()).toContain('settingsApiTokens.encryption.originalKeyConsequence');
+        expect(beforeSwitchScreen.getTextContent()).not.toContain('settingsApiTokens.encryption.consequence');
         // A limited grant is issued only the Account's original content key, never the current content root.
         const limited: ApiTokenSettingsState = { ...full,
             createDraft: { ...full.createDraft, access: 'limited', grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [] } } } };
         const limitedScreen = await renderScreen(<ApiTokenCreateModal controller={createController(limited)} onClose={vi.fn()} setChrome={vi.fn()} />);
-        expect(limitedScreen.getTextContent()).toContain('settingsApiTokens.encryption.limitedConsequence');
+        expect(limitedScreen.getTextContent()).toContain('settingsApiTokens.encryption.originalKeyConsequence');
         expect(limitedScreen.getTextContent()).not.toContain('settingsApiTokens.encryption.consequence');
     });
 

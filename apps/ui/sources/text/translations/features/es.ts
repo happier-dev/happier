@@ -3619,7 +3619,7 @@ const apiTokenSettingsTranslations = { es: translated({
             encryption: {
                 choice: "Acceso al cifrado",
                 consequence: "Este token puede leer todo el contenido cifrado de esta cuenta, incluido el que se cree más adelante. Revocarlo no permite recuperar el contenido que ya abrió. Rota tu clave de recuperación para proteger el contenido futuro de una clave expuesta.",
-                limitedConsequence: "Con acceso limitado, este token puede leer el contenido cifrado guardado con la clave original de esta cuenta: todo hasta que la cuenta cambie a su formato de cifrado actual, y nada guardado después del cambio. Revocarlo no recupera el contenido que ya abrió. Renueva tu clave de recuperación para proteger el contenido futuro si una clave quedó expuesta.",
+                originalKeyConsequence: "Este token puede leer el contenido cifrado guardado con la clave original de esta cuenta: todo hasta que la cuenta cambie a su formato de cifrado actual, y nada guardado después del cambio. Revocarlo no recupera el contenido que ya abrió. Renueva tu clave de recuperación para proteger el contenido futuro si una clave quedó expuesta.",
                 enabled: "Acceso al cifrado activado",
                 bearerOnly: "Solo acceso a la API",
                 unknown: "Acceso al cifrado no disponible",

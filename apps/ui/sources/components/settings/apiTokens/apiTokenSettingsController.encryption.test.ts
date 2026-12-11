@@ -234,6 +234,9 @@ describe('trusted token UI encryption lifecycle', () => {
 
     it.each([undefined, 1])('reveals only a correctly bound compound credential (switch witness %s)', async (accountScopedWriteV2At) => {
         const { controller, requests, encryption } = await harness({ accountScopedWriteV2At });
+        // The sheet's Encryption access copy follows the wrapper a full token will actually receive.
+        await controller.refreshEncryptionAvailability();
+        expect(controller.getState().encryptionIssuesContentRoot).toBe(accountScopedWriteV2At !== undefined);
         await controller.createToken();
         expect(controller.getState().createError, requests.map(({ path }) => path).join(', ')).toBeNull();
         const created = requests.find((request) => request.path === '/v1/auth/api-tokens/create');

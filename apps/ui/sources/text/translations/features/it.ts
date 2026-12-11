@@ -3731,7 +3731,7 @@ const apiTokenSettingsTranslations = { it: translated({
             encryption: {
                 choice: "Accesso alla crittografia",
                 consequence: "Questo token può leggere tutti i contenuti crittografati dell’account, compresi quelli creati in seguito. Revocarlo non permette di recuperare i contenuti già decifrati. Ruota la chiave di recupero per proteggere i contenuti futuri se una chiave è stata esposta.",
-                limitedConsequence: "Con accesso limitato, questo token può leggere i contenuti cifrati salvati con la chiave originale di questo account: tutto finché l’account non passa al formato di cifratura attuale, e nulla di ciò che viene salvato dopo. Revocarlo non recupera i contenuti già aperti. Rinnova la chiave di recupero per proteggere i contenuti futuri se una chiave è stata esposta.",
+                originalKeyConsequence: "Questo token può leggere i contenuti cifrati salvati con la chiave originale di questo account: tutto finché l’account non passa al formato di cifratura attuale, e nulla di ciò che viene salvato dopo. Revocarlo non recupera i contenuti già aperti. Rinnova la chiave di recupero per proteggere i contenuti futuri se una chiave è stata esposta.",
                 enabled: "Accesso alla crittografia attivo",
                 bearerOnly: "Solo accesso API",
                 unknown: "Accesso alla crittografia sconosciuto",
