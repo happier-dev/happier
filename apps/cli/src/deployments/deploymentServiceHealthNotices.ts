@@ -153,7 +153,7 @@ export type ConfiguredHealthCheckNoticeHost = Readonly<{
 /** The observer settled thresholds and E2 stamped this occurrence's admission.
  * C1 alone decides equal updates, private retention and notification opening. */
 export function createConfiguredHealthCheckNotices(host: ConfiguredHealthCheckNoticeHost) {
-    const store = createCredentialedAccountArtifactStore(host.credentials);
+    const store = createCredentialedAccountArtifactStore(host.credentials, { serverIdentityId: host.serverId });
     const deliver = createCommittedServiceHealthDelivery(host);
     const unavailable = (): never => { throw createActionExecuteFailureError({ ok: false, errorCode: 'health_check_subject_unavailable', error: 'health_check_subject_unavailable' }); };
     return async (input: CommittedAutomationEventObservationV1) => {
@@ -261,7 +261,7 @@ export function attachInfrastructureServiceHealthNotices(input: Readonly<{
             const runtime = await input.readInstalledRuntime(joined);
             if (!runtime || !isCurrent() || !await runtime.isCurrent()) return;
             const { accountId, credentials, serverHttpBaseUrl } = runtime;
-            const store = createCredentialedAccountArtifactStore(credentials);
+            const store = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: target.serverId });
             if (recovered) {
                 const open = await readCoalescedOpenServiceHealthNoticeKeys({ store, accountId, credentials,
                     serverHttpBaseUrl, subjects: [handle.identity], signal: joined });
@@ -326,7 +326,7 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
         return { handle, subject };
     });
     const controller = new AbortController();
-    const store = createCredentialedAccountArtifactStore(input.credentials);
+    const store = createCredentialedAccountArtifactStore(input.credentials, { serverIdentityId: input.homeServerIdentityId });
     const deliver = createCommittedServiceHealthDelivery(input);
     const cleanups: Array<() => void> = [];
     let admittedEnvironment: DeploymentEnvironmentDetailV1 | null = null;

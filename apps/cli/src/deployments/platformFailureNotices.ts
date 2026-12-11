@@ -36,7 +36,7 @@ const refuse = (code: 'target_mismatch' | 'invalid_parameters' | 'notice_account
 
 /** Consumes an admitted source observation; descriptor and current link own its association. */
 export function createPlatformFailureNotices(host: PlatformFailureNoticeHost) {
-    const store = createCredentialedAccountArtifactStore(host.credentials);
+    const store = createCredentialedAccountArtifactStore(host.credentials, { serverIdentityId: host.serverId });
     const deliver = createCommittedServiceHealthDelivery(host);
     return async (input: PlatformFailureNoticeObservation): Promise<
         Readonly<{ kind: 'notApplicable' }> | Readonly<{ kind: 'consumed'; changed: boolean; artifactId: string }>

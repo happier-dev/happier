@@ -725,9 +725,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
           readEnvironment: (environmentId, signal) => readOpenedDeploymentEnvironment(environmentId, { signal }),
           readService: async (subject, signal) => {
             const { MachineServicesDetailResultV1Schema } = await import('@happier-dev/protocol/actions/specs/machine/services');
-            const result = MachineServicesDetailResultV1Schema.parse(await machineResourceDeps.machineServiceAction!({
-              actionId: 'machines.services.detail', input: { serverId: projectHomeId, machineId: subject.machineId, serviceId: subject.serviceId }, context: { signal }, signal,
-            }));
+            const raw = await machineResourceDeps.machineServiceAction!({
+              actionId: 'machines.services.detail', input: { serverId: noticeHomeIdentity, machineId: subject.machineId, serviceId: subject.serviceId }, context: { signal }, signal,
+            });
+            if (isActionExecuteFailure(raw)) throw createActionExecuteFailureError(raw);
+            const result = MachineServicesDetailResultV1Schema.parse(raw);
             return result.kind === 'service' ? result.service : null;
           },
         })(observation);

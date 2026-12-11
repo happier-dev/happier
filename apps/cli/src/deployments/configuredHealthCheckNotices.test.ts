@@ -6,7 +6,11 @@ import { HealthCheckTransitionV1Schema, type HealthCheckSourceConfigV1 } from '@
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { MachineServiceRowV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
 import { createConfiguredHealthCheckNotices } from './deploymentServiceHealthNotices';
-import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createArtifactOwnerRecipientFixture, createPlainAccountArtifactHttpBoundary, readArtifactMutationKind, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { ArtifactCreateHttpResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { z } from 'zod/mini';
 import { AutomationEventSourceDefinitionV1Schema, AutomationEventAdmitInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { PushNotificationClient } from '@/api/pushNotifications';
@@ -210,4 +214,69 @@ it.each([
     const remoteMachineReads = vi.mocked(axios.get).mock.calls.map(([url]) => new URL(url).pathname)
         .filter(path => path.startsWith('/v1/machines/'));
     expect(remoteMachineReads).toEqual([]);
+});
+
+it('writes configured health-check notices for a PQ E2EE Account using host.serverId without relying on activeServerId', async () => {
+    const homeId = 'srv_588f8050e840';
+    const accountId = 'owner';
+    const accountSecret = new Uint8Array(32).fill(11);
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const recipient = await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret });
+    const rows = new Map<string, Record<string, unknown>>();
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const pathname = new URL(url).pathname;
+        if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+        if (pathname === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
+            return { status: 200, data: { mode: 'e2ee', version: 1, updatedAt: 1, signingKeyFingerprint: 'aemk1_signing',
+                contentKeyFingerprint: 'aemk1_content', signedXWingRecipient: recipient.signedXWingRecipient,
+                recipientEd25519Pk: recipient.recipientEd25519Pk } };
+        }
+        if (pathname === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [...rows.values()]) };
+        const row = rows.get(pathname.split('/')[3]!);
+        return { status: row ? 200 : 404, data: row ?? {} };
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, value) => {
+        const mutation = readCarrierMutation(value);
+        const id = typeof mutation.id === 'string' ? mutation.id : new URL(url).pathname.split('/').at(-1)!;
+        const previous = rows.get(id);
+        const version = Number(previous?.bodyVersion ?? 0) + 1;
+        const kind = readArtifactMutationKind(value, mutation);
+        rows.set(id, { ...previous, ...mutation, id, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
+            kind: kind.kind ?? previous?.kind ?? null, kindHint: kind.kind === null ? previous?.kindHint ?? null : kind.kindHint,
+            encryptionMode: 'e2ee', headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version });
+        const artifact = z.object(ArtifactCreateHttpResponseV1Schema.shape).parse({ ...rows.get(id), created: true });
+        return { status: 200, data: { ...artifact, success: true } };
+    });
+    const caller = { pluginId: 'happier.machine.services', machineId: 'observer-nl3', materializationId: 'installed' };
+    const subject = { kind: 'machineService' as const, machineId: 'subject-nl1', serviceId: 'nginx' };
+    const sourceConfig: HealthCheckSourceConfigV1 = { v: 1, subject, checks: [{ checkId: 'http',
+        kind: { pluginId: caller.pluginId, localId: 'http' }, binding: { kind: 'healthCheck' },
+        config: { endpoint: 'http://127.0.0.1:80' }, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 }] };
+    const definition = AutomationEventSourceDefinitionV1Schema.parse({ observationOnly: { kind: 'observationOnly' },
+        automationId: '11111111-1111-4111-8111-111111111111', triggerId: 'health', triggerRevision: 1,
+        sourceSelectorId: '22222222-2222-4222-8222-222222222222', sourceContractVersion: 1,
+        filter: null, maximumObservationAgeMs: null, eventRef: { pluginId: caller.pluginId, localId: 'health-status' },
+        sourceConfig, sourceInstanceId: 'saved-health-pq',
+        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller } });
+    const service = MachineServiceRowV1Schema.parse({ serviceId: subject.serviceId, name: 'nginx', authority: 'machine',
+        lifecyclePurpose: 'infrastructure', generation: null, state: 'stopped', watchId: 'watch-nginx', watchRevision: '1',
+        capabilities: { start: false, stop: false, restart: false, logs: true, accounting: false } });
+    const result = await createConfiguredHealthCheckNotices({
+        credentials: { token, encryption: { type: 'legacy', secret: accountSecret } },
+        serverId: homeId, serverHttpBaseUrl: 'https://health-notices.test', machineId: caller.machineId,
+        readService: async () => service,
+        readEnvironment: async () => { throw new Error('Watched checks must not read deployment content'); },
+    })({
+        caller, actionCaller: { kind: 'plugin', pluginId: caller.pluginId, materialization: caller },
+        definition, admitted: true, signal: new AbortController().signal,
+        observation: AutomationEventAdmitInputV1Schema.parse({
+            eventRef: definition.eventRef, occurrenceId: 'failed-100', occurredAt: 100, observationReceivedAt: 100,
+            definitions: [{ automationId: definition.automationId, triggerId: definition.triggerId,
+                triggerRevision: definition.triggerRevision, sourceSelectorId: definition.sourceSelectorId }],
+            payload: HealthCheckTransitionV1Schema.parse({ sourceInstanceId: definition.sourceInstanceId,
+                subject, checkId: 'http', transition: 'failed', observedAt: 100, vantage: 'outside' }),
+        }),
+    });
+    expect(result).toMatchObject({ kind: 'consumed', changed: true });
+    expect(rows.size).toBe(1);
 });
