@@ -9,8 +9,7 @@ import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machine
 import type { NewSessionManagedMachineDraftModel } from '../newSessionScreenModelTypes';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { t } from '@/text';
-import { presentActionApproval } from '@/components/approvals/actionApprovalPresentation';
-import { buildNewSessionAuthoringDraftFromTempData, buildSessionSpawnNewInputV2FromAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
+import { buildNewSessionAuthoringDraftFromTempData } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import type { SessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraft';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 
@@ -101,11 +100,8 @@ describe('buildNewSessionScreenVariantModel', () => {
                 },
             } } } satisfies SessionAuthoringDraft,
         ]) {
-            const actionArgs = buildSessionSpawnNewInputV2FromAuthoringDraft({
-                draft, creationKey: 'manual:review-test', permissionMode: 'default', configurationUpdatedAtMs: 123,
-            });
-            const expected = presentActionApproval({ actionId: 'session.spawn_new', actionArgs,
-                preview: { teamCredentialSources: [selectedSource] } }).summary;
+            const expected = t('actionConfirmations.spawnTeamCredentialSource',
+                { team: selectedSource.teamName, account: selectedSource.accountName });
             const props = buildVariant(wizard, undefined, { creationReview: {
                 draft, serverId: 'home-a', teamCredentialPresentation: presentation,
             } });

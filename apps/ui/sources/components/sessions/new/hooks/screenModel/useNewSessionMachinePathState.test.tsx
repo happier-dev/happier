@@ -10,10 +10,7 @@ import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePres
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
-import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 
 import { createManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { recordMachineRequestFailed, recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
@@ -763,15 +760,8 @@ describe('useNewSessionMachinePathState', () => {
     });
 
     it('retains a deferred preset and its Keep choice before private receipt admission', async () => {
-        const publicKey = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(71)).publicKey;
-        const sealed = sealManagedMachinePresetContentV1({ presetId: 'guest', mode: 'e2ee',
-            content: { v: 1, name: 'Guest', launch: { provider: { pluginId: 'custom.compute', localId: 'vm' },
-                schemaVersion: 1, name: 'Guest', choices: {} } }, randomBytes: length => new Uint8Array(length).fill(72),
-            recipientCensus: [{ account: { kind: 'account', accountId: 'account-a', name: 'Alice',
-                firstName: 'Alice', lastName: null, username: 'alice', avatarUrl: null },
-                readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey, 'base64'),
-                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) }, envelopeStatus: 'missing' }],
-        });
+        // The draft keeps sealed content opaque until the private receipt is admitted; any stored encrypted blob stands in.
+        const sealed = { content: { t: 'encrypted' as const, c: encodeBase64(new Uint8Array(48).fill(72)) } };
         const draft = createManagedMachineSelectionDraft({ deferredAuthorPreset: true,
             selection: { kind: 'preset', homeId: 'server-a', id: 'guest', revision: 1 },
             presetOrigin: { id: 'guest', homeId: 'server-a', revision: 1, name: 'Guest',

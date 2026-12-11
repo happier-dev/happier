@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MachinePoolPrivateViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 
+import { createMachinePoolPrivateViewFixture, createMachinePoolViewFixture } from '@/dev/testkit/fixtures/machinePoolFixtures';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -27,15 +28,8 @@ const boundary = {
     pendingResponses: [] as Array<(response: Response) => void>,
 };
 
-const poolWire = (name: string, revision: number) => ({
-    pool: {
-        id: '00000000-0000-4000-8000-000000000001',
-        name: { kind: 'available' as const, label: { content: { t: 'plain' as const, v: name }, recipientEnvelope: null } },
-        description: null,
-        revision, createdAt: 1, updatedAt: revision, members: [],
-    },
-    availability: { state: 'known' as const, connectedCount: 0, enabledCount: 0 },
-}) satisfies MachinePoolPrivateViewV1;
+const poolWire = (name: string, revision: number): MachinePoolPrivateViewV1 =>
+    createMachinePoolPrivateViewFixture(createMachinePoolViewFixture({ name, revision }));
 
 async function enableMachinePoolsFeature(serverId: string): Promise<void> {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({

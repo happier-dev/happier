@@ -21,7 +21,7 @@ import type {
 import { presentNewSessionManagedRun } from './newSessionManagedRun';
 import { buildSessionIsolationProgressBadge } from './sessionIsolationProgressBadge';
 import { buildSessionAuthoringCredentialOperands } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
-import { presentActionApproval } from '@/components/approvals/actionApprovalPresentation';
+import { t } from '@/text';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveCapturedTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
@@ -59,9 +59,11 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
         selection: getActionSpec('session.spawn_new').approvalPresentation?.teamCredentialSources?.(actionArgs),
         context: { serverId: params.creationReview.serverId, teamCredentialPresentation: params.creationReview.teamCredentialPresentation },
     }) : [];
-    const creationReviewSummary = selectedSources.length ? presentActionApproval({
-        actionId: 'session.spawn_new', actionArgs, preview: { teamCredentialSources: selectedSources },
-    }).summary : null;
+    // The signed Start review states its Team sources as typed notices (ApprovalPreviewCard); the inline review says the same words.
+    const creationReviewSummary = selectedSources.length
+        ? selectedSources.map(source => t('actionConfirmations.spawnTeamCredentialSource',
+            { team: source.teamName, account: source.accountName })).join(' ')
+        : null;
     // A created machine and a policy sandbox are different starts; at most one reports progress for this Send. A one-off
     // the draft creates stands above the composer (owner ruling 2026-12-05); a sandbox start keeps its composer badge.
     const managedRun = presentNewSessionManagedRun(params.managedMachineDraft);

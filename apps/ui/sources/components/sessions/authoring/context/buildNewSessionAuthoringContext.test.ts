@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import type { SessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraft';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import type { NewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
 
 import { buildNewSessionAuthoringContext } from './buildNewSessionAuthoringContext';
@@ -13,16 +15,15 @@ function build(params: Readonly<{
     supported?: boolean;
     machineActive?: boolean;
 }>) {
+    const selectedMachine = createMachineFixture({ id: 'machine-1', active: params.machineActive ?? true,
+        activeAt: params.machineActive === false ? 0 : Date.now() });
+    publishMachineActivityForTest([selectedMachine]);
     return buildNewSessionAuthoringContext({
         automationDraft: params.draft,
         automationFeatureEnabled: params.supported ?? true,
         selectedMachineId: 'machine-1',
         scope: { serverId: 'authoring-home', accountId: 'authoring-account' },
-        selectedMachine: {
-            id: 'machine-1',
-            active: params.machineActive ?? true,
-            activeAt: params.machineActive === false ? 0 : Date.now(),
-        } as any,
+        selectedMachine,
         selectedPath: '/repo/project',
         buildDraft: (automation) => ({ ...BASE_DRAFT, automation }),
     });

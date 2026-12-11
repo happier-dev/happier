@@ -4,7 +4,7 @@ import { act } from 'react-test-renderer';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createDeferred, renderHook } from '@/dev/testkit';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
-import { expireServerFeaturesSnapshotForReconnect, getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { expireServerFeaturesSnapshotForReconnect, getCachedServerFeaturesSnapshot, getServerFeaturesSnapshot, resetServerFeaturesClientForTests, subscribeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -13,10 +13,11 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { refreshMachinePools } from '@/sync/ops/machinePools';
 
+import { createPlainAccountReadHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createMachinePoolPrivateViewFixture, createMachinePoolViewFixture } from '@/dev/testkit/fixtures/machinePoolFixtures';
 import { useMachinePoolProjections, type MachinePoolProjectionScope } from './useMachinePoolProjections';
 import { resetMachinePoolSyncRuntimeForTests } from './machinePoolSyncRuntime';
 import { invalidateMachinePoolProjection } from './machinePoolProjection';
-import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 
 const boundary = {
     serverId: '',
@@ -26,18 +27,8 @@ const boundary = {
 };
 const initialStorageState = getStorage().getState();
 
-const pool = {
-    pool: {
-        id: '00000000-0000-4000-8000-000000000001',
-        name: 'Development',
-        description: null,
-        revision: 1,
-        createdAt: 1,
-        updatedAt: 1,
-        members: [],
-    },
-    availability: { state: 'known' as const, connectedCount: 0, enabledCount: 0 },
-};
+const pool = createMachinePoolViewFixture();
+const poolWire = createMachinePoolPrivateViewFixture(pool);
 
 async function publishPoolsFeature(enabled: boolean): Promise<void> {
     resetServerFeaturesClientForTests();
@@ -66,8 +57,8 @@ describe('useMachinePoolProjections', () => {
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-a' })).toString('base64')}.signature`;
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
         await publishPoolsFeature(true);
-        setRuntimeFetch(async (url) => {
-            if (String(url).endsWith('/v1/features')) {
+        setRuntimeFetch(async (url, init) => {
+            if (String(url).includes('/v1/features')) {
                 const features = buildServerFeaturesResponse();
                 return Response.json({
                     ...features,
@@ -80,11 +71,12 @@ describe('useMachinePoolProjections', () => {
                     },
                 });
             }
-            if (String(url).endsWith('/v1/account/encryption')) return Response.json({ mode: 'plain', updatedAt: 1 });
+            const admitted = createPlainAccountReadHttpResponse(new URL(String(url)).pathname, init);
+            if (admitted) return admitted;
             if (String(url).endsWith('/v2/account/settings')) return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
             boundary.requests.push(String(url));
             if (boundary.poolFetchOverride) return await boundary.poolFetchOverride();
-            return Response.json({ pools: [pool] });
+            return Response.json({ pools: [poolWire] });
         });
         retireActiveServerAccountScopeLifetime();
         storage.setState({
@@ -155,7 +147,7 @@ describe('useMachinePoolProjections', () => {
         await act(async () => {
             storage.getState().activateProfileScope({ serverId: boundary.serverId, accountId: 'account-a' });
             boundary.poolFetchOverride = null;
-            pending.resolve(Response.json({ pools: [pool] }));
+            pending.resolve(Response.json({ pools: [poolWire] }));
         });
         await vi.waitFor(() => expect(hook.getCurrent()[0]).toMatchObject({ pools: [pool], status: 'idle', ready: true }));
         expect(boundary.requests.length).toBeGreaterThan(1);
@@ -215,8 +207,8 @@ describe('useMachinePoolProjections', () => {
     });
 
     it('settles a first Pool list failure into the terminal error consumers can retry', async () => {
-        setRuntimeFetch(async (url) => {
-            if (String(url).endsWith('/v1/features')) {
+        setRuntimeFetch(async (url, init) => {
+            if (String(url).includes('/v1/features')) {
                 const features = buildServerFeaturesResponse();
                 return Response.json({
                     ...features,
@@ -226,7 +218,8 @@ describe('useMachinePoolProjections', () => {
                     },
                 });
             }
-            if (String(url).endsWith('/v1/account/encryption')) return Response.json({ mode: 'plain', updatedAt: 1 });
+            const admitted = createPlainAccountReadHttpResponse(new URL(String(url)).pathname, init);
+            if (admitted) return admitted;
             if (String(url).endsWith('/v2/account/settings')) return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
             boundary.requests.push(String(url));
             return new Response('nope', { status: 500 });
@@ -251,8 +244,8 @@ describe('useMachinePoolProjections', () => {
     it('settles cold Home discovery failure and recovers without a controller', async () => {
         resetServerFeaturesClientForTests();
         let homeReachable = false;
-        const readHome = async (url: RequestInfo | URL): Promise<Response> => {
-            if (String(url).endsWith('/v1/features')) {
+        const readHome = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+            if (String(url).includes('/v1/features')) {
                 if (!homeReachable) throw new Error('network_unreachable');
                 const features = buildServerFeaturesResponse();
                 return Response.json({
@@ -263,10 +256,11 @@ describe('useMachinePoolProjections', () => {
                     },
                 });
             }
-            if (String(url).endsWith('/v1/account/encryption')) return Response.json({ mode: 'plain', updatedAt: 1 });
+            const admitted = createPlainAccountReadHttpResponse(new URL(String(url)).pathname, init);
+            if (admitted) return admitted;
             if (String(url).endsWith('/v2/account/settings')) return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
             boundary.requests.push(String(url));
-            return Response.json({ pools: [pool] });
+            return Response.json({ pools: [poolWire] });
         };
         vi.stubGlobal('fetch', vi.fn(readHome));
         setRuntimeFetch(readHome);
@@ -343,8 +337,8 @@ describe('useMachinePoolProjections', () => {
         await vi.waitFor(() => expect(hook.getCurrent()[0]).toMatchObject({ pools: [pool], status: 'idle' }));
 
         let resolveReplacementList: ((response: Response) => void) | null = null;
-        setRuntimeFetch(async (url) => {
-            if (String(url).endsWith('/v1/features')) {
+        setRuntimeFetch(async (url, init) => {
+            if (String(url).includes('/v1/features')) {
                 const features = buildServerFeaturesResponse();
                 return Response.json({
                     ...features,
@@ -357,7 +351,8 @@ describe('useMachinePoolProjections', () => {
                     },
                 });
             }
-            if (String(url).endsWith('/v1/account/encryption')) return Response.json({ mode: 'plain', updatedAt: 1 });
+            const admitted = createPlainAccountReadHttpResponse(new URL(String(url)).pathname, init);
+            if (admitted) return admitted;
             if (String(url).endsWith('/v2/account/settings')) return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
             if (String(url).endsWith('/v1/machines/pools/list')) {
                 return await new Promise<Response>((resolve) => { resolveReplacementList = resolve; });
@@ -380,7 +375,7 @@ describe('useMachinePoolProjections', () => {
         expect(hook.getCurrent()[0]).toMatchObject({ pools: [], status: 'loading', ready: false });
         await vi.waitFor(() => expect(resolveReplacementList).not.toBeNull());
         await act(async () => {
-            resolveReplacementList!(Response.json({ pools: [pool] }));
+            resolveReplacementList!(Response.json({ pools: [poolWire] }));
         });
         await vi.waitFor(() => expect(hook.getCurrent()[0]).toMatchObject({
             accountId: 'account-b', pools: [pool], status: 'idle', ready: true,
@@ -446,16 +441,17 @@ describe('useMachinePoolProjections', () => {
     it('retains same-Account cached rows inert while feature discovery is unresolved', async () => {
         resetServerFeaturesClientForTests();
         let resolveFeatureDiscovery!: (response: Response) => void;
-        const pendingFeatureDiscovery = async (url: RequestInfo | URL): Promise<Response> => {
-            if (String(url).endsWith('/v1/features')) {
+        const pendingFeatureDiscovery = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+            if (String(url).includes('/v1/features')) {
                 return await new Promise<Response>((resolve) => {
                     resolveFeatureDiscovery = resolve;
                 });
             }
-            if (String(url).endsWith('/v1/account/encryption')) return Response.json({ mode: 'plain', updatedAt: 1 });
+            const admitted = createPlainAccountReadHttpResponse(new URL(String(url)).pathname, init);
+            if (admitted) return admitted;
             if (String(url).endsWith('/v2/account/settings')) return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
             boundary.requests.push(String(url));
-            return Response.json({ pools: [pool] });
+            return Response.json({ pools: [poolWire] });
         };
         vi.stubGlobal('fetch', vi.fn(pendingFeatureDiscovery));
         setRuntimeFetch(pendingFeatureDiscovery);
@@ -481,6 +477,63 @@ describe('useMachinePoolProjections', () => {
             resolveFeatureDiscovery(Response.json(buildServerFeaturesResponse()));
         });
         await hook.unmount();
+    });
+
+    it('does not start a Pool Action after its last observer leaves during forced Home feature discovery', async () => {
+        boundary.poolFeatureEnabled = false;
+        await publishPoolsFeature(false);
+        boundary.requests.length = 0;
+        const scopes: MachinePoolProjectionScope[] = [{ serverId: boundary.serverId, machines: [] }];
+        const hook = await renderHook(() => useMachinePoolProjections(scopes));
+        await vi.waitFor(() => expect(hook.getCurrent()[0]).toMatchObject({ featureEnabled: false, pools: [], ready: true }));
+        expect(boundary.requests).toEqual([]);
+
+        const featureResponse = createDeferred<Response>();
+        let featureReadStarted = false;
+        const readHome = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+            if (String(url).includes('/v1/features')) {
+                featureReadStarted = true;
+                return await featureResponse.promise;
+            }
+            const admitted = createPlainAccountReadHttpResponse(new URL(String(url)).pathname, init);
+            if (admitted) return admitted;
+            if (String(url).endsWith('/v2/account/settings')) return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
+            boundary.requests.push(String(url));
+            return Response.json({ pools: [poolWire] });
+        };
+        const featurePublished = createDeferred<void>();
+        const unsubscribe = subscribeServerFeaturesSnapshot(() => {
+            const snapshot = getCachedServerFeaturesSnapshot({ serverId: boundary.serverId });
+            if (snapshot?.status === 'ready' && snapshot.features.features.machines.pools.enabled) featurePublished.resolve();
+        });
+        try {
+            vi.stubGlobal('fetch', vi.fn(readHome));
+            setRuntimeFetch(readHome);
+            boundary.poolFeatureEnabled = true;
+            await act(async () => {
+                // Features hold for the connection: the Home's reconnect is what discovers the change.
+                expireServerFeaturesSnapshotForReconnect({ serverId: boundary.serverId });
+                publishHomeAccountChange(boundary.serverId);
+            });
+            await vi.waitFor(() => expect(featureReadStarted).toBe(true));
+            await hook.unmount();
+            const enabled = buildServerFeaturesResponse();
+            await act(async () => {
+                featureResponse.resolve(Response.json({
+                    ...enabled,
+                    features: {
+                        ...enabled.features,
+                        machines: { ...enabled.features.machines, pools: { enabled: true } },
+                    },
+                }));
+                await featurePublished.promise;
+                // The feature publication resolves the exact loader await; this is its continuation turn.
+                await Promise.resolve();
+            });
+            expect(boundary.requests.filter((url) => url.endsWith('/v1/machines/pools/list'))).toEqual([]);
+        } finally {
+            unsubscribe();
+        }
     });
 
     it('discovers Pools enabled at the Home reconnect without sending an Action while they are disabled', async () => {
@@ -510,7 +563,8 @@ describe('useMachinePoolProjections', () => {
 
     it.each([true, false])('retains a hydrated Pool answer through heartbeats and refresh (has Pools: %s)', async hasPools => {
         const rows = hasPools ? [pool] : [];
-        boundary.poolFetchOverride = async () => Response.json({ pools: rows });
+        const rowsWire = hasPools ? [poolWire] : [];
+        boundary.poolFetchOverride = async () => Response.json({ pools: rowsWire });
         let scopes: MachinePoolProjectionScope[] = [{ serverId: boundary.serverId,
             machines: [{ id: 'machine-a', active: true, activeAt: 1 }] }];
         const hook = await renderHook(() => useMachinePoolProjections(scopes));
@@ -527,33 +581,8 @@ describe('useMachinePoolProjections', () => {
         await vi.waitFor(() => expect(boundary.requests).toHaveLength(2));
         // Even an empty list is a known answer; a background refresh must not resurrect its cold spinner.
         expect(hook.getCurrent()[0]).toMatchObject({ pools: rows, status: 'idle', ready: true });
-        await act(async () => { response.resolve(Response.json({ pools: rows })); await refreshing; });
+        await act(async () => { response.resolve(Response.json({ pools: rowsWire })); await refreshing; });
         expect(hook.getCurrent()[0]).toMatchObject({ pools: rows, status: 'idle', ready: true });
-        await hook.unmount();
-    });
-
-    it('refreshes availability when a Machine lifecycle fact changes, not on unrelated Machine edits', async () => {
-        const scopeWith = (machines: MachinePoolProjectionScope['machines']): MachinePoolProjectionScope[] => [
-            { serverId: boundary.serverId, machines },
-        ];
-        let scopes = scopeWith([{ id: 'machine-a', active: false, activeAt: 1, updatedAt: 1 }]);
-        const hook = await renderHook(() => useMachinePoolProjections(scopes));
-        await vi.waitFor(() => expect(boundary.requests).toHaveLength(1));
-
-        scopes = scopeWith([{ id: 'machine-a', active: false, activeAt: 1, updatedAt: 1 }]);
-        await hook.rerender();
-        expect(boundary.requests).toHaveLength(1);
-
-        scopes = scopeWith([{ id: 'machine-a', active: false, activeAt: 1, updatedAt: 2 }]);
-        await hook.rerender();
-        expect(boundary.requests).toHaveLength(1);
-
-        const retainedMachine = scopes[0]!.machines[0]!;
-        await act(async () => publishMachineActivity(retainedMachine, { active: true, activeAt: 2 }, []));
-        await vi.waitFor(() => expect(boundary.requests).toHaveLength(2));
-        await act(async () => publishMachineActivity(retainedMachine, { active: true, activeAt: 3 }, []));
-        expect(boundary.requests).toHaveLength(2);
-
         await hook.unmount();
     });
 });

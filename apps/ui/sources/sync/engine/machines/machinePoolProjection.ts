@@ -46,6 +46,8 @@ const loader = createScopedSnapshotLoader<MachinePoolProjectionTarget>({
                     featureId: 'machines.pools', settings: storage.getState().settings, snapshot: featureSnapshot,
                 })?.state !== 'enabled'
             ) return;
+            // Discovery can outlast the last observer; the next observer reads the Pools itself.
+            if (!context.isCurrent()) return;
         }
         await refreshMachinePools(target.serverId);
         if (!context.isCurrent()) {

@@ -5,6 +5,7 @@ import type { MachinePoolPrivateViewV1 } from '@happier-dev/protocol/machines/po
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createMachineFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachinePoolPrivateViewFixture, createMachinePoolViewFixture } from '@/dev/testkit/fixtures/machinePoolFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -21,23 +22,8 @@ await import('@/sync/ops/actions/defaultActionExecutor');
 const initialStorageState = getStorage().getState();
 
 function poolWire(memberMachineIds: readonly string[], revision: number): MachinePoolPrivateViewV1 {
-    return {
-        pool: {
-            id: '00000000-0000-4000-8000-000000000010',
-            name: { kind: 'available', label: { content: { t: 'plain', v: 'Builders' }, recipientEnvelope: null } },
-            description: null,
-            revision,
-            createdAt: 1,
-            updatedAt: revision,
-            members: memberMachineIds.map((machineId) => ({
-                machineId,
-                priorityTier: 0,
-                enabled: true,
-                state: 'connected' as const,
-            })),
-        },
-        availability: { state: 'known', connectedCount: memberMachineIds.length, enabledCount: memberMachineIds.length },
-    };
+    return createMachinePoolPrivateViewFixture(createMachinePoolViewFixture({
+        id: '00000000-0000-4000-8000-000000000010', name: 'Builders', revision, memberMachineIds }));
 }
 
 describe('W3-10 useMachinePoolProjections canonical revision key & pool-member activity gating', () => {
@@ -117,7 +103,9 @@ describe('W3-10 useMachinePoolProjections canonical revision key & pool-member a
             // Repeat the same store publication without a Pool consumer to account for ingress work.
             const localIngress = await rename(local, 'Unobserved Pool member');
             const foreignIngress = await rename(foreign, 'Unobserved foreign member');
-            expect({ local: localVisits - localIngress, foreign: foreignVisits - foreignIngress }).toEqual({ local: 1, foreign: 0 });
+            // A local member is visited twice, both for the changed row only: once by the Pool lifecycle reader and once
+            // by the presence snapshot arming that row's expiry deadline. A foreign member is visited by neither.
+            expect({ local: localVisits - localIngress, foreign: foreignVisits - foreignIngress }).toEqual({ local: 2, foreign: 0 });
             expect(listRequests).toBe(requestsAfterRename);
         } finally { if (mounted) await screen.unmount(); }
     });

@@ -7,14 +7,13 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { resolveNewSessionMachinePickerHistory } from '@/components/sessions/new/modules/newSessionPlacementSources';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createEmptyAccountMigrationCensusHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createMachinePoolPrivateViewFixture, createMachinePoolViewFixture } from '@/dev/testkit/fixtures/machinePoolFixtures';
+import { createPlainAccountReadHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { resetMachinePoolSyncRuntimeForTests } from '@/sync/engine/machines/machinePoolSyncRuntime';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import type { MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 
 import { useNewSessionMachinePickerInventory, type NewSessionMachinePickerInventory } from './useNewSessionMachinePickerInventory';
 
@@ -114,21 +113,17 @@ describe('mounted New Session machine inventory', () => {
         vi.stubGlobal('fetch', vi.fn(async () => Response.json(enabledFeatures)));
         resetServerFeaturesClientForTests();
         await getServerFeaturesSnapshot({ serverId, force: true });
-        const pool: MachinePoolViewV1 = {
-            pool: { id: '00000000-0000-4000-8000-000000000001', name: 'Development', description: null,
-                revision: 1, createdAt: 1, updatedAt: 1, members: [] },
-            availability: { state: 'known', connectedCount: 0, enabledCount: 0 },
-        };
+        const pool = createMachinePoolViewFixture();
         // The Home answers with the opaque private view; the mounted owner opens it into `pool`.
-        const poolWire = { ...pool, pool: { ...pool.pool,
-            name: { kind: 'available' as const, label: { content: { t: 'plain' as const, v: pool.pool.name }, recipientEnvelope: null } } } };
+        const poolWire = createMachinePoolPrivateViewFixture(pool);
         setRuntimeFetch(async (url, init) => {
             const path = new URL(String(url)).pathname;
             if (path === '/v1/features') return Response.json(enabledFeatures);
-            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            const admitted = createPlainAccountReadHttpResponse(path, init);
+            if (admitted) return admitted;
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
             if (path === '/v1/machines/pools/list') return Response.json({ pools: [poolWire] });
-            return createEmptyAccountMigrationCensusHttpResponse(path, init) ?? new Response('unexpected', { status: 404 });
+            return new Response('unexpected', { status: 404 });
         });
         retireActiveServerAccountScopeLifetime();
         const inventory: NewSessionMachinePickerInventory = { allowedServerIds: [serverId], activeServerId: serverId,

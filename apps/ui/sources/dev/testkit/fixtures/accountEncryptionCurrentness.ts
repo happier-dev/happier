@@ -1,4 +1,6 @@
 import { createEmptyActionAutomationIndexHttpResponse } from './actionAutomationIndex';
+import { createEmptyAccountMigrationCensusHttpResponse } from './accountBootstrapHttpBoundary';
+import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -103,4 +105,16 @@ export function createPlainAccountActionAdmissionHttpResponse(pathname: string):
     if (pathname === '/v1/auth/ping') return Response.json({ ok: true });
     if (pathname === '/v1/features/authenticated') return Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} }));
     return createPlainAccountEncryptionCurrentnessHttpResponse(pathname) ?? createEmptyActionAutomationIndexHttpResponse(pathname);
+}
+
+/**
+ * Every read a plain Account's Home answers before a surface's own data: admission plus the empty conversion census.
+ * The Home's authenticated feature answer and the Pool list are left to the caller, whose subject they usually are.
+ */
+export function createPlainAccountReadHttpResponse(pathname: string, init?: RequestInit): Response | null {
+    if (pathname === '/v1/features/authenticated') return null;
+    const admitted = createPlainAccountActionAdmissionHttpResponse(pathname);
+    if (admitted) return admitted;
+    return pathname === machinePoolActionEndpointPathV1('machines.pools.list')
+        ? null : createEmptyAccountMigrationCensusHttpResponse(pathname, init);
 }

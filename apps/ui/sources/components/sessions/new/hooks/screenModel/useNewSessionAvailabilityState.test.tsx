@@ -39,7 +39,8 @@ describe('machine launch readiness', () => {
     it('carries the picker’s deleted lifecycle through one exact enrolled-Machine read without probing the daemon', async () => {
         const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
         const home = await network.addHome('https://deleted-availability.test', 'member', { serverIdentityId: 'srv_deleted' });
-        const machine = createMachineFixture({ id: 'deleted-guest', active: false, activeAt: 1 });
+        // A Machine whose managed identity is not yet confirmed is the one the picker's lifecycle read covers.
+        const machine = createMachineFixture({ id: 'deleted-guest', active: false, activeAt: 1, managedMachineRef: undefined });
         const managed = ManagedMachineV1Schema.parse({ id: 'native', homeId: 'srv_deleted', custodianAccountId: 'owner',
             enrolledMachineId: machine.id, launch: { provider: { pluginId: 'custom.native', localId: 'vm' }, schemaVersion: 1,
                 name: 'devbox', choices: {} }, allocation: 'confirmed-absent', creationState: 'active',
