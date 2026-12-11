@@ -5,6 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sessionPendingRoutes } from "@/app/api/routes/session/pendingRoutes";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 
+import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
+import { materializeNextPendingMessageForCurrentPublisherInTx } from "@/app/session/pending/materializeNextPendingMessage";
 import { enqueuePendingMessage } from "@/app/session/pending/pendingMessageService";
 import { createSessionMessage } from "@/app/session/sessionWriteService";
 import { db, initDbPostgres } from "@/storage/db";
@@ -139,6 +141,58 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         await expect(send).resolves.toMatchObject({ statusCode: 403 });
         expect((await send)?.json()).toEqual({ error: "forbidden" });
         expect(await db.sessionPendingMessage.count({ where: { sessionId: owner.sessionId, localId } })).toBe(0);
+    });
+
+    it("releases a publisher claim on deadline while its Session row is still locked", async () => {
+        const scope = await createAccountAndSession();
+        const machine = await db.machine.create({
+            data: { id: randomUUID(), accountId: scope.actorUserId, metadata: "{}" },
+        });
+        const binding = { accountId: scope.actorUserId, machineId: machine.id, sessionId: scope.sessionId };
+        await db.accessKey.create({ data: { ...binding, data: "encrypted" } });
+        const socket = {};
+        const publisher = createSessionPublisherPresence();
+        await expect(publisher.registerPublisher({
+            socket, binding, completeActivitySnapshot: { state: "idle", activeCount: 0 },
+        })).resolves.toMatchObject({ status: "registered" });
+
+        const localId = randomUUID();
+        await expect(postPendingMessage(scope, localId)).resolves.toMatchObject({ statusCode: 200 });
+        const claim = (deadlineAtMs: number) => publisher.runAsCurrentPublisherInTx({
+            socket,
+            binding,
+            deadlineAtMs,
+            action: (current, tx) => materializeNextPendingMessageForCurrentPublisherInTx({
+                ...scope, tx, trustedPublisherFence: { ...binding, committedFence: current.committedFence },
+                deliveryTiming: "after_foreground_ready", foregroundState: "ready",
+            }),
+        });
+        let attempted: ReturnType<typeof claim> | undefined;
+        try {
+            await inTx(async tx => {
+                await tx.$queryRaw`SELECT "id" FROM "Session" WHERE "id" = ${scope.sessionId} FOR NO KEY UPDATE`;
+                attempted = claim(Date.now() + 450);
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                const stillWaiting = new Promise(resolve => {
+                    timer = setTimeout(() => resolve("still waiting"), 1_500);
+                });
+                try {
+                    await expect(Promise.race([attempted, stillWaiting])).rejects.toMatchObject({
+                        name: "TransactionDeadlineExceededError",
+                    });
+                } finally {
+                    clearTimeout(timer);
+                }
+            });
+        } finally {
+            await Promise.allSettled([attempted]);
+        }
+        expect(await db.sessionPendingMessage.findFirstOrThrow({
+            where: { sessionId: scope.sessionId, localId }, select: { deliveryState: true },
+        })).toEqual({ deliveryState: null });
+        await expect(claim(Date.now() + 5_000)).resolves.toMatchObject({
+            status: "current", value: { ok: true, didMaterialize: true, message: { localId } },
+        });
     });
 
     it("durably publishes concurrent sends to the owners and recipients of shared Sessions", async () => {

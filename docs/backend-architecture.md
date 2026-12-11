@@ -388,6 +388,9 @@ PostgreSQL transcript creation, pending admission, and publisher materialization
 uses Read Committed so concurrent updates can wait for the latest Account cursor.
 Share mutations use the same Session lock to order access changes against sends.
 Message or queue state, cursor increments, and `AccountChange` rows commit together.
+For deadline-bound PostgreSQL transactions, `inTx` applies the attempt budget as a
+transaction-local statement timeout so a blocked row lock can release the request.
+A shorter statement timeout configured by the database operator still applies.
 
 ### Blob storage (S3/MinIO)
 The server uses S3-compatible storage for user assets (e.g., avatars):
