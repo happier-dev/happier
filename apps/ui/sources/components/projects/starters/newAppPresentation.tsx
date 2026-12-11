@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { View } from 'react-native';
 
-import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
+import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { Modal } from '@/modal';
 import { COMMAND_SURFACE_WEB_PLACEMENT } from '@/modal/components/card/commandSurfaceCard';
@@ -16,6 +17,14 @@ const LazyNewAppScreen = retryableLazy(async () => {
   return { default: module.NewAppScreen };
 });
 
+/** A Project checkout without a saved Source: carried into Deploy an app so the flow opens on this Project. */
+export type NewAppProjectCheckoutContext = Readonly<{
+  serverId: string;
+  machineId: string;
+  path: string;
+  projectName?: string | null;
+}>;
+
 /** What the entrance already knows: a Project's Deploy an app opens with that Project's code chosen as Your code. */
 export type NewAppSuggestionContext = Readonly<{
   description: string;
@@ -25,15 +34,27 @@ export type NewAppSuggestionContext = Readonly<{
 export type NewAppContext = Readonly<{
   projectSourceId?: string | null; startOn?: 'describe' | null; suggestion?: NewAppSuggestionContext | null;
   projectSourceServerId?: string | null;
+  projectCheckout?: NewAppProjectCheckoutContext | null;
   prepareRailpack?: DeploymentRailpackPreparation | null;
 }>;
+
+const DIALOG_LOADING_FALLBACK_STYLE = { paddingHorizontal: 20, paddingVertical: 12 } as const;
+
+function NewAppDialogFallback() {
+  return (
+    <View testID="newApp.dialog.loading" style={DIALOG_LOADING_FALLBACK_STYLE}>
+      <SkeletonRows rows={6} accessibilityLabel={t('common.loading')} />
+    </View>
+  );
+}
 
 function NewAppDialog(props: CustomModalInjectedProps & NewAppContext & Readonly<{ onClone?: (() => void) | null;
   starterId?: string | null; machine?: QualifiedMachineV1 | null }>) {
   return (
-    <React.Suspense fallback={<View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivitySpinner /></View>}>
+    <React.Suspense fallback={<NewAppDialogFallback />}>
       <LazyNewAppScreen onClose={props.onClose} setChrome={props.setChrome} onClone={props.onClone} starterId={props.starterId} machine={props.machine}
         projectSourceId={props.projectSourceId} projectSourceServerId={props.projectSourceServerId}
+        projectCheckout={props.projectCheckout}
         startOn={props.startOn} suggestion={props.suggestion} prepareRailpack={props.prepareRailpack} />
     </React.Suspense>
   );
@@ -50,11 +71,36 @@ export function useOpenNewApp(onClone?: (() => void) | null): (starterId?: strin
       component: NewAppDialog,
       props: { onClone: onClone ?? null, starterId: starterId ?? null, machine: machine ?? null,
         projectSourceId: context?.projectSourceId ?? null, projectSourceServerId: context?.projectSourceServerId ?? null,
+        projectCheckout: context?.projectCheckout ?? null,
         startOn: context?.startOn ?? null,
         suggestion: context?.suggestion ?? null, ...(context?.prepareRailpack ? { prepareRailpack: context.prepareRailpack } : {}) },
-      ...newAppDialogPresentation(),
+      ...newAppDialogPresentation(context),
     });
   }, [onClone]);
+}
+
+function initialNewAppDialogHead(
+  context?: Pick<NewAppContext, 'startOn' | 'suggestion' | 'prepareRailpack' | 'projectSourceId'> | null,
+) {
+  if (context?.prepareRailpack && context.projectSourceId) {
+    return {
+      title: t('newApp.deploy.whereTitleUnnamed'),
+      subtitle: t('newApp.deploy.whereSub'),
+      stepIndex: 1,
+    };
+  }
+  if (context?.suggestion || context?.startOn === 'describe') {
+    return {
+      title: t('newApp.auto.title'),
+      subtitle: t('newApp.auto.description'),
+      stepIndex: 0,
+    };
+  }
+  return {
+    title: t('newApp.startTitle'),
+    subtitle: t('newApp.startDescription'),
+    stepIndex: 0,
+  };
 }
 
 /**
@@ -62,7 +108,10 @@ export function useOpenNewApp(onClone?: (() => void) | null): (starterId?: strin
  * in opens on a step that fits its content inside the flow card's bound; the screen keeps the choice per step through
  * its own chrome.
  */
-export function newAppDialogPresentation() {
+export function newAppDialogPresentation(
+  context?: Pick<NewAppContext, 'startOn' | 'suggestion' | 'prepareRailpack' | 'projectSourceId'> | null,
+) {
+  const head = initialNewAppDialogHead(context);
   return {
     // The draft is the person's writing: a stray click outside never throws it away.
     closeOnBackdrop: false,
@@ -72,7 +121,9 @@ export function newAppDialogPresentation() {
     chrome: {
       kind: 'card' as const,
       header: 'question' as const,
-      title: t('newApp.title'),
+      title: head.title,
+      subtitle: head.subtitle,
+      headerTop: <WizardStepDots kind="flow" currentStepIndex={head.stepIndex} stepCount={3} />,
       testID: 'newApp.dialog',
       scrollHost: 'bounded' as const,
       phonePresentation: 'sheet' as const,

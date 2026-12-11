@@ -37,6 +37,7 @@ import {
   type NewAppSessionDraftDoor as Door,
 } from './newAppDraftSession';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Text } from '@/components/ui/text/Text';
@@ -80,7 +81,7 @@ import type { TransientQuestionAnswerState } from '@/components/appShell/plugins
 import { useNewAppAutoSuggestions, type NewAppAutoChosen } from './auto/useNewAppAutoSuggestions';
 import { DEFAULT_PROJECT_REPOSITORY_PROVIDER_KIND_V1 } from '@happier-dev/protocol/projects/starters/createV1';
 import { applyDeploySuggestion, openStarterBuildSession } from './applyDeploySuggestion';
-import type { NewAppSuggestionContext } from './newAppPresentation';
+import type { NewAppProjectCheckoutContext, NewAppSuggestionContext } from './newAppPresentation';
 import { useNewAppForges, type ForgeOwnerFact } from './useNewAppForges';
 import { isRepositoryAddressCandidate } from '@/components/projects/sources/projectSourceAddress';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
@@ -149,6 +150,8 @@ export type NewAppScreenProps = Partial<
     /** A Project's Deploy an app: that Project's code starts chosen as Your code. */
     projectSourceId?: string | null;
     projectSourceServerId?: string | null;
+    /** A Source-less Project's checkout: carried in as the chosen folder code source. */
+    projectCheckout?: NewAppProjectCheckoutContext | null;
     /** Review the build preview named by a Deploy to Production entry point. */
     /** A checked Session suggestion to open with its description and first card already selected. */
     suggestion?: NewAppSuggestionContext | null;
@@ -190,6 +193,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const activeScope = useActiveServerAccountScope();
   const explicitServerId = props.prepareRailpack?.scope.serverId
     ?? props.projectSourceServerId
+    ?? props.projectCheckout?.serverId
     ?? props.serverId
     ?? props.machine?.serverId
     ?? null;
@@ -217,8 +221,13 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   );
   const thisComputerMachineId = useThisComputerMachineId();
   const draftScopeKey = scope ? `${scope.serverId}:${scope.accountId}` : null;
+  const scopedCheckout = props.projectCheckout
+    && !props.projectSourceId
+    && (!scope || areServerProfileIdentifiersEquivalent(props.projectCheckout.serverId, scope.serverId))
+    ? props.projectCheckout
+    : null;
   const hasExplicitEntry = Boolean(
-    props.starterId || props.projectSourceId || props.startOn || props.suggestion || props.prepareRailpack,
+    props.starterId || props.projectSourceId || props.projectCheckout || props.startOn || props.suggestion || props.prepareRailpack,
   );
   const initialSessionDraft = React.useMemo(
     () => (draftScopeKey && !hasExplicitEntry ? readNewAppSessionDraft(draftScopeKey) : null),
@@ -274,13 +283,17 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const [adjusting, setAdjusting] = React.useState(false);
   const [adjustNote, setAdjustNote] = React.useState('');
   const [starterId, setStarterId] = React.useState<string | null>(
-    props.starterId ?? (starters.length === 1 && !props.projectSourceId ? starters[0]!.itemId : null),
+    props.starterId ?? (starters.length === 1 && !props.projectSourceId && !props.projectCheckout ? starters[0]!.itemId : null),
   );
   // Deploy an app → Your code: a repository Project, chosen instead of a starter (lab f1src). One choice at a time.
   const [codeSource, setCodeSource] = React.useState<Readonly<{ id: string; name: string | null }> | null>(
     props.projectSourceId ? { id: props.projectSourceId, name: null } : (initialSessionDraft?.codeSource ?? null),
   );
   const codeSourceId = codeSource?.id ?? null;
+  // A Source-less Project's checkout carried in from the Project header's Publish button starts chosen in Your code.
+  const [projectCheckoutSelected, setProjectCheckoutSelected] = React.useState(
+    Boolean(props.projectCheckout && !props.projectSourceId && !props.starterId),
+  );
   // Already built and From the catalog (lab f1src): a way that continues outside this dialog, chosen like the others.
   const [door, setDoor] = React.useState<Door | null>(initialSessionDraft?.door ?? null);
   // Your code → a pasted link to a repository that is not a Project here yet (owner ruling 20:50Z).
@@ -306,16 +319,26 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     userInteractedRef.current = true;
     setCodeSource(next);
     if (next) {
+      setProjectCheckoutSelected(false);
       setStarterId(null);
       setDoor(null);
       setPastedRepository(null);
     }
+  }, []);
+  const chooseProjectCheckout = React.useCallback(() => {
+    userInteractedRef.current = true;
+    setProjectCheckoutSelected(true);
+    setCodeSource(null);
+    setStarterId(null);
+    setDoor(null);
+    setPastedRepository(null);
   }, []);
   const chooseStarter = React.useCallback((next: string | null) => {
     userInteractedRef.current = true;
     setStarterId(next);
     setPickedStarter(next ? starters.find((candidate) => candidate.itemId === next) ?? null : null);
     if (next) {
+      setProjectCheckoutSelected(false);
       setCodeSource(null);
       setDoor(null);
       setPastedRepository(null);
@@ -325,6 +348,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     userInteractedRef.current = true;
     setDoor(next);
     if (next) {
+      setProjectCheckoutSelected(false);
       setStarterId(null);
       setCodeSource(null);
       setPastedRepository(null);
@@ -334,6 +358,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     save: () => Promise<ProjectSourceV1 | undefined>) => {
     userInteractedRef.current = true;
     setPastedRepository({ selector, save });
+    setProjectCheckoutSelected(false);
     setStarterId(null);
     setCodeSource(null);
     setDoor(null);
@@ -524,7 +549,17 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       return;
     }
     if (chosen === 'built:image' || chosen === 'built:compose' || chosen === 'built:folder') {
-      startDeploy({ kind: 'definition', definitionKind: chosen === 'built:image' ? 'image' : chosen === 'built:folder' ? 'folder' : 'compose' });
+      const folderContext = chosen === 'built:folder' && scopedCheckout
+        ? {
+            initialFolder: { machineId: scopedCheckout.machineId, path: scopedCheckout.path },
+            ...(scopedCheckout.projectName ? { initialProjectName: scopedCheckout.projectName } : {}),
+          }
+        : {};
+      startDeploy({
+        kind: 'definition',
+        definitionKind: chosen === 'built:image' ? 'image' : chosen === 'built:folder' ? 'folder' : 'compose',
+        ...folderContext,
+      });
       return;
     }
     const item = catalogApps.find((candidate) => catalogDoor(candidate) === chosen);
@@ -709,6 +744,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       setDescription(auto.description);
       setStarterId(source.kind === 'starter' ? suggestedStarterItemId(chosen) : null);
       setPickedStarter(null);
+      setProjectCheckoutSelected(false);
       setCodeSource(null);
       setDoor(null);
       setPastedRepository(null);
@@ -752,7 +788,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   // Continue fills the next dot of the same stepper instead of dropping one. Describe your app suggests a starter and
   // continues to its Configure, so it counts the same three.
   const starterPath = step === 'describe' || step === 'create' || step === 'auto'
-    || (step === 'start' && starter !== null && codeSourceId === null && door === null && pastedRepository === null);
+    || (step === 'start' && starter !== null && codeSourceId === null && !projectCheckoutSelected && door === null && pastedRepository === null);
   const stepCount = starterPath ? STEPS.length : 1 + DEPLOY_STEPS.length;
   // With nothing to pick, the state's own next step (Add a computer, Retry) is the only action. Your code continues
   // in that Project's own new-Environment draft (lab f1cfg); a starter continues here.
@@ -778,7 +814,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       : step === 'start'
       ? {
           title: t('common.continue'),
-          disabled: savingSource || (!starter && codeSourceId === null && door === null && pastedRepository === null),
+          disabled: savingSource || (!starter && codeSourceId === null && !(projectCheckoutSelected && scopedCheckout) && door === null && pastedRepository === null),
           onPress: () => {
             if (pastedRepository !== null && scope) {
               // The pasted repository is the deploy source: kept as this Home's Source, then its deploy steps here.
@@ -792,6 +828,15 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             }
             if (door !== null) {
               continueThroughDoor(door);
+              return;
+            }
+            if (projectCheckoutSelected && scopedCheckout) {
+              startDeploy({
+                kind: 'definition',
+                definitionKind: 'folder',
+                initialFolder: { machineId: scopedCheckout.machineId, path: scopedCheckout.path },
+                ...(scopedCheckout.projectName ? { initialProjectName: scopedCheckout.projectName } : {}),
+              });
               return;
             }
             if (codeSource !== null) {
@@ -943,38 +988,49 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         {scope ? (
           <View>
             <NewAppCodeSources scope={scope} projectSourceId={props.projectSourceId}
+              projectCheckout={scopedCheckout} checkoutSelected={projectCheckoutSelected}
+              onSelectCheckout={chooseProjectCheckout}
               value={codeSourceId} onChange={chooseCode} columns={columns}
               chosenRepository={pastedRepository?.selector ?? null} onChooseRepository={choosePastedRepository}
               query={query} onQueryChange={changeQuery} machineMissingSaid={starterState === 'needsMachine'}
               onConnectGithub={connectGithub} />
           </View>
         ) : null}
-        {/* Lab f1src From the catalog: an app that already exists runs without a repository; the rest is in the Store. */}
-        {scope ? (
-          <ItemGroup
-            testID="newApp.catalog"
-            surface="none"
-            title={t('newApp.fromCatalog')}
-            action={<TextLinkButton testID="newApp.fromCatalog" size="meta" label={t('newApp.browseCatalog')} onPress={browseCatalog} />}
-          >
-            <NewAppCatalogReadFailure read={appCatalog} hasVisibleItems={catalogOptions.length > 0} testID="newApp.appCatalogFailure" />
-            {catalogOptions.length > 0 ? (
-              <View ref={catalogTilesRef} collapsable={false}>
-                <HappierRadioChoiceList<Door>
-                  presentation="rows"
-                  theme={pluginTheme}
-                  accessibilityLabel={t('newApp.fromCatalog')}
-                  value={door}
-                  onChange={(next) => {
-                    setChosenCatalogApp(catalogApps.find((item) => catalogDoor(item) === next) ?? null);
-                    chooseDoor(next);
-                  }}
-                  options={catalogOptions}
-                />
-              </View>
-            ) : null}
-          </ItemGroup>
-        ) : null}
+        {/* Lab f1src From the catalog: an app that already exists runs without a repository; the rest is in the Store.
+            Reserve the two rows while the catalog read is in flight so content below never jumps; omit only when settled empty. */}
+        {(() => {
+          if (!scope) return null;
+          const catalogLoading = catalogOptions.length === 0 && (appCatalog.loading || (!appCatalog.hasValue && !appCatalog.error));
+          const catalogHasFailure = !appCatalog.loading && (appCatalog.sourceFailures.length > 0 || Boolean(appCatalog.error));
+          if (catalogOptions.length === 0 && !catalogLoading && !catalogHasFailure) return null;
+          return (
+            <ItemGroup
+              testID="newApp.catalog"
+              surface="none"
+              title={t('newApp.fromCatalog')}
+              action={<TextLinkButton testID="newApp.fromCatalog" size="meta" label={t('newApp.browseCatalog')} onPress={browseCatalog} />}
+            >
+              <NewAppCatalogReadFailure read={appCatalog} hasVisibleItems={catalogOptions.length > 0} testID="newApp.appCatalogFailure" />
+              {catalogOptions.length > 0 ? (
+                <View ref={catalogTilesRef} collapsable={false}>
+                  <HappierRadioChoiceList<Door>
+                    presentation="rows"
+                    theme={pluginTheme}
+                    accessibilityLabel={t('newApp.fromCatalog')}
+                    value={door}
+                    onChange={(next) => {
+                      setChosenCatalogApp(catalogApps.find((item) => catalogDoor(item) === next) ?? null);
+                      chooseDoor(next);
+                    }}
+                    options={catalogOptions}
+                  />
+                </View>
+              ) : catalogLoading ? (
+                <SkeletonRows testID="newApp.catalog.loading" rows={CATALOG_TILES} accessibilityLabel={t('common.loading')} />
+              ) : null}
+            </ItemGroup>
+          );
+        })()}
         {/* Something new or already built: Describe your app (it suggests a starter), an image, a Compose file or a
             folder. Starters themselves are one press away (All starters) or found by the step's search. */}
         {/* All starters leaves the step for the Store's starter kind; with nothing there (no Machine online, or none
@@ -1328,6 +1384,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     setRestoredFromClosed(false);
     setQuery('');
     setSearch('');
+    setProjectCheckoutSelected(false);
     setCodeSource(null);
     setDoor(null);
     setChosenCatalogApp(null);

@@ -312,7 +312,10 @@ export const ProjectShellHeader = React.memo(function ProjectShellHeader(
       popoverAccessibilityLabel={menuPage.menuTitle ?? menuPage.title}
       header={<Text style={{ padding: theme.space.s12, color: theme.colors.text.secondary }}>{menuPage.menuTitle ?? menuPage.title}</Text>} /> : null}
   </>;
+  const publishButtonPresent = props.publish != null && props.publish.liveAddress === null;
   // The header's one +: New session, or the shown page's own primary (D11), drawn the same way.
+  // While Publish is the lead bordered action, New session yields to the quiet ghost form at full width
+  // and icon form in the compact band.
   const renderAdd = (title: string, addTestID: string, onPress: () => void) => compact ? (
     <IconButton
       testID={addTestID}
@@ -327,9 +330,9 @@ export const ProjectShellHeader = React.memo(function ProjectShellHeader(
     <RoundButton
       testID={addTestID}
       size="small"
-      display="secondary"
+      display={publishButtonPresent ? 'ghost' : 'secondary'}
       title={title}
-      leading={<Icon name="plus" size={ICON_SIZE.xs} color={theme.colors.text.primary} />}
+      leading={<Icon name="plus" size={ICON_SIZE.xs} color={publishButtonPresent ? theme.colors.text.secondary : theme.colors.text.primary} />}
       onPress={onPress}
     />
   );
@@ -346,8 +349,8 @@ export const ProjectShellHeader = React.memo(function ProjectShellHeader(
         />
       );
     }
-    const label = t('files.branchMenu.publish.short');
-    return compact ? (
+    const label = t('newApp.publish');
+    return twoRows ? (
       <IconButton
         testID={`${testID}.publish`}
         iconName="rocket-launch"

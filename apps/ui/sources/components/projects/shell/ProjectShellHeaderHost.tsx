@@ -59,7 +59,7 @@ import { deploymentEnvironmentRoute } from '../deployments/deploymentNavigation'
 import { useDeploymentPresentationDemand } from '../deployments/useDeploymentPresentationDemand';
 import { useDeploymentProjectRoute } from '../deployments/useDeploymentProject';
 import { useDeploymentCollection } from '../deployments/useDeploymentReads';
-import { useOpenNewApp } from '../starters/newAppPresentation';
+import { useOpenNewApp, type NewAppProjectCheckoutContext } from '../starters/newAppPresentation';
 import {
   ProjectCheckoutChip,
   ProjectShellHeader,
@@ -117,6 +117,7 @@ function useProjectHeaderPublish(
   serverId: string | null,
   projectSourceId: string | null,
   presented: boolean,
+  projectCheckout?: NewAppProjectCheckoutContext | null,
 ): ProjectShellHeaderPublish {
   const demand = useDeploymentPresentationDemand(presented);
   const { controller, scope } = useDeploymentProjectRoute(serverId, projectSourceId, demand);
@@ -136,8 +137,9 @@ function useProjectHeaderPublish(
     openNewApp(null, null, {
       ...(projectSourceId ? { projectSourceId } : {}),
       ...(serverId ? { projectSourceServerId: serverId } : {}),
+      ...(!projectSourceId && projectCheckout ? { projectCheckout } : {}),
     });
-  }, [openNewApp, projectSourceId, serverId]);
+  }, [openNewApp, projectCheckout, projectSourceId, serverId]);
   const accountId = scope?.accountId ?? null;
   const liveAddress = React.useMemo((): ProjectShellHeaderLiveAddress | null => {
     if (!liveFact) return null;
@@ -444,10 +446,21 @@ function ProjectShellHeaderContent(props: ProjectShellHeaderHostProps) {
     const placements = React.useMemo(() => resolveNavigationPlacements(pages, preferences), [pages, preferences]);
     const newSession = useProjectNewSessionAction({ workspaceRef: props.workspaceRef,
       activeRootPath: props.activeRootPath, page: props.page });
+    const projectName = resolveWorkspaceRefDisplayName(props.workspaceRef);
+    const projectCheckout = React.useMemo<NewAppProjectCheckoutContext | null>(
+      () => (props.workspaceRef.source?.sourceId || !props.workspaceRef.machineId ? null : {
+        serverId: props.workspaceRef.serverId,
+        machineId: props.workspaceRef.machineId,
+        path: props.activeRootPath,
+        projectName,
+      }),
+      [projectName, props.activeRootPath, props.workspaceRef.machineId, props.workspaceRef.serverId, props.workspaceRef.source?.sourceId],
+    );
     const publish = useProjectHeaderPublish(
       props.workspaceRef.serverId,
       props.workspaceRef.source?.sourceId ?? null,
       true,
+      projectCheckout,
     );
     const executeNavigation = useMountedScopeActionCommand(catalog.authority?.scope ?? null);
     const selectPage = React.useCallback((id: string) => {
@@ -511,10 +524,21 @@ export const ProjectPhoneHead = React.memo(function ProjectPhoneHead(
   const project = React.useMemo(() => ({ serverId, projectKey: projectKey ?? id }), [id, projectKey, serverId]);
   // The same Project-launched composer the wide header's New session opens (one launcher, one draft owner).
   const newSession = useProjectNewSessionAction({ workspaceRef: props.workspaceRef, activeRootPath: props.activeRootPath });
+  const projectName = resolveWorkspaceRefDisplayName(props.workspaceRef);
+  const projectCheckout = React.useMemo<NewAppProjectCheckoutContext | null>(
+    () => (props.workspaceRef.source?.sourceId || !props.workspaceRef.machineId ? null : {
+      serverId: props.workspaceRef.serverId,
+      machineId: props.workspaceRef.machineId,
+      path: props.activeRootPath,
+      projectName,
+    }),
+    [projectName, props.activeRootPath, props.workspaceRef.machineId, props.workspaceRef.serverId, props.workspaceRef.source?.sourceId],
+  );
   const publish = useProjectHeaderPublish(
     props.workspaceRef.serverId,
     props.workspaceRef.source?.sourceId ?? null,
     true,
+    projectCheckout,
   );
   return <ProjectPhoneHeadView project={project} launchers={props.launchers} onNewSession={newSession.open} publish={publish} />;
 });
@@ -560,7 +584,7 @@ export function ProjectPhoneHeadView(props: Readonly<{
     } else if (publish) {
       actions.push({
         id: 'publish',
-        title: t('files.branchMenu.publish.short'),
+        title: t('newApp.publish'),
         testID: 'project-phone-head.publish',
         onSelect: publish.onPublish,
       });

@@ -46,6 +46,8 @@ export type NewAppDeploySource =
   | Readonly<{
       kind: 'definition';
       definitionKind: DeploymentNewDefinitionKind;
+      initialFolder?: Readonly<{ machineId: string; path: string }> | null;
+      initialProjectName?: string | null;
     }>
   | Readonly<{ kind: 'catalogApp'; app: Readonly<{ sourceId: string; itemId: string; version?: string }>; targetId?: string }>;
 
@@ -114,9 +116,11 @@ export function NewAppDeploySteps(
     <DefinitionDeploy
       key={`${binding.scope.serverId}:${binding.scope.accountId}`}
       {...props}
-      machineId={machineId}
+      machineId={props.source.initialFolder?.machineId ?? machineId}
       lifetime={binding}
       definitionKind={props.source.definitionKind}
+      initialFolder={props.source.initialFolder ?? null}
+      initialProjectName={props.source.initialProjectName ?? null}
     />
   );
 }
@@ -178,12 +182,17 @@ function RepositoryDeploy(
 }
 
 function DefinitionDeploy(
-  props: BoundProps & Readonly<{ definitionKind: DeploymentNewDefinitionKind }>,
+  props: BoundProps & Readonly<{
+    definitionKind: DeploymentNewDefinitionKind;
+    initialFolder?: Readonly<{ machineId: string; path: string }> | null;
+    initialProjectName?: string | null;
+  }>,
 ) {
   const { lifetime } = props;
   const projectChoice = useDeploymentProjectChoice({
     lifetime,
     initiallyNew: true,
+    ...(props.initialProjectName ? { initialNewProjectName: props.initialProjectName } : {}),
     selectorsVisible: props.setupActive,
     ...(props.projectSourceId ? { initialProjectSourceId: props.projectSourceId } : {}),
   });
@@ -200,6 +209,7 @@ function DefinitionDeploy(
       // Every source reads the declared platforms: one it can't use is listed as unable to run it (whereM).
       platformAvailable
       initialMachineId={props.machineId}
+      initialFolder={props.initialFolder ?? null}
       steps={props.steps}
       onApprovalRequested={onApprovalRequested}
       onDiscard={props.onLeave}

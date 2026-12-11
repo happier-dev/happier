@@ -22,6 +22,7 @@ import { isRepositoryAddressCandidate } from '@/components/projects/sources/proj
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { describeCodeSource } from './codeSourcePresentation';
+import type { NewAppProjectCheckoutContext } from './newAppPresentation';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -39,8 +40,13 @@ import { t } from '@/text';
 const SHOWN = 2;
 const PAGE_STEP = 50;
 const PASTED = 'pasted';
+const PROJECT_CHECKOUT = 'checkout';
 const NO_ROWS: readonly ProjectSourceV1[] = Object.freeze([]);
 const NO_FILTERS: readonly SelectionListFilter[] = Object.freeze([]);
+
+function lastCheckoutPathSegment(path: string): string {
+  return path.split(/[\\/]/u).filter(Boolean).pop() ?? path;
+}
 
 const identityOf = (selector: ProjectSourceRepositorySelectorV1) =>
   readScmHostingRepositoryIdentity({ ...selector.provider, nameWithOwner: selector.repository.nameWithOwner });
@@ -56,6 +62,10 @@ export function NewAppCodeSources(
   props: Readonly<{
     scope: ServerAccountScope;
     projectSourceId?: string | null;
+    /** A Source-less Project's checkout carried in from the Project header's Publish entry. */
+    projectCheckout?: NewAppProjectCheckoutContext | null;
+    checkoutSelected?: boolean;
+    onSelectCheckout?: () => void;
     value: string | null;
     onChange: (project: Pick<ProjectSourceV1, 'id' | 'name'> | null) => void;
     /** A pasted repository that is not a Project here yet; null when a Project or nothing is chosen. */
@@ -119,6 +129,7 @@ export function NewAppCodeSources(
   const askedMachineId = address.resolution.kind === 'resolving' || address.resolution.kind === 'unavailable'
     ? address.resolution.machineId ?? null : null;
   const askedMachine = useServerScopedMachineLabel(props.scope.serverId, askedMachineId);
+  const checkoutMachine = useServerScopedMachineLabel(props.scope.serverId, props.projectCheckout?.machineId ?? null);
   const devicePhone = useDeviceType() === 'phone';
   // A submitted search that is not an address is only a search: it never reads as a refused link.
   const refusal = address.refusal && address.refusal !== 'projects.sources.loading'
@@ -146,6 +157,18 @@ export function NewAppCodeSources(
       : head;
   }, [filteredMatching, props.value, sourceFilter, visibleLimit, withCode]);
   const pasted = props.chosenRepository;
+  const checkout = props.projectCheckout ?? null;
+  const checkoutTitle = checkout ? (checkout.projectName?.trim() || lastCheckoutPathSegment(checkout.path)) : null;
+  const checkoutDescription = checkout ? [checkoutMachine, checkout.path].filter(Boolean).join(' · ') : null;
+  const checkoutMatchesNeedle = Boolean(
+    checkout && (
+      !needle
+      || (checkoutTitle?.toLowerCase().includes(needle) ?? false)
+      || checkout.path.toLowerCase().includes(needle)
+      || (checkoutMachine?.toLowerCase().includes(needle) ?? false)
+    ),
+  );
+  const showCheckoutOption = Boolean(checkout && sourceFilter !== 'repositories' && (checkoutMatchesNeedle || props.checkoutSelected));
   const showFilters = withCode.length > SHOWN;
   const filterChips = React.useMemo((): readonly SelectionListFilter[] => {
     if (!showFilters) return NO_FILTERS;
@@ -182,6 +205,15 @@ export function NewAppCodeSources(
   }, [pasted, showFilters, sourceFilter, withCode.length]);
   const options = React.useMemo(
     (): Array<HappierRadioChoiceOption<string>> => [
+      ...(showCheckoutOption && checkout && checkoutTitle
+        ? [{
+            id: PROJECT_CHECKOUT,
+            testID: 'newApp.code.checkout',
+            title: checkoutTitle,
+            ...(checkoutDescription ? { description: checkoutDescription } : {}),
+            leading: <Icon name="folder-open" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+          }]
+        : []),
       ...(pasted && sourceFilter !== 'projects'
         ? [{
             id: PASTED,
@@ -200,7 +232,7 @@ export function NewAppCodeSources(
         leading: <Icon name="folder-open" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
       })),
     ],
-    [pasted, repositoryFacts, shown, sourceFilter, theme.colors.text.secondary],
+    [checkout, checkoutDescription, checkoutTitle, pasted, repositoryFacts, showCheckoutOption, shown, sourceFilter, theme.colors.text.secondary],
   );
   const remaining = Math.max(0, filteredMatching.length - shown.length);
   const pagination = React.useMemo(
@@ -291,9 +323,10 @@ export function NewAppCodeSources(
             theme={pluginTheme}
             testIDPrefix="newApp.code"
             accessibilityLabel={t('newApp.yourCode')}
-            value={pasted ? PASTED : props.value}
+            value={pasted ? PASTED : props.checkoutSelected ? PROJECT_CHECKOUT : props.value}
             onChange={(id) => {
-              if (id !== PASTED) props.onChange(withCode.find((project) => project.id === id) ?? null);
+              if (id === PROJECT_CHECKOUT) props.onSelectCheckout?.();
+              else if (id !== PASTED) props.onChange(withCode.find((project) => project.id === id) ?? null);
             }}
             options={options}
           />

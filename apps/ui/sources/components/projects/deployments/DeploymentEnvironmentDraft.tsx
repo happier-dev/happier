@@ -363,6 +363,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       onDiscard: () => void;
       /** The Machine the door already chose (Deploy an app here); the person's own choice still wins. */
       initialMachineId?: string | null;
+      /** Pre-selected folder checkout when Publish opens from a Project without a saved Source. */
+      initialFolder?: Readonly<{ machineId: string; path: string }> | null;
       prepareRailpack?: DeploymentRailpackPreparation;
       /**
        * Hosted as steps (Deploy an app): Where, then Configure, then Review, each framed by the host (title, summary,
@@ -487,7 +489,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     const [imageName, setImageName] = React.useState('');
     const [imagePort, setImagePort] = React.useState('');
     // A folder source: the chosen Machine's folder (absolute, as its browser returns it) and whether its .env files go too.
-    const [folderSelection, setFolderSelection] = React.useState<Readonly<{ machineId: string; path: string }> | null>(null);
+    const [folderSelection, setFolderSelection] = React.useState<Readonly<{ machineId: string; path: string }> | null>(
+      props.initialFolder ?? null,
+    );
     const [folderEnvFiles, setFolderEnvFiles] = React.useState(false);
     const [ref, setRef] = React.useState<string | null>(null);
     // A copy is a new Environment beside its source, never a second production one by default (PAGE-ACCEPT-176 R10-D12).

@@ -221,6 +221,12 @@ describe('ProjectShellHeader Publish / live-address control (Plan 60 P60-R7)', (
       props: expect.objectContaining({
         projectSourceId: null,
         projectSourceServerId: 'home-1',
+        projectCheckout: {
+          serverId: 'home-1',
+          machineId: 'machine-1',
+          path: '/repo/demo',
+          projectName: 'demo',
+        },
       }),
     });
   });
@@ -392,5 +398,77 @@ describe('ProjectShellHeader Publish / live-address control (Plan 60 P60-R7)', (
     await React.act(async () => { menu.props.onSelect('publish'); });
     expect(onOpen).toHaveBeenCalledTimes(1);
     expect(onPublish).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps Publish as a labelled bordered button in the compact band, makes New session quiet, and collapses Publish only in twoRows (D1/D5)', async () => {
+    const screen = await renderScreen(
+      <ProjectShellHeader
+        projectName="Demo"
+        checkout={null}
+        pages={[]}
+        activePage="overview"
+        onSelectPage={() => {}}
+        onNewSession={() => {}}
+        publish={{ onPublish: () => {}, liveAddress: null }}
+        menuActions={[]}
+      />,
+    );
+    const band = screen.findHostByTestId('project-shell-header')!;
+    const publishLabel = t('newApp.publish');
+    const findRoundButton = (id: string) =>
+      screen.root.findAll((node) => node.props?.testID === id && 'display' in node.props)[0];
+    const findIconButton = (id: string) =>
+      screen.root.findAll((node) => node.props?.testID === id && 'iconName' in node.props)[0];
+
+    // Full width (>= 960): Publish is bordered secondary, New session is quiet ghost.
+    await React.act(async () => {
+      band.props.onLayout({ nativeEvent: { layout: { width: 1200, height: 56 } } });
+    });
+    const fullPublishBtn = findRoundButton('project-shell-header.publish');
+    const fullNewSessionBtn = findRoundButton('project-shell-header.newSession');
+    expect(fullPublishBtn?.props.display).toBe('secondary');
+    expect(fullPublishBtn?.props.title).toBe(publishLabel);
+    expect(fullNewSessionBtn?.props.display).toBe('ghost');
+
+    // Compact band (720 <= width < 960): Publish stays a labelled bordered button; New session is an IconButton.
+    await React.act(async () => {
+      band.props.onLayout({ nativeEvent: { layout: { width: 840, height: 56 } } });
+    });
+    const compactPublishBtn = findRoundButton('project-shell-header.publish');
+    const compactNewSessionIcon = findIconButton('project-shell-header.newSession');
+    expect(compactPublishBtn?.props.display).toBe('secondary');
+    expect(compactPublishBtn?.props.title).toBe(publishLabel);
+    expect(compactNewSessionIcon).toBeDefined();
+
+    // Narrow twoRows band (< 720): Publish collapses to an IconButton.
+    await React.act(async () => {
+      band.props.onLayout({ nativeEvent: { layout: { width: 640, height: 56 } } });
+    });
+    const twoRowsPublishIcon = findIconButton('project-shell-header.publish');
+    expect(twoRowsPublishIcon).toBeDefined();
+    expect(twoRowsPublishIcon?.props.accessibilityLabel).toBe(publishLabel);
+  });
+
+  it('uses the dedicated newApp.publish translation key in ProjectPhoneHeadView when no live address exists (D5)', async () => {
+    const screen = await renderScreen(
+      <ProjectPhoneHeadView
+        project={{ serverId: 'home-1', projectKey: 'proj-1' }}
+        launchers={{
+          testIdPrefix: 'project-header',
+          showWorktreesButton: false,
+        }}
+        publish={{
+          onPublish: () => {},
+          liveAddress: null,
+        }}
+      />,
+    );
+    const menu = screen.root
+      .findAllByType(DropdownMenu)
+      .find((node) =>
+        node.props.items.some((item: { id: string }) => item.id === 'publish'),
+      )!;
+    const publishRow = menu.props.items.find((item: { id: string }) => item.id === 'publish');
+    expect(publishRow?.title).toBe(t('newApp.publish'));
   });
 });

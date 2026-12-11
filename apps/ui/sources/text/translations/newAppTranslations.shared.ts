@@ -2,6 +2,7 @@ type Name = Readonly<{ name: string }>;
 
 type Copy = Readonly<{
   menuTitle: string;
+  publish: string;
   menuSubtitle: string;
   title: string;
   steps: Readonly<{ start: string; describe: string; create: string }>;
@@ -359,6 +360,7 @@ export const newAppTranslations: Readonly<
 > = {
   en: {
     menuTitle: 'Deploy an app…',
+    publish: 'Publish',
     menuSubtitle: 'Your code, a starter or the catalog',
     title: 'Deploy an app',
     steps: { start: 'Start', describe: 'Describe', create: 'Create' },
@@ -669,6 +671,7 @@ export const newAppTranslations: Readonly<
   },
   ca: {
     menuTitle: 'Desplega una app…',
+    publish: 'Publica',
     menuSubtitle: 'El teu codi, una plantilla o el catàleg',
     title: 'Desplega una app',
     steps: { start: 'Inici', describe: 'Descripció', create: 'Creació' },
@@ -979,6 +982,7 @@ export const newAppTranslations: Readonly<
   },
   de: {
     menuTitle: 'App bereitstellen…',
+    publish: 'Veröffentlichen',
     menuSubtitle: 'Dein Code, eine Vorlage oder der Katalog',
     title: 'App bereitstellen',
     steps: { start: 'Start', describe: 'Beschreiben', create: 'Erstellen' },
@@ -1289,6 +1293,7 @@ export const newAppTranslations: Readonly<
   },
   es: {
     menuTitle: 'Desplegar una app…',
+    publish: 'Publicar',
     menuSubtitle: 'Tu código, una plantilla o el catálogo',
     title: 'Desplegar una app',
     steps: { start: 'Inicio', describe: 'Descripción', create: 'Creación' },
@@ -1599,6 +1604,7 @@ export const newAppTranslations: Readonly<
   },
   fr: {
     menuTitle: 'Déployer une app…',
+    publish: 'Publier',
     menuSubtitle: 'Votre code, un modèle ou le catalogue',
     title: 'Déployer une app',
     steps: { start: 'Départ', describe: 'Description', create: 'Création' },
@@ -1909,6 +1915,7 @@ export const newAppTranslations: Readonly<
   },
   it: {
     menuTitle: 'Distribuisci un’app…',
+    publish: 'Pubblica',
     menuSubtitle: 'Il tuo codice, un modello o il catalogo',
     title: 'Distribuisci un’app',
     steps: { start: 'Inizio', describe: 'Descrizione', create: 'Creazione' },
@@ -2219,6 +2226,7 @@ export const newAppTranslations: Readonly<
   },
   ja: {
     menuTitle: 'アプリをデプロイ…',
+    publish: '公開',
     menuSubtitle: '自分のコード、スターター、カタログから',
     title: 'アプリをデプロイ',
     steps: { start: '開始', describe: '説明', create: '作成' },
@@ -2529,6 +2537,7 @@ export const newAppTranslations: Readonly<
   },
   pl: {
     menuTitle: 'Wdróż aplikację…',
+    publish: 'Opublikuj',
     menuSubtitle: 'Twój kod, szablon lub katalog',
     title: 'Wdróż aplikację',
     steps: { start: 'Start', describe: 'Opis', create: 'Tworzenie' },
@@ -2839,6 +2848,7 @@ export const newAppTranslations: Readonly<
   },
   pt: {
     menuTitle: 'Implantar um app…',
+    publish: 'Publicar',
     menuSubtitle: 'Seu código, um modelo ou o catálogo',
     title: 'Implantar um app',
     steps: { start: 'Início', describe: 'Descrição', create: 'Criação' },
@@ -3149,6 +3159,7 @@ export const newAppTranslations: Readonly<
   },
   ru: {
     menuTitle: 'Развернуть приложение…',
+    publish: 'Опубликовать',
     menuSubtitle: 'Ваш код, шаблон или каталог',
     title: 'Развернуть приложение',
     steps: { start: 'Начало', describe: 'Описание', create: 'Создание' },
@@ -3459,6 +3470,7 @@ export const newAppTranslations: Readonly<
   },
   'zh-Hans': {
     menuTitle: '部署应用…',
+    publish: '发布',
     menuSubtitle: '你的代码、模板或目录',
     title: '部署应用',
     steps: { start: '开始', describe: '描述', create: '创建' },
@@ -3765,6 +3777,7 @@ export const newAppTranslations: Readonly<
   },
   'zh-Hant': {
     menuTitle: '部署應用程式…',
+    publish: '發佈',
     menuSubtitle: '你的程式碼、範本或目錄',
     title: '部署應用程式',
     steps: { start: '開始', describe: '描述', create: '建立' },
