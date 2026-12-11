@@ -187,6 +187,18 @@ describe('SessionRowLayoutEditor', () => {
     expect(screen.findByTestId('session-row-lane-top')).not.toBeNull();
   });
 
+  // UI system boundary review BR-8/BR-10: the editor is a page-anatomy body, so Arrange's explanation reads under its title
+  // and before its lanes (the page section's description), not as the sheet's footer.
+  it('reads the Arrange explanation under its title, before the lanes', async () => {
+    const screen = await renderEditor();
+    await screen.pressByTestIdAsync('session-row-layout-preset:custom');
+    const text = textOf(screen.findByTestId('session-row-layout-editor')!);
+    const order = [t('sessionRowLayout.arrange'), t('sessionRowLayout.arrangeDescription'), t('sessionRowLayout.keepLines')]
+      .map((words) => text.indexOf(words));
+    expect(order.every((position) => position >= 0)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
   it('moves a slot to another line from its chip, and adds and removes a spacer on a line', async () => {
     const { SelectionListFilterChip } = await import('@/components/ui/selectionList/SelectionListFilterChips');
     const screen = await renderEditor();

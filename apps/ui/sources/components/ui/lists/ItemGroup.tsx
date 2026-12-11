@@ -92,10 +92,8 @@ export interface ItemGroupProps {
     /**
      * Where a page section's description sits: under the title (default), or `inline`, read after the title and its
      * accessory as the title row's quiet meta ("Agents 3  what sessions here can run"). Inline takes a short phrase.
-     * `above` is for a grouped section (a sheet or dialog) that explains its rows first: the description reads under
-     * the title instead of as the footer, as a page section's does.
      */
-    descriptionPlacement?: 'below' | 'inline' | 'above';
+    descriptionPlacement?: 'below' | 'inline';
     /**
      * An identity mark set before a page section title (a lead Session's agent mark, a run's glyph),
      * for sections that are about one thing. Page sections only.
@@ -347,13 +345,6 @@ const stylesheet = StyleSheet.create((theme) => {
             marginHorizontal: Platform.select(ITEM_GROUP_CONTENT_MARGIN_HORIZONTAL_PX),
             // IMPORTANT: allow popovers to overflow the sheet (as the grouped card does).
             overflow: 'visible',
-        },
-        headerAboveDescription: {
-            paddingBottom: Platform.select({ ios: 2, default: 4 }),
-        },
-        headerDescription: {
-            paddingBottom: Platform.select({ ios: 8, default: 8 }),
-            paddingHorizontal: Platform.select(ITEM_GROUP_HEADER_HORIZONTAL_PADDING_PX),
         },
         footer: {
             paddingTop: Platform.select({ ios: 6, default: 8 }),
@@ -737,8 +728,6 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
     const sidePaneTextEdge = useSidePaneTextEdge();
     const inspector = usePageRowDensityOverride() === 'inspector';
     // An inline description is the title row's meta: only a page section with a plain title and a short phrase has one.
-    // A grouped, titled section whose description explains its rows reads it under the title, not as the footer.
-    const descriptionAbove = !isPage && descriptionPlacement === 'above' && Boolean(description) && Boolean(title);
     const inlineDescription = descriptionPlacement === 'inline' && isPage && typeof title === 'string' && Boolean(description);
     const renderPageDescription = (content: React.ReactNode) => (
         <Text style={[styles.pageDescription, inspector ? styles.pageDescriptionInspector : null]}>{content}</Text>
@@ -880,8 +869,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                 ) : title ? (
                     // A grouped list (a picker, a dialog's list) draws the same mark and trailing action a page section
                     // does, on the eyebrow's quieter line (lab session-orchestration N1: "✓ From Happier · 10").
-                    <>
-                    <View style={[styles.header, titleLeading || action ? styles.groupedHeaderRow : null, descriptionAbove ? styles.headerAboveDescription : null, headerStyle]}>
+                    <View style={[styles.header, titleLeading || action ? styles.groupedHeaderRow : null, headerStyle]}>
                         {titleLeading ?? null}
                         {typeof title === 'string' ? (
                             <Eyebrow style={[styles.headerText, titleLeading || action ? styles.groupedHeaderTitle : null, titleStyle]}>
@@ -892,12 +880,6 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                         )}
                         {action ?? null}
                     </View>
-                    {descriptionAbove ? (
-                        <View style={styles.headerDescription}>
-                            <Text style={styles.footerText}>{description}</Text>
-                        </View>
-                    ) : null}
-                    </>
                 ) : virtualizedSegment?.first !== false ? (
                     // Add top margin when there's no title
                     <View style={[styles.headerNoTitle, headerStyle]} />
@@ -962,7 +944,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                 </SectionLeadingColumnProvider> : null}
 
                 {/* Footer (grouped presentation only; a page reads it as the section description) */}
-                {!isPage && description && !descriptionAbove && (
+                {!isPage && description && (
                     // A contained footer sits on the rows' text edge, one row inset in from the card.
                     <View style={[styles.footer, contained ? { paddingHorizontal: rowPaddingPx } : null]}>
                         <Text style={styles.footerText}>

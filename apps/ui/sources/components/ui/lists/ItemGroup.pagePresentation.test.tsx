@@ -33,12 +33,12 @@ function textsInOrder(screen: Awaited<ReturnType<typeof renderScreen>>): string[
     return screen.findAllByType('Text' as never).map((node) => String(node.props.children));
 }
 
-async function renderGroup(presentation: 'page' | 'grouped', props: Readonly<{ description?: React.ReactNode; descriptionPlacement?: 'above' }>) {
+async function renderGroup(presentation: 'page' | 'grouped', props: Readonly<{ description?: React.ReactNode }>) {
     const { ItemGroup } = await import('./ItemGroup');
     const { ListPresentationProvider } = await import('./listPresentation');
     return renderScreen(
         <ListPresentationProvider value={presentation}>
-            <ItemGroup title="Session list" description={props.description} descriptionPlacement={props.descriptionPlacement}>
+            <ItemGroup title="Session list" description={props.description}>
                 {React.createElement('Text', null, 'ROW')}
             </ItemGroup>
         </ListPresentationProvider>,
@@ -102,14 +102,6 @@ describe('ItemGroup page presentation', () => {
         const screen = await renderGroup('grouped', { description: 'How sessions appear in the sidebar.' });
         const texts = textsInOrder(screen);
         expect(texts.indexOf('ROW')).toBeLessThan(texts.indexOf('How sessions appear in the sidebar.'));
-    });
-
-    it('reads a grouped description under its title, before the rows, when it explains them (placement above)', async () => {
-        const screen = await renderGroup('grouped', { description: 'Drag an item along its line.', descriptionPlacement: 'above' });
-        const texts = textsInOrder(screen);
-        expect(texts.indexOf('Session list')).toBeLessThan(texts.indexOf('Drag an item along its line.'));
-        expect(texts.indexOf('Drag an item along its line.')).toBeLessThan(texts.indexOf('ROW'));
-        expect(texts.filter((text) => text === 'Drag an item along its line.')).toHaveLength(1);
     });
 
     it('keeps a grouped section title in sentence case (no uppercase eyebrow) in menus, pickers and sheets', async () => {

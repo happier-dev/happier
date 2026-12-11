@@ -13,6 +13,7 @@ import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemList } from '@/components/ui/lists/ItemList';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
@@ -97,7 +98,7 @@ export function SessionRowLayoutEditor(props: CustomModalInjectedProps & Readonl
         </View> });
     }, [done, reset, saving, setChrome]);
     return (
-        <View testID="session-row-layout-editor" style={{ gap: theme.space.s8 }}>
+        <ItemList presentation="page" keyboardShouldPersistTaps="handled" testID="session-row-layout-editor">
             <ItemGroup>
                 <SessionRowLayoutDraftPreview layout={draft} mark={draftMark} words={draftWords} />
                 <SectionContentRow>
@@ -129,7 +130,7 @@ export function SessionRowLayoutEditor(props: CustomModalInjectedProps & Readonl
                 <Item title={t('settingsSession.sessionList.statusWordsTitle')}
                     rightElement={<Switch value={draftWords} onValueChange={setWords} />} />
             </ItemGroup>
-            {draft.preset === 'custom' ? <ItemGroup title={t('sessionRowLayout.arrange')} description={t('sessionRowLayout.arrangeDescription')} descriptionPlacement="above">
+            {draft.preset === 'custom' ? <ItemGroup title={t('sessionRowLayout.arrange')} description={t('sessionRowLayout.arrangeDescription')}>
                 {/* Each line is a lane of compact chips, read the way the row reads them: drag a chip along its line to
                     reorder it; press it to move it to another line (the keyboard and screen-reader path too). */}
                 <SectionContentRow>
@@ -143,7 +144,7 @@ export function SessionRowLayoutEditor(props: CustomModalInjectedProps & Readonl
                     options={(['default', 'hideAge', 'hideDecoration'] as const).map(id => ({ id, label: t(`sessionRowLayout.${id}`) }))}
                     onChange={statusForm => edit({ ...lanes, statusForm })} />
             </ItemGroup> : null}
-        </View>
+        </ItemList>
     );
 }
 
@@ -229,7 +230,7 @@ function SessionRowLayoutLane(props: Readonly<{
 // The editor previews rows at a real list's width, so it takes the large dialog the other customizers take. It is as
 // tall as what it shows (the presets alone, or Custom's lanes) up to the window, then its body scrolls.
 const SESSION_ROW_LAYOUT_CHROME = {
-    kind: 'card', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'lg' },
+    kind: 'card', phonePresentation: 'sheet', scrollHost: 'bounded', dimensions: { size: 'lg' },
 } as const satisfies CustomModalChromeConfig;
 
 export function showSessionRowLayoutEditor() {
