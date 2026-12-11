@@ -348,19 +348,21 @@ export function createCliActionExecutorHarness(
     if (patBinding && (!params.credentials || patBinding.accountId !== readAccountIdFromToken(params.credentials.token))) {
       throw createActionExecuteFailureError({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
     }
-    // Human review decisions and cancellations by the owning Account (open ->
-    // approved/rejected/canceled, or present_user canceling an unclaimed
-    // approved request) use the incumbent Account store so CLI/UI reviewers
-    // without daemon machine signing keys can record consent, rejection, or
-    // cancellation. Creation and daemon PAT effect execution/settlement
-    // (executing/executed/failed) must sign through the PAT external-action
-    // carrier and never borrow the installed daemon Account bearer.
+    // Human review decisions, cancellations, and pre-execution stale receipts
+    // by the owning Account (open -> approved/rejected/canceled, present_user
+    // canceling an unclaimed approved request, or pre-execution approval_stale
+    // when the PAT itself was revoked before any effect) use the incumbent
+    // Account store (already verified above to belong to patBinding.accountId).
+    // Creation and daemon PAT effect execution/settlement (executing/executed/
+    // failed) must sign through the PAT external-action carrier and never
+    // borrow the installed daemon Account bearer.
     const isAccountReviewDecisionUpdate = 'artifactId' in args
       && (request.status === 'approved' || request.status === 'rejected' || request.status === 'canceled'
-        || (request.status === 'failed' && args.context?.authority === 'present_user'
+        || (request.status === 'failed'
           && request.v === 2 && request.execution?.ok === false
           && request.execution.effectAttempted === false
-          && request.execution.errorCode === 'approval_canceled'));
+          && ((args.context?.authority === 'present_user' && request.execution.errorCode === 'approval_canceled')
+            || request.execution.errorCode === 'approval_stale')));
     if (patBinding && isAccountReviewDecisionUpdate) return null;
     if (patBinding && (!patBinding.accountEncryptionMode || params.serverIdentityId !== patBinding.serverIdentityId
       || !params.externalActionMachineRequestPrivateKey || !params.externalActionMachineInstallationId)) {

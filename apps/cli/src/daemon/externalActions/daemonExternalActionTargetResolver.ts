@@ -31,6 +31,7 @@ import type { ApprovalStaleReason } from '@happier-dev/protocol/approvals/approv
 import type { SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import type { ResolveExternalActionTarget } from './executeExternalAction';
+import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { timeApprovalPhase, withApprovalActionTrace } from './webLatencyTrace';
 import { createCredentialedWorkflowActionAdmissionReader, createCredentialedWorkflowRunEncryptionResolver,
@@ -258,7 +259,12 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
             ? { retainedDiscussionSource } : {}),
           ...(acceptedSession ? { onSessionSourceNotCurrent: () => { authorizationStaleReason = 'session_changed'; } } : {}),
           ...(signal ? { signal } : {}),
-        }))) return stale(authorizationStaleReason);
+        })).catch((error: unknown) => {
+          // A revoked PAT principal cannot execute the approved effect.
+          if (!(error instanceof SignedHomeAuthorizationHttpError)
+            || !(error.code === 'invalid_token' && error.authorizationRefusal === 'principal')) throw error;
+          return false;
+        })) return stale(authorizationStaleReason);
         // The verified Home binding owns the remote Session source for an
         // exact same-Account Machine relay or a retained managed creation.
         hasVerifiedRemoteSessionSource = acceptedSession

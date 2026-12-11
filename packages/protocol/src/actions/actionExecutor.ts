@@ -2157,11 +2157,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
       if (!originIsCurrentBeforeClaim) {
         const failure = staleReason ? buildApprovalOriginFailure(staleReason) : approvalContextUnavailable();
-        // A stopped source settles its own Session Action here. Shared
-        // requester consent retains its separate admission lifecycle.
-        const staleSessionAction = staleReason === 'session_changed'
-          && request.executionOriginV1.caller.kind === 'session' && !request.requesterConfirmation;
-        return await persistExecutionFailure(request, staleSessionAction ? { ...failure, effectAttempted: false } : failure);
+        // A stopped source or revoked PAT credential settles its own Action
+        // here. Shared requester consent retains its separate admission lifecycle.
+        const settlePreExecutionStale = !request.requesterConfirmation
+          && ((staleReason === 'session_changed' && request.executionOriginV1.caller.kind === 'session')
+            || (staleReason === 'credential_changed' && request.executionOriginV1.surface === 'api'));
+        return await persistExecutionFailure(request, settlePreExecutionStale ? { ...failure, effectAttempted: false } : failure);
       }
     }
     const claimExecution = async (): Promise<
