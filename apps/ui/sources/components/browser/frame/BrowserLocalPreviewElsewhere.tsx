@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
 import { LocalServicePublicPreviewControls } from '@/components/sessions/localServices/LocalServicePublicPreviewControls';
+import { readLocalServicePublicPreviewBinding } from '@/components/sessions/localServices/publicPreviewActions';
 import { useLocalServiceEntryActions } from '@/components/sessions/localServices/useLocalServiceEntryActions';
 import { useLocalServicePresentationFeatures } from '@/components/sessions/localServices/useLocalServicePublicPreviewFeature';
 import { useLocalServicePublicPreviewState } from '@/sync/domains/local/services/publicPreview/useLocalServicePublicPreviewState';
@@ -23,16 +24,18 @@ export function BrowserLocalPreviewPublicLinkControls(props: Readonly<{
     serverId?: string | null;
     testID: string;
 }>): React.ReactElement | null {
+    const binding = React.useMemo(() => readLocalServicePublicPreviewBinding(props.target), [props.target]);
+    const canShare = props.pageShown && binding !== null;
     const {
         publicPreviewStatusEnabled: enabled,
         publicPreviewCapabilityDisabledReasons: capabilityDisabledReasons,
-    } = useLocalServicePresentationFeatures(props.serverId, { enabled: props.pageShown && Boolean(props.target.sessionId) });
+    } = useLocalServicePresentationFeatures(props.serverId, { enabled: canShare });
     const state = useLocalServicePublicPreviewState({
         machineId: props.target.machineId,
         sessionId: props.target.sessionId,
         previewId: props.target.targetId,
         serverId: props.serverId,
-        enabled: enabled && props.pageShown && Boolean(props.target.sessionId),
+        enabled: enabled && canShare,
     });
     // The same Action admission as the Services surface: Account binding, cancellation and the
     // approval continuation, so an Ask-first create waits for its decision here too.
@@ -43,8 +46,7 @@ export function BrowserLocalPreviewPublicLinkControls(props: Readonly<{
         scope: 'workspace',
         testID: props.testID,
     });
-    // The existing public-exposure contract is Session-bound; do not manufacture a Session.
-    if (!props.target.sessionId || !props.pageShown) return null;
+    if (!canShare) return null;
     return <>
         {review}
         <LocalServicePublicPreviewControls launchTargets={NO_LAUNCH_TARGETS} browserTarget={props.target} serviceTitle={props.serviceTitle} state={state} actions={handlers.publicPreviewActions} capabilityDisabledReasons={capabilityDisabledReasons} testID={props.testID} />

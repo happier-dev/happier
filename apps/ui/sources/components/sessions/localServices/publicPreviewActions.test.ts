@@ -101,6 +101,21 @@ describe('local service public preview actions', () => {
         expect(requests.at(-1)!.input).not.toHaveProperty('sessionId');
     });
 
+    it('refuses to share an inventory registration without a Session or managed service', async () => {
+        const launchTarget = { ...target, id: 'inventory:listener', source: 'inventory_entry', sessionId: undefined,
+            sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'listener' }, actions: ['register_preview'],
+            browserTarget: undefined } satisfies LocalServiceLaunchTargetV1;
+        const resource = { previewId: 'inventory-preview', machineId: target.machineId,
+            owner: { kind: 'user' as const, id: 'account_1' }, target: { scheme: 'http' as const, host: '127.0.0.1', port: 41017 },
+            initialPath: { pathname: '/', search: '' }, display: { title: target.title, addressLabel: '127.0.0.1:41017' }, originMode: 'host' as const };
+        const preview = { previewId: resource.previewId, resource, expiresAt: 601_000, diagnostics: [] };
+        const runtimeActionExecute: FrontDoorRuntimeActionExecute = async () => ({ protocolVersion: 1, status: 'created', preview,
+            snapshot: { v: 1, machineId: resource.machineId, generatedAt: 2_000, refreshState: 'idle', resources: [resource], previews: [preview], diagnostics: [] } });
+        const { createLocalServicePublicPreviewActions } = await import('./publicPreviewActions');
+        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, copyToClipboard: async () => false });
+        await expect(actions.preparePreview!(launchTarget)).resolves.toEqual({ status: 'denied', reasonCode: 'preview_not_eligible' });
+    });
+
     it('does not create a public exposure for a stale qualified row from another Home', async () => {
         const serviceTarget = { kind: 'managed_service' as const, machineId: 'machine_1', managedServiceId: 'actual-instance',
             workspaceId: 'accepted-workspace', cwd: '/accepted/web',

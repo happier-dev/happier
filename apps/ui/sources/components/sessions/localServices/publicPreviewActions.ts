@@ -156,9 +156,12 @@ export function createLocalServicePublicPreviewActions(
                     context: { ...context(input), ...registrationContext },
                 }),
             });
-            // A share binds to what was registered, never to the Open locator.
-            return 'status' in result && result.status === 'succeeded' && result.registeredTarget
-                ? { ...result, target: result.registeredTarget } : result;
+            if (!('status' in result) || result.status !== 'succeeded') return result;
+            const { registeredTarget } = result;
+            // A private registration can exist without a Session or service occurrence.
+            return registeredTarget && readLocalServicePublicPreviewBinding(registeredTarget)
+                ? { ...result, target: registeredTarget }
+                : { status: 'denied', reasonCode: 'preview_not_eligible' };
         },
         async create(target, options) {
             if (!isTargetInHome(target, input)) return undefined;

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { RuntimeActionExecute } from '@happier-dev/protocol/actions/executor/types';
+import { DEFAULT_LOCAL_SERVICE_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/localServiceCapabilities';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -29,6 +30,7 @@ import { copyLocalServicePublicPreviewUrlViaMachineRpc } from '@/sync/domains/lo
 import * as machineRpc from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { useLocalServicePresentationFeatures } from './useLocalServicePublicPreviewFeature';
 
 const executeOnMachine = vi.fn<RuntimeActionExecute>();
 // The Account Action transport and modal host are genuine boundaries; Action admission,
@@ -506,13 +508,14 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         await result.unmount();
     });
 
-    it('requires a provider choice and confirmation before creating a temporary route when Home sharing is unavailable', async () => {
+    it('reviews a temporary route within the Home cap when Home sharing is unavailable', async () => {
         storage.setState({ settings: { ...originalSettings, actionsSettingsV1: {
             v: 1, actions: {}, approvalWaivedSurfaces: { 'localServices.publicPreview.create': ['ui'] },
         } } });
         const state = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
             ...snapshot,
-            policy: { ...snapshot.policy, enabled: false },
+            // Temporary-only daemon status has no Home policy, but the Home features reply carries its cap.
+            policy: { ...snapshot.policy, enabled: false, maxTtlMs: undefined },
             temporaryOffers: [
                 { provider: 'cloudflareQuick', audience: 'public', testOnly: true, availability: 'available' },
                 { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false, availability: 'available' },
@@ -520,9 +523,22 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         });
         const runtimeActionExecute = vi.fn<FrontDoorRuntimeActionExecute>(async () => undefined);
         const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, copyToClipboard: async () => true });
-        const result = await renderWithAppProviders(
-            <LocalServicePublicPreviewControls launchTargets={[target]} state={state} actions={actions} />,
-        );
+        const serverId = 'temporary-preview-only-home';
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
+            features: { localServices: { enabled: true, inventory: { enabled: true }, preview: { enabled: true }, publicPreview: { enabled: false },
+                temporaryPreview: { enabled: true, quickTunnel: { enabled: true } } } },
+            capabilities: { localServices: { publicPreview: {
+                ...DEFAULT_LOCAL_SERVICE_CAPABILITIES.publicPreview,
+                enabled: false,
+                maxTtlMs: 600_000,
+            } } },
+        }) } });
+        function PreviewControls() {
+            const { publicPreviewCapabilityDisabledReasons } = useLocalServicePresentationFeatures(serverId);
+            return <LocalServicePublicPreviewControls launchTargets={[target]} state={state} actions={actions}
+                capabilityDisabledReasons={publicPreviewCapabilityDisabledReasons} />;
+        }
+        const result = await renderWithAppProviders(<PreviewControls />);
         try {
             const { act } = await import('react-test-renderer');
             await act(async () => {
@@ -533,6 +549,7 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
             });
             const config = modalSpies.show.mock.calls[0]?.[0];
             if (!config) throw new Error('the consequence sheet was never shown');
+            expect(lastExposureSheetProps().ttlChoices).toEqual([{ ttlMs: 600_000, label: t('localServices.publicPreview.ttlOptionMinutes', { count: 10 }) }]);
             const sheet = await renderScreen(React.createElement(
                 config.component as React.ComponentType<Record<string, unknown>>,
                 { ...config.props, onClose: () => {} },
@@ -654,27 +671,27 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         await result.unmount();
     });
 
-    it('offers only the lifetimes the server policy admits', async () => {
+    it('discloses a sub-preset policy cap without rounding the requested lifetime', async () => {
         const create = vi.fn(async () => undefined);
+        const ttlMs = 90_125;
+        const shortPolicyState = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+            ...snapshot,
+            policy: { ...snapshot.policy, maxTtlMs: ttlMs },
+        });
 
         answerExposureSheet({});
 
         const result = await renderWithAppProviders(
             <LocalServicePublicPreviewControls
                 launchTargets={[target]}
-                state={previewState}
+                state={shortPolicyState}
                 actions={{ create, copyUrl: vi.fn(async () => true), revoke: vi.fn(async () => undefined) }}
             />,
         );
 
-        await findCreatePressable(result).props.onPress();
-
-        await flushCreateChain();
-        // `maxTtlMs` is 10 minutes on this policy, so a longer lifetime must never be offered —
-        // the ceiling is the server's, and the sheet may not invite a choice the daemon will refuse.
-        const offered = lastExposureSheetProps().ttlChoices.map((choice) => choice.ttlMs);
-        expect(offered.length).toBeGreaterThan(0);
-        expect(Math.max(...offered)).toBeLessThanOrEqual(600_000);
+        await pressTestInstanceAsync(findCreatePressable(result), 'create a link with the admitted lifetime');
+        expect(lastExposureSheetProps().ttlChoices).toEqual([{ ttlMs, label: '90.125 seconds' }]);
+        expect(create).toHaveBeenCalledWith(target, { mode: 'secret_link', ttlMs });
         await result.unmount();
     });
 

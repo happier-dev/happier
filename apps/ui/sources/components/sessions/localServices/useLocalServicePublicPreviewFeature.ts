@@ -26,8 +26,8 @@ export type LocalServiceCapabilityDisabledReasons = Readonly<{
     preview: readonly string[];
     /** `capabilities.localServices.publicPreview.disabledReasons` */
     publicPreview: readonly string[];
-    /** Decisions from the same Home snapshot as the reasons. */
-    sharing?: Readonly<{ home: boolean; temporary: boolean }>;
+    /** Decisions and configured lifetime cap from the same Home snapshot as the reasons. */
+    sharing?: Readonly<{ home: boolean; temporary: boolean; maxTtlMs?: number }>;
 }>;
 
 const NO_DISABLED_REASONS: LocalServiceCapabilityDisabledReasons = {
@@ -114,7 +114,7 @@ export function useLocalServicePresentationFeatures(
             publicPreviewCapabilityDisabledReasons: {
                 preview: localServices?.preview.disabledReasons ?? NO_DISABLED_REASONS.preview,
                 publicPreview: localServices?.publicPreview.disabledReasons ?? NO_DISABLED_REASONS.publicPreview,
-                sharing: { home, temporary },
+                sharing: { home, temporary, maxTtlMs: localServices?.publicPreview.maxTtlMs },
             },
         };
     }, [enabled, localServicesArm, normalizedServerId, settings, snapshot]);

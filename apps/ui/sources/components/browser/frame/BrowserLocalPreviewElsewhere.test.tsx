@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { BrowserLocalServicePreviewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
 import { t } from '@/text';
 
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
@@ -63,7 +64,7 @@ afterEach(async () => {
 });
 
 describe('BrowserLocalPreviewPublicLinkControls', () => {
-  it('loads public-link features only for a presented Session-bound preview', async () => {
+  it('loads public-link features only for a presented Session or managed-service preview', async () => {
     const serverId = await home.addHome({ name: 'Preview Demand Home', serverUrl: 'https://browser-public-link-demand.test',
       accountId: 'owner', currentAccount: true });
     const features = createRootLayoutFeaturesResponse({ features: { localServices: {
@@ -73,8 +74,8 @@ describe('BrowserLocalPreviewPublicLinkControls', () => {
     home.answer(serverId, '/v1/features', { body: features });
     home.answer(serverId, '/v1/features/authenticated', { body: features });
     transport.rpc.mockImplementation(async (rpc: Rpc) => rpc.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_STATUS
-      ? { protocolVersion: 1, snapshot: { v: 1, machineId: target.machineId, sessionId: target.sessionId,
-        previewId: target.targetId, generatedAt: 1_000, refreshState: 'idle',
+      ? { protocolVersion: 1, snapshot: { v: 1, machineId: target.machineId, sessionId: rpc.payload?.sessionId,
+        previewId: rpc.payload?.previewId, generatedAt: 1_000, refreshState: 'idle',
         policy: { enabled: true, allowedModes: ['secret_link'] }, exposures: [], diagnostics: [] } }
       : new Promise(() => {}));
     // A signed-in Home reads its authenticated feature projection; either projection is the Home's one feature read.
@@ -83,36 +84,40 @@ describe('BrowserLocalPreviewPublicLinkControls', () => {
     const statusReads = () => transport.rpc.mock.calls.filter(([rpc]: readonly unknown[]) => typeof rpc === 'object' && rpc !== null
       && 'method' in rpc && rpc.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_STATUS).length;
     const baseline = featureReads();
-    const renderControls = (presented: boolean, sessionBound: boolean, pageShown = true) => <ModalProvider>
+    const renderControls = (presented: boolean, previewTarget: BrowserLocalServicePreviewTargetV1, pageShown = true) => <ModalProvider>
       <PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
         <BrowserLocalPreviewPublicLinkControls
-          target={sessionBound ? target : { kind: 'localServicePreview', targetId: target.targetId, machineId: target.machineId }}
+          target={previewTarget}
           pageShown={pageShown} serviceTitle="web" serverId={serverId} testID="browser-public-demand" />
       </PluginSurfaceFocusEligibilityProvider>
     </ModalProvider>;
-    const screen = await renderScreen(renderControls(true, false));
+    const screen = await renderScreen(renderControls(true, { ...target, sessionId: undefined }));
     try {
       await flushHookEffects({ cycles: 4, turns: 4 });
       expect(featureReads()).toBe(baseline);
       expect(statusReads()).toBe(0);
       // An ended or unreachable page offers no link to it: sharing what cannot open reads wrong.
-      await screen.update(renderControls(true, true, false));
+      await screen.update(renderControls(true, target, false));
       await flushHookEffects({ cycles: 4, turns: 4 });
       expect(screen.findByTestId('browser-public-demand-target:preview-1-create')).toBeNull();
       expect(statusReads()).toBe(0);
-      await screen.update(renderControls(true, true));
+      await screen.update(renderControls(true, target));
       await waitForHomeGovernance(() => expect(screen.findByTestId('browser-public-demand-target:preview-1-create')).not.toBeNull());
       expect(featureReads()).toBe(baseline + 1);
       expect(statusReads()).toBe(1);
-      await screen.update(renderControls(false, true));
+      await screen.update(renderControls(false, target));
       await act(async () => { deleteServerFeaturesSnapshot({ serverId }); });
       await flushHookEffects({ cycles: 4, turns: 4 });
       expect(featureReads()).toBe(baseline + 1);
       expect(statusReads()).toBe(1);
-      await screen.update(renderControls(true, true));
+      await screen.update(renderControls(true, target));
       await waitForHomeGovernance(() => expect(screen.findByTestId('browser-public-demand-target:preview-1-create')).not.toBeNull());
       expect(featureReads()).toBe(baseline + 2);
       expect(statusReads()).toBe(2);
+      await screen.update(renderControls(true, { ...target, targetId: 'managed-preview', sessionId: undefined,
+        serviceTarget: { kind: 'managed_service', machineId: target.machineId, managedServiceId: 'running-web', cwd: '/workspace/web',
+          declaration: { workspaceRefId: 'workspace', selection: { kind: 'manifest', name: 'web' } } } }));
+      await waitForHomeGovernance(() => expect(screen.findByTestId('browser-public-demand-target:managed-preview-create')).not.toBeNull());
     } finally {
       await screen.unmount();
     }

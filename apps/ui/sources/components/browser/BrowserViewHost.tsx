@@ -27,6 +27,7 @@ import { selectSimulatorPreviewViewModel } from '@/sync/domains/devices/simulato
 import type { SimulatorPreviewViewModel } from '@/sync/domains/devices/simulator/types';
 import type { SimulatorPreviewActions } from '@/sync/domains/devices/simulator/useSimulatorPreview';
 import type { SimulatorPreviewSurfaceRuntime } from '@/sync/domains/devices/simulator/useSimulatorPreviewRuntime';
+import { projectRegisteredLocalServicePreviewTarget } from '@/sync/domains/local/services/preview/resolveLaunchTarget';
 import {
     selectLocalServicePreviewByBrowserTarget,
     type LocalServicePreviewState,
@@ -368,6 +369,9 @@ function LocalPreviewView(props: Readonly<{
         ? { ...props.automation, sourceOrigin: frameOrigin } : props.automation, [frameOrigin, props.automation]);
     // Ended and Can't reach settle the view as failed; an unopened page has its card instead.
     const pageShown = !ended && !hasAccessRefusal && (privateRouteUnavailable || (Boolean(access.url) && view.loadingState !== 'failed'));
+    const registeredResource = preview?.resource;
+    const sharingTarget = React.useMemo(() => registeredResource ? projectRegisteredLocalServicePreviewTarget(registeredResource) : target,
+        [registeredResource, target]);
     return <View testID={testID} style={stylesheet.root}>
         {ended ? <BrowserFrameUnavailable testID={testID} reasonCode="preview_ended" recovery={props.recovery} />
             : transportUnavailable ? <BrowserFrameUnavailable testID={testID} reasonCode="preview_transport_unavailable" recovery={props.recovery} />
@@ -387,7 +391,7 @@ function LocalPreviewView(props: Readonly<{
             recovery={props.recovery}
         /> : privateRouteUnavailable && !hasAccessRefusal ? <BrowserLocalPreviewElsewhere testID={testID} serviceTitle={title} machineId={target.machineId} serverId={props.serverId} />
                 : <BrowserFrameUnavailable testID={testID} reasonCode={access.reasonCode ?? resolveBrowserViewUnavailableReasonCode(view)} port={access.port} recovery={props.recovery} />}
-        <BrowserLocalPreviewPublicLinkControls target={target} pageShown={pageShown} serviceTitle={title} serverId={props.serverId} testID={`${testID}-public-link`} />
+        <BrowserLocalPreviewPublicLinkControls target={sharingTarget} pageShown={pageShown} serviceTitle={title} serverId={props.serverId} testID={`${testID}-public-link`} />
     </View>;
 }
 

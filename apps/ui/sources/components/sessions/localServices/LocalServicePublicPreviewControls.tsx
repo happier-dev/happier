@@ -48,7 +48,8 @@ import {
     temporaryAddressStoppedSubtitle,
     temporaryAddressUnavailableSubtitle,
 } from '@/sync/domains/local/services/publicPreview/presentation';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { isActionApprovalRequiredForHome } from '@/sync/domains/settings/actionsSettings';
 import { canRegisterLocalServicePreview } from '@/sync/domains/local/services/preview/resolveLaunchTarget';
 
@@ -250,6 +251,9 @@ const SECOND_MS = 1_000;
 const MINUTE_MS = 60 * SECOND_MS;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
+const EXACT_TTL_SECONDS_FORMAT = Object.freeze({
+    style: 'unit', unit: 'second', unitDisplay: 'long', maximumFractionDigits: 3,
+} as const satisfies Intl.NumberFormatOptions);
 
 /** Under this much time left, the row counts down live; above it, a coarse label is honest enough. */
 const LIVE_COUNTDOWN_WINDOW_MS = HOUR_MS;
@@ -285,6 +289,9 @@ function modeLabel(mode: LocalServicePublicExposureModeV1): string {
 }
 
 function ttlChoiceLabel(ttlMs: number): string {
+    if (ttlMs % MINUTE_MS !== 0) {
+        return formatWithCachedNumberFormatter(ttlMs / SECOND_MS, getPreferredLanguage(), EXACT_TTL_SECONDS_FORMAT);
+    }
     if (ttlMs >= DAY_MS) return t('localServices.publicPreview.ttlOptionDays', { count: Math.round(ttlMs / DAY_MS) });
     if (ttlMs >= HOUR_MS) return t('localServices.publicPreview.ttlOptionHours', { count: Math.round(ttlMs / HOUR_MS) });
     return t('localServices.publicPreview.ttlOptionMinutes', { count: Math.round(ttlMs / MINUTE_MS) });
@@ -300,7 +307,11 @@ function resolveTtlChoices(maxTtlMs: number | undefined): readonly number[] {
 }
 
 /** The modes and lifetimes the consequence sheet offers, from the server's policy. */
-function resolvePublicLinkChoices(state: LocalServicePublicPreviewState, homeDisabledSubtitle: string | null): Readonly<{
+function resolvePublicLinkChoices(
+    state: LocalServicePublicPreviewState,
+    homeDisabledSubtitle: string | null,
+    configuredMaxTtlMs: number | undefined,
+): Readonly<{
     modeChoices: readonly LocalServiceExposureModeChoice[];
     ttlChoices: readonly LocalServiceExposureTtlChoice[];
 }> {
@@ -308,7 +319,8 @@ function resolvePublicLinkChoices(state: LocalServicePublicPreviewState, homeDis
     return {
         modeChoices: homeDisabledSubtitle ? [] : (allowedModes.length > 0 ? allowedModes : (['secret_link'] as const))
             .map((mode) => ({ mode, label: modeLabel(mode) })),
-        ttlChoices: resolveTtlChoices(state.policy?.maxTtlMs)
+        // A temporary-only daemon status has no Home policy. The Home features already carry its configured cap.
+        ttlChoices: resolveTtlChoices(state.policy?.maxTtlMs ?? configuredMaxTtlMs)
             .map((ttlMs) => ({ ttlMs, label: ttlChoiceLabel(ttlMs) })),
     };
 }
@@ -407,8 +419,10 @@ function publicLinkOfferForTarget(
     }
     const temporaryOffers = capabilityDisabledReasons?.sharing?.temporary === false ? undefined : state.temporaryOffers;
     if (!homeDisabledSubtitle || temporaryOffers?.some((offer) => offer.availability === 'available')) {
+        const configuredMaxTtlMs = capabilityDisabledReasons?.sharing?.maxTtlMs;
         return { kind: 'create', request: (actions, run) => requestPublicLink({
-            target, ...resolvePublicLinkChoices(state, homeDisabledSubtitle), temporaryOffers, homeDisabledSubtitle, actions, run,
+            target, ...resolvePublicLinkChoices(state, homeDisabledSubtitle, configuredMaxTtlMs),
+            temporaryOffers, homeDisabledSubtitle, actions, run,
         }) };
     }
     const unavailable = temporaryOffers?.map((offer) =>

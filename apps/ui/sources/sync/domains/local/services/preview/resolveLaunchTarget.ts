@@ -5,6 +5,7 @@ import {
     LocalServicePreviewServiceTargetV1Schema,
     type DaemonLocalServicePreviewOpenOrCreateRequestV1,
     type LocalServiceDeclarationPreviewLocatorV1,
+    type LocalServicePreviewResourceV1,
 } from '@happier-dev/protocol/local/services/preview/v1';
 import {
     ActionApprovalRequestCreatedResultSchema,
@@ -38,6 +39,16 @@ function isSourceQualifiedService(target: LocalServiceLaunchTargetV1): boolean {
 /** Registration intent, shared by Open and Share; the Action still owns admission. */
 export function canRegisterLocalServicePreview(target: LocalServiceLaunchTargetV1): boolean {
     return target.state !== 'unavailable' && target.actions.includes('register_preview');
+}
+
+/** Use the current registration for sharing, with its exact Session or service occurrence. */
+export function projectRegisteredLocalServicePreviewTarget(resource: LocalServicePreviewResourceV1): BrowserLocalServicePreviewTargetV1 {
+    return {
+        kind: 'localServicePreview', targetId: resource.previewId, machineId: resource.machineId,
+        ...(resource.sessionId ? { sessionId: resource.sessionId } : {}),
+        ...(resource.serviceTarget ? { serviceTarget: resource.serviceTarget } : {}),
+        display: resource.display,
+    };
 }
 
 /** Resolve the private preview once before the caller opens it or chooses an exposure. */
@@ -101,12 +112,7 @@ export async function resolveLocalServiceBrowserTarget(target: LocalServiceBrows
     // The admitted runtime publishes through its captured Account owner. Open keeps the
     // resource's browser locator; the registration keeps its own id and exact binding.
     const preview = response.data.preview;
-    const registeredTarget: BrowserLocalServicePreviewTargetV1 = {
-        kind: 'localServicePreview', targetId: preview.previewId, machineId: preview.resource.machineId,
-        ...(preview.resource.sessionId ? { sessionId: preview.resource.sessionId } : {}),
-        ...(preview.resource.serviceTarget ? { serviceTarget: preview.resource.serviceTarget } : {}),
-        display: preview.resource.display,
-    };
+    const registeredTarget = projectRegisteredLocalServicePreviewTarget(preview.resource);
     return { status: 'succeeded', target: preview.resource.browserTarget ?? registeredTarget, registeredTarget,
         ...(preview.accessUrl ? { currentUrl: preview.accessUrl } : {}) };
 }
