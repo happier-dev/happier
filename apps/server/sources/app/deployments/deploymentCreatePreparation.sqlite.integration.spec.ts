@@ -30,6 +30,7 @@ import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRout
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
@@ -925,6 +926,106 @@ describe('reviewed create preparation authority', () => {
         expect(await verifyExternalActionDomainExecutionRequest(proof({ ...body, private: true }))).toBeNull();
         expect(await verifyExternalActionDomainExecutionRequest(proof(body, `${path}?scope=other`))).toBeNull();
         expect(await verifyExternalActionDomainExecutionRequest(proof(body, path, 'deployments.environments.get'))).toBeNull();
+    });
+
+    it('admits queryless GET /v1/account/encryption/currentness for deployments.targets.link preparation and refuses query-bearing, non-GET, reviewed-child, unrelated, and foreign reads', async () => {
+        const f = await fixture();
+        const foreign = await fixture();
+        const content = await f.artifact(f.actor.id);
+        const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: f.destination.source.id,
+            createdByAccountId: f.actor.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+            controllerMachineId: f.machine.id, ...content } });
+        const actionId = 'deployments.targets.link';
+        const input = { serverId, environmentId: environment.id, expectedRevision: environment.revision,
+            requestKey: crypto.randomUUID(), role: 'runtime', targetId: 'fixture.platform', targetKind: 'platform',
+            source: { kind: 'plugin', contribution: { pluginId: 'fixture.deploy', localId: 'platform' } }, machines: [],
+            provider: { credentialPrincipal: { kind: 'account', accountId: f.actor.id,
+                purpose: { consumer: { pluginId: 'fixture.deploy', localId: 'platform' }, purpose: 'manage' },
+                target: { kind: 'account', account: { service: { pluginId: 'fixture.deploy', localId: 'service' }, accountId: 'credential' } } },
+                providerIdentity: { providerAccountId: 'organization', providerResourceId: 'project', providerEnvironment: 'production' },
+                providerEnvironment: { kind: 'native', selection: { kind: 'production' } } } };
+        const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target: f.binding.target, input };
+        const authorization = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
+            accountId: f.actor.id, authentication: { kind: 'account', tokenEpoch: f.actor.tokenEpoch }, actionId,
+            requestId: envelope.requestId, target: envelope.target, machineId: f.machine.id,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input });
+        const unrelatedInput = {};
+        const unrelatedEnvelope = { v: 1 as const, requestId: crypto.randomUUID(), target: f.binding.target, input: unrelatedInput };
+        const unrelatedAuth = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
+            accountId: f.owner.id, authentication: { kind: 'account', tokenEpoch: f.owner.tokenEpoch },
+            actionId: 'machines.services.list', requestId: unrelatedEnvelope.requestId, target: unrelatedEnvelope.target,
+            machineId: f.machine.id, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(unrelatedEnvelope) },
+            { input: unrelatedInput });
+        const currentnessPath = '/v1/account/encryption/currentness';
+        const signHeaders = (params: { authz: typeof authorization; reqId: string; effect: string; method: string; url: string;
+            payload?: unknown; signer?: typeof f; reviewedChild?: Parameters<typeof encodeReviewedActionChildHttpProofV1>[0] }) => {
+            const signer = params.signer ?? f;
+            return {
+                [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: params.authz.token,
+                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: params.effect,
+                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(envelope.target),
+                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                    authorizationToken: params.authz.token, effectActionId: params.effect, target: envelope.target,
+                    installationId: signer.machine.installationId!, requestId: params.reqId, method: params.method,
+                    path: params.url, body: params.payload, privateKey: signer.key.secretKey,
+                    ...(params.reviewedChild ? { reviewedChild: params.reviewedChild } : {}),
+                }),
+                ...(params.reviewedChild ? { [EXTERNAL_ACTION_REVIEWED_CHILD_HEADER]: encodeReviewedActionChildHttpProofV1(params.reviewedChild) } : {}),
+            };
+        };
+        await withAuthenticatedTestApp(app => { registerAccountEncryptionRoutes(app); }, async app => {
+            const ok = await app.inject({ method: 'GET', url: currentnessPath,
+                headers: signHeaders({ authz: authorization, reqId: envelope.requestId, effect: actionId, method: 'GET', url: currentnessPath }) });
+            expect(ok.statusCode, ok.body).toBe(200);
+            expect(ok.json()).toMatchObject({ mode: 'plain' });
+
+            const withQuery = await app.inject({ method: 'GET', url: `${currentnessPath}?x=1`,
+                headers: signHeaders({ authz: authorization, reqId: envelope.requestId, effect: actionId, method: 'GET', url: `${currentnessPath}?x=1` }) });
+            expect(withQuery.statusCode, 'query-bearing currentness read must be refused').toBe(401);
+            expect(withQuery.json()).toEqual({ error: 'invalid_token', authorizationRefusal: 'verification_purpose' });
+
+            const setupAction = formatQualifiedPluginActionId({ pluginId: 'happier.machine.services', localId: 'deployment-failed/setup' });
+            const reviewedChild = { role: 'platform-failure.setup', actionId: setupAction,
+                inputDigest: computeActionInputApprovalDigestV1(setupAction, { environmentId: environment.id }) };
+            const byReviewedChild = await app.inject({ method: 'GET', url: currentnessPath,
+                headers: signHeaders({ authz: authorization, reqId: envelope.requestId, effect: setupAction, method: 'GET',
+                    url: currentnessPath, reviewedChild }) });
+            expect(byReviewedChild.statusCode, 'reviewed setup child must not inherit currentness read').toBe(401);
+            expect(byReviewedChild.json()).toEqual({ error: 'invalid_token', authorizationRefusal: 'effect_family' });
+
+            const unrelated = await app.inject({ method: 'GET', url: currentnessPath,
+                headers: signHeaders({ authz: unrelatedAuth, reqId: unrelatedEnvelope.requestId, effect: 'machines.services.list',
+                    method: 'GET', url: currentnessPath }) });
+            expect(unrelated.statusCode, 'unrelated root must not inherit Link currentness read').toBe(401);
+            expect(unrelated.json()).toEqual({ error: 'invalid_token', authorizationRefusal: 'verification_purpose' });
+
+            const mismatchedEffect = await app.inject({ method: 'GET', url: currentnessPath,
+                headers: signHeaders({ authz: authorization, reqId: envelope.requestId, effect: 'deployments.environments.get',
+                    method: 'GET', url: currentnessPath }) });
+            expect(mismatchedEffect.statusCode, 'Link currentness read must bind to the Link effectActionId').toBe(401);
+            expect(mismatchedEffect.json()).toEqual({ error: 'invalid_token', authorizationRefusal: 'verification_purpose' });
+
+            const foreignSigned = await app.inject({ method: 'GET', url: currentnessPath,
+                headers: signHeaders({ authz: authorization, reqId: envelope.requestId, effect: actionId, method: 'GET',
+                    url: currentnessPath, signer: foreign }) });
+            expect(foreignSigned.statusCode, 'foreign Account Machine signature must be refused').toBe(401);
+        }, { authentication: 'real' });
+
+        // Non-GET currentness request must be refused as verification_purpose at the purpose verifier.
+        const postRefusals: string[] = [];
+        const postVerified = await verifyExternalActionDomainExecutionRequest({
+            authorizationToken: authorization.token, effectActionId: actionId,
+            encodedTarget: encodeExternalActionResolvedTargetV1(envelope.target),
+            method: 'POST', path: currentnessPath, body: {}, routeInput: {},
+            machineSignature: signExternalActionMachineRequestV1({
+                authorizationToken: authorization.token, effectActionId: actionId, target: envelope.target,
+                installationId: f.machine.installationId!, requestId: envelope.requestId, method: 'POST',
+                path: currentnessPath, body: {}, privateKey: f.key.secretKey,
+            }),
+            onRefusal: phase => { postRefusals.push(phase); },
+        });
+        expect(postVerified).toBeNull();
+        expect(postRefusals).toEqual(['verification_purpose']);
     });
 
     it.each(['deployments.environments.create', 'deployments.targets.link'] as const)(

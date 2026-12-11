@@ -1197,7 +1197,7 @@ function isOwnerTargetLinkListHttpPurpose(serverIdentityId: string, owner: Proje
 /** One purpose owner confines Link preparation reads and mutation to its signed admission. */
 export async function readDeploymentLinkPreparationHttpPurpose(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
     effectActionId: string,
-    proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>,
+    proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown; reviewedChild?: ReviewedActionChildHttpProofV1 }>,
     isHttpOperation: (actionId: typeof DEPLOYMENT_PREPARATION_READ_ACTION_IDS_V1[number] | DeploymentDomainMetadataReadActionIdV1
         | typeof deploymentActionIds.DEPLOYMENT_TARGET_LINK_ACTION_ID_V1) => boolean,
 ): Promise<boolean | null> {
@@ -1215,6 +1215,10 @@ export async function readDeploymentLinkPreparationHttpPurpose(tx: Tx, binding: 
     }
     const method = proof.method.toUpperCase();
     const matches = (expected: unknown) => proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, expected);
+    if (proof.path === '/v1/account/encryption/currentness') {
+        return admission !== undefined && effectActionId === binding.actionId && proof.reviewedChild === undefined
+            && method === 'GET' && proof.body === undefined && matches({});
+    }
     if (proof.path === '/v1/artifacts') {
         const body = readBodyRecord(proof.body);
         return admission !== undefined && effectActionId === binding.actionId && method === 'POST' && body !== null
