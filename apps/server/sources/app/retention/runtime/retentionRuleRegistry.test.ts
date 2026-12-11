@@ -31,7 +31,11 @@ describe('retention/createRetentionRuleRegistry', () => {
             'pluginWebhookDeliveryAging',
             'pluginWebhookCredentialRetirement',
             'pluginWebhookDeliveryPurge',
+            'sep3415WebhookSubscriptionRenewal',
             'accountEncryptionTransitionExpiry',
+            'sessionSubagentCustodyReceiptExpiry',
+            'keyChallengeV2Expiry',
+            'hostedSandboxLeaseExpiry',
         ]);
     });
 

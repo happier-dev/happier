@@ -132,9 +132,14 @@ export function createLogRetentionOwner(input: Readonly<{
         const measured = await measureNativeDisk({ paths: [...paths] });
         return new Map(measured.perPath.map(item => [item.path, item.exclusiveBytes]));
       };
-      async function prune(dir: string, suffix: string, excludeSuffix?: string, keepCount?: number, maxTotalBytes?: number) {
-        // The budget pass spans daemon and session logs after their own age/count passes.
-        const applyAge = maxTotalBytes === undefined;
+      async function prune(
+        dir: string,
+        suffix: string,
+        excludeSuffix?: string,
+        keepCount?: number,
+        maxTotalBytes?: number,
+        applyAge = maxTotalBytes === undefined,
+      ) {
         if (stopped) return;
         try {
           const pass = await pruneLogs({ dir, suffix, excludeSuffix, keepCount, maxTotalBytes, keepPaths, beforeEffect: operation.beforeEffect,
@@ -159,7 +164,9 @@ export function createLogRetentionOwner(input: Readonly<{
           await prune(dir, DAEMON_LOG_SUFFIX, undefined, policy.daemonKeepCount);
           await prune(dir, LOG_FILE_SUFFIX, DAEMON_LOG_SUFFIX, policy.sessionKeepCount);
           await prune(dir, LOG_FILE_SUFFIX, undefined, undefined, LOG_TOTAL_BUDGET_BYTES);
-        } else await prune(dir, '');
+        } else {
+          await prune(dir, '', undefined, undefined, LOG_TOTAL_BUDGET_BYTES, true);
+        }
         for (const entry of dirents) {
           if (stopped) break;
           if (entry.isSymbolicLink()) continue;

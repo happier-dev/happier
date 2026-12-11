@@ -6,8 +6,10 @@ import { readEncryptionFeatureEnv } from '@/app/features/catalog/readFeatureEnv'
 import { resolveEncryptionWriteRejectionCode, type EncryptionPolicyRejectionCode } from '@/app/session/encryptionRejectionCodes';
 import { assertSessionCapabilityInTx } from "@/app/session/access/sessionAccess";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
+import { db } from '@/storage/db';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { isPrismaErrorCode } from '@/storage/prisma';
 import {
     SESSION_SUBAGENT_CUSTODY_NATIVE_CHILD_FORMAT_V1,
@@ -156,6 +158,33 @@ function hasValidCustodyKey(params: Readonly<{
             sourceCustody: params.request.sourceCustody,
         };
     return params.request.custodyKey === createSessionSubagentCustodyKeyV1({ ...scope, sessionId: params.sessionId });
+}
+
+/**
+ * Sweeps globally expired subagent custody idempotency receipts whose own
+ * `expiresAt` deadline has passed. Uses `@@index([expiresAt])` and deletes
+ * in portable bounded chunks so finished sessions do not orphan receipts.
+ */
+export async function pruneExpiredSessionSubagentCustodyReceipts(params: Readonly<{
+    batchSize: number;
+    now: Date;
+}>): Promise<Readonly<{ deleted: number; hasMore: boolean }>> {
+    const limit = Math.max(1, Math.floor(params.batchSize));
+    const expired = await db.sessionSubagentCustodyReceipt.findMany({
+        where: { expiresAt: { lte: params.now } },
+        orderBy: [{ expiresAt: 'asc' }, { id: 'asc' }],
+        select: { id: true },
+        take: limit,
+    });
+    if (expired.length === 0) return { deleted: 0, hasMore: false };
+    let deleted = 0;
+    for (const chunk of portableQueryChunks({ values: expired.map((row) => row.id), bindingsPerValue: 1, fixedBindings: 4 })) {
+        const result = await db.sessionSubagentCustodyReceipt.deleteMany({
+            where: { id: { in: [...chunk] }, expiresAt: { lte: params.now } },
+        });
+        deleted += result.count;
+    }
+    return { deleted, hasMore: expired.length >= limit };
 }
 
 async function pruneExpiredReceipts(tx: Tx, params: Readonly<{

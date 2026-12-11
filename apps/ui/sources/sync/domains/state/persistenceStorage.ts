@@ -10,7 +10,9 @@ export function usesVolatileBrowserStorage(): boolean {
     return isDemoRuntimeInstalled() || isEmbedWindowContext();
 }
 
-type PersistenceStorage = Pick<MMKV, 'set' | 'getString' | 'delete' | 'getAllKeys' | 'clearAll'>;
+type PersistenceStorage = Pick<MMKV, 'set' | 'getString' | 'delete' | 'getAllKeys' | 'clearAll'> & {
+    trim?: () => void;
+};
 
 let persistedStorage: PersistenceStorage | null = null;
 const clearedListeners = new Set<() => void>();
@@ -42,6 +44,7 @@ function createMemoryStorage(): PersistenceStorage {
         delete: (key) => { values.delete(key); },
         getAllKeys: () => Array.from(values.keys()),
         clearAll: () => { values.clear(); },
+        trim: () => {},
     };
 }
 
@@ -90,6 +93,11 @@ function wrapPersistenceStorage(storage: MMKV, options: Readonly<{ measure: bool
         },
         getAllKeys: () => storage.getAllKeys(),
         clearAll: () => storage.clearAll(),
+        trim: () => {
+            if (typeof storage.trim === 'function') {
+                try { storage.trim(); } catch { /* Best-effort compaction; web or test mocks may omit trim. */ }
+            }
+        },
     };
 }
 
@@ -133,6 +141,11 @@ export function getPersistenceStorage(): PersistenceStorage {
     const storage = storageScope ? new MMKV({ id: getPersistenceStorageId() }) : new MMKV();
     persistedStorage = wrapPersistenceStorage(storage, { measure: Platform.OS !== 'web' });
     return persistedStorage;
+}
+
+/** Best-effort MMKV storage compaction after deleting persisted entries. */
+export function trimPersistenceStorage(): void {
+    getPersistenceStorage().trim?.();
 }
 
 /** Hard embed retirement clears only this frame's already-created volatile adapter. */

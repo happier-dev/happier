@@ -34,6 +34,7 @@ import { nowServerMs } from '../../runtime/time';
 import { clearSessionTranscriptDerivedCachesForSession } from '../../runtime/sessionTranscriptDerivedCaches';
 import { readSessionPresentationCompletedRequests } from '../../domains/session/presentation/readSessionPresentationCompletedRequests';
 import {
+    evictDeletedSessionPersistence,
     loadSessionLastViewed,
     loadSessionModelModeUpdatedAts,
     loadSessionModelModes,
@@ -3375,34 +3376,14 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     nextTreeExpansionState.workspaceRepositoryTreeExpandedPathsByWorkspaceCacheKey;
                 reviewCommentsDraftsBySessionId = remainingReviewDrafts;
 
-                // Clear permission modes and other session-local projections from persistent storage.
-                const reviewDrafts = loadSessionReviewCommentsDrafts(sessionLocalStateScope);
-                delete reviewDrafts[sessionId];
-                saveSessionReviewCommentsDrafts(reviewDrafts, sessionLocalStateScope);
-
-
-                const modes = loadSessionPermissionModes(sessionLocalStateScope);
-                delete modes[sessionId];
-                saveSessionPermissionModes(modes, sessionLocalStateScope);
-                sessionPermissionModes = modes;
-
-                const updatedAts = loadSessionPermissionModeUpdatedAts(sessionLocalStateScope);
-                delete updatedAts[sessionId];
-                saveSessionPermissionModeUpdatedAts(updatedAts, sessionLocalStateScope);
-                sessionPermissionModeUpdatedAts = updatedAts;
-
-                const modelModes = loadSessionModelModes(sessionLocalStateScope);
-                delete modelModes[sessionId];
-                saveSessionModelModes(modelModes, sessionLocalStateScope);
-                sessionModelModes = modelModes;
-
-                const modelUpdatedAts = loadSessionModelModeUpdatedAts(sessionLocalStateScope);
-                delete modelUpdatedAts[sessionId];
-                saveSessionModelModeUpdatedAts(modelUpdatedAts, sessionLocalStateScope);
-                sessionModelModeUpdatedAts = modelUpdatedAts;
-
+                // Evict all per-session persisted MMKV entries through the single canonical owner
+                // and compact MMKV storage when entries were removed.
+                delete sessionPermissionModes[sessionId];
+                delete sessionPermissionModeUpdatedAts[sessionId];
+                delete sessionModelModes[sessionId];
+                delete sessionModelModeUpdatedAts[sessionId];
                 delete sessionLastViewed[sessionId];
-                saveSessionLastViewed(sessionLastViewed, sessionLocalStateScope);
+                evictDeletedSessionPersistence([sessionId], sessionLocalStateScope);
             }
 
             const nextStateBase = {

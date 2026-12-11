@@ -9,6 +9,7 @@ import { ACCOUNT_RECOVERY_ROTATION_CONTINUATION_KIND_V1 } from '@happier-dev/pro
 import { createPasswordCredentialMutationDigestV1, createPasswordMutationChallengeSigningInputV1, createPasswordMutationChallengeSigningInputV3, PasswordMutationChallengeV1Schema, PASSWORD_CREDENTIAL_MUTATION_OPERATION_V1, type PasswordCredentialMutationV1, type PasswordMutationChallengeProofV1, type PasswordMutationChallengeV1 } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
 import { resolveConfiguredCanonicalServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { getOrCreateServerIdentityId, readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -105,9 +106,6 @@ export async function issueKeyChallengeV2(params: Readonly<{
     if (!audienceOrigin) return null;
     const issuedAt = new Date();
     const writer = params.writer ?? db;
-    await writer.keyChallengeV2.deleteMany({ where: { expiresAt: { lte: issuedAt } } }).catch(() => {
-        // Expiry reclamation is opportunistic; issuance survives a cleanup race.
-    });
     const audienceServerIdentityId = params.writer
         ? await readCurrentServerIdentityId(params.env, params.writer)
         : await getOrCreateServerIdentityId(params.env);
@@ -343,6 +341,32 @@ export function verifyAccountKeyChallengeProof(params: Readonly<{
     return params.proofSuite === "ed25519"
         ? verifyKeyChallengeSignature(params.signingInput, params.signature, params.locator)
         : Promise.resolve(false);
+}
+
+/**
+ * Sweeps expired `KeyChallengeV2` rows asynchronously on the intrinsic-expiry
+ * retention cadence instead of running a table-wide DELETE on every issuance.
+ */
+export async function pruneExpiredKeyChallengesV2(params: Readonly<{
+    batchSize: number;
+    now: Date;
+}>): Promise<Readonly<{ deleted: number; hasMore: boolean }>> {
+    const limit = Math.max(1, Math.floor(params.batchSize));
+    const expired = await db.keyChallengeV2.findMany({
+        where: { expiresAt: { lte: params.now } },
+        orderBy: [{ expiresAt: "asc" }, { id: "asc" }],
+        select: { id: true },
+        take: limit,
+    });
+    if (expired.length === 0) return { deleted: 0, hasMore: false };
+    let deleted = 0;
+    for (const chunk of portableQueryChunks({ values: expired.map((row) => row.id), bindingsPerValue: 1, fixedBindings: 4 })) {
+        const result = await db.keyChallengeV2.deleteMany({
+            where: { id: { in: [...chunk] }, expiresAt: { lte: params.now } },
+        });
+        deleted += result.count;
+    }
+    return { deleted, hasMore: expired.length >= limit };
 }
 
 /** One Ed25519 verification boundary serves incumbent login and password proofs. */

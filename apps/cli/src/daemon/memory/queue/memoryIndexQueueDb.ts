@@ -210,6 +210,18 @@ export function createMemoryIndexQueueDb(db: SqliteDatabaseSync): MemoryIndexQue
   const insertRunSkipReasonStmt = db.prepare(`
     INSERT INTO memory_worker_run_skip_reasons (runId, reason, count) VALUES (?, ?, ?);
   `);
+  const pruneOlderRunsStmt = db.prepare(`
+    DELETE FROM memory_worker_runs
+    WHERE runId NOT IN (
+      SELECT runId FROM memory_worker_runs
+      ORDER BY startedAtMs DESC, runId DESC
+      LIMIT 1
+    );
+  `);
+  const pruneOrphanSkipReasonsStmt = db.prepare(`
+    DELETE FROM memory_worker_run_skip_reasons
+    WHERE runId NOT IN (SELECT runId FROM memory_worker_runs);
+  `);
   const aggregateStmt = db.prepare(`
     SELECT
       COUNT(*) AS selectedSessionCount,
@@ -336,6 +348,10 @@ export function createMemoryIndexQueueDb(db: SqliteDatabaseSync): MemoryIndexQue
           for (const [normalizedReason, normalizedCount] of nextSkipReasons) {
             insertRunSkipReasonStmt.run(runId, normalizedReason, normalizedCount);
           }
+        }
+        const prunedRuns = pruneOlderRunsStmt.run() as { changes?: number | bigint } | undefined;
+        if (Number(prunedRuns?.changes ?? 0) > 0) {
+          pruneOrphanSkipReasonsStmt.run();
         }
         db.exec('COMMIT');
       } catch (error) {

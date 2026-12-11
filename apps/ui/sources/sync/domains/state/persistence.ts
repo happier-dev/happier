@@ -72,6 +72,7 @@ import { legacySessionDraftMigrationCompleteKey, scopedSessionLocalStateKey, ses
 export { loadProfile, saveProfile } from './profilePersistence';
 export { clearPersistence } from './persistenceLifecycle';
 export {
+    evictDeletedSessionPersistence,
     loadSessionDrafts,
     loadSessionLastViewed,
     loadSessionModelModeUpdatedAts,

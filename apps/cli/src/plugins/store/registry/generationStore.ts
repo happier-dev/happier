@@ -1988,7 +1988,20 @@ export async function cleanupUnreferencedPluginGenerations(input: Readonly<{
     if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
     throw error;
   });
-  if (!entries) return { referenced, retained, removed: [], failures: [] };
+  const withCommitFence = input.withCommitFence ?? (async <T>(operation: () => Promise<T>) => await operation());
+  const flushDirectoryDurably = input.flushDirectory ?? flushDirectoryDurablyDefault;
+  const failures: Array<{ generationId: string | null; message: string }> = [];
+  if (!entries) {
+    await cleanupUnreferencedInstallationStateRevisions({
+      paths: input.paths,
+      currentRevisionId: commit.installationState.revisionId,
+      isCommitCurrent: input.isCommitCurrent,
+      withCommitFence,
+      flushDirectoryDurably,
+      failures,
+    });
+    return Object.freeze({ referenced, retained, removed: [], failures });
+  }
   const obsoleteGenerations = new Map<string, { canonicalName?: string; retiringName?: string }>();
   let foundInvalidObsoleteGenerationDirectory = false;
   for (const entry of entries) {
@@ -2017,14 +2030,12 @@ export async function cleanupUnreferencedPluginGenerations(input: Readonly<{
     obsoleteGenerations.set(generationId, grouped);
   }
   const removed = new Set<string>();
-  const failures: Array<{ generationId: string | null; message: string }> = [];
   if (foundInvalidObsoleteGenerationDirectory) {
     failures.push({
       generationId: null,
       message: 'An obsolete plugin generation directory has an invalid storage id',
     });
   }
-  const flushDirectoryDurably = input.flushDirectory ?? flushDirectoryDurablyDefault;
   for (const [generationId, grouped] of [...obsoleteGenerations.entries()].sort(([left], [right]) => left.localeCompare(right))) {
     try {
       let generationRoot = join(input.paths.generationsDir, grouped.retiringName ?? grouped.canonicalName!);
@@ -2040,7 +2051,6 @@ export async function cleanupUnreferencedPluginGenerations(input: Readonly<{
             record: ImmutablePluginGenerationRecord;
             retirementAlreadyCompleted: boolean;
           }>;
-      const withCommitFence = input.withCommitFence ?? (async <T>(operation: () => Promise<T>) => await operation());
       const retirementClaim: RetirementClaim = await withCommitFence(async (): Promise<RetirementClaim> => {
         if (input.isCommitCurrent && !await input.isCommitCurrent()) {
           throw new Error('Plugin registry commit changed before obsolete generation retirement');
@@ -2142,5 +2152,57 @@ export async function cleanupUnreferencedPluginGenerations(input: Readonly<{
       failures.push({ generationId, message: error instanceof Error ? error.message : String(error) });
     }
   }
+  await cleanupUnreferencedInstallationStateRevisions({
+    paths: input.paths,
+    currentRevisionId: commit.installationState.revisionId,
+    isCommitCurrent: input.isCommitCurrent,
+    withCommitFence,
+    flushDirectoryDurably,
+    failures,
+  });
   return Object.freeze({ referenced, retained, removed: [...removed].sort(), failures });
+}
+
+async function cleanupUnreferencedInstallationStateRevisions(input: Readonly<{
+  paths: PluginStorePaths;
+  currentRevisionId: string;
+  isCommitCurrent?: () => Promise<boolean>;
+  withCommitFence: <T>(operation: () => Promise<T>) => Promise<T>;
+  flushDirectoryDurably: (path: string) => Promise<void>;
+  failures: Array<{ generationId: string | null; message: string }>;
+}>): Promise<void> {
+  const entries = await readdir(input.paths.stateRevisionsDir, { withFileTypes: true, encoding: 'utf8' }).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!entries) return;
+  const obsoleteRevisionIds: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
+    if (entry.name === input.currentRevisionId) continue;
+    const parsed = PortableStorageIdSchema.safeParse(entry.name);
+    if (!parsed.success) continue;
+    obsoleteRevisionIds.push(parsed.data);
+  }
+  if (obsoleteRevisionIds.length === 0) return;
+  obsoleteRevisionIds.sort((left, right) => left.localeCompare(right));
+  let removedAny = false;
+  await input.withCommitFence(async () => {
+    if (input.isCommitCurrent && !await input.isCommitCurrent()) return;
+    for (const revisionId of obsoleteRevisionIds) {
+      if (input.isCommitCurrent && !await input.isCommitCurrent()) break;
+      try {
+        await rm(join(input.paths.stateRevisionsDir, revisionId), { recursive: true, force: true });
+        removedAny = true;
+      } catch (error) {
+        input.failures.push({
+          generationId: null,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    if (removedAny) {
+      await input.flushDirectoryDurably(input.paths.stateRevisionsDir);
+    }
+  });
 }

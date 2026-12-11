@@ -6,8 +6,14 @@ import { ReviewCommentDraftSchema } from '@/sync/domains/input/reviewComments/re
 import { SessionActionDraftSchema } from '@/sync/domains/sessionActions/sessionActionDraftMeta';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { legacySessionDraftMigrationCompleteKey, scopedSessionLocalStateKey } from './sessionLocalStateKeys';
-import { getPersistenceStorage } from './persistenceStorage';
+import {
+    legacySessionDraftMigrationCompleteKey,
+    scopedSessionLocalStateKey,
+    sessionDraftValuesStorageKey,
+} from './sessionLocalStateKeys';
+import { getPersistenceStorage, trimPersistenceStorage } from './persistenceStorage';
+import { clearPersistedSessionMessagePins } from './sessionMessagePinsPersistence';
+import { deletePersistedSessionViewport, readPersistedSessionViewport } from './sessionViewportPersistence';
 
 function sessionDraftsKey(scope?: ServerAccountScope | null): string {
     return scopedSessionLocalStateKey('session-drafts', scope);
@@ -400,6 +406,114 @@ export function loadSessionModelModeUpdatedAts(scope?: ServerAccountScope | null
 
 export function saveSessionModelModeUpdatedAts(data: Record<string, number>, scope?: ServerAccountScope | null) {
     writeStringIfChanged(sessionModelModeUpdatedAtsKey(scope), JSON.stringify(data));
+}
+
+function sessionMaterializedMaxSeqStorageKey(scope?: ServerAccountScope | null): string {
+    return scopedSessionLocalStateKey('session-materialized-max-seq-v1', scope);
+}
+
+const EXTERNAL_SESSION_TAIL_CURSOR_PREFIX = 'direct-session-tail-cursor-v1:';
+
+function evictIdsFromJsonRecordKey(key: string, idSet: ReadonlySet<string>): number {
+    const mmkv = getPersistenceStorage();
+    const raw = mmkv.getString(key);
+    if (!raw) return 0;
+    try {
+        const parsed: unknown = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 0;
+        const record = parsed as Record<string, unknown>;
+        let removed = 0;
+        for (const id of idSet) {
+            if (Object.prototype.hasOwnProperty.call(record, id)) {
+                delete record[id];
+                removed += 1;
+            }
+        }
+        if (removed === 0) return 0;
+        if (Object.keys(record).length === 0) {
+            deleteIfPresent(key);
+        } else {
+            writeStringIfChanged(key, JSON.stringify(record));
+        }
+        return removed;
+    } catch {
+        return 0;
+    }
+}
+
+function evictExternalSessionTailCursors(idSet: ReadonlySet<string>, scope?: ServerAccountScope | null): number {
+    const mmkv = getPersistenceStorage();
+    const getAllKeys = (mmkv as unknown as { getAllKeys?: () => string[] }).getAllKeys;
+    if (typeof getAllKeys !== 'function') return 0;
+    const scopePrefix = scope
+        ? `${EXTERNAL_SESSION_TAIL_CURSOR_PREFIX}${encodeURIComponent(scope.serverId.trim().toLowerCase())}:${encodeURIComponent(scope.accountId.trim())}:`
+        : EXTERNAL_SESSION_TAIL_CURSOR_PREFIX;
+    const encodedTargets = new Set([...idSet].map((id) => `:${encodeURIComponent(id)}:`));
+    let removed = 0;
+    for (const key of getAllKeys.call(mmkv)) {
+        if (!key.startsWith(scopePrefix)) continue;
+        for (const needle of encodedTargets) {
+            if (key.includes(needle)) {
+                mmkv.delete(key);
+                removed += 1;
+                break;
+            }
+        }
+    }
+    return removed;
+}
+
+/**
+ * Canonical owner for evicting all per-session persisted MMKV state when
+ * sessions are authoritatively deleted, followed by `mmkv.trim()` when any
+ * persisted entry was actually removed.
+ */
+export function evictDeletedSessionPersistence(
+    sessionIds: readonly string[],
+    scope?: ServerAccountScope | null,
+): Readonly<{ evictedEntries: number; trimmed: boolean }> {
+    const idSet = new Set(sessionIds.map((id) => id.trim()).filter(Boolean));
+    if (idSet.size === 0) return { evictedEntries: 0, trimmed: false };
+
+    let evictedEntries = 0;
+    const mapKeys = [
+        sessionDraftsKey(scope),
+        sessionReviewCommentsDraftsKey(scope),
+        sessionPermissionModesKey(scope),
+        sessionPermissionModeUpdatedAtsKey(scope),
+        sessionModelModesKey(scope),
+        sessionModelModeUpdatedAtsKey(scope),
+        sessionLastViewedKey(scope),
+        sessionMaterializedMaxSeqStorageKey(scope),
+        sessionDraftValuesStorageKey(scope),
+    ];
+    for (const key of mapKeys) {
+        evictedEntries += evictIdsFromJsonRecordKey(key, idSet);
+    }
+
+    for (const sessionId of idSet) {
+        if (readPersistedSessionViewport(sessionId, scope) !== null) {
+            deletePersistedSessionViewport(sessionId, scope);
+            evictedEntries += 1;
+        }
+        const mmkv = getPersistenceStorage();
+        const pinsKey = scopedSessionLocalStateKey('session-message-pins-v1', scope);
+        const pinsBefore = mmkv.getString(pinsKey);
+        if (pinsBefore !== undefined) {
+            clearPersistedSessionMessagePins(sessionId, scope);
+            if (mmkv.getString(pinsKey) !== pinsBefore) {
+                evictedEntries += 1;
+            }
+        }
+    }
+
+    evictedEntries += evictExternalSessionTailCursors(idSet, scope);
+
+    if (evictedEntries > 0) {
+        trimPersistenceStorage();
+        return { evictedEntries, trimmed: true };
+    }
+    return { evictedEntries: 0, trimmed: false };
 }
 
 export function prepareSessionPersistenceScopeForActivation(scope: ServerAccountScope): void {

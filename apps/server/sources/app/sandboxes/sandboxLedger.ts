@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
 import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeSizes';
+import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { prepaidLotBalance } from '@/app/plans/prepaidLotBalance';
@@ -437,6 +438,65 @@ export async function settleHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     const lease = await tx.hostedSandboxLease.findUnique({ where: { id: input.leaseId } });
     if (!lease) throw new SandboxCreditError('lease_unavailable');
     return (await settleLoadedHostedSandboxLeaseInTx(tx, lease, input))!;
+}
+
+/**
+ * Sweeps terminal (`settled` / `failed`) operational `HostedSandboxLease` rows
+ * whose lease expiry and UTC daily-spend accounting day have both passed and
+ * whose `ManagedMachine` is absent, archived, or `confirmed-absent`. Active
+ * (`reserved` / `running`), `hibernated`, same-UTC-day, and live-machine leases
+ * are always preserved.
+ */
+export async function pruneExpiredTerminalHostedSandboxLeases(params: Readonly<{
+    batchSize: number;
+    now: Date;
+}>): Promise<Readonly<{ deleted: number; hasMore: boolean }>> {
+    const limit = Math.max(1, Math.floor(params.batchSize));
+    const cutoff = utcDayStart(params.now);
+    const candidates = await db.hostedSandboxLease.findMany({
+        where: {
+            status: { in: ['settled', 'failed'] },
+            expiresAt: { lte: cutoff },
+            createdAt: { lt: cutoff },
+            OR: [{ endedAt: null }, { endedAt: { lte: cutoff } }],
+        },
+        orderBy: [{ expiresAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, managedMachineId: true },
+        take: limit,
+    });
+    if (candidates.length === 0) return { deleted: 0, hasMore: false };
+
+    const distinctMachineIds = [...new Set(candidates.map(row => row.managedMachineId))];
+    const liveMachineIds = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: distinctMachineIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        const machines = await db.managedMachine.findMany({
+            where: {
+                id: { in: [...chunk] },
+                archivedAt: null,
+                allocation: { not: 'confirmed-absent' },
+            },
+            select: { id: true },
+        });
+        for (const machine of machines) liveMachineIds.add(machine.id);
+    }
+
+    const eligibleIds = candidates
+        .filter(row => !liveMachineIds.has(row.managedMachineId))
+        .map(row => row.id);
+    if (eligibleIds.length === 0) return { deleted: 0, hasMore: false };
+
+    let deleted = 0;
+    for (const chunk of portableQueryChunks({ values: eligibleIds, bindingsPerValue: 1, fixedBindings: 6 })) {
+        const result = await db.hostedSandboxLease.deleteMany({
+            where: {
+                id: { in: [...chunk] },
+                status: { in: ['settled', 'failed'] },
+                expiresAt: { lte: cutoff },
+            },
+        });
+        deleted += result.count;
+    }
+    return { deleted, hasMore: deleted > 0 && candidates.length >= limit };
 }
 
 /** Release Account-erasure holds only after the recorded resource is absent. */
