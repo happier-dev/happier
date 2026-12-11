@@ -53,6 +53,7 @@ export const StoreScreen = React.memo(function StoreScreen() {
     kind?: string;
     plugin?: string;
     listing?: string;
+    listingDestination?: string;
   }>();
   const { project } = useStoreProjectScope();
   const view = typeof params.view === 'string' ? params.view : undefined;
@@ -77,7 +78,10 @@ export const StoreScreen = React.memo(function StoreScreen() {
   // Installed is every kind Happier manages (S50-UI); Settings → Plugins keeps the plugin-only list.
   } else if (view === 'installed') page = <LazyInstalledPage projectKey={project?.projectKey ?? null} />;
   else if (view === 'updates') page = <LazyStoreUpdatesScreen />;
-  else if (view === 'mine') page = <LazyStoreMyListingsScreen slug={typeof params.listing === 'string' && params.listing ? params.listing : null} />;
+  else if (view === 'mine') page = <LazyStoreMyListingsScreen
+    slug={typeof params.listing === 'string' && params.listing ? params.listing : null}
+    destinationId={params.listingDestination === undefined ? undefined : typeof params.listingDestination === 'string' ? params.listingDestination : ''}
+  />;
   else if (view === 'jobs') {
     page = <StoreJobsPage />;
     hasOwnProjectionDemand = true;

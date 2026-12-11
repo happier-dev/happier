@@ -126,6 +126,15 @@ continues through the captured Account transport after the Home disables the
 feature or one of its dependencies. The Home gates new activation creation;
 existing activation operations retain authentication and activation ownership.
 
+### Store publishing and My listings (0.3 development)
+
+**My listings** uses the same publishing availability decision as **Publish
+to Store**. It supports the current Home when `communityIndex` is enabled.
+When the Home enables `happierCloud.publishToCommunity` and the client holds
+a sign-in for the selected Account Service, it can also manage listings at
+that service. Republishing from a source item uses the Index recorded when
+that item was first published.
+
 ### Rich Markdown editor preference migration (0.3 development)
 
 Rich Markdown editing is standard and enabled by default. Account Settings v9

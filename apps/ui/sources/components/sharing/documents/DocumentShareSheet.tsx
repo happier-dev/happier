@@ -18,9 +18,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ReviewedDocumentShareSheet, type ReviewedDocumentShareSelection } from './ReviewedDocumentShareSheet';
 import { useLinkedWorkflowShareOffer } from './useLinkedWorkflowShareOffer';
 import { Modal } from '@/modal';
-import { accountDirectoryCredentialStorage } from '@/auth/accountDirectory/accountDirectoryCredentialStorage';
-import { resolveStorePublishDestinations } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
-import { resolveSelectedAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
+import { useStorePublishDestinations } from '@/components/store/publish/useStorePublishDestinations';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
@@ -49,42 +47,9 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         grants: controller.model.grants });
     const publicLinkEnabled = useFeatureEnabled('sharing.public', { scopeKind: 'spawn', serverId: props.scope.serverId });
     const sharingPolicy = getArtifactKindPolicyV1(props.kind);
-    const communityIndex = useFeatureEnabled('communityIndex', { scopeKind: 'spawn', serverId: props.scope.serverId });
-    const cloudCommunityPublishEnabled = useFeatureEnabled('happierCloud.publishToCommunity', { scopeKind: 'spawn', serverId: props.scope.serverId });
-    const [accountServiceDestination, setAccountServiceDestination] = React.useState<Readonly<{ endpoint: string; serverIdentityId: string }> | null>(null);
-    React.useEffect(() => {
-        if (!sharingPolicy.storePublishAllowed) {
-            setAccountServiceDestination(null);
-            return;
-        }
-        let cancelled = false;
-        const selected = resolveSelectedAccountServiceEndpoint();
-        const serverIdentityId = selected.serverIdentityId?.trim() ?? '';
-        if (!selected.url || !serverIdentityId || serverIdentityId === props.scope.serverId) {
-            setAccountServiceDestination(null);
-            return;
-        }
-        const target = { endpoint: selected.url, serverIdentityId };
-        void accountDirectoryCredentialStorage.get(target).then((cred) => {
-            if (!cancelled) setAccountServiceDestination(cred ? target : null);
-        }).catch(() => {
-            if (!cancelled) setAccountServiceDestination(null);
-        });
-        return () => { cancelled = true; };
-    }, [props.scope.serverId, sharingPolicy.storePublishAllowed]);
-    const publishDestinations = React.useMemo(
-        () => resolveStorePublishDestinations({
-            scope: props.scope,
-            homeCommunityIndexEnabled: communityIndex,
-            cloudCommunityPublishEnabled,
-            homeLabel: t('capabilities.store.community.publish.listedOnValue'),
-            accountServiceLabel: t('capabilities.store.community.publish.destinationAccountService'),
-            accountServiceTarget: accountServiceDestination,
-        }),
-        [accountServiceDestination, cloudCommunityPublishEnabled, communityIndex, props.scope],
-    );
+    const { destinations: publishDestinations } = useStorePublishDestinations(props.scope, sharingPolicy.storePublishAllowed);
     const freezeRequest = React.useRef<AbortController | null>(null);
-    const canPublishToStore = publishDestinations.length > 0 && sharingPolicy.storePublishAllowed && controller.model.owner !== null
+    const canPublishToStore = publishDestinations.length > 0 && controller.model.owner !== null
         && !controller.loading && !controller.issue && !controller.model.stale;
     React.useEffect(() => () => freezeRequest.current?.abort(),
         [canPublishToStore, props.artifactId, props.kind, props.scope.accountId, props.scope.serverId]);
@@ -115,12 +80,10 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
                         ...(frozen.publishedAs ? { publishedAs: frozen.publishedAs } : {}),
                         onPublished: frozen.publishedAs
                             ? undefined
-                            : async (receipt) => {
-                                await recordArtifactPublishedAs(props.scope, props.artifactId, {
-                                    indexUrl: receipt.indexUrl,
-                                    listingId: receipt.slug,
-                                });
-                            },
+                            : (receipt) => recordArtifactPublishedAs(props.scope, props.artifactId, {
+                                indexUrl: receipt.indexUrl,
+                                listingId: receipt.slug,
+                            }),
                     });
                 } catch (error) {
                     if (!signal.aborted) Modal.alert(t('common.error'),

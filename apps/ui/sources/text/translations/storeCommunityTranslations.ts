@@ -65,6 +65,7 @@ export type StoreCommunityTranslation = Readonly<{
     liveTitle: (params: Name) => string;
     liveSubtitle: string;
     openMyListings: string;
+    sourceLinkFailed: string;
     errors: Readonly<{
       slug_taken: string;
       version_exists: string;
@@ -135,6 +136,9 @@ export type StoreCommunityTranslation = Readonly<{
     restrictedFallback: string;
     uses: (params: Shown) => string;
     followers: (params: Shown) => string;
+    likes: (params: Shown) => string;
+    /** Beside a creator's name when the index verified them. */
+    verified: string;
     previewUnavailable: string;
     exactContent: string;
   }>;
@@ -211,6 +215,7 @@ const en: StoreCommunityTranslation = {
     liveSubtitle:
       'Anyone can find, use and remix it. Change its details any time in My listings; changing the content publishes a new version.',
     openMyListings: 'Edit in My listings',
+    sourceLinkFailed: 'The listing is live. The source item could not be linked to it.',
     errors: {
       slug_taken:
         'Another listing already uses this title’s link. Change the title.',
@@ -286,6 +291,8 @@ const en: StoreCommunityTranslation = {
   listing: {
     restrictedTitle: 'Restricted by the Store moderators',
     restrictedFallback: 'This listing is under review.',
+    likes: ({ count, shown }) => (count === 1 ? `${shown} like` : `${shown} likes`),
+    verified: 'Verified',
     uses: ({ count, shown }) => (count === 1 ? `${shown} use` : `${shown} uses`),
     followers: ({ count, shown }) => (count === 1 ? `${shown} follower` : `${shown} followers`),
     previewUnavailable: 'A visual preview isn’t available here.',
@@ -364,6 +371,7 @@ const ca: StoreCommunityTranslation = {
     liveSubtitle:
       'Tothom el pot trobar, fer servir i remesclar. Canvia’n els detalls quan vulguis a Els meus anuncis; si en canvies el contingut, es publica una versió nova.',
     openMyListings: 'Edita a Els meus anuncis',
+    sourceLinkFailed: 'La publicació és activa. No s’ha pogut enllaçar l’element d’origen.',
     errors: {
       slug_taken:
         'Un altre anunci ja fa servir l’enllaç d’aquest títol. Canvia el títol.',
@@ -438,6 +446,8 @@ const ca: StoreCommunityTranslation = {
   listing: {
     restrictedTitle: 'Restringit pels moderadors de la Store',
     restrictedFallback: 'Aquesta fitxa està en revisió.',
+    likes: ({ count, shown }) => (count === 1 ? `${shown} m’agrada` : `${shown} m’agrades`),
+    verified: 'Verificat',
     uses: ({ count, shown }) => (count === 1 ? `${shown} ús` : `${shown} usos`),
     followers: ({ count, shown }) => (count === 1 ? `${shown} seguidor` : `${shown} seguidors`),
     previewUnavailable: 'Aquí no hi ha vista prèvia visual.',
@@ -516,6 +526,7 @@ const de: StoreCommunityTranslation = {
     liveSubtitle:
       'Jeder kann es finden, nutzen und remixen. Ändere die Details jederzeit unter Meine Einträge; ändert sich der Inhalt, wird eine neue Version veröffentlicht.',
     openMyListings: 'Unter Meine Einträge bearbeiten',
+    sourceLinkFailed: 'Der Eintrag ist online. Das Quellelement konnte nicht verknüpft werden.',
     errors: {
       slug_taken:
         'Ein anderer Eintrag nutzt bereits den Link dieses Titels. Ändere den Titel.',
@@ -590,6 +601,8 @@ const de: StoreCommunityTranslation = {
   listing: {
     restrictedTitle: 'Von der Store-Moderation eingeschränkt',
     restrictedFallback: 'Dieser Eintrag wird geprüft.',
+    likes: ({ count, shown }) => (count === 1 ? `${shown} Like` : `${shown} Likes`),
+    verified: 'Verifiziert',
     uses: ({ count, shown }) => (count === 1 ? `${shown} Nutzung` : `${shown} Nutzungen`),
     followers: ({ count, shown }) => (count === 1 ? `${shown} Follower` : `${shown} Follower`),
     previewUnavailable: 'Hier ist keine visuelle Vorschau verfügbar.',
@@ -668,6 +681,7 @@ const es: StoreCommunityTranslation = {
     liveSubtitle:
       'Cualquiera puede encontrarlo, usarlo y remezclarlo. Cambia sus detalles cuando quieras en Mis publicaciones; si cambias el contenido, se publica una versión nueva.',
     openMyListings: 'Editar en Mis publicaciones',
+    sourceLinkFailed: 'La publicación está activa. No se pudo vincular el elemento de origen.',
     errors: {
       slug_taken:
         'Otra publicación ya usa el enlace de este título. Cambia el título.',
@@ -742,6 +756,8 @@ const es: StoreCommunityTranslation = {
   listing: {
     restrictedTitle: 'Restringido por los moderadores de la Store',
     restrictedFallback: 'Esta ficha está en revisión.',
+    likes: ({ count, shown }) => (count === 1 ? `${shown} me gusta` : `${shown} me gusta`),
+    verified: 'Verificado',
     uses: ({ count, shown }) => (count === 1 ? `${shown} uso` : `${shown} usos`),
     followers: ({ count, shown }) => (count === 1 ? `${shown} seguidor` : `${shown} seguidores`),
     previewUnavailable: 'Aquí no hay vista previa visual.',
@@ -820,6 +836,7 @@ const fr: StoreCommunityTranslation = {
     liveSubtitle:
       'Tout le monde peut le trouver, l’utiliser et le remixer. Modifiez ses détails à tout moment dans Mes fiches ; changer le contenu publie une nouvelle version.',
     openMyListings: 'Modifier dans Mes fiches',
+    sourceLinkFailed: 'La fiche est en ligne. L’élément source n’a pas pu y être associé.',
     errors: {
       slug_taken:
         'Une autre fiche utilise déjà le lien de ce titre. Changez le titre.',
@@ -894,6 +911,8 @@ const fr: StoreCommunityTranslation = {
   listing: {
     restrictedTitle: 'Restreint par les modérateurs du Store',
     restrictedFallback: 'Cette fiche est en cours d’examen.',
+    likes: ({ count, shown }) => (count === 1 ? `${shown} j’aime` : `${shown} j’aime`),
+    verified: 'Vérifié',
     uses: ({ count, shown }) => (count === 1 ? `${shown} utilisation` : `${shown} utilisations`),
     followers: ({ count, shown }) => (count === 1 ? `${shown} abonné` : `${shown} abonnés`),
     previewUnavailable: 'Aucun aperçu visuel ici.',
@@ -972,6 +991,7 @@ const it: StoreCommunityTranslation = {
     liveSubtitle:
       'Chiunque può trovarlo, usarlo e remixarlo. Cambia i dettagli quando vuoi in Le mie schede; modificare il contenuto pubblica una nuova versione.',
     openMyListings: 'Modifica in Le mie schede',
+    sourceLinkFailed: 'La scheda è pubblicata. Impossibile collegare l’elemento di origine.',
     errors: {
       slug_taken:
         'Un’altra scheda usa già il link di questo titolo. Cambia il titolo.',
@@ -1046,6 +1066,8 @@ const it: StoreCommunityTranslation = {
   listing: {
     restrictedTitle: 'Limitato dai moderatori dello Store',
     restrictedFallback: 'Questa scheda è in revisione.',
+    likes: ({ count, shown }) => (count === 1 ? `${shown} mi piace` : `${shown} mi piace`),
+    verified: 'Verificato',
     uses: ({ count, shown }) => (count === 1 ? `${shown} uso` : `${shown} usi`),
     followers: ({ count, shown }) => (count === 1 ? `${shown} follower` : `${shown} follower`),
     previewUnavailable: 'Qui non è disponibile un’anteprima visiva.',
@@ -1124,6 +1146,7 @@ const ja: StoreCommunityTranslation = {
     liveSubtitle:
       '誰でも見つけて、使って、リミックスできます。詳細は「自分の掲載」からいつでも変更できます。内容を変更すると新しいバージョンが公開されます。',
     openMyListings: '「自分の掲載」で編集',
+    sourceLinkFailed: '掲載は公開済みです。元の項目に掲載先を記録できませんでした。',
     errors: {
       slug_taken:
         'このタイトルのリンクはすでに別の掲載で使われています。タイトルを変えてください。',
@@ -1198,6 +1221,8 @@ const ja: StoreCommunityTranslation = {
   listing: {
     restrictedTitle: 'Store のモデレーターにより制限中',
     restrictedFallback: 'この掲載は審査中です。',
+    likes: ({ shown }) => `${shown}件のいいね`,
+    verified: '認証済み',
     uses: ({ shown }) => `${shown}回利用`,
     followers: ({ shown }) => `${shown}人のフォロワー`,
     previewUnavailable: 'ここではビジュアルプレビューを表示できません。',
@@ -1276,6 +1301,7 @@ const pl: StoreCommunityTranslation = {
     liveSubtitle:
       'Każdy może to znaleźć, używać i remiksować. Zmieniaj szczegóły w dowolnej chwili w Moich wpisach; zmiana treści publikuje nową wersję.',
     openMyListings: 'Edytuj w Moich wpisach',
+    sourceLinkFailed: 'Wpis jest opublikowany. Nie udało się dodać do źródła odnośnika do wpisu.',
     errors: {
       slug_taken:
         'Inny wpis już używa linku z tego tytułu. Zmień tytuł.',
@@ -1357,6 +1383,15 @@ const pl: StoreCommunityTranslation = {
   listing: {
     restrictedTitle: 'Ograniczone przez moderatorów Store',
     restrictedFallback: 'Ta pozycja jest sprawdzana.',
+    likes: ({ count, shown }) => {
+      if (count === 1) return `${shown} polubienie`;
+      const lastTwo = count % 100;
+      const last = count % 10;
+      return last >= 2 && last <= 4 && !(lastTwo >= 12 && lastTwo <= 14)
+        ? `${shown} polubienia`
+        : `${shown} polubień`;
+    },
+    verified: 'Zweryfikowany',
     uses: ({ count, shown }) => {
       if (count === 1) return `${shown} użycie`;
       const lastTwo = count % 100;
@@ -1449,6 +1484,7 @@ const pt: StoreCommunityTranslation = {
     liveSubtitle:
       'Qualquer pessoa pode encontrar, usar e remixar. Altere os detalhes quando quiser em Minhas listagens; mudar o conteúdo publica uma nova versão.',
     openMyListings: 'Editar em Minhas listagens',
+    sourceLinkFailed: 'A listagem está publicada. Não foi possível vinculá-la ao item de origem.',
     errors: {
       slug_taken:
         'Outra listagem já usa o link deste título. Mude o título.',
@@ -1523,6 +1559,8 @@ const pt: StoreCommunityTranslation = {
   listing: {
     restrictedTitle: 'Restrito pelos moderadores da Store',
     restrictedFallback: 'Esta listagem está em análise.',
+    likes: ({ count, shown }) => (count === 1 ? `${shown} curtida` : `${shown} curtidas`),
+    verified: 'Verificado',
     uses: ({ count, shown }) => (count === 1 ? `${shown} uso` : `${shown} usos`),
     followers: ({ count, shown }) => (count === 1 ? `${shown} seguidor` : `${shown} seguidores`),
     previewUnavailable: 'Não há pré-visualização visual aqui.',
@@ -1601,6 +1639,7 @@ const ru: StoreCommunityTranslation = {
     liveSubtitle:
       'Каждый может найти, использовать и ремиксовать. Меняйте детали в любое время в разделе «Мои публикации»; изменение содержимого публикует новую версию.',
     openMyListings: 'Изменить в «Моих публикациях»',
+    sourceLinkFailed: 'Публикация доступна. Не удалось связать её с исходным элементом.',
     errors: {
       slug_taken:
         'Ссылка из этого названия уже занята другой публикацией. Измените название.',
@@ -1681,6 +1720,14 @@ const ru: StoreCommunityTranslation = {
   listing: {
     restrictedTitle: 'Ограничено модераторами Store',
     restrictedFallback: 'Эта позиция на проверке.',
+    likes: ({ count, shown }) => {
+      const lastTwo = count % 100;
+      const last = count % 10;
+      if (last === 1 && lastTwo !== 11) return `${shown} отметка «нравится»`;
+      if (last >= 2 && last <= 4 && !(lastTwo >= 12 && lastTwo <= 14)) return `${shown} отметки «нравится»`;
+      return `${shown} отметок «нравится»`;
+    },
+    verified: 'Подтверждён',
     uses: ({ count, shown }) => {
       const lastTwo = count % 100;
       const last = count % 10;
@@ -1767,6 +1814,7 @@ const zhHans: StoreCommunityTranslation = {
     liveSubtitle:
       '任何人都能找到、使用和二次创作。可随时在“我的条目”中修改详情；修改内容会发布新版本。',
     openMyListings: '在“我的条目”中编辑',
+    sourceLinkFailed: '条目已发布。无法将其关联到原始项目。',
     errors: {
       slug_taken: '已有其他条目使用了此标题生成的链接。请修改标题。',
       version_exists: '此版本已发布。',
@@ -1835,6 +1883,8 @@ const zhHans: StoreCommunityTranslation = {
   listing: {
     restrictedTitle: '已被 Store 审核员限制',
     restrictedFallback: '此条目正在审核中。',
+    likes: ({ shown }) => `${shown}个赞`,
+    verified: '已验证',
     uses: ({ shown }) => `${shown}次使用`,
     followers: ({ shown }) => `${shown}位关注者`,
     previewUnavailable: '此处无法显示可视预览。',
@@ -1909,6 +1959,7 @@ const zhHant: StoreCommunityTranslation = {
     liveSubtitle:
       '任何人都能找到、使用和二次創作。可隨時在「我的項目」中修改詳細資料；修改內容會發佈新版本。',
     openMyListings: '在「我的項目」中編輯',
+    sourceLinkFailed: '項目已發布。無法將它連結至原始項目。',
     errors: {
       slug_taken: '已有其他項目使用了此標題產生的連結。請修改標題。',
       version_exists: '此版本已發佈。',
@@ -1977,6 +2028,8 @@ const zhHant: StoreCommunityTranslation = {
   listing: {
     restrictedTitle: '已被 Store 審核員限制',
     restrictedFallback: '此項目正在審核中。',
+    likes: ({ shown }) => `${shown}個讚`,
+    verified: '已驗證',
     uses: ({ shown }) => `${shown}次使用`,
     followers: ({ shown }) => `${shown}位追蹤者`,
     previewUnavailable: '此處無法顯示視覺預覽。',

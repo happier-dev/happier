@@ -34,7 +34,6 @@ import type { SelectionListFilter } from '@/components/ui/selectionList/_types';
 import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { RegistryCuration } from '@/registries/useRegistrySuggestions';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -51,6 +50,7 @@ import { useStoreProjectScope } from '@/components/settings/plugins/model/useSto
 import { StoreProjectScopeChip } from '../StoreProjectScopeChip';
 import { useStoreDirectoryState } from '@/components/settings/plugins/model/usePluginsOpenItem';
 import { useStoreUpdatesCount } from '../updates/storeUpdatesSummary';
+import { useStorePublishDestinations } from '../publish/useStorePublishDestinations';
 import { STORE_KIND_ORDER, type StoreKind } from '../catalog/storeKinds';
 import { kindCopy, storeKindWord } from '../catalog/storeKindCopy';
 import { BOT_STORE_KIND } from '../catalog/storeKindContributions';
@@ -271,8 +271,8 @@ function PhoneStoreChips(props: Readonly<{ onOpen: () => void; onOpenUpdates: ()
   // Last complete check only; unknown (null) and nothing waiting (0) both draw no count.
   const accountScope = useAccountSettingsScope();
   const waiting = useStoreUpdatesCount(accountScope);
-  // My listings exists only where this Home runs a Community Index (the canonical feature decision).
-  const communityIndex = useFeatureEnabled('communityIndex', { scopeKind: 'spawn', serverId: accountScope?.serverId });
+  const { destinations } = useStorePublishDestinations(accountScope);
+  const canManageListings = destinations.length > 0;
   const { onOpen, onOpenUpdates, onOpenMine, onOpenKind } = props;
   const filters = React.useMemo((): readonly SelectionListFilter[] => {
     const glyph = (name: IconName) => <Icon name={name} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />;
@@ -282,12 +282,12 @@ function PhoneStoreChips(props: Readonly<{ onOpen: () => void; onOpenUpdates: ()
       { ...destination('installed', t('settingsPlugins.surfaces.installed'), onOpen, 'store.discover.chips.installed'), icon: glyph('check') },
       { ...destination('updates', t('capabilities.store.updates.title'), onOpenUpdates, 'store.discover.chips.updates'),
         icon: glyph('arrow-up'), ...(waiting ? { count: String(waiting) } : {}) },
-      ...(communityIndex ? [{ ...destination('mine', t('capabilities.store.community.mine.title'), onOpenMine, 'store.discover.chips.mine'), icon: glyph('upload') }] : []),
+      ...(canManageListings ? [{ ...destination('mine', t('capabilities.store.community.mine.title'), onOpenMine, 'store.discover.chips.mine'), icon: glyph('upload') }] : []),
       ...KINDS.map(kind => destination(`kind:${kind}`, kindPlural(kind), () => onOpenKind(kind), `store.discover.chips.kind.${kind}`)),
       ...contributedKinds.map(kind => destination(`kind:${kind.key}`, localize(kind.pluginId, kind.definition.title),
         () => onOpenKind(kind.key), `store.discover.chips.kind.${kind.key}`)),
     ];
-  }, [theme, contributedKinds, localize, waiting, communityIndex, onOpen, onOpenUpdates, onOpenMine, onOpenKind]);
+  }, [theme, contributedKinds, localize, waiting, canManageListings, onOpen, onOpenUpdates, onOpenMine, onOpenKind]);
   return <SelectionListFilterChips placement="row" edge="page" filters={filters} testID="store.discover.chips" />;
 }
 

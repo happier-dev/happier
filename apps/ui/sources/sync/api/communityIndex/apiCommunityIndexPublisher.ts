@@ -1,3 +1,5 @@
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import type { HomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
@@ -15,6 +17,7 @@ import {
   type CommunityIndexMetadataPatchV1,
   type CommunityIndexPublishInputV1,
   type CommunityIndexVersionInputV1,
+  type StorePublishedAsV1,
 } from '@happier-dev/protocol/registries';
 import { z } from 'zod/mini';
 
@@ -24,6 +27,8 @@ import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainAc
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
+import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 /** Where a public listing can be published: this Home's index or a connected Account Service's Community Index. */
 export type StorePublishDestination =
@@ -38,6 +43,16 @@ export type StorePublishDestination =
 
 export function storePublishDestinationIndexUrl(destination: StorePublishDestination): string {
   return destination.kind === 'account_service' ? destination.endpoint : destination.scope.serverId;
+}
+
+/** An existing publication is addressed by its original Index, independently of form selection. */
+export function storePublishDestinationForListing(
+  destinations: readonly StorePublishDestination[],
+  publishedAs: StorePublishedAsV1,
+): StorePublishDestination | undefined {
+  return destinations.find(destination => destination.kind === 'home'
+    ? areServerProfileIdentifiersEquivalent(destination.scope.serverId, publishedAs.indexUrl)
+    : destination.endpoint === normalizeAccountDirectoryEndpoint(publishedAs.indexUrl));
 }
 
 export function resolveStorePublishDestinations(input: Readonly<{
@@ -58,7 +73,7 @@ export function resolveStorePublishDestinations(input: Readonly<{
     });
   }
   const accountService = input.accountServiceTarget;
-  if (input.cloudCommunityPublishEnabled && accountService?.endpoint && accountService.serverIdentityId && accountService.serverIdentityId !== input.scope.serverId) {
+  if (input.cloudCommunityPublishEnabled && accountService?.endpoint && accountService.serverIdentityId && !areServerProfileIdentifiersEquivalent(accountService.serverIdentityId, input.scope.serverId)) {
     destinations.push({
       kind: 'account_service',
       id: `account-service:${accountService.serverIdentityId}`,
@@ -108,11 +123,17 @@ function projectPublisherFailure(status: number | undefined, body: unknown): Com
 }
 
 export async function readMyCommunityListings(
-  scope: ServerAccountScope,
+  destination: StorePublishDestination,
   signal?: AbortSignal,
 ): Promise<CommunityIndexPublisherResult<z.output<typeof CommunityIndexMineV1Schema>>> {
-  const transport = await captureActionAccountTransport(scope, signal);
+  if (destination.kind === 'account_service') {
+    return sendAccountServiceCommunityIndexRequest(destination, {
+      path: `${COMMUNITY_INDEX_HTTP_PATH_V1}/mine`, method: 'GET', body: undefined,
+    }, CommunityIndexMineV1Schema, signal);
+  }
+  let transport: Awaited<ReturnType<typeof captureActionAccountTransport>> | undefined;
   try {
+    transport = await captureActionAccountTransport(destination.scope, signal);
     const response = await transport.request(`${COMMUNITY_INDEX_HTTP_PATH_V1}/mine`, { method: 'GET', signal });
     if (!response.ok) return projectPublisherFailure(response.status, await response.json().catch(() => undefined))
       ?? { ok: false, code: 'failed' };
@@ -120,8 +141,10 @@ export async function readMyCommunityListings(
     return parsed.success
       ? { ok: true, value: parsed.data }
       : { ok: false, code: 'failed' };
+  } catch {
+    return { ok: false, code: 'failed' };
   } finally {
-    transport.dispose();
+    transport?.dispose();
   }
 }
 
@@ -145,31 +168,9 @@ async function executeCommunityIndexAction<T>(
   return projectPublisherFailure(failure.httpStatus, failure.details) ?? { ok: false, code: 'action', failure: result };
 }
 
-/** Publishes the bytes the person confirmed; Home validates the prepared payload. */
-export function publishCommunityListing(scope: ServerAccountScope, input: CommunityIndexPublishInputV1, signal?: AbortSignal) {
-  return executeCommunityIndexAction(scope, COMMUNITY_INDEX_ACTION_IDS_V1.publish, input, CommunityIndexPublishReceiptV1Schema, signal);
-}
-
-/** Publishes a new immutable version to an existing listing from the same source item. */
-export function publishCommunityListingVersion(
-  scope: ServerAccountScope,
-  slug: string,
-  input: CommunityIndexVersionInputV1,
-  signal?: AbortSignal,
-) {
-  return executeCommunityIndexAction(
-    scope,
-    COMMUNITY_INDEX_ACTION_IDS_V1.publishVersion,
-    { ...input, slug },
-    CommunityIndexPublishReceiptV1Schema,
-    signal,
-  );
-}
-
-async function sendAccountServiceCommunityIndexPublish<T>(
-  target: Readonly<{ endpoint: string; serverIdentityId: string }>,
-  path: string,
-  body: unknown,
+async function sendAccountServiceCommunityIndexRequest<T>(
+  target: Extract<StorePublishDestination, { kind: 'account_service' }>,
+  request: HomeDomainHttpRequestV1,
   schema: z.ZodMiniType<T>,
   signal?: AbortSignal,
 ): Promise<CommunityIndexPublisherResult<T>> {
@@ -188,15 +189,15 @@ async function sendAccountServiceCommunityIndexPublish<T>(
   let response: Response;
   try {
     response = await fetchAtEndpoint(
-      path,
+      request.path,
       {
-        method: 'POST',
+        method: request.method,
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: 'application/json',
-          'Content-Type': 'application/json',
+          ...(request.body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
-        body: JSON.stringify(body),
+        ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
         ...(signal ? { signal } : {}),
       },
       { includeAuth: false, retry: 'none' },
@@ -212,33 +213,23 @@ async function sendAccountServiceCommunityIndexPublish<T>(
   return parsed.success ? { ok: true, value: parsed.data } : { ok: false, code: 'failed' };
 }
 
-function publishCommunityListingToAccountService(
-  target: Readonly<{ endpoint: string; serverIdentityId: string }>,
-  input: CommunityIndexPublishInputV1,
+function executePublisherMutation<T>(
+  destination: StorePublishDestination,
+  actionId: CommunityIndexActionId,
+  input: unknown,
+  schema: z.ZodMiniType<T>,
   signal?: AbortSignal,
-) {
-  return sendAccountServiceCommunityIndexPublish(
-    target,
-    `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings`,
-    input,
-    CommunityIndexPublishReceiptV1Schema,
-    signal,
-  );
-}
-
-function publishCommunityListingVersionToAccountService(
-  target: Readonly<{ endpoint: string; serverIdentityId: string }>,
-  slug: string,
-  input: CommunityIndexVersionInputV1,
-  signal?: AbortSignal,
-) {
-  return sendAccountServiceCommunityIndexPublish(
-    target,
-    `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings/${encodeURIComponent(slug)}/versions`,
-    input,
-    CommunityIndexPublishReceiptV1Schema,
-    signal,
-  );
+): Promise<CommunityIndexPublisherResult<T>> {
+  if (destination.kind === 'home') {
+    return executeCommunityIndexAction(destination.scope, actionId, input, schema, signal);
+  }
+  let request: HomeDomainHttpRequestV1;
+  try {
+    request = bindHomeDomainActionHttpRequestV1(actionId, input);
+  } catch {
+    return Promise.resolve({ ok: false, code: 'invalid_payload' });
+  }
+  return sendAccountServiceCommunityIndexRequest(destination, request, schema, signal);
 }
 
 export function publishCommunityListingToDestination(
@@ -246,9 +237,8 @@ export function publishCommunityListingToDestination(
   input: CommunityIndexPublishInputV1,
   signal?: AbortSignal,
 ) {
-  return destination.kind === 'account_service'
-    ? publishCommunityListingToAccountService(destination, input, signal)
-    : publishCommunityListing(destination.scope, input, signal);
+  return executePublisherMutation(destination, COMMUNITY_INDEX_ACTION_IDS_V1.publish, input,
+    CommunityIndexPublishReceiptV1Schema, signal);
 }
 
 export function publishCommunityListingVersionToDestination(
@@ -257,25 +247,24 @@ export function publishCommunityListingVersionToDestination(
   input: CommunityIndexVersionInputV1,
   signal?: AbortSignal,
 ) {
-  return destination.kind === 'account_service'
-    ? publishCommunityListingVersionToAccountService(destination, slug, input, signal)
-    : publishCommunityListingVersion(destination.scope, slug, input, signal);
+  return executePublisherMutation(destination, COMMUNITY_INDEX_ACTION_IDS_V1.publishVersion, { ...input, slug },
+    CommunityIndexPublishReceiptV1Schema, signal);
 }
 
 export function updateCommunityListingMetadata(
-  scope: ServerAccountScope, slug: string, patch: CommunityIndexMetadataPatchV1, signal?: AbortSignal,
+  destination: StorePublishDestination, slug: string, patch: CommunityIndexMetadataPatchV1, signal?: AbortSignal,
 ) {
-  return executeCommunityIndexAction(scope, COMMUNITY_INDEX_ACTION_IDS_V1.updateMetadata, { ...patch, slug },
+  return executePublisherMutation(destination, COMMUNITY_INDEX_ACTION_IDS_V1.updateMetadata, { ...patch, slug },
     CommunityIndexListingUpdateReceiptV1Schema, signal);
 }
 
-export function withdrawCommunityListing(scope: ServerAccountScope, slug: string, signal?: AbortSignal) {
-  return executeCommunityIndexAction(scope, COMMUNITY_INDEX_ACTION_IDS_V1.withdraw, { slug },
+export function withdrawCommunityListing(destination: StorePublishDestination, slug: string, signal?: AbortSignal) {
+  return executePublisherMutation(destination, COMMUNITY_INDEX_ACTION_IDS_V1.withdraw, { slug },
     CommunityIndexListingUpdateReceiptV1Schema, signal);
 }
 
-export function appealCommunityListing(scope: ServerAccountScope, slug: string, details: string, signal?: AbortSignal) {
-  return executeCommunityIndexAction(scope, COMMUNITY_INDEX_ACTION_IDS_V1.appeal, { slug, details },
+export function appealCommunityListing(destination: StorePublishDestination, slug: string, details: string, signal?: AbortSignal) {
+  return executePublisherMutation(destination, COMMUNITY_INDEX_ACTION_IDS_V1.appeal, { slug, details },
     CommunityIndexReportReceiptV1Schema, signal);
 }
 

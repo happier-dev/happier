@@ -10,6 +10,8 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
@@ -23,13 +25,16 @@ import {
   publishCommunityListingToDestination,
   publishCommunityListingVersionToDestination,
   storePublishDestinationIndexUrl,
+  storePublishDestinationForListing,
   type CommunityIndexPublisherFailure,
   type StorePublishDestination,
 } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import type { StorePublishedAsV1 } from '@happier-dev/protocol/registries';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { StoreItemMark } from '../catalog/StoreItemMark';
 import { StorePayloadPreview } from '../catalog/StorePayloadPreviewView';
@@ -56,14 +61,14 @@ export type StorePublishSheetProps = CustomModalInjectedProps &
     publishedAs?: StorePublishedAsV1;
     /** Available publish destinations (Home index and/or connected Account Service Community Index). */
     destinations?: readonly StorePublishDestination[];
-    onPublished?: (receipt: Readonly<{ slug: string; version: string; indexUrl: string }>) => Promise<void> | void;
-    onOpenMyListings?: () => void;
+    onPublished?: (receipt: Readonly<{ slug: string; version: string; indexUrl: string }>) => Promise<void | boolean> | void | boolean;
   }>;
 
+type PublicationReceipt = Readonly<{ slug: string; version: string; destination: StorePublishDestination }>;
 type Phase =
   | Readonly<{ kind: 'draft'; failure: CommunityIndexPublisherFailure | null }>
   | Readonly<{ kind: 'publishing' }>
-  | Readonly<{ kind: 'published'; slug: string; version: string }>;
+  | (Readonly<{ kind: 'published'; sourceLink: 'saving' | 'saved' | 'failed' }> & PublicationReceipt);
 
 
 /**
@@ -78,6 +83,7 @@ export function StorePublishSheet(
   const pluginTheme = usePluginUiTheme(theme);
   const phone = useDeviceType() === 'phone';
   const gutter = useFlowSheetGutterPx();
+  const router = useRouter();
   const profileName = useProfile((profile) => profile.name ?? null);
   const [draft, setDraft] = React.useState<StorePublishDraft>(() => ({
     title: props.name,
@@ -98,11 +104,13 @@ export function StorePublishSheet(
     [props.scope],
   );
   const destinations = React.useMemo<readonly StorePublishDestination[]>(
-    () => (props.destinations && props.destinations.length > 0 ? props.destinations : [defaultDestination]),
+    () => props.destinations ?? [defaultDestination],
     [defaultDestination, props.destinations],
   );
-  const [selectedDestinationId, setSelectedDestinationId] = React.useState<string>(() => destinations[0]!.id);
-  const selectedDestination = destinations.find((item) => item.id === selectedDestinationId) ?? destinations[0]!;
+  const [selectedDestinationId, setSelectedDestinationId] = React.useState<string | null>(null);
+  const selectedDestination = props.publishedAs
+    ? storePublishDestinationForListing(destinations, props.publishedAs)
+    : selectedDestinationId === null ? destinations[0] : destinations.find(item => item.id === selectedDestinationId);
   const [consent, setConsent] = React.useState(false);
   const [phase, setPhase] = React.useState<Phase>({
     kind: 'draft',
@@ -120,10 +128,25 @@ export function StorePublishSheet(
   );
   const input = buildStorePublishInput(draft, props.publication);
   const byline = draft.byline.trim();
-  const { setChrome, onClose, onOpenMyListings, publishedAs, onPublished, publication } = props;
+  const { setChrome, onClose, publishedAs, onPublished, publication } = props;
+
+  const saveSourceLink = React.useCallback(async (receipt: PublicationReceipt) => {
+    setPhase({ kind: 'published', ...receipt, sourceLink: 'saving' });
+    let saved = false;
+    try {
+      saved = await onPublished?.({
+        slug: receipt.slug,
+        version: receipt.version,
+        indexUrl: storePublishDestinationIndexUrl(receipt.destination),
+      }) !== false;
+    } catch {
+      // The listing already exists. Retry writes only its link on the source item.
+    }
+    setPhase({ ...receipt, kind: 'published', sourceLink: saved ? 'saved' : 'failed' });
+  }, [onPublished]);
 
   const publish = React.useCallback(async () => {
-    if (!consent) return;
+    if (!consent || !selectedDestination) return;
     if (!publishedAs && !input) return;
     setPhase({ kind: 'publishing' });
     const result = publishedAs
@@ -132,22 +155,14 @@ export function StorePublishSheet(
           payload: publication.payload,
         })
       : await publishCommunityListingToDestination(selectedDestination, input!);
-    if (result.ok) {
-      try {
-        await onPublished?.({ ...result.value, indexUrl: storePublishDestinationIndexUrl(selectedDestination) });
-      } catch {
-        // Recording source identity must never hide an already-committed publication receipt.
-      }
-    }
-    setPhase(
-      result.ok
-        ? { kind: 'published', ...result.value }
-        : { kind: 'draft', failure: result },
-    );
-  }, [consent, input, onPublished, publication.payload, publishedAs, selectedDestination]);
+    if (result.ok) await saveSourceLink({ ...result.value, destination: selectedDestination });
+    else setPhase({ kind: 'draft', failure: result });
+  }, [consent, input, publication.payload, publishedAs, saveSourceLink, selectedDestination]);
 
   const published = phase.kind === 'published';
-  const canPublish = phase.kind === 'draft' && consent && (publishedAs !== undefined || input !== null);
+  const publishedSlug = published ? phase.slug : null;
+  const publishedDestinationId = published ? phase.destination.id : null;
+  const canPublish = phase.kind === 'draft' && consent && selectedDestination !== undefined && (publishedAs !== undefined || input !== null);
   const title = draft.title.trim() || props.name;
   React.useEffect(() => {
     setChrome?.({
@@ -162,14 +177,20 @@ export function StorePublishSheet(
         <CorePluginUiPresentationScope inherit>
         {published ? (
         <ModalCardFooterActions>
-          {onOpenMyListings ? (
+          {publishedSlug && publishedDestinationId ? (
             <RoundButton
               display="secondary"
               title={t('capabilities.store.community.publish.openMyListings')}
               testID="store.publish.mine"
               onPress={() => {
                 onClose();
-                onOpenMyListings();
+                const href = buildPluginsHomeRoute('app', {
+                  view: 'mine',
+                  listing: publishedSlug,
+                  listingDestination: publishedDestinationId,
+                });
+                const result = runGuardedNavigation(() => router.push(href as Parameters<typeof router.push>[0]));
+                if (result !== true) fireAndForget(result, { tag: 'StorePublishSheet.openMyListings' });
               }}
             />
           ) : null}
@@ -213,11 +234,13 @@ export function StorePublishSheet(
     canPublish,
     consent,
     onClose,
-    onOpenMyListings,
     phase.kind,
     props.name,
     publish,
     published,
+    publishedDestinationId,
+    publishedSlug,
+    router,
     setChrome,
     title,
   ]);
@@ -228,11 +251,11 @@ export function StorePublishSheet(
     { label: t('capabilities.store.community.publish.licence'), value: storePublishLicenceName(draft) },
     ...(published
       ? [
-          { label: t('capabilities.store.community.publish.listedOn'), value: selectedDestination.label },
+          { label: t('capabilities.store.community.publish.listedOn'), value: phase.destination.label },
           { label: t('capabilities.store.community.publish.link'), value: phase.slug },
           { label: t('capabilities.store.community.publish.version'), value: `v${phase.version}` },
         ]
-      : [{ label: t('capabilities.store.community.publish.listedOn'), value: selectedDestination.label }]),
+      : selectedDestination ? [{ label: t('capabilities.store.community.publish.listedOn'), value: selectedDestination.label }] : []),
   ];
   const preview = (
     <View style={styles.preview} testID="store.publish.preview">
@@ -285,6 +308,19 @@ export function StorePublishSheet(
         >
           {preview}
           <HappierMetadata theme={pluginTheme} entries={facts} />
+          {phase.sourceLink === 'failed' ? (
+            <SurfaceStateCard
+              kind="warning"
+              size="line"
+              title={t('capabilities.store.community.publish.sourceLinkFailed')}
+              testID="store.publish.sourceLink.failed"
+              action={{
+                label: t('common.retry'),
+                testID: 'store.publish.sourceLink.retry',
+                onPress: () => { void saveSourceLink(phase); },
+              }}
+            />
+          ) : null}
         </View>
       </CorePluginUiPresentationScope>
     );
@@ -312,7 +348,7 @@ export function StorePublishSheet(
     <CorePluginUiPresentationScope>
       <View style={[styles.grid(phone), { paddingHorizontal: gutter }]}>
         <View style={styles.form}>
-          {destinations.length > 1 ? (
+          {!publishedAs && destinations.length > 1 ? (
             <HappierField
               label={t('capabilities.store.community.publish.destinationLabel')}
               description={t('capabilities.store.community.publish.destinationHint')}
@@ -326,7 +362,7 @@ export function StorePublishSheet(
                   title: dest.label,
                 }))}
                 accessibilityLabel={t('capabilities.store.community.publish.destinationLabel')}
-                value={selectedDestination.id}
+                value={selectedDestination?.id ?? null}
                 disabled={disabled}
                 onChange={setSelectedDestinationId}
                 testIDPrefix="store.publish.destination"
@@ -453,12 +489,12 @@ export function StorePublishSheet(
               ))
             )}
           </View> : null}
-          {phase.kind === 'draft' && phase.failure ? (
+          {phase.kind === 'draft' && (phase.failure || !selectedDestination) ? (
             <SurfaceStateCard
               kind="error"
               size="line"
               testID="store.publish.failure"
-              title={storePublishFailureMessage(phase.failure)}
+              title={storePublishFailureMessage(phase.failure ?? { ok: false, code: 'not_found' })}
             />
           ) : null}
         </View>

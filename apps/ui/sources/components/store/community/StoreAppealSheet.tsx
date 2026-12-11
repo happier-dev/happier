@@ -17,15 +17,15 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import {
   appealCommunityListing,
   type CommunityIndexPublisherFailure,
+  type StorePublishDestination,
 } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
 import { storePublishFailureMessage } from '../publish/storePublication';
 
 export type StoreAppealSheetProps = CustomModalInjectedProps &
   Readonly<{
-    scope: ServerAccountScope;
+    destination: StorePublishDestination;
     slug: string;
   }>;
 
@@ -49,15 +49,15 @@ export function StoreAppealSheet(
     kind: 'draft',
     failure: null,
   });
-  const { setChrome, onClose, scope, slug } = props;
+  const { setChrome, onClose, destination, slug } = props;
   const canSend = phase.kind === 'draft' && details.trim().length > 0;
 
   const send = React.useCallback(async () => {
     if (!canSend) return;
     setPhase({ kind: 'sending' });
-    const result = await appealCommunityListing(scope, slug, details.trim());
+    const result = await appealCommunityListing(destination, slug, details.trim());
     setPhase(result.ok ? { kind: 'sent' } : { kind: 'draft', failure: result });
-  }, [canSend, details, scope, slug]);
+  }, [canSend, destination, details, slug]);
 
   const sent = phase.kind === 'sent';
   React.useEffect(() => {

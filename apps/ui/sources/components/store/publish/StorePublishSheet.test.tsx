@@ -43,7 +43,7 @@ afterEach(async () => {
   await standardCleanup();
 });
 
-async function open(answer: (request: ServedHomeRequest) => Response) {
+async function open(answer: (request: ServedHomeRequest) => Response, onPublished?: () => Promise<boolean>) {
   const posts: ServedHomeRequest[] = [];
   served = await serveActionHomes({
     homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
@@ -57,6 +57,7 @@ async function open(answer: (request: ServedHomeRequest) => Response) {
     scope: { serverId: served.homes.home!.id, accountId },
     name: 'Line icons',
     publication: { registryKind: 'asset', payload: pack, removed: [] },
+    onPublished,
   });
   const screen = await renderScreen(<ModalProvider />);
   return { screen, posts };
@@ -72,6 +73,26 @@ async function fillAndConsent(
 }
 
 describe('Publish to Store', () => {
+  it('keeps the published receipt and retries saving its source link without publishing twice', async () => {
+    let attempts = 0;
+    const { screen, posts } = await open(
+      () => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }),
+      async () => ++attempts > 1,
+    );
+    try {
+      await fillAndConsent(screen);
+      await screen.pressByTestIdAsync('store.publish.primary');
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
+      expect(screen.findByTestId('store.publish.sourceLink.failed')).not.toBeNull();
+      await screen.pressByTestIdAsync('store.publish.sourceLink.retry');
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.sourceLink.failed')).toBeNull());
+      expect(screen.getTextContent()).toContain('line-icons');
+      expect(posts).toHaveLength(1);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('publishes only after the plaintext consent, sending the confirmed listing and the owner payload unchanged', async () => {
     const { screen, posts } = await open(() =>
       Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }),
@@ -187,7 +208,7 @@ describe('Publish to Store', () => {
     }
   });
 
-  it('lets a self-hosted user select the Account Service Community destination, acquires a scoped publisher credential, and publishes there', async () => {
+  it.each([false, true])('publishes from a self-hosted Home to the selected or recorded Account Service (republish: %s)', async (republish) => {
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     const cloudEndpoint = 'https://cloud.example.test';
     const cloudIdentityId = 'srv_cloud_community';
@@ -212,12 +233,12 @@ describe('Publish to Store', () => {
           if (request.path === '/v1/account-directory/community-index/publisher-credential') {
             return Response.json({ token: scopedPublisherToken });
           }
-          if (request.path === '/v1/community-index/listings') {
+          if (request.path === (republish ? '/v1/community-index/listings/line-icons/versions' : '/v1/community-index/listings')) {
             return Response.json({ slug: 'line-icons', version: '3' }, { status: 201 });
           }
           return undefined;
         }
-        if (request.path === '/v1/community-index/listings') {
+        if (request.path.startsWith('/v1/community-index/listings')) {
           homePosts.push(request);
           return Response.json({ slug: 'line-icons', version: '3' }, { status: 201 });
         }
@@ -234,6 +255,7 @@ describe('Publish to Store', () => {
       scope: { serverId: homeId, accountId },
       name: 'Line icons',
       publication: { registryKind: 'asset', payload: pack, removed: [] },
+      ...(republish ? { publishedAs: { indexUrl: cloudEndpoint, listingId: 'line-icons' } } : {}),
       destinations: [
         { kind: 'home', id: `home:${homeId}`, label: 'Self-hosted Home', scope: { serverId: homeId, accountId } },
         {
@@ -247,19 +269,19 @@ describe('Publish to Store', () => {
     });
     const screen = await renderScreen(<ModalProvider />);
     try {
-      await screen.pressByTestIdAsync(`store.publish.destination:account-service:${cloudIdentityId}`);
+      if (!republish) await screen.pressByTestIdAsync(`store.publish.destination:account-service:${cloudIdentityId}`);
       await fillAndConsent(screen);
       await screen.pressByTestIdAsync('store.publish.primary');
 
-      await vi.waitFor(() => expect(cloudRequests).toHaveLength(2));
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
       expect(homePosts).toHaveLength(0);
+      expect(cloudRequests).toHaveLength(2);
       expect(cloudRequests[0]!.path).toBe('/v1/account-directory/community-index/publisher-credential');
       expect(cloudRequests[0]!.method).toBe('POST');
       expect(cloudRequests[0]!.auth).toBe(`Bearer ${directoryToken}`);
-      expect(cloudRequests[1]!.path).toBe('/v1/community-index/listings');
+      expect(cloudRequests[1]!.path).toBe(republish ? '/v1/community-index/listings/line-icons/versions' : '/v1/community-index/listings');
       expect(cloudRequests[1]!.method).toBe('POST');
       expect(cloudRequests[1]!.auth).toBe(`Bearer ${scopedPublisherToken}`);
-      await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
       expect(screen.getTextContent()).toContain('Happier Community (Cloud)');
     } finally {
       await screen.unmount();

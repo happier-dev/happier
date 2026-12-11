@@ -13,6 +13,8 @@ import {
   resetServerFeaturesClientForTests,
 } from '@/sync/api/capabilities/serverFeaturesClient';
 import { getStorage } from '@/sync/domains/state/storage';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { setAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 
 vi.mock('react-native', async () =>
@@ -89,17 +91,29 @@ afterEach(async () => {
   await standardCleanup();
 });
 
-async function open(slug: string | null) {
+async function open(slug: string | null, remote = false) {
   const writes: ServedHomeRequest[] = [];
   let reads = 0;
   const features = createRootLayoutFeaturesResponse();
-  if (!tryWriteServerEnabledBitInPlace(features, 'communityIndex', true))
+  if (!tryWriteServerEnabledBitInPlace(features, 'communityIndex', !remote)
+    || !tryWriteServerEnabledBitInPlace(features, 'happierCloud.publishToCommunity', remote))
     throw new Error('Unable to enable the Community Index');
+  const endpoint = 'https://community.example.test';
+  const serverIdentityId = 'srv_community_publisher';
   served = await serveActionHomes({
-    homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
+    homes: [
+      { key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true },
+      ...(remote ? [{ key: 'community', serverUrl: endpoint, serverIdentityId, accountId: 'publisher-at-service', currentAccount: true }] : []),
+    ],
     route: (request) => {
       if (request.path === '/v1/features') return Response.json(features);
+      if (request.home === 'community' && request.path === '/v1/account-directory/community-index/publisher-credential') {
+        return Response.json({ token: 'community-publisher-credential' });
+      }
       if (!request.path.startsWith('/v1/community-index/')) return undefined;
+      if (remote && (request.home !== 'community' || request.headers.get('authorization') !== 'Bearer community-publisher-credential')) {
+        return Response.json({ error: 'not_found' }, { status: 404 });
+      }
       if (request.path === '/v1/community-index/mine') {
         reads += 1;
         return Response.json({ listings: LISTINGS });
@@ -111,6 +125,11 @@ async function open(slug: string | null) {
       return Response.json({ slug: slugOf });
     },
   });
+  if (remote) {
+    await setAccountServiceEndpoint({ url: endpoint, serverIdentityId, source: 'user' });
+    const token = `header.${btoa(JSON.stringify({ sub: 'publisher-at-service' }))}.sig`;
+    await TokenStorage.accountDirectoryAuthCredentials.set({ endpoint, serverIdentityId }, { token });
+  }
   const serverId = served.homes.home!.id;
   primeServerFeaturesSnapshot({
     serverId,
@@ -162,8 +181,8 @@ describe('Store → My listings', () => {
     }
   });
 
-  it('saves only the changed details, never a version or the kind', async () => {
-    const { screen, writes } = await open('warm-paper');
+  it.each([false, true])('saves only changed details, without a new version (Account Service: %s)', async (remote) => {
+    const { screen, writes } = await open('warm-paper', remote);
     try {
       await vi.waitFor(() =>
         expect(screen.findByTestId('store.mine.details.title')).not.toBeNull(),
@@ -205,8 +224,8 @@ describe('Store → My listings', () => {
     }
   });
 
-  it('sends an appeal on a restricted listing from its page', async () => {
-    const { screen, writes } = await open('pricing-page-kit');
+  it.each([false, true])('sends an appeal from the restricted listing page (Account Service: %s)', async (remote) => {
+    const { screen, writes } = await open('pricing-page-kit', remote);
     try {
       await vi.waitFor(() =>
         expect(screen.findByTestId('store.mine.appeal')).not.toBeNull(),
@@ -246,19 +265,20 @@ describe('Store → My listings', () => {
     }
   });
 
-  it('withdraws only after the destructive confirm', async () => {
-    modal.confirm = false;
-    const { screen, writes } = await open('warm-paper');
+  it.each([false, true])('withdraws only after the destructive confirm (Account Service: %s)', async (remote) => {
+    const { screen, writes } = await open('warm-paper', remote);
     try {
       await vi.waitFor(() =>
         expect(screen.findByTestId('store.mine.withdraw')).not.toBeNull(),
       );
-      await screen.pressByTestIdAsync('store.mine.withdraw');
-      await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+      modal.confirm = false;
+      vi.mocked(Modal.confirm).mockClear();
+      screen.pressByTestId('store.mine.withdraw');
+      expect(Modal.confirm).toHaveBeenCalledTimes(1);
       expect(writes).toHaveLength(0);
 
       modal.confirm = true;
-      await screen.pressByTestIdAsync('store.mine.withdraw');
+      screen.pressByTestId('store.mine.withdraw');
       await vi.waitFor(() => expect(writes).toHaveLength(1));
       expect(writes[0]!.method).toBe('DELETE');
       expect(writes[0]!.path).toBe(

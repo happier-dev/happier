@@ -15,12 +15,16 @@ vi.mock('react-native', async () =>
 const {
   appealCommunityListing,
   resolveStorePublishDestinations,
-  publishCommunityListing,
+  publishCommunityListingToDestination,
   readMyCommunityListings,
   reportCommunityListing,
   updateCommunityListingMetadata,
   withdrawCommunityListing,
 } = await import('./apiCommunityIndexPublisher');
+
+function homeDestination(scope: Readonly<{ serverId: string; accountId: string }>) {
+  return { kind: 'home' as const, id: `home:${scope.serverId}`, label: 'Home', scope };
+}
 
 const accountId = 'account-publisher';
 const pack: CommunityIndexPublishInputV1 = {
@@ -103,7 +107,7 @@ describe('Community Index publisher client', () => {
     storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1 } }));
 
     try {
-      await expect(publishCommunityListing(scope, pack)).resolves.toMatchObject({ ok: false, code: 'action' });
+      await expect(publishCommunityListingToDestination(homeDestination(scope), pack)).resolves.toMatchObject({ ok: false, code: 'action' });
       expect(seen).toEqual([]);
     } finally {
       storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1 }) } }));
@@ -121,7 +125,7 @@ describe('Community Index publisher client', () => {
       );
     });
 
-    await expect(publishCommunityListing(scope, pack)).resolves.toEqual({
+    await expect(publishCommunityListingToDestination(homeDestination(scope), pack)).resolves.toEqual({
       ok: true,
       value: { slug: 'line-icons', version: '3' },
     });
@@ -150,15 +154,15 @@ describe('Community Index publisher client', () => {
         : undefined,
     );
 
-    await expect(publishCommunityListing(scope, pack)).resolves.toEqual({
+    await expect(publishCommunityListingToDestination(homeDestination(scope), pack)).resolves.toEqual({
       ok: false,
       code: 'slug_taken',
     });
-    await expect(publishCommunityListing(scope, pack)).resolves.toEqual({
+    await expect(publishCommunityListingToDestination(homeDestination(scope), pack)).resolves.toEqual({
       ok: false,
       code: 'byline_changed',
     });
-    await expect(publishCommunityListing(scope, pack)).resolves.toEqual({
+    await expect(publishCommunityListingToDestination(homeDestination(scope), pack)).resolves.toEqual({
       ok: false,
       code: 'quota_exceeded',
       quota: {
@@ -168,7 +172,7 @@ describe('Community Index publisher client', () => {
         usedBytes: 480,
       },
     });
-    await expect(publishCommunityListing(scope, pack)).resolves.toEqual({
+    await expect(publishCommunityListingToDestination(homeDestination(scope), pack)).resolves.toEqual({
       ok: false,
       code: 'not_found',
     });
@@ -177,7 +181,7 @@ describe('Community Index publisher client', () => {
   it('preserves the publisher appeal refusal from the Home Action', async () => {
     const scope = await serve(request => request.path.endsWith('/appeal')
       ? Response.json({ error: 'community_index_not_found' }, { status: 404 }) : undefined);
-    await expect(appealCommunityListing(scope, 'line-icons', 'Appeal details')).resolves.toEqual({
+    await expect(appealCommunityListing(homeDestination(scope), 'line-icons', 'Appeal details')).resolves.toEqual({
       ok: false, code: 'community_index_not_found',
     });
   });
@@ -196,20 +200,20 @@ describe('Community Index publisher client', () => {
       return Response.json({ slug: 'line-icons' });
     });
 
-    await expect(readMyCommunityListings(scope)).resolves.toEqual({
+    await expect(readMyCommunityListings(homeDestination(scope))).resolves.toEqual({
       ok: true,
       value: { listings: [listing] },
     });
     await expect(
-      updateCommunityListingMetadata(scope, 'line-icons', {
+      updateCommunityListingMetadata(homeDestination(scope), 'line-icons', {
         summary: 'New words.',
       }),
     ).resolves.toEqual({ ok: true, value: { slug: 'line-icons' } });
     await expect(
-      withdrawCommunityListing(scope, 'line-icons'),
+      withdrawCommunityListing(homeDestination(scope), 'line-icons'),
     ).resolves.toEqual({ ok: true, value: { slug: 'line-icons' } });
     await expect(
-      appealCommunityListing(scope, 'line-icons', 'The mark is my own.'),
+      appealCommunityListing(homeDestination(scope), 'line-icons', 'The mark is my own.'),
     ).resolves.toEqual({ ok: true, value: { id: 'report-9' } });
     await expect(
       reportCommunityListing(scope, 'line-icons', {

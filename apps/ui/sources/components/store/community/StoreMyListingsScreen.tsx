@@ -28,15 +28,14 @@ import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/Markdow
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { Modal } from '@/modal';
 import {
   readMyCommunityListings,
   updateCommunityListingMetadata,
   withdrawCommunityListing,
   type CommunityIndexPublisherFailure,
+  type StorePublishDestination,
 } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -56,6 +55,7 @@ import {
   type StorePublishDraft,
   type StorePublishLicence,
 } from '../publish/storePublication';
+import { useStorePublishDestinations } from '../publish/useStorePublishDestinations';
 import { showStoreAppealSheet } from './StoreAppealSheet';
 
 type MyListing = Extract<
@@ -152,64 +152,76 @@ function StatusBadge(
   );
 }
 
+type OwnedListing = Readonly<{ destination: StorePublishDestination; listing: MyListing }>;
+const NO_DESTINATIONS: readonly StorePublishDestination[] = [];
+
 type ListingsState = Readonly<{
-  listings: readonly MyListing[] | null;
+  destinations: readonly StorePublishDestination[];
+  listings: readonly OwnedListing[] | null;
   failure: CommunityIndexPublisherFailure | null;
   loading: boolean;
 }>;
 
-/** One read of the publisher's listings per open; mutations patch the held list so nothing refetches. */
-function useMyListings(scope: ServerAccountScope | null, enabled: boolean) {
-  const [state, setState] = React.useState<ListingsState>({
-    listings: null,
-    failure: null,
-    loading: false,
-  });
-  const serverId = scope?.serverId;
-  const accountId = scope?.accountId;
-  const load = React.useCallback(async () => {
-    if (!serverId || !accountId) return;
-    // The last list stays while a retry or refresh runs.
-    setState((current) => ({ ...current, loading: true }));
-    const result = await readMyCommunityListings({ serverId, accountId });
-    setState((current) =>
-      result.ok
-        ? { listings: result.value.listings, failure: null, loading: false }
-        : { listings: current.listings, failure: result, loading: false },
-    );
-  }, [accountId, serverId]);
-  React.useEffect(() => {
-    if (enabled) void load();
-  }, [enabled, load]);
-  const patch = React.useCallback(
-    (slug: string, change: (listing: MyListing) => MyListing) => {
-      setState((current) => ({
-        ...current,
-        listings:
-          current.listings?.map((listing) =>
-            listing.slug === slug ? change(listing) : listing,
-          ) ?? null,
-      }));
-    },
-    [],
-  );
-  return { ...state, reload: load, patch };
+function listingKey({ destination, listing }: OwnedListing): string {
+  return JSON.stringify([destination.id, listing.slug]);
 }
 
-/**
- * Store → My listings (`/plugins?view=mine`, Plan B FB5): what this Account published to its Home's Community
- * Index, with each listing's status and reports. A listing opens its own page (`&listing=<slug>`) for details,
- * versions, an appeal when restricted, and withdrawal.
- */
+/** Read once per destination on open. Mutations patch the addressed listing in the held results. */
+function useMyListings(destinations: readonly StorePublishDestination[]) {
+  const [state, setState] = React.useState<ListingsState>();
+  const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
+  React.useEffect(() => {
+    if (destinations.length === 0) return;
+    const request = new AbortController();
+    setState(current => ({
+      destinations,
+      listings: current?.destinations === destinations ? current.listings : null,
+      failure: null,
+      loading: true,
+    }));
+    void Promise.all(destinations.map(async destination => ({
+      destination, result: await readMyCommunityListings(destination, request.signal),
+    }))).then(results => {
+      if (request.signal.aborted) return;
+      setState(current => {
+        const listings = results.flatMap(({ destination, result }) => result.ok
+          ? result.value.listings.map(listing => ({ destination, listing }))
+          : current?.listings?.filter(row => row.destination === destination) ?? []);
+        const failure = results.find(({ result }) => !result.ok)?.result;
+        return {
+          destinations,
+          listings: listings.length > 0 || results.some(({ result }) => result.ok) ? listings : null,
+          failure: failure && !failure.ok ? failure : null,
+          loading: false,
+        };
+      });
+    });
+    return () => request.abort();
+  }, [attempt, destinations]);
+  const patch = React.useCallback((entry: OwnedListing, change: (listing: MyListing) => MyListing) => {
+    const key = listingKey(entry);
+    setState(current => current?.destinations === destinations ? {
+      ...current,
+      listings: current.listings?.map(row => listingKey(row) === key ? { ...row, listing: change(row.listing) } : row) ?? null,
+    } : current);
+  }, [destinations]);
+  const held = state?.destinations === destinations ? state : null;
+  return { listings: held?.listings ?? null, failure: held?.failure ?? null, loading: held?.loading ?? destinations.length > 0, reload: retry, patch };
+}
+
+/** My listings reads from the Index that owns the listing, including a connected service. */
 export function StoreMyListingsScreen(
-  props: Readonly<{ slug: string | null }>,
+  props: Readonly<{ slug: string | null; destinationId?: string }>,
 ): React.ReactNode {
   const scope = useAccountSettingsScope();
-  const available = useFeatureEnabled('communityIndex', {
-    scopeKind: 'spawn',
-    serverId: scope?.serverId,
-  });
-  const mine = useMyListings(scope, available);
+  const { destinations, loading } = useStorePublishDestinations(scope);
+  const requested = React.useMemo(() => {
+    if (loading) return NO_DESTINATIONS;
+    return props.destinationId === undefined
+      ? destinations
+      : destinations.filter(destination => destination.id === props.destinationId);
+  }, [destinations, loading, props.destinationId]);
+  const mine = useMyListings(requested);
   const router = useRouter();
   const go = React.useCallback(
     (href: string) => {
@@ -221,13 +233,11 @@ export function StoreMyListingsScreen(
     },
     [router],
   );
-  const listing =
-    props.slug === null
-      ? null
-      : (mine.listings?.find((row) => row.slug === props.slug) ?? null);
+  const matches = mine.listings?.filter(row => row.listing.slug === props.slug);
+  const entry = matches?.length === 1 ? matches[0] : matches?.find(row => row.destination.kind === 'home');
 
   let body: React.ReactNode;
-  if (!scope || !available)
+  if (requested.length === 0 && !loading)
     body = (
       <SurfaceStateCard
         testID="store.mine.unavailable"
@@ -253,12 +263,12 @@ export function StoreMyListingsScreen(
     );
   else if (mine.listings === null) body = null;
   else if (props.slug !== null)
-    return listing ? (
+    return entry ? (
       <ListingDetail
-        key={listing.slug}
-        scope={scope}
-        listing={listing}
-        onChange={(change) => mine.patch(listing.slug, change)}
+        key={listingKey(entry)}
+        destination={entry.destination}
+        listing={entry.listing}
+        onChange={(change) => mine.patch(entry, change)}
       />
     ) : (
       <ItemList pageColumn="wide" testID="store.mine.detail">
@@ -289,16 +299,18 @@ export function StoreMyListingsScreen(
         <List
           testID="store.mine.rows"
           items={mine.listings}
-          keyForItem={(row) => row.slug}
+          keyForItem={listingKey}
           pageLayout={LIST_LAYOUT}
           renderItem={(row) => (
             <ListingRow
-              listing={row}
+              listing={row.listing}
+              destinationLabel={destinations.length > 1 ? row.destination.label : undefined}
               onOpen={() =>
                 go(
                   buildPluginsHomeRoute('app', {
                     view: 'mine',
-                    listing: row.slug,
+                    listing: row.listing.slug,
+                    listingDestination: row.destination.id,
                   }),
                 )
               }
@@ -309,7 +321,7 @@ export function StoreMyListingsScreen(
     );
 
   const restricted =
-    mine.listings?.find((row) => row.status === 'restricted') ?? null;
+    mine.listings?.find((row) => row.listing.status === 'restricted') ?? null;
   return (
     <CorePluginUiPresentationScope>
       <ItemList
@@ -324,14 +336,14 @@ export function StoreMyListingsScreen(
             alwaysShowTitle
             description={t('capabilities.store.community.mine.subtitle')}
           />
-          {mine.listings === null && mine.loading && !mine.failure ? (
+          {mine.listings === null && (loading || mine.loading) && !mine.failure ? (
             <ItemGroup surface="none" testID="store.mine.loading">
               <SkeletonRows rows={3} accessibilityLabel={t('common.loading')} />
             </ItemGroup>
           ) : null}
-          {scope && restricted ? (
+          {restricted ? (
             <View style={styles.inset}>
-              <RestrictedNotice scope={scope} listing={restricted} />
+              <RestrictedNotice destination={restricted.destination} listing={restricted.listing} />
             </View>
           ) : null}
           {mine.listings !== null && mine.failure ? (
@@ -366,7 +378,7 @@ export function StoreMyListingsScreen(
 }
 
 function ListingRow(
-  props: Readonly<{ listing: MyListing; onOpen: () => void }>,
+  props: Readonly<{ listing: MyListing; destinationLabel?: string; onOpen: () => void }>,
 ) {
   const { listing } = props;
   const version = currentVersion(listing)?.version ?? '';
@@ -374,11 +386,11 @@ function ListingRow(
     <CapabilityRow
       testID={`store.mine.row.${listing.slug}`}
       title={listing.title}
-      description={t('capabilities.store.community.mine.row', {
+      description={[props.destinationLabel, t('capabilities.store.community.mine.row', {
         kind: listingKindWord(listing.kind),
         version,
         licence: listing.license,
-      })}
+      })].filter(Boolean).join(' · ')}
       mark={<ListingMark listing={listing} size={ROW_MARK_PX} />}
       dimmed={listing.status === 'withdrawn'}
       divider={false}
@@ -409,9 +421,9 @@ function ListingRow(
 
 /** A restricted listing says why and how to answer, once, above everything else. */
 function RestrictedNotice(
-  props: Readonly<{ scope: ServerAccountScope; listing: MyListing }>,
+  props: Readonly<{ destination: StorePublishDestination; listing: MyListing }>,
 ) {
-  const { scope, listing } = props;
+  const { destination, listing } = props;
   return (
     <SurfaceStateCard
       testID="store.mine.restricted"
@@ -427,7 +439,7 @@ function RestrictedNotice(
       })}
       action={{
         label: t('capabilities.store.community.mine.appeal'),
-        onPress: () => showStoreAppealSheet({ scope, slug: listing.slug }),
+        onPress: () => showStoreAppealSheet({ destination, slug: listing.slug }),
         testID: 'store.mine.appeal',
       }}
     />
@@ -491,12 +503,12 @@ type SavePhase =
 
 function ListingDetail(
   props: Readonly<{
-    scope: ServerAccountScope;
+    destination: StorePublishDestination;
     listing: MyListing;
     onChange: (change: (listing: MyListing) => MyListing) => void;
   }>,
 ) {
-  const { scope, listing, onChange } = props;
+  const { destination, listing, onChange } = props;
   const { theme } = useUnistyles();
   const [draft, setDraft] = React.useState<DetailsDraft>(() =>
     draftOf(listing),
@@ -526,7 +538,7 @@ function ListingDetail(
     if (!patch) return;
     setSave({ kind: 'saving' });
     const result = await updateCommunityListingMetadata(
-      scope,
+      destination,
       listing.slug,
       patch,
     );
@@ -565,7 +577,7 @@ function ListingDetail(
       },
     );
     if (!confirmed) return;
-    const result = await withdrawCommunityListing(scope, listing.slug);
+    const result = await withdrawCommunityListing(destination, listing.slug);
     if (!result.ok) {
       setWithdrawFailure(result);
       return;
@@ -617,7 +629,7 @@ function ListingDetail(
           />
           {listing.status === 'restricted' ? (
             <View style={styles.inset}>
-              <RestrictedNotice scope={scope} listing={listing} />
+              <RestrictedNotice destination={destination} listing={listing} />
             </View>
           ) : null}
 

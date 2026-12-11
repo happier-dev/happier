@@ -18,6 +18,7 @@ import { kindCopy } from '@/components/store/catalog/storeKindCopy';
 import { STORE_KIND_ORDER } from '@/components/store/catalog/storeKinds';
 import { STORE_KIND_GLYPHS } from '@/components/store/catalog/StoreItemMark';
 import { useStoreUpdatesCount } from '@/components/store/updates/storeUpdatesSummary';
+import { useStorePublishDestinations } from '@/components/store/publish/useStorePublishDestinations';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
@@ -107,8 +108,7 @@ const StoreColumnBody = React.memo(function StoreColumnBody(props: Readonly<{
     // The last complete Updates check, only once there is one; unknown (null) and nothing waiting (0) draw no badge.
     const accountScope = useAccountSettingsScope();
     const waiting = useStoreUpdatesCount(accountScope);
-    // My listings exists only where this Home runs a Community Index (the canonical feature decision).
-    const communityIndex = useFeatureEnabled('communityIndex', { scopeKind: 'spawn', serverId: accountScope?.serverId });
+    const { destinations } = useStorePublishDestinations(accountScope);
     const row = (entry: StoreColumnView, title: string, icon: IconName, count?: number | null) => (
         <CollectionNavigationRow
             rowRole="item"
@@ -133,7 +133,7 @@ const StoreColumnBody = React.memo(function StoreColumnBody(props: Readonly<{
                 {row('discover', t('capabilities.store.discover.title'), 'globe')}
                 {row('installed', t('settingsPlugins.surfaces.installed'), 'check')}
                 {row('updates', t('capabilities.store.updates.title'), 'arrow-up', waiting)}
-                {communityIndex ? row('mine', t('capabilities.store.community.mine.title'), 'upload') : null}
+                {destinations.length > 0 ? row('mine', t('capabilities.store.community.mine.title'), 'upload') : null}
                 <CollectionListGroupLabel testID="plugins-column:group:browse" title={t('capabilities.store.discover.browseGroup')} />
                 {STORE_KINDS.map(kind => row(kind, kindCopy(kind).title, STORE_KIND_GLYPHS[kind]))}
                 {placed.destinations.map((destination) => (

@@ -198,6 +198,7 @@ export function buildPluginsHomeRoute(host: PluginsSurfaceHost, options?: Readon
     catalogSourceId?: string;
     /** A Community listing's slug in My listings (`view=mine`). */
     listing?: string;
+    listingDestination?: string;
     project?: QualifiedProjectKeyV1 | null;
     machine?: QualifiedMachineV1 | null;
     browserProfile?: string | null;
@@ -216,6 +217,7 @@ export function buildPluginsHomeRoute(host: PluginsSurfaceHost, options?: Readon
         options?.category ? `category=${encodeURIComponent(options.category)}` : null,
         options?.catalogSourceId ? `catalogSource=${encodeURIComponent(options.catalogSourceId)}` : null,
         options?.listing ? `listing=${encodeURIComponent(options.listing)}` : null,
+        options?.listingDestination ? `listingDestination=${encodeURIComponent(options.listingDestination)}` : null,
         options?.project ? `project=${encodeURIComponent(storeProjectRouteParams(options.project).project!)}` : null,
         options?.machine ? `machine=${encodeURIComponent(storeMachineRouteParams(options.machine).machine!)}` : null,
         options?.browserProfile ? `browserProfile=${encodeURIComponent(options.browserProfile)}` : null,
