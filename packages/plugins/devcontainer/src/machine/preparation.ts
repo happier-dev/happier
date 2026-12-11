@@ -90,22 +90,36 @@ export function createDevcontainerPreparation(input: Readonly<{
       if (source?.kind !== 'image') return { kind: 'refused' as const, code: 'prepared_configuration_unavailable' };
       let directory: string | undefined;
       try {
-        // Recover an acknowledged image or a lost build reply before another build.
-        const retained = await inspectNative(operation);
+        // Recover an acknowledged image or a lost build reply before another build,
+        // overlapping with the read-only user-tag collision check while keeping label-first precedence.
+        const [retained, named] = await Promise.all([
+          inspectNative(operation),
+          inspectNative(operation, true),
+        ]);
         if (retained.kind !== 'absent') return retained;
-        // A user-created tag collision must never be overwritten by preparation.
-        const named = await inspectNative(operation, true);
         if (named.kind !== 'absent') return named;
         directory = await createHappierTempDir({ purpose: 'happier-prepared-image' });
         directory = await canonicalizePath(directory);
         const dockerfile = [`FROM ${source.image}`];
-        for (const file of query.cli.files) {
-          const target = await canonicalizePath(join(directory, file.path));
+        const stagedFiles = await Promise.all(query.cli.files.map(async (file) => ({
+          file,
+          target: await canonicalizePath(join(directory!, file.path)),
+        })));
+        for (const { target } of stagedFiles) {
           if (target === directory || !isCanonicalAbsolutePathInsideRoot(directory, target))
             return { kind: 'refused' as const, code: 'invalid_request' };
-          await mkdir(dirname(target), { recursive: true });
-          await writeFile(target, Buffer.from(file.contentsBase64, 'base64'));
-          dockerfile.push(`COPY ${JSON.stringify([file.path, '/opt/happier-build/' + file.path])}`);
+        }
+        const uniqueParents = [...new Set(stagedFiles.map(({ target }) => dirname(target)))];
+        await Promise.all(uniqueParents.map((parent) => mkdir(parent, { recursive: true })));
+        await Promise.all(stagedFiles.map(({ file, target }) =>
+          writeFile(target, Buffer.from(file.contentsBase64, 'base64')),
+        ));
+        if (stagedFiles.length === 1) {
+          const only = stagedFiles[0]!.file;
+          dockerfile.push(`COPY ${JSON.stringify([only.path, '/opt/happier-build/' + only.path])}`);
+        } else if (stagedFiles.length > 1) {
+          // Stage all validated CLI files in one overlay layer instead of N per-file COPY layers.
+          dockerfile.push(`COPY ${JSON.stringify(['.', '/opt/happier-build/'])}`);
         }
         const contextDirectory = query.cli.files.length ? '/opt/happier-build' : '';
         // Preserve the base USER and WORKDIR. Only installation runs as root;

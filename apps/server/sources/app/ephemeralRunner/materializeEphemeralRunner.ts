@@ -182,24 +182,18 @@ export async function materializeEphemeralRunner(params: Readonly<{
             }
 
             if (row.state === "materialized") {
-                const [session, machine, accessKey] = await Promise.all([
-                    tx.session.findFirst({
-                        where: { id: row.sessionId, accountId: row.creatorAccountId },
-                        select: { id: true },
-                    }),
-                    tx.machine.findFirst({
-                        where: { id: row.machineId, accountId: row.creatorAccountId, kind: "ephemeral_session_runner" },
-                        select: { id: true },
-                    }),
-                    tx.accessKey.findUnique({
-                        where: { accountId_machineId_sessionId: {
-                            accountId: row.creatorAccountId, machineId: row.machineId, sessionId: row.sessionId,
-                        } },
-                        select: { data: true },
-                    }),
-                ]);
+                const accessKey = await tx.accessKey.findFirst({
+                    where: {
+                        accountId: row.creatorAccountId,
+                        machineId: row.machineId,
+                        sessionId: row.sessionId,
+                        session: { accountId: row.creatorAccountId },
+                        machine: { accountId: row.creatorAccountId, kind: "ephemeral_session_runner" },
+                    },
+                    select: { data: true },
+                });
                 const persistedBootstrap = readStoredRunnerBootstrap(row.sealedBootstrap);
-                const exact = session !== null && machine !== null && accessKey !== null
+                const exact = accessKey !== null
                     && accessKey.data === request.accessKeyData
                     && pluginJsonValuesEqual(row.consent, request.consent)
                     && pluginJsonValuesEqual(row.readiness, request.readiness)

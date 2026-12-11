@@ -22,6 +22,7 @@ import {
 import {
     applyRequestedSessionPlacementInTx,
     insertLayout1SessionRowInTx,
+    type CreatedSessionRow,
     type Layout1SessionCreateOutcome,
     SessionCreationOriginError,
 } from "./layout1SessionRowWrite";
@@ -65,15 +66,18 @@ async function resolveExistingLayout1SessionInTx(
     prepared: PreparedLayout1SessionCreate,
     accountEncryptionMode: "e2ee" | "plain",
     authentication?: SessionAccessAuthentication,
+    options?: Readonly<{ preloadedExisting?: CreatedSessionRow | null; requireReadOnlyRejoin?: boolean }>,
 ): Promise<Layout1SessionCreateOutcome | TransactionResult<Layout1SessionCreateOutcome> | null> {
-    const existing = await tx.session.findUnique({
-        where: {
-            accountId_tag: {
-                accountId: prepared.accountId,
-                tag: prepared.tag,
+    const existing = options?.preloadedExisting !== undefined
+        ? options.preloadedExisting
+        : await tx.session.findUnique({
+            where: {
+                accountId_tag: {
+                    accountId: prepared.accountId,
+                    tag: prepared.tag,
+                },
             },
-        },
-    }).then(decodeSessionStoredContent);
+        }).then(decodeSessionStoredContent);
     if (!existing) return null;
     if (prepared.restrictedSpawnBirth && existing.archivedAt) {
         return { kind: "rejected", rejection: { reason: "credential_scope_denied" } };
@@ -140,9 +144,15 @@ async function resolveExistingLayout1SessionInTx(
         throw error;
     }
 
+    const needsRestoreMutation = !prepared.restrictedSpawnBirth
+        && prepared.externalSourceDates === undefined
+        && (!existing.active || existing.archivedAt !== null);
+    if (options?.requireReadOnlyRejoin && needsRestoreMutation) {
+        return null;
+    }
     // The first link carries source dates. An explicit rejoin omits them.
-    const restored = prepared.restrictedSpawnBirth ? null
-        : await restoreSessionTagRejoinInTx(tx, existing, prepared.externalSourceDates !== undefined);
+    const restored = !needsRestoreMutation ? null
+        : await restoreSessionTagRejoinInTx(tx, existing, false);
     if (prepared.discussionParticipant && prepared.discussionParticipantLaunch && authentication) {
         const bound = await bindDiscussionParticipantSessionInTx(tx, {
             accountId: prepared.accountId, discussionParticipant: prepared.discussionParticipant,
@@ -274,20 +284,24 @@ function hasOnlyAccountLocalCreationAdmission(
         && prepared.manager === undefined;
 }
 
-/** A tag hit ends this probe before any rejoin lifecycle or relation read/write. */
+/** Active read-only tag rejoins and rejections complete inside the private TX; mutating restores fall through to the publication-fenced TX. */
 async function tryCreateAccountLocalSessionInTx(
     tx: Tx,
     prepared: PreparedLayout1SessionCreate,
     authentication: SessionAccessAuthentication,
     presetPoolSelections?: SessionLifecyclePoolSelections,
-): Promise<Layout1SessionCreateOutcome | null> {
+): Promise<Layout1SessionCreateOutcome | TransactionResult<Layout1SessionCreateOutcome> | null> {
     const invariants = await ensureLayout1SessionCreateInvariantsInTx(tx, prepared);
     if (!invariants.ok) return { kind: "rejected", rejection: invariants.rejection };
     const existing = await tx.session.findUnique({
         where: { accountId_tag: { accountId: prepared.accountId, tag: prepared.tag } },
-        select: { id: true },
-    });
-    if (existing) return null;
+    }).then(decodeSessionStoredContent);
+    if (existing) {
+        return await resolveExistingLayout1SessionInTx(tx, prepared, invariants.accountEncryptionMode, authentication, {
+            preloadedExisting: existing,
+            requireReadOnlyRejoin: true,
+        });
+    }
     return await insertAdmittedLayout1SessionInTx(tx, prepared, authentication, invariants,
         undefined, undefined, presetPoolSelections);
 }
@@ -366,13 +380,18 @@ export async function createOrRejoinLayout1SessionByTag(
             })
             : null;
         let validatedInitialAccessAudience: readonly string[] | undefined;
+        let preloadedAudience = audience;
         const outcome = fresh ?? await inTx((tx) => createOrRejoinAdmittedLayout1SessionInTx(
             tx, prepared, authentication, sessionCreationAuthorization, validatedInitialAccessAudience,
             presetPoolSelections), {
             isolationLevel,
             transactionClass: "session.create-or-rejoin",
-            prepare: () => prepareLayout1SessionCreatePublicationAdmission({ ...prepared, sessionCreationAuthorization },
-                audience => { validatedInitialAccessAudience = audience; }),
+            prepare: () => {
+                const initial = preloadedAudience;
+                preloadedAudience = undefined;
+                return prepareLayout1SessionCreatePublicationAdmission({ ...prepared, sessionCreationAuthorization },
+                    validated => { validatedInitialAccessAudience = validated; }, initial);
+            },
         });
         if (outcome.kind === "rejoined" && outcome.publication) {
             await publishSessionArchiveTransition(outcome.publication);

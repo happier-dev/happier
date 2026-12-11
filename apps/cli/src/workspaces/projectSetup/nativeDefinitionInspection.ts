@@ -25,8 +25,9 @@ async function inspectStaticOutputDirectory(root: string): Promise<string | unde
     if (!entries) return undefined;
     const directories = entries.filter(entry => entry.isDirectory() && !entry.name.startsWith('.')
         && entry.name !== 'node_modules').map(entry => entry.name);
+    const actualRoot = directories.length > 0 ? await source.realpath(root).catch(() => undefined) : undefined;
     const candidates = await Promise.all(directories.map(async directory => ({
-        directory, entry: await readProjectDefinitionFile(root, join(directory, 'index.html')),
+        directory, entry: await readProjectDefinitionFile(root, join(directory, 'index.html'), actualRoot !== undefined ? { actualRoot } : undefined),
     })));
     if (candidates.some(candidate => candidate.entry.kind === 'refused')) return undefined;
     const found = candidates.filter(candidate => candidate.entry.kind === 'read');
@@ -58,7 +59,9 @@ export async function inspectProjectDefinitions(root: string, observation?: Read
 /** Selected references and discovery use the same parsers, including custom filenames. */
 export async function inspectProjectDefinitionFiles(root: string, files: readonly Readonly<{ file: string; format?: NativeTool | 'nix_flake' | 'devcontainer' }>[],
     preparationFacts = false): Promise<ProjectDefinitionDetectionV1> {
-    const definitions = await Promise.all(files.map(async definition => ({ ...definition, read: await readProjectDefinitionFile(root, definition.file) })));
+    const actualRoot = files.length > 0 ? await currentWorkspaceSource().realpath(root).catch(() => undefined) : undefined;
+    const readOptions = actualRoot !== undefined ? { actualRoot } : undefined;
+    const definitions = await Promise.all(files.map(async definition => ({ ...definition, read: await readProjectDefinitionFile(root, definition.file, readOptions) })));
     return inspectDefinitionReads(root, definitions, preparationFacts);
 }
 

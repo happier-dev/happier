@@ -385,14 +385,16 @@ export function useNewSessionPreflightSessionModesState(params: Readonly<{
         return [];
     }, [params.enabled, params.selectedMachineId, preflightModes, staticModeOptions, supportsPreflightModeProbe]);
 
+    const probe = React.useMemo(() => ({
+        phase: probePhase,
+        refreshedAt,
+        ...failure,
+        ...(supportsPreflightModeProbe ? { onRefresh } : {}),
+    }), [failure, onRefresh, probePhase, refreshedAt, supportsPreflightModeProbe]);
+
     return {
         preflightModes,
         modeOptions,
-        probe: {
-            phase: probePhase,
-            refreshedAt,
-            ...failure,
-            ...(supportsPreflightModeProbe ? { onRefresh } : {}),
-        },
+        probe,
     };
 }

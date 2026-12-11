@@ -203,15 +203,8 @@ export function useNewSessionScreenSimplePanelProps(params: Readonly<{
         attachmentFlowId: params.attachmentFlowId,
         agentPickerSelectedOptionId: agentPickerSelectedOptionId ?? selectedBackendEntryTargetKey ?? selectedBackendTargetKey,
         modelOptionsProbe: modelOptionsProbeState,
-        acpSessionModeProbe: {
-            phase: acpSessionModeProbeState.phase,
-            onRefresh: acpSessionModeProbeState.onRefresh,
-        },
-        acpConfigOptionsProbe: {
-            ...acpConfigOptionsProbeState,
-            phase: acpConfigOptionsProbeState.phase,
-            onRefresh: acpConfigOptionsProbeState.onRefresh,
-        },
+        acpSessionModeProbe: acpSessionModeProbeState,
+        acpConfigOptionsProbe: acpConfigOptionsProbeState,
         // `null` is the chip's "no machine yet" state: it reads "Run on…" and opens the one picker.
         machineName: noMachineYet ? null : destinationParts.length > 0 ? destinationParts.join(' · ') : undefined,
         // A folder belongs to a machine: with none yet there is nothing to choose, so its chip waits.

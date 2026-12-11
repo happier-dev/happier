@@ -102,8 +102,13 @@ export function createCoderClient(input: { endpoint?: string; request: (path: st
     return native;
   }
   async function read(resource: Pick<CoderResource, 'workspaceId' | 'ownerId' | 'organizationId' | 'templateId'>) {
-    await principal(resource.ownerId);
-    const value = await request('/workspaces/' + encodeURIComponent(resource.workspaceId) + '?include_deleted=true', 'GET', undefined, true);
+    const [principalOutcome, workspaceOutcome] = await Promise.allSettled([
+      principal(resource.ownerId),
+      request('/workspaces/' + encodeURIComponent(resource.workspaceId) + '?include_deleted=true', 'GET', undefined, true),
+    ]);
+    if (principalOutcome.status === 'rejected') throw principalOutcome.reason;
+    if (workspaceOutcome.status === 'rejected') throw workspaceOutcome.reason;
+    const value = workspaceOutcome.value;
     if (value === null) return null;
     const native = qualifyWorkspace(value, resource);
     return native.latest_build.status === 'deleted' ? null : native;
@@ -151,10 +156,15 @@ export function createCoderClient(input: { endpoint?: string; request: (path: st
     return pending(retained);
   }
   async function observeRetainedAcquisitionWithWorkspace(operation: CoderAcquireOperation): Promise<{ result: Acquisition; native?: Workspace }> {
-    await principal(operation.ownerId);
     const path = operation.workspaceId ? '/workspaces/' + encodeURIComponent(operation.workspaceId)
       : '/users/' + encodeURIComponent(operation.ownerId) + '/workspace/' + encodeURIComponent(operation.workspaceName);
-    const value = await request(path + '?include_deleted=true', 'GET', undefined, true);
+    const [principalOutcome, workspaceOutcome] = await Promise.allSettled([
+      principal(operation.ownerId),
+      request(path + '?include_deleted=true', 'GET', undefined, true),
+    ]);
+    if (principalOutcome.status === 'rejected') throw principalOutcome.reason;
+    if (workspaceOutcome.status === 'rejected') throw workspaceOutcome.reason;
+    const value = workspaceOutcome.value;
     // A missing name after uncertain create does not prove the POST never
     // arrived; no second allocation or absence declaration is authorized.
     if (value === null) return { result: unknown(operation, 'coder_acquisition_unconfirmed') };

@@ -370,17 +370,19 @@ export function useNewSessionPreflightConfigOptionsState(params: Readonly<{
         ? readDynamicConfigOptionsProbeCache(cacheKey) : null;
     const retainedCatalog = retainedEntry?.kind === 'success' ? retainedEntry : null;
 
+    const probe = React.useMemo(() => ({
+        phase: probePhase,
+        failed: refreshFailure !== null || failure.reason === 'error' || failure.reason === 'outcomeUnknown',
+        ...(refreshFailure ?? {}),
+        refreshedAt,
+        ...failure,
+        onRefresh,
+    }), [failure, onRefresh, probePhase, refreshFailure, refreshedAt]);
+
     return {
         configOptions: hasCurrentIdentity ? configOptions : retainedCatalog?.value ?? null,
         modelConfigOptionId: hasCurrentIdentity ? modelConfigOptionId : retainedCatalog?.modelConfigOptionId,
         unavailable: hasCurrentIdentity ? unavailable : retainedCatalog?.unavailable === true,
-        probe: {
-            phase: probePhase,
-            failed: refreshFailure !== null || failure.reason === 'error' || failure.reason === 'outcomeUnknown',
-            ...(refreshFailure ?? {}),
-            refreshedAt,
-            ...failure,
-            onRefresh,
-        },
+        probe,
     };
 }

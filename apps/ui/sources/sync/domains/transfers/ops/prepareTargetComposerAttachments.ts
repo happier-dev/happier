@@ -49,113 +49,123 @@ export async function prepareTargetComposerAttachments(input: Readonly<{
     };
     const releaseOnRejection = async () => {
         let failure: Error | null = null;
-        for (const stage of [...acquired]) {
-            try {
-                await releaseStage(stage);
-            } catch (error) {
-                failure ??= error instanceof Error ? error : new Error('Composer media cleanup unavailable');
+        const settled = await Promise.allSettled([...acquired].map((stage) => releaseStage(stage)));
+        for (const outcome of settled) {
+            if (outcome.status === 'rejected') {
+                failure ??= outcome.reason instanceof Error ? outcome.reason : new Error('Composer media cleanup unavailable');
             }
         }
         if (failure) throw failure;
     };
-    const attachments: ComposerAttachmentDraftV1[] = [];
-    try {
-        for (const attachment of input.attachments) {
-            if (!isCurrent()) throw new Error('Composer submission is no longer current');
-            if (!attachment.content) {
-                attachments.push(attachment);
-                continue;
-            }
-            const source = attachment.content.handle;
-            let handle: ComposerContentHandleV1;
-            if (source.executionTarget.serverId === input.executionTarget.serverId
-                && source.executionTarget.machineId === input.executionTarget.machineId) {
-                const captured = await captureComposerContentSubmission(source, {
-                    sourceComposerRef: input.sourceComposerRef,
-                    destinationComposerRef: input.targetComposerRef,
-                    attachmentInstanceId: attachment.instanceId,
-                    messageLocalId: input.messageLocalId,
-                }, { signal: input.signal });
-                if (captured.status !== 'claimed') throw new Error('Composer media target custody unavailable');
-                handle = captured.handle;
-                if (captured.newlyAcquired) acquired.push({ handle, attachmentInstanceId: attachment.instanceId, claimed: true });
-            } else {
-                let closed = false;
-                const reader: TransferFileReader = {
-                    sizeBytes: source.sizeBytes,
-                    readBytes: async (offset, length) => {
-                        if (closed || !isCurrent()) throw new Error('Composer submission is no longer current');
-                        const bytes = new Uint8Array(length);
-                        for (let read = 0; read < length;) {
-                            if (!isCurrent()) throw new Error('Composer submission is no longer current');
-                            const maxBytes = Math.min(length - read, MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1);
-                            const inspected = await inspectComposerContent(source, { offset: offset + read, maxBytes }, {
-                                signal: input.signal,
-                                ...('sessionId' in input.sourceComposerRef ? { sessionId: input.sourceComposerRef.sessionId } : {}),
-                            });
-                            if (!inspected.success || !isCurrent()) throw new Error('Composer media source unavailable');
-                            const chunk = decodeBase64(inspected.result.bytesBase64, 'base64');
-                            if (inspected.result.offset !== offset + read || chunk.byteLength !== maxBytes) {
-                                throw new Error('Composer media source returned an invalid range');
-                            }
-                            bytes.set(chunk, read);
-                            read += chunk.byteLength;
+    const prepareOne = async (
+        attachment: ComposerAttachmentDraftV1,
+        localAcquired: typeof acquired,
+    ): Promise<ComposerAttachmentDraftV1> => {
+        if (!isCurrent()) throw new Error('Composer submission is no longer current');
+        if (!attachment.content) return attachment;
+        const source = attachment.content.handle;
+        let handle: ComposerContentHandleV1;
+        if (source.executionTarget.serverId === input.executionTarget.serverId
+            && source.executionTarget.machineId === input.executionTarget.machineId) {
+            const captured = await captureComposerContentSubmission(source, {
+                sourceComposerRef: input.sourceComposerRef,
+                destinationComposerRef: input.targetComposerRef,
+                attachmentInstanceId: attachment.instanceId,
+                messageLocalId: input.messageLocalId,
+            }, { signal: input.signal });
+            if (captured.status !== 'claimed') throw new Error('Composer media target custody unavailable');
+            handle = captured.handle;
+            if (captured.newlyAcquired) localAcquired.push({ handle, attachmentInstanceId: attachment.instanceId, claimed: true });
+        } else {
+            let closed = false;
+            const reader: TransferFileReader = {
+                sizeBytes: source.sizeBytes,
+                readBytes: async (offset, length) => {
+                    if (closed || !isCurrent()) throw new Error('Composer submission is no longer current');
+                    const bytes = new Uint8Array(length);
+                    for (let read = 0; read < length;) {
+                        if (!isCurrent()) throw new Error('Composer submission is no longer current');
+                        const maxBytes = Math.min(length - read, MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1);
+                        const inspected = await inspectComposerContent(source, { offset: offset + read, maxBytes }, {
+                            signal: input.signal,
+                            ...('sessionId' in input.sourceComposerRef ? { sessionId: input.sourceComposerRef.sessionId } : {}),
+                        });
+                        if (!inspected.success || !isCurrent()) throw new Error('Composer media source unavailable');
+                        const chunk = decodeBase64(inspected.result.bytesBase64, 'base64');
+                        if (inspected.result.offset !== offset + read || chunk.byteLength !== maxBytes) {
+                            throw new Error('Composer media source returned an invalid range');
                         }
-                        return bytes;
-                    },
-                    close: async () => { closed = true; },
-                };
-                let uploaded = await uploadComposerMediaStageFromReader({
-                    fileReader: reader,
-                    executionTarget: input.executionTarget,
-                    owner: source.owner,
-                    mediaKind: source.mediaKind,
-                    mimeType: source.mimeType,
-                    name: source.name,
-                    sha256: source.sha256,
+                        bytes.set(chunk, read);
+                        read += chunk.byteLength;
+                    }
+                    return bytes;
+                },
+                close: async () => { closed = true; },
+            };
+            let uploaded = await uploadComposerMediaStageFromReader({
+                fileReader: reader,
+                executionTarget: input.executionTarget,
+                owner: source.owner,
+                mediaKind: source.mediaKind,
+                mimeType: source.mimeType,
+                name: source.name,
+                sha256: source.sha256,
+                signal: input.signal,
+            });
+            if (isTransferFinalizeRecoveryFailure<ComposerMediaStageUploadResult>(uploaded)) {
+                const recovered = await runTransferFinalizeRecovery({
+                    recovery: uploaded.recovery,
                     signal: input.signal,
+                    title: t('transferRecovery.title'),
+                    message: t('transferRecovery.message'),
                 });
-                if (isTransferFinalizeRecoveryFailure<ComposerMediaStageUploadResult>(uploaded)) {
-                    const recovered = await runTransferFinalizeRecovery({
-                        recovery: uploaded.recovery,
-                        signal: input.signal,
-                        title: t('transferRecovery.title'),
-                        message: t('transferRecovery.message'),
-                    });
-                    // An unavailable/dismissed presentation refuses preparation
-                    // before any Message is issued, as in the media picker.
-                    if (recovered?.status !== 'finalized') throw new Error('Composer media finalization unavailable');
-                    uploaded = recovered.response;
-                }
-                if (!uploaded.success) {
-                    throw new Error('Composer media target upload unavailable');
-                }
-                handle = uploaded.handle;
-                const stage = { handle, attachmentInstanceId: attachment.instanceId, claimed: false };
-                acquired.push(stage);
-                if (!isCurrent()) throw new Error('Composer submission is no longer current');
-                const claim = await claimComposerContent(handle, {
-                    composer: input.targetComposerRef,
-                    attachmentInstanceId: attachment.instanceId,
-                }, { signal: input.signal });
-                if (claim.status !== 'claimed') throw new Error('Composer media target custody unavailable');
-                stage.claimed = true;
-                if (!isCurrent()) throw new Error('Composer submission is no longer current');
-                const captured = await captureComposerContentSubmission(handle, {
-                    sourceComposerRef: input.targetComposerRef,
-                    destinationComposerRef: input.targetComposerRef,
-                    attachmentInstanceId: attachment.instanceId,
-                    messageLocalId: input.messageLocalId,
-                }, { signal: input.signal });
-                if (captured.status !== 'claimed') throw new Error('Composer media target snapshot unavailable');
-                handle = captured.handle;
-                // A deterministic rejoin may still back an already accepted
-                // Pending input. Only this invocation's new fork is disposable.
-                if (captured.newlyAcquired) acquired.push({ handle, attachmentInstanceId: attachment.instanceId, claimed: true });
-                await releaseStage(stage);
+                // An unavailable/dismissed presentation refuses preparation
+                // before any Message is issued, as in the media picker.
+                if (recovered?.status !== 'finalized') throw new Error('Composer media finalization unavailable');
+                uploaded = recovered.response;
             }
+            if (!uploaded.success) {
+                throw new Error('Composer media target upload unavailable');
+            }
+            handle = uploaded.handle;
+            const stage = { handle, attachmentInstanceId: attachment.instanceId, claimed: false };
+            localAcquired.push(stage);
             if (!isCurrent()) throw new Error('Composer submission is no longer current');
-            attachments.push({ ...attachment, content: { kind: 'stagedMedia', handle } });
+            const claim = await claimComposerContent(handle, {
+                composer: input.targetComposerRef,
+                attachmentInstanceId: attachment.instanceId,
+            }, { signal: input.signal });
+            if (claim.status !== 'claimed') throw new Error('Composer media target custody unavailable');
+            stage.claimed = true;
+            if (!isCurrent()) throw new Error('Composer submission is no longer current');
+            const captured = await captureComposerContentSubmission(handle, {
+                sourceComposerRef: input.targetComposerRef,
+                destinationComposerRef: input.targetComposerRef,
+                attachmentInstanceId: attachment.instanceId,
+                messageLocalId: input.messageLocalId,
+            }, { signal: input.signal });
+            if (captured.status !== 'claimed') throw new Error('Composer media target snapshot unavailable');
+            handle = captured.handle;
+            // A deterministic rejoin may still back an already accepted
+            // Pending input. Only this invocation's new fork is disposable.
+            if (captured.newlyAcquired) localAcquired.push({ handle, attachmentInstanceId: attachment.instanceId, claimed: true });
+            await releaseStage(stage);
+            const localIdx = localAcquired.indexOf(stage);
+            if (localIdx >= 0) localAcquired.splice(localIdx, 1);
+        }
+        if (!isCurrent()) throw new Error('Composer submission is no longer current');
+        return { ...attachment, content: { kind: 'stagedMedia', handle } };
+    };
+    const perAttachmentAcquired: Array<typeof acquired> = input.attachments.map(() => []);
+    try {
+        const settled = await Promise.allSettled(
+            input.attachments.map((attachment, idx) => prepareOne(attachment, perAttachmentAcquired[idx]!)),
+        );
+        for (const bucket of perAttachmentAcquired) acquired.push(...bucket);
+        const attachments: ComposerAttachmentDraftV1[] = [];
+        for (const outcome of settled) {
+            if (outcome.status === 'rejected') throw outcome.reason;
+            attachments.push(outcome.value);
         }
         return { attachments, releaseOnRejection };
     } catch {

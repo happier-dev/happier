@@ -148,18 +148,6 @@ export function createSessionMessageDelivery(params: Readonly<{
             pendingDuringStart ? true : pendingWhileOffline ? offlineResumeWhenAvailable : undefined));
       }
       if (!machineId || hiddenByHome) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
-      if (requiresReplyCustody) {
-        const machines = await withActionAccountRequestSignal(account, signal, ownedSignal => readMachineRows({
-          readTransport: account.readTransport, request: (path, init) => account.request(path, { ...init, signal: ownedSignal }),
-          machineIds: [machineId], signal: ownedSignal }));
-        account.assertCurrent();
-        throwIfAborted(signal);
-        const row = machines.get(machineId);
-        const machine = row?.revokedAt === null && row.replacedByMachineId === null ? row : null;
-        if (!supportsMachineOperationProtocolCapabilityV1(machine?.operationProtocolCapabilities, 'sessionMessageReply')) {
-          return { ok: false, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
-        }
-      }
       // Relay the validated authored variant, not its local text/metadata projection.
       const authoredTargetInput = { ...args.authoredInput, sessionId };
       let input = authoredTargetInput;
@@ -176,7 +164,35 @@ export function createSessionMessageDelivery(params: Readonly<{
         || args.actionCaller?.kind === 'plugin' || args.sessionInputSource !== undefined
         || args.context.authority === 'account_automation' || composerSubmission?.legacyAttachments !== undefined;
       let advertisedInputSchema: object | undefined;
-      if (requiresTargetInputSchema) {
+      if (requiresReplyCustody) {
+        // Overlap independent machine capability HTTP read and target input-schema RPC while keeping capability refusal precedence first.
+        const [machinesOutcome, schemaOutcome] = await Promise.allSettled([
+          withActionAccountRequestSignal(account, signal, ownedSignal => readMachineRows({
+            readTransport: account.readTransport, request: (path, init) => account.request(path, { ...init, signal: ownedSignal }),
+            machineIds: [machineId], signal: ownedSignal })),
+          readSessionMessageInputSchema({ account, sessionId, hostOccurrence, machineId, context, signal }),
+        ]);
+        if (machinesOutcome.status === 'rejected') throw machinesOutcome.reason;
+        account.assertCurrent();
+        throwIfAborted(signal);
+        const row = machinesOutcome.value.get(machineId);
+        const machine = row?.revokedAt === null && row.replacedByMachineId === null ? row : null;
+        if (!supportsMachineOperationProtocolCapabilityV1(machine?.operationProtocolCapabilities, 'sessionMessageReply')) {
+          return { ok: false, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
+        }
+        if (schemaOutcome.status === 'rejected') {
+          throwIfAborted(signal);
+          account.assertCurrent();
+          return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable',
+            failureCause: projectActionFailureCauseV1(schemaOutcome.reason, 'session.message.input_schema') };
+        }
+        advertisedInputSchema = schemaOutcome.value;
+        account.assertCurrent();
+        throwIfAborted(signal);
+        if (!supportsSessionMessageInputJsonSchema(advertisedInputSchema, input)) {
+          return { ok: false, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
+        }
+      } else if (requiresTargetInputSchema) {
         try {
           advertisedInputSchema = await readSessionMessageInputSchema({ account, sessionId, hostOccurrence, machineId, context, signal });
         } catch (error) {

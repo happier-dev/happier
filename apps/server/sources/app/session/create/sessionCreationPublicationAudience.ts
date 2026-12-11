@@ -30,25 +30,25 @@ export async function readLayout1SessionCreatePublicationAudienceInTx(tx: Tx, in
             .filter(assignment => assignment.enabled !== false)
             .map(assignment => ({ accountId: input.accountId, machineId: assignment.machineId })),
     );
-    const [incumbent, initialAccessAccountIds, discussionAccountIds, wakeAccountIds, workflow] = await Promise.all([
-        tx.session.findUnique({
-            where: { accountId_tag: { accountId: input.accountId, tag: input.tag } }, select: { id: true, active: true, archivedAt: true },
-        }),
-        readInitialSessionAccessFenceAccountIdsInTx(tx, input),
-        input.discussionParticipant
-            ? resolveDiscussionAudienceInTx(tx, input.discussionParticipant.discussionId)
-            : Promise.resolve<readonly string[]>([]),
-        triggerMachineTargets.length > 0
-            ? readManagedWakePublicationAccountIdsInTx(tx, { machineTargets: triggerMachineTargets, sessionIds: [] })
-            : Promise.resolve<readonly string[]>([]),
-        // Retaining a Run's produced Session publishes to the Workflow's audience,
-        // including viewers of its attached definition, without granting Session access.
-        input.originRunId
-            ? getWorkflowPublicationAudienceInTx(tx, {
-                accountId: input.accountId, runWhere: { id: input.originRunId, accountId: input.accountId },
-            })
-            : Promise.resolve({ sessionIds: [] as string[], accountIds: [] as string[] }),
-    ]);
+    const incumbent = await tx.session.findUnique({
+        where: { accountId_tag: { accountId: input.accountId, tag: input.tag } }, select: { id: true, active: true, archivedAt: true },
+    });
+    const initialAccessAccountIds = ((input.initialAccess?.grants.length ?? 0) > 0 || input.primaryTeamId != null)
+        ? await readInitialSessionAccessFenceAccountIdsInTx(tx, input)
+        : [];
+    const discussionAccountIds = input.discussionParticipant
+        ? await resolveDiscussionAudienceInTx(tx, input.discussionParticipant.discussionId)
+        : [];
+    const wakeAccountIds = triggerMachineTargets.length > 0
+        ? await readManagedWakePublicationAccountIdsInTx(tx, { machineTargets: triggerMachineTargets, sessionIds: [] })
+        : [];
+    // Retaining a Run's produced Session publishes to the Workflow's audience,
+    // including viewers of its attached definition, without granting Session access.
+    const workflow = input.originRunId
+        ? await getWorkflowPublicationAudienceInTx(tx, {
+            accountId: input.accountId, runWhere: { id: input.originRunId, accountId: input.accountId },
+        })
+        : { sessionIds: [] as string[], accountIds: [] as string[] };
     const accounts = new Set([input.accountId, ...initialAccessAccountIds, ...discussionAccountIds, ...wakeAccountIds]);
     const lifecycle = incumbent && (!incumbent.active || incumbent.archivedAt !== null)
         ? await getSessionLifecycleAutomationPublicationAudienceInTx(tx, [incumbent.id])
@@ -99,9 +99,10 @@ export async function acquireLayout1SessionCreatePublicationAdmissionInTx(tx: Tx
 export async function prepareLayout1SessionCreatePublicationAdmission(
     input: SessionCreationPublicationInput,
     onValidated?: (audience: readonly string[]) => void,
+    initialAudience?: SessionCreationPublicationAudience,
 ): Promise<(tx: Tx) => Promise<void>> {
     if (getDbProviderFromEnv(process.env, "postgres") === "sqlite") return async () => {};
-    const captured = await inReadSnapshot(tx => readLayout1SessionCreatePublicationAudienceInTx(tx, input));
+    const captured = initialAudience ?? await inReadSnapshot(tx => readLayout1SessionCreatePublicationAudienceInTx(tx, input));
     return async tx => {
         const audience = await fenceCreationAudienceInTx(tx, input, captured);
         onValidated?.(audience);

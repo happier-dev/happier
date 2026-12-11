@@ -15,9 +15,15 @@ export async function readProjectEffectiveDefinition(input: Readonly<{
     repositorySnapshot?: ProjectManifestInspectionSnapshot;
     pendingSharedSetup?: PendingProjectSharedSetupInput;
 }>) {
-    const snapshot = input.repositorySnapshot ?? await readProjectManifest({ root: input.root });
+    const [snapshotOutcome, acceptedSetupOutcome] = await Promise.allSettled([
+        input.repositorySnapshot ? Promise.resolve(input.repositorySnapshot) : readProjectManifest({ root: input.root }),
+        input.acceptedSetup ? Promise.resolve(input.acceptedSetup) : readAcceptedProjectSetupForProject(input),
+    ]);
+    if (snapshotOutcome.status === 'rejected') throw snapshotOutcome.reason;
+    const snapshot = snapshotOutcome.value;
     if (snapshot.document?.status === 'invalid') throw Object.assign(new Error('invalid_manifest'), { code: 'invalid_manifest' });
-    const acceptedSetup = input.acceptedSetup ?? await readAcceptedProjectSetupForProject(input);
+    if (acceptedSetupOutcome.status === 'rejected') throw acceptedSetupOutcome.reason;
+    const acceptedSetup = acceptedSetupOutcome.value;
     if (acceptedSetup.kind === 'unavailable') throw Object.assign(new Error(acceptedSetup.code), { code: acceptedSetup.code });
     const effectiveDefinition = resolveProjectDefinitionV1({ repositoryManifest: snapshot.document?.manifest ?? null, ...acceptedSetup,
         ...(input.pendingSharedSetup ? { pendingSharedSetup: input.pendingSharedSetup } : {}) });

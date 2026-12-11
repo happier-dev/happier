@@ -503,6 +503,52 @@ async function buildDescriptorCopyTransformByEntry(
   return transforms;
 }
 
+function bucketDisjointEntryPaths(entryNames: readonly string[]): string[][] {
+  const buckets: string[][] = [];
+  for (const entry of entryNames) {
+    let placed = false;
+    for (const bucket of buckets) {
+      const overlaps = bucket.some((existing) =>
+        existing === entry || existing.startsWith(`${entry}/`) || entry.startsWith(`${existing}/`),
+      );
+      if (!overlaps) {
+        bucket.push(entry);
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) buckets.push([entry]);
+  }
+  return buckets;
+}
+
+type LinkedEntryMatch =
+  | Readonly<{ linked: true; sourceRealPath?: string; destinationRealPath?: string }>
+  | Readonly<{ linked: false }>;
+
+async function inspectLinkedStateEntryMatch(sourcePath: string, destinationPath: string): Promise<LinkedEntryMatch> {
+  try {
+    const destinationStat = await lstat(destinationPath);
+    if (destinationStat.isSymbolicLink()) {
+      const [sourceRealPath, destinationRealPath] = await Promise.all([realpath(sourcePath), realpath(destinationPath)]);
+      return sourceRealPath === destinationRealPath
+        ? { linked: true, sourceRealPath, destinationRealPath }
+        : { linked: false };
+    }
+    if (!destinationStat.isFile()) return { linked: false };
+    const sourceStat = await tryStatConnectedServiceHomeEntry(sourcePath);
+    if (!sourceStat) return { linked: false };
+    return sourceStat.isFile() && sourceStat.ino !== 0
+      && sourceStat.ino === destinationStat.ino && sourceStat.dev === destinationStat.dev
+      ? { linked: true }
+      : { linked: false };
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException;
+    if (err?.code === 'ENOENT') return { linked: false };
+    throw error;
+  }
+}
+
 function dedupeManifestEntries(entries: readonly string[]): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
@@ -591,9 +637,11 @@ export async function applyConnectedServiceStateSharingDescriptor(
     configRemovalCandidates.filter((entry) => !activeConfigEntries.some((active) => active === entry || active.startsWith(`${entry}/`))));
 
   if (!selfSource && input.configMode !== 'isolated') {
-    for (const entryName of configEntryNames) {
+    type ConfigEntryResult = Readonly<{ applied: boolean; envVar?: string; envValue?: string }>;
+    const configResultByEntry = new Map<string, ConfigEntryResult>();
+    const processConfigEntry = async (entryName: string): Promise<ConfigEntryResult> => {
       const descriptorEntry = resolveDescriptorEntryForPath(input.descriptor, 'config', entryName);
-      if (!descriptorEntry) continue;
+      if (!descriptorEntry) return { applied: false };
       const entryMode = resolveEntryMode({
         descriptorEntry,
         entryName,
@@ -603,8 +651,9 @@ export async function applyConnectedServiceStateSharingDescriptor(
       const sourcePath = join(sourceRoot, entryName);
       const destinationPath = join(targetRoot, entryName);
       if (entryMode === 'env_redirect') {
-        if (descriptorEntry.envVar) envOverrides[descriptorEntry.envVar] = destinationPath;
-        continue;
+        return descriptorEntry.envVar
+          ? { applied: false, envVar: descriptorEntry.envVar, envValue: destinationPath }
+          : { applied: false };
       }
       const sourceStat = await tryStatConnectedServiceHomeEntry(sourcePath);
       if (!sourceStat) {
@@ -613,19 +662,17 @@ export async function applyConnectedServiceStateSharingDescriptor(
           if (previousManifest?.configEntries.includes(entryName)) {
             await removeConnectedServiceStateSharingManifestEntries(targetRoot, [entryName]);
           }
-          continue;
+          return { applied: false };
         }
         const destinationStat = await tryLstatConnectedServiceHomeEntry(destinationPath);
         if (!previousManifest?.configEntries.includes(entryName) || (destinationStat && !destinationStat.isFile())) {
           await prepareManagedConnectedServiceHomeDestination(destinationPath);
         }
         await writeConfigContentIfChanged(destinationPath, transform(''));
-        configEntries.push(entryName);
-        continue;
+        return { applied: true };
       }
       if (entryMode === 'linked' && await isConnectedServiceHomeEntryLinkedToSource(sourcePath, destinationPath)) {
-        configEntries.push(entryName);
-        continue;
+        return { applied: true };
       }
       const destinationStat = await tryLstatConnectedServiceHomeEntry(destinationPath);
       const destinationNeedsReplacement = destinationStat && (
@@ -655,10 +702,21 @@ export async function applyConnectedServiceStateSharingDescriptor(
           });
         }
       }
-      configEntries.push(entryName);
+      return { applied: true };
+    };
+    for (const bucket of bucketDisjointEntryPaths(configEntryNames)) {
+      const results = await Promise.all(bucket.map(async (entryName) => [entryName, await processConfigEntry(entryName)] as const));
+      for (const [entryName, res] of results) configResultByEntry.set(entryName, res);
+    }
+    for (const entryName of configEntryNames) {
+      const res = configResultByEntry.get(entryName);
+      if (!res) continue;
+      if (res.envVar && res.envValue !== undefined) envOverrides[res.envVar] = res.envValue;
+      if (res.applied) configEntries.push(entryName);
     }
   }
 
+  const alreadyLinkedStateByEntry = new Map<string, Extract<LinkedEntryMatch, { linked: true }>>();
   if (input.requestedStateMode === 'shared' && effectiveStateMode === 'shared') {
     const resolveStateSourceRoot = input.resolveStateSourceRoot ?? (() => sourceRoot);
     const degradePolicy = input.symlinkUnavailableDegradePolicy ?? input.descriptor.state.symlinkUnavailableDegradePolicy;
@@ -674,24 +732,39 @@ export async function applyConnectedServiceStateSharingDescriptor(
           destinationPath: join(targetRoot, entryName),
         }];
       });
-      const alreadyLinkedFlags = await Promise.all(
+      const alreadyLinkedMatches = await Promise.all(
         preflightCandidates.map(({ sourcePath, destinationPath }) =>
-          isConnectedServiceHomeEntryLinkedToSource(sourcePath, destinationPath),
+          inspectLinkedStateEntryMatch(sourcePath, destinationPath),
         ),
       );
+      const unlinkedCandidates = [];
       for (let i = 0; i < preflightCandidates.length; i += 1) {
-        if (alreadyLinkedFlags[i]) continue;
-        const { entryName, descriptorEntry, sourcePath, destinationPath } = preflightCandidates[i]!;
-        await preflightStateLink({
-          providerLabel,
-          entryName,
-          sourcePath,
-          destinationPath,
-          allowHardLinkFallback:
-            input.allowHardLinkFallbackForStateEntry?.(entryName)
-            ?? descriptorEntry.allowHardLinkFallback
-            ?? true,
-        });
+        const match = alreadyLinkedMatches[i]!;
+        const candidate = preflightCandidates[i]!;
+        if (match.linked) {
+          alreadyLinkedStateByEntry.set(candidate.entryName, match);
+        } else {
+          unlinkedCandidates.push(candidate);
+        }
+      }
+      if (unlinkedCandidates.length > 0) {
+        const settledPreflights = await Promise.allSettled(
+          unlinkedCandidates.map(({ entryName, descriptorEntry, sourcePath, destinationPath }) =>
+            preflightStateLink({
+              providerLabel,
+              entryName,
+              sourcePath,
+              destinationPath,
+              allowHardLinkFallback:
+                input.allowHardLinkFallbackForStateEntry?.(entryName)
+                ?? descriptorEntry.allowHardLinkFallback
+                ?? true,
+            }),
+          ),
+        );
+        for (const outcome of settledPreflights) {
+          if (outcome.status === 'rejected') throw outcome.reason;
+        }
       }
     } catch (error) {
       if (!isConnectedServiceSharedStateLinkUnavailableError(error) || degradePolicy !== 'degrade_to_isolated') {
@@ -779,30 +852,40 @@ export async function applyConnectedServiceStateSharingDescriptor(
     }
 
     const resolveStateSourceRoot = input.resolveStateSourceRoot ?? (() => sourceRoot);
-    for (const entryName of stateEntryNames) {
+    type StateEntryResult = Readonly<{
+      applied: boolean;
+      envVar?: string;
+      envValue?: string;
+      linkedEntry?: Readonly<{ entryPath: string; sourceEntryRoot: string; materializedEntryPath: string }>;
+    }>;
+    const stateResultByEntry = new Map<string, StateEntryResult>();
+    const processStateEntry = async (entryName: string): Promise<StateEntryResult> => {
       const descriptorEntry = resolveDescriptorEntryForPath(input.descriptor, 'state', entryName);
-      if (!descriptorEntry) continue;
+      if (!descriptorEntry) return { applied: false };
       const sourcePath = join(resolve(resolveStateSourceRoot(entryName)), entryName);
       const destinationPath = join(targetRoot, entryName);
-      if (descriptorEntry.createIfMissing === 'directory') {
-        await mkdir(sourcePath, { recursive: true, mode: 0o700 });
-      } else if (descriptorEntry.createIfMissing === 'file') {
-        await mkdir(dirname(sourcePath), { recursive: true, mode: 0o700 });
-        const file = await open(sourcePath, 'a', 0o600);
-        await file.close();
+      const alreadyLinked = alreadyLinkedStateByEntry.get(entryName);
+      if (!alreadyLinked) {
+        if (descriptorEntry.createIfMissing === 'directory') {
+          await mkdir(sourcePath, { recursive: true, mode: 0o700 });
+        } else if (descriptorEntry.createIfMissing === 'file') {
+          await mkdir(dirname(sourcePath), { recursive: true, mode: 0o700 });
+          const file = await open(sourcePath, 'a', 0o600);
+          await file.close();
+        }
       }
       if (descriptorEntry.mode === 'env_redirect') {
         await mkdir(destinationPath, { recursive: true });
-        if (descriptorEntry.envVar) envOverrides[descriptorEntry.envVar] = destinationPath;
-        stateEntries.push(entryName);
-        continue;
+        return {
+          applied: true,
+          ...(descriptorEntry.envVar ? { envVar: descriptorEntry.envVar, envValue: destinationPath } : {}),
+        };
       }
       if (descriptorEntry.mode === 'copied') {
         const sourceStat = await tryStatConnectedServiceHomeEntry(sourcePath);
-        if (!sourceStat) continue;
+        if (!sourceStat) return { applied: false };
         await copyConnectedServiceHomeEntry(sourcePath, destinationPath);
-        stateEntries.push(entryName);
-        continue;
+        return { applied: true };
       }
       if (descriptorEntry.requiresRealDirectory) {
         const sourceStat = await tryStatConnectedServiceHomeEntry(sourcePath);
@@ -811,11 +894,18 @@ export async function applyConnectedServiceStateSharingDescriptor(
         // Native private-state readers verify the copied root without repairing it.
         // Restrict only the materialized entry, never the source or its descendants.
         if (process.platform !== 'win32') await chmod(destinationPath, 0o700);
-        stateEntries.push(entryName);
-        continue;
+        return { applied: true };
       }
       if (descriptorEntry.mode === 'linked' || descriptorEntry.mode === 'linked_or_copied') {
-        if (!await materializeLinkedStateEntry({
+        if (alreadyLinked && alreadyLinked.sourceRealPath !== undefined && alreadyLinked.destinationRealPath !== undefined) {
+          return {
+            applied: true,
+            ...(resolvePathForComparison(alreadyLinked.sourceRealPath) === resolvePathForComparison(alreadyLinked.destinationRealPath)
+              ? { linkedEntry: { entryPath: entryName, sourceEntryRoot: alreadyLinked.sourceRealPath, materializedEntryPath: destinationPath } }
+              : {}),
+          };
+        }
+        if (!alreadyLinked && !await materializeLinkedStateEntry({
           signal: input.signal,
           providerLabel,
           entryName,
@@ -827,15 +917,29 @@ export async function applyConnectedServiceStateSharingDescriptor(
             ?? true,
           preserveDestinationWhenSourceMissing:
             input.preserveDestinationWhenStateSourceMissing?.(entryName) ?? false,
-        })) continue;
-        stateEntries.push(entryName);
+        })) return { applied: false };
         const [sourceEntryRoot, materializedEntryRoot] = await Promise.all([
           realpath(sourcePath), realpath(destinationPath),
         ]);
-        if (resolvePathForComparison(sourceEntryRoot) === resolvePathForComparison(materializedEntryRoot)) {
-          linkedStateEntries.push({ entryPath: entryName, sourceEntryRoot, materializedEntryPath: destinationPath });
-        }
+        return {
+          applied: true,
+          ...(resolvePathForComparison(sourceEntryRoot) === resolvePathForComparison(materializedEntryRoot)
+            ? { linkedEntry: { entryPath: entryName, sourceEntryRoot, materializedEntryPath: destinationPath } }
+            : {}),
+        };
       }
+      return { applied: false };
+    };
+    for (const bucket of bucketDisjointEntryPaths(stateEntryNames)) {
+      const results = await Promise.all(bucket.map(async (entryName) => [entryName, await processStateEntry(entryName)] as const));
+      for (const [entryName, res] of results) stateResultByEntry.set(entryName, res);
+    }
+    for (const entryName of stateEntryNames) {
+      const res = stateResultByEntry.get(entryName);
+      if (!res?.applied) continue;
+      if (res.envVar && res.envValue !== undefined) envOverrides[res.envVar] = res.envValue;
+      stateEntries.push(entryName);
+      if (res.linkedEntry) linkedStateEntries.push(res.linkedEntry);
     }
   } else {
     stateEntries = [];

@@ -15,7 +15,7 @@ import { projectManagedOpaquePresetObservationV1, SharedSavedSecretRefV1Schema, 
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { settleErasedHostedSandboxLeasesInTx, settleHostedSandboxLeaseInTx } from '@/app/sandboxes/sandboxLedger';
+import { settleErasedHostedSandboxLeasesInTx, settleLoadedHostedSandboxLeaseInTx } from '@/app/sandboxes/sandboxLedger';
 import { openHostedProvider, openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
 import { createHostedMachineMaterializer } from '@/app/workers/hostedMachineProvisionerTargets';
 import { decryptBytes, encryptBytes } from '@/modules/encrypt';
@@ -138,12 +138,11 @@ export async function settleActiveHostedSandboxLeaseForMachineInTx(
 ): Promise<void> {
     const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
     if (!lease || (lease.status !== 'reserved' && lease.status !== 'running')) return;
-    await settleHostedSandboxLeaseInTx(tx, {
-        leaseId: lease.id,
+    await settleLoadedHostedSandboxLeaseInTx(tx, lease, {
         fenceToken: lease.fenceToken,
         endedAt: input.endedAt,
         status: lease.status === 'running' ? input.activeStatus : 'failed',
-    });
+    }, { skipReadback: true });
 }
 
 export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: CleanupIO): Promise<boolean> {

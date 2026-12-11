@@ -34,9 +34,13 @@ export async function coderRuntime(context: PluginInvocationContext) {
       return { available: true };
     },
     async exec(value: ReturnType<typeof ROLE_SCHEMAS.execInput.parse>) {
-      const resolvedTransport = await checkedTransport();
-      const resource = await client.guest(value.resource);
-      return resolvedTransport.exec({ ...value, resource });
+      const [transportOutcome, resourceOutcome] = await Promise.allSettled([
+        checkedTransport(),
+        client.guest(value.resource),
+      ]);
+      if (transportOutcome.status === 'rejected') throw transportOutcome.reason;
+      if (resourceOutcome.status === 'rejected') throw resourceOutcome.reason;
+      return transportOutcome.value.exec({ ...value, resource: resourceOutcome.value });
     },
     async stream(value: ReturnType<typeof ROLE_SCHEMAS.streamInput.parse>) {
       const resolvedTransport = await checkedTransport();
@@ -44,13 +48,23 @@ export async function coderRuntime(context: PluginInvocationContext) {
       return resolvedTransport.stream({ ...value, resource });
     },
     async putFile(value: ReturnType<typeof ROLE_SCHEMAS.putFileInput.parse>) {
-      const resolvedTransport = await checkedTransport();
-      const resource = await client.guest(value.resource);
-      return resolvedTransport.putFile({ ...value, resource });
+      const [transportOutcome, resourceOutcome] = await Promise.allSettled([
+        checkedTransport(),
+        client.guest(value.resource),
+      ]);
+      if (transportOutcome.status === 'rejected') throw transportOutcome.reason;
+      if (resourceOutcome.status === 'rejected') throw resourceOutcome.reason;
+      return transportOutcome.value.putFile({ ...value, resource: resourceOutcome.value });
     },
     async bootstrap(value: CoderResource) {
-      const resolvedTransport = await checkedTransport();
-      const resource = await client.guest(value);
+      const [transportOutcome, resourceOutcome] = await Promise.allSettled([
+        checkedTransport(),
+        client.guest(value),
+      ]);
+      if (transportOutcome.status === 'rejected') throw transportOutcome.reason;
+      if (resourceOutcome.status === 'rejected') throw resourceOutcome.reason;
+      const resolvedTransport = transportOutcome.value;
+      const resource = resourceOutcome.value;
       const result = await resolvedTransport.exec({ resource, allowWake: false,
         argv: ['sh', '-c', 'printf "%s\\n" "$HOME"'] });
       if (!('stdoutBase64' in result) || result.termination.requestedBy.kind !== 'none'

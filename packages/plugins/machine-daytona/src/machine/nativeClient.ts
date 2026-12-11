@@ -117,9 +117,21 @@ export function createDaytonaNativeClient(request: typeof fetch, signal?: AbortS
     if (result.exitCode !== 0) throw new NativeError('daytona_exec_unconfirmed');
     try { return outputSchema.parse(JSON.parse(result.result)); } catch { throw new NativeError('daytona_exec_unconfirmed'); }
   }
-  async function put(value: DaytonaResource, guestPath: string, bytes: Uint8Array, mode?: number) {
+  // Matches Linux MAX_ARG_STRLEN/pipe-safe inline threshold used by sibling cloud sandbox plugins.
+  const INLINE_PUT_MAX_BYTES = 48 * 1024;
+  async function put(value: DaytonaResource, guestPath: string, bytes: Uint8Array, bytesBase64: string, mode?: number) {
+    const modeOctal = (mode ?? 0o600).toString(8);
+    if (bytes.byteLength <= INLINE_PUT_MAX_BYTES) {
+      const written = await execute(
+        value,
+        ['sh', '-c', 'umask 077; cat > "$1" && chmod "$2" -- "$1"', 'happier-put-file', guestPath, modeOctal],
+        bytesBase64,
+      );
+      if (written.exitCode !== 0) throw new NativeError('daytona_file_unconfirmed');
+      return;
+    }
     await http(toolbox(value, '/files/upload-v2') + '?' + new URLSearchParams({ path: guestPath }), 'POST', undefined, bytes);
-    const changed = await execute(value, ['chmod', (mode ?? 0o600).toString(8), guestPath]);
+    const changed = await execute(value, ['chmod', modeOctal, guestPath]);
     if (changed.exitCode !== 0) throw new NativeError('daytona_file_unconfirmed');
   }
   async function bootstrap(_resource: DaytonaResource): Promise<MachineProvisionerBootstrapCarrierV1> {
@@ -142,7 +154,7 @@ export function createDaytonaNativeClient(request: typeof fetch, signal?: AbortS
   }
   async function putFile(input: ReturnType<typeof ROLE_SCHEMAS.putFileInput.parse>): Promise<MachineProvisionerPowerResultV1> {
     const parsed = ROLE_SCHEMAS.putFileInput.parse(input);
-    try { await put(parsed.resource, parsed.guestPath, decodeBase64(parsed.bytesBase64), parsed.mode); return { kind: 'confirmed' }; }
+    try { await put(parsed.resource, parsed.guestPath, decodeBase64(parsed.bytesBase64), parsed.bytesBase64, parsed.mode); return { kind: 'confirmed' }; }
     catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: code(error) })); }
   }
   async function power(value: DaytonaResource, intent: string): Promise<MachineProvisionerPowerResultV1> {

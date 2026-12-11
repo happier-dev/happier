@@ -115,7 +115,10 @@ export function useNewSessionPermissionModeState(params: Readonly<{
             retainedNativeProfile: params.retainedNativeProfile,
         });
     }, [accountDefaults, params.agentType, params.agentTarget, params.backendTarget, params.explicitAgentSandbox, params.machineIsolation, params.machineIsolationPolicy, params.managedDefaults, params.nativeSandboxAvailable, params.retainedNativeProfile, params.sandboxTypeSupportsNativeSandbox, params.sessionModeDescriptor, selectedProfile]);
-    const decision = resolvePermissionModeDecision(explicitPermissionMode);
+    const decision = React.useMemo(
+        () => resolvePermissionModeDecision(explicitPermissionMode),
+        [explicitPermissionMode, resolvePermissionModeDecision],
+    );
     const permissionMode = decision.permissionMode;
 
     const permissionModeRef = React.useRef(permissionMode);

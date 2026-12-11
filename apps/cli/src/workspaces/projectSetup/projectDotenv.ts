@@ -3,6 +3,7 @@ import { EnvVarRequirementSchema, type EnvVarRequirement } from '@happier-dev/pr
 import type { ProjectEnvironmentImportV1 } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import { currentWorkspaceSource, runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { resolve } from 'node:path';
 import { readProjectDefinitionFile, type ProjectDefinitionFileRead } from './nativeDefinitionFiles';
 
 const runtimeFiles = ['.env', '.env.development', '.env.local', '.env.development.local'] as const;
@@ -65,8 +66,36 @@ export function createProjectDotenvPreparation(root: string, upstreamEnvironment
         const files: Record<string, string> = Object.create(null);
         const diagnostics: ProjectDotenvDiagnostic[] = [];
         const filesRead: string[] = [];
-        for (const file of runtimeFiles) {
-            const read = await readProjectDefinitionFile(root, file);
+        const ws = currentWorkspaceSource();
+        let actualRoot: string;
+        try {
+            actualRoot = await ws.realpath(root);
+        } catch (error) {
+            if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+                return { values, files, diagnostics, filesRead };
+            }
+            for (const file of runtimeFiles) diagnostics.push({ file, code: 'unreadable_definition' });
+            return { values, files, diagnostics, filesRead };
+        }
+        // Resolve realpaths in parallel first, then dispatch contained readFile calls in deterministic runtimeFiles order.
+        const resolvedPaths = await Promise.all(runtimeFiles.map(async (file) => {
+            try {
+                return { kind: 'ok' as const, actualPath: await ws.realpath(resolve(root, file)) };
+            } catch (error) {
+                if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+                    return { kind: 'absent' as const };
+                }
+                return { kind: 'refused' as const, code: 'unreadable_definition' as const };
+            }
+        }));
+        const reads = await Promise.all(runtimeFiles.map((file, i): Promise<ProjectDefinitionFileRead> => {
+            const entry = resolvedPaths[i]!;
+            if (entry.kind !== 'ok') return Promise.resolve(entry);
+            return readProjectDefinitionFile(root, file, { actualRoot, actualPath: entry.actualPath });
+        }));
+        for (let i = 0; i < runtimeFiles.length; i += 1) {
+            const file = runtimeFiles[i]!;
+            const read = reads[i]!;
             if (read.kind === 'absent') continue;
             if (read.kind === 'refused') { diagnostics.push({ file, code: read.code }); continue; }
             filesRead.push(file);

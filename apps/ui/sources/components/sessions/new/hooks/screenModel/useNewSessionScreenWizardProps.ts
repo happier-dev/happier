@@ -216,14 +216,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         ...params.footer,
         agentPickerSelectedOptionId: agentPickerSelectedOptionId ?? selectedBackendEntryTargetKey ?? selectedBackendTargetKey,
         modelOptionsProbe: modelOptionsProbeState,
-        acpSessionModeProbe: {
-            phase: acpSessionModeProbeState.phase,
-            onRefresh: acpSessionModeProbeState.onRefresh,
-        },
-        acpConfigOptionsProbe: {
-            ...acpConfigOptionsProbeState,
-            phase: acpConfigOptionsProbeState.phase,
-            onRefresh: acpConfigOptionsProbeState.onRefresh,
-        },
+        acpSessionModeProbe: acpSessionModeProbeState,
+        acpConfigOptionsProbe: acpConfigOptionsProbeState,
     });
 }

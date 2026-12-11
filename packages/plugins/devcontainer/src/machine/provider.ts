@@ -218,16 +218,42 @@ export function createDevcontainerProvider(input: Readonly<{
     }
     return { resource, native, running: state.Running && !state.Paused, paused: state.Paused };
   }
-  async function observe(launch: DevcontainerLaunch, containerId: string, managedMachineId: string, homeOnControllerHost = false) {
-    const native = await inspectContainer(containerId, launch, managedMachineId);
+  async function observe(
+    launch: DevcontainerLaunch,
+    containerId: string,
+    managedMachineId: string,
+    homeOnControllerHost = false,
+    options?: Readonly<{ skipReadyCheck?: boolean }>,
+  ) {
+    const checkReady = Boolean(imageSource(launch)) && !options?.skipReadyCheck;
+    const [inspectOutcome, readyOutcome, namespaceOutcome] = await Promise.allSettled([
+      inspectContainer(containerId, launch, managedMachineId),
+      checkReady
+        ? childExec(launch, containerId, ['sh', '-c', 'test -f "$1"', 'sh', readyPath(managedMachineId)], undefined, false, managedMachineId)
+        : Promise.resolve(undefined),
+      options?.skipReadyCheck
+        ? namespace(launch, containerId, managedMachineId)
+        : Promise.resolve(undefined),
+    ]);
+    if (inspectOutcome.status === 'rejected') throw inspectOutcome.reason;
+    const native = inspectOutcome.value;
     if (!native || record(native.State).Running !== true || record(native.State).Paused !== false) fail('native_realization_unknown');
     assertLabels(native, launch, managedMachineId);
     requireChildStorage(native);
     // Running alone does not mean an image's preparation/setup completed: a
     // detached run can succeed before IO is interrupted, or failed setup cleanup
     // can be unavailable. Only this creation path produces the guest witness.
-    if (imageSource(launch) && !isSuccessfulProcessResult(await childExec(launch, containerId, ['sh', '-c', 'test -f "$1"', 'sh', readyPath(managedMachineId)], undefined, false, managedMachineId))) fail('native_realization_unknown');
-    const observed = await namespace(launch, containerId, managedMachineId);
+    if (checkReady) {
+      if (readyOutcome.status === 'rejected') throw readyOutcome.reason;
+      if (!readyOutcome.value || !isSuccessfulProcessResult(readyOutcome.value)) fail('native_realization_unknown');
+    }
+    let observed: Awaited<ReturnType<typeof namespace>>;
+    if (options?.skipReadyCheck) {
+      if (namespaceOutcome.status === 'rejected') throw namespaceOutcome.reason;
+      observed = namespaceOutcome.value!;
+    } else {
+      observed = await namespace(launch, containerId, managedMachineId);
+    }
     const resource = DevcontainerResourceSchema.parse({ ...launch, managedMachineId, containerId, ...observed, ...storage(native, observed.workspaceRoot),
       ...(homeOnControllerHost ? { homeOnControllerHost: true } : {}) });
     return { kind: 'bound' as const, resource: { origin: 'created' as const, contributionRef, schemaVersion: 1, value: resource,
@@ -328,7 +354,8 @@ export function createDevcontainerProvider(input: Readonly<{
         };
         try { await prepare(); }
         catch { return await settleFailedSetup(id); }
-        return { outcome: await observe(launch, id, managedMachineId, homeOnControllerHost), homeOnControllerHost };
+        // prepare() just wrote the guest ready witness; skip re-checking test -f and overlap inspect + namespace.
+        return { outcome: await observe(launch, id, managedMachineId, homeOnControllerHost, { skipReadyCheck: true }), homeOnControllerHost };
       }
       const up = record(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(result.stdout)));
       if (typeof up.containerId === 'string' && /^[a-f0-9]{64}$/u.test(up.containerId)) recoveryReference = up.containerId;

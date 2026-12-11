@@ -42,57 +42,39 @@ export async function verifyCurrentMaterializedRunnerPrincipalInTx(
     tx: Tx,
     principal: VerifiedEphemeralSessionRunnerPrincipal,
 ): Promise<VerifiedEphemeralSessionRunnerPrincipal | null> {
-    const [account, activation, session, machine, accessKey] = await Promise.all([
-        tx.account.findUnique({
-            where: { id: principal.accountId },
-            select: { status: true, tokenEpoch: true },
-        }),
-        tx.ephemeralRunnerActivation.findFirst({
-            where: {
-                id: principal.activationId,
-                creatorAccountId: principal.accountId,
-                creatorTokenEpoch: principal.creatorTokenEpoch,
-                sessionId: principal.sessionId,
-                machineId: principal.machineId,
-                state: "materialized",
-            },
-            select: { id: true },
-        }),
-        tx.session.findFirst({
-            where: { id: principal.sessionId, accountId: principal.accountId },
-            select: { id: true },
-        }),
-        tx.machine.findFirst({
-            where: {
-                id: principal.machineId,
-                accountId: principal.accountId,
-                kind: "ephemeral_session_runner",
-                installationId: principal.installationId,
-                revokedAt: null,
-                replacedByMachineId: null,
-            },
-            select: { installationPublicKey: true },
-        }),
-        tx.accessKey.findUnique({
-            where: {
-                accountId_machineId_sessionId: {
-                    accountId: principal.accountId,
-                    machineId: principal.machineId,
-                    sessionId: principal.sessionId,
+    const machine = await tx.machine.findFirst({
+        where: {
+            id: principal.machineId,
+            accountId: principal.accountId,
+            kind: "ephemeral_session_runner",
+            installationId: principal.installationId,
+            revokedAt: null,
+            replacedByMachineId: null,
+            account: {
+                status: AccountStatus.active,
+                tokenEpoch: principal.creatorTokenEpoch,
+                EphemeralRunnerActivation: {
+                    some: {
+                        id: principal.activationId,
+                        creatorAccountId: principal.accountId,
+                        creatorTokenEpoch: principal.creatorTokenEpoch,
+                        sessionId: principal.sessionId,
+                        machineId: principal.machineId,
+                        state: "materialized",
+                    },
                 },
             },
-            select: { accountId: true },
-        }),
-    ]);
-    if (
-        !account
-        || account.status !== AccountStatus.active
-        || account.tokenEpoch !== principal.creatorTokenEpoch
-        || !activation
-        || !session
-        || !machine?.installationPublicKey
-        || !accessKey
-    ) return null;
+            accessKeys: {
+                some: {
+                    accountId: principal.accountId,
+                    sessionId: principal.sessionId,
+                    session: { accountId: principal.accountId },
+                },
+            },
+        },
+        select: { installationPublicKey: true },
+    });
+    if (!machine?.installationPublicKey) return null;
     return encodeBase64(machine.installationPublicKey, "base64url") === principal.installationPublicKey
         ? principal
         : null;
