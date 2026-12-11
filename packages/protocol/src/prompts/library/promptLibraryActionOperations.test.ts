@@ -323,7 +323,8 @@ describe('prompt library action operations', () => {
       randomId: () => 'first', nowMs: () => 10, sourceSessionRef: { serverId: 'home', sessionId: 'session' },
     });
     expect(result).toEqual({ ok: true, artifactId: 'memory', factId: 'first',
-      ...(receipt ? { revision: { headerVersion: 1, bodyVersion: 1 } } : {}) });
+      // A revision-bound creation also returns its Undo receipt (e5744dbb76e).
+      ...(receipt ? { revision: { headerVersion: 1, bodyVersion: 1 }, receipt: { changes: [{ kind: 'added', factId: 'first' }] } } : {}) });
     expect(saved?.header).toEqual({ v: 1, kind: 'memory_doc.v1', title: 'Account memory' });
     expect(JSON.parse(saved!.body)).toEqual({ v: 1, index: [], topics: [{ title: 'Build', summary: 'Facts about Build.',
       facts: [{ id: 'first', text: 'Build rule; password: [REDACTED]', createdAtMs: 10,
