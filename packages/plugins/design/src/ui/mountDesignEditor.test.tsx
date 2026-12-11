@@ -1026,7 +1026,7 @@ describe('hosted Studio parity', () => {
         expect(host.querySelector('[role=dialog][aria-label=History]')).toBeNull();
     });
 
-    it.each([true, false])('asks from the selected layer on phone (committed thread: %s)', async hasThread => {
+    it.each([true, false])('opens the pinned Side Chat from a Session-hosted Design thread on phone (committed thread: %s)', async hasThread => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -1059,8 +1059,6 @@ describe('hosted Studio parity', () => {
                 ? { ...emptyDiscussions, discussions: [{ ...discussion, firstMessage }] } : emptyDiscussions;
             if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId, messages: [firstMessage],
                 hasMoreOlder: false, messageSeq: 1, incomplete: false };
-            if (id === DESIGN_ACTION_IDS.commentsAskAgent) return { v: 1, serverId: 'home', messageSeq: 2,
-                message: { ...firstMessage, id: 'ask', seq: 2, messageRef: { ...parentMessageRef, messageId: 'ask' } } };
             throw new Error(id);
         });
         let detach: (() => void) | undefined;
@@ -1082,15 +1080,17 @@ describe('hosted Studio parity', () => {
             });
         }
         await act(async () => ask(thread).click());
-        if (!hasThread) {
-            const writes = executeAction.mock.calls.map(([id]) => id)
-                .filter(id => id === DESIGN_ACTION_IDS.commentsReply || id === DESIGN_ACTION_IDS.commentsAskAgent);
-            expect(writes).toEqual([DESIGN_ACTION_IDS.commentsReply, DESIGN_ACTION_IDS.commentsAskAgent]);
-            expect(thread.textContent).toContain('Raise contrast.');
-        }
-        expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.commentsAskAgent,
-            expect.objectContaining({ target, parentMessageRef, sessionId: 'design-session' }), expect.anything());
-        expect(openSideChat).toHaveBeenCalledWith({ kind: 'existing', serverId: 'home', sessionId: 'design-session' });
+        const writes = executeAction.mock.calls.map(([id]) => id)
+            .filter(id => id === DESIGN_ACTION_IDS.commentsReply || id === DESIGN_ACTION_IDS.commentsAskAgent);
+        expect(writes).toEqual(hasThread ? [] : [DESIGN_ACTION_IDS.commentsReply]);
+        expect(thread.textContent).toContain('Raise contrast.');
+        expect(openSideChat).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            kind: 'seed',
+            seed: expect.objectContaining({ currentUiContext: expect.objectContaining({
+                entity: expect.objectContaining({ reference: ref }),
+                detail: expect.objectContaining({ parentMessageRef }),
+            }) }),
+        }));
     });
 });
 

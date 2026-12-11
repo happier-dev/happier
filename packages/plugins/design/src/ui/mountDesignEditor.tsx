@@ -638,28 +638,26 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   async function askAgent(target: { frameId: string; nodeId: string }, draft: DesignCommentInput, parent: unknown) {
-    if (!input.sessionId && !input.hostApi) return;
+    if (!input.hostApi || !root || input.signal.aborted) return;
     const text = designCommentInputText(draft);
     if (isDesignLinkReviewParent(parent)) {
-      if (root && !input.signal.aborted && input.hostApi) {
-        try {
-          const linkThread = projected?.comments.find(entry => entry.source === 'link' && entry.parent === parent);
-          await openAgent(text.trim() || 'Please look at this guest review comment.', {
-            target: nodeRef(target),
-            untrustedLinkReview: {
-              artifactId: parent.artifactId,
-              shareId: parent.shareId,
-              commentId: parent.commentId,
-              comments: (linkThread?.messages ?? []).map(message => ({
-                id: message.id,
-                author: message.author.name,
-                text: message.text,
-              })),
-            },
-          });
-        } catch (error) {
-          if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'Could not open Side Chat.'));
-        }
+      try {
+        const linkThread = projected?.comments.find(entry => entry.source === 'link' && entry.parent === parent);
+        await openAgent(text.trim() || 'Please look at this guest review comment.', {
+          target: nodeRef(target),
+          untrustedLinkReview: {
+            artifactId: parent.artifactId,
+            shareId: parent.shareId,
+            commentId: parent.commentId,
+            comments: (linkThread?.messages ?? []).map(message => ({
+              id: message.id,
+              author: message.author.name,
+              text: message.text,
+            })),
+          },
+        });
+      } catch (error) {
+        if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'Could not open Side Chat.'));
       }
       return undefined;
     }
@@ -668,17 +666,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const committedParent = DiscussionMessageRefV1Schema.safeParse(parent ?? created);
     if (committedParent.success && root && !input.signal.aborted) {
       try {
-        if (input.sessionId) {
-          await comment(DESIGN_ACTION_IDS.commentsAskAgent, target, parent && hasDraft ? draft : 'Please look at this.',
-            committedParent.data, { sessionId: input.sessionId });
-          if (root && !input.signal.aborted) await input.hostApi?.openSideChat({
-            kind: 'existing', serverId: input.serverId, sessionId: input.sessionId,
-          });
-        } else {
-          await openAgent(parent && text ? text : 'Please look at this Design comment.', {
-            target: nodeRef(target), parentMessageRef: committedParent.data,
-          });
-        }
+        await openAgent(parent && text ? text : 'Please look at this Design comment.', {
+          target: nodeRef(target), parentMessageRef: committedParent.data,
+        });
       } catch (error) {
         if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'Could not open Side Chat.'));
       }
@@ -1405,7 +1395,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               onComment: (target: Parameters<typeof nodeRef>[0], draft: DesignCommentInput, parent: unknown) => isDesignLinkReviewParent(parent)
                 ? void replyOnLink(parent, draft) : comment(DESIGN_ACTION_IDS.commentsReply, target, draft, parent, {}),
               ...(!input.frozenPreview && !input.readOnly ? { onModerateComment: moderateLinkComment } : {}),
-              ...(input.sessionId || input.hostApi ? { onAskAgent: askAgent } : {}),
+              ...(input.hostApi ? { onAskAgent: askAgent } : {}),
               onMix: mix,
             } : {})}
             {...(editable() ? { onSendMarkup: sendMarkup } : {})}
