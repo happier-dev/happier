@@ -139,6 +139,7 @@ export type DesignEditorMountInput = Readonly<{
   signal: AbortSignal;
   serverId: string;
   opened: DesignArtifactEditorOpened | DesignRepoEditorOpened;
+  initialBreakpointProjection?: Promise<DesignBreakpointProjection>;
   reopen?(): Promise<DesignArtifactEditorOpened>;
   chrome: DesignEditorChrome;
   mountedRender?: NonNullable<ReturnType<typeof connectMountedDesignRender>>;
@@ -2033,6 +2034,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   render();
+  void input.initialBreakpointProjection?.then(projection => {
+    if (!root || input.signal.aborted || work.breakpoints !== input.opened.work.breakpoints || breakpointProjection) return;
+    breakpointProjection = projection;
+    displayBasis = undefined;
+    render();
+  }, () => {
+    // The Work page presents the typed breakpoint failure without dropping the canvas.
+  });
   observeLibraries();
   const unsubscribeAppearance = input.appearanceSource?.subscribe(() => {
     if (root && !input.signal.aborted) render();

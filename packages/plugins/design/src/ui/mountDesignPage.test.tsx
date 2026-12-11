@@ -136,6 +136,37 @@ it('retries the same revision after a typed package transfer failure', async () 
     ]);
 });
 
+it('opens an available Work while breakpoint preferences are pending', async () => {
+    const { root, context, artifact, discussions } = studioFixture(1440);
+    let requestPreferences!: () => void;
+    const requested = new Promise<void>(resolve => { requestPreferences = resolve; });
+    let resolvePreferences!: (value: { preferences: { breakpoints: number[] } }) => void;
+    const preferences = new Promise<{ preferences: { breakpoints: number[] } }>(resolve => { resolvePreferences = resolve; });
+    let mounted!: Promise<unknown>;
+    await act(async () => {
+        mounted = mountDesignPageFixture({ ...context, hostApi: {
+            async executeAction(id: string) {
+                if (id === 'artifact.get') return { artifact };
+                if (id === DESIGN_ACTION_IDS.settings) {
+                    requestPreferences();
+                    return preferences;
+                }
+                if (id === DESIGN_ACTION_IDS.commentsList) return discussions;
+                throw new Error(id);
+            },
+        } });
+        await requested;
+    });
+    const canvas = () => root.querySelector('[aria-label="Design canvas"]');
+    const openedWhilePending = Boolean(canvas());
+    await act(async () => {
+        resolvePreferences({ preferences: { breakpoints: [768] } });
+        await mounted;
+    });
+    expect(canvas()).toBeTruthy();
+    expect(openedWhilePending).toBe(true);
+});
+
 it('reads preferences during a packaged Work transfer and reads its Project and comments once', async () => {
     const { root, context, work, artifact, discussions } = studioFixture(1440);
     const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [], fontFaces: [] });

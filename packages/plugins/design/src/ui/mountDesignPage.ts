@@ -236,12 +236,13 @@ export async function mountDesignPage(context: RenderContext) {
         }, readOptions), readOptions.signal);
     }
 
-    function openedWork(basis: Awaited<ReturnType<typeof readWork>>): DesignArtifactEditorOpened {
+    function openedWork(basis: Awaited<ReturnType<typeof readWork>>,
+        breakpointProjection?: Awaited<typeof basis.breakpointProjection>): DesignArtifactEditorOpened {
         return {
             artifactId: basis.artifact.artifactId, revision: basis.artifact.revision,
             title: typeof basis.artifact.header.title === 'string' ? basis.artifact.header.title : '',
             ...(typeof basis.artifact.header.projectKey === 'string' ? { projectKey: basis.artifact.header.projectKey } : {}),
-            work: basis.work, media: basis.media, breakpointProjection: basis.breakpointProjection,
+            work: basis.work, media: basis.media, breakpointProjection,
             canEdit: basis.artifact.access !== 'view',
         };
     }
@@ -386,7 +387,8 @@ export async function mountDesignPage(context: RenderContext) {
         const opened = () => openedWork(basis);
         async function reopen() {
             basis = await readWork(artifactId);
-            return opened();
+            return openedWork(basis, basis.breakpointProjection
+                ? await untilReadRetires(basis.breakpointProjection, signal) : undefined);
         }
         let regenerating = false;
         async function regenerate(runId: string, sessionId: string) {
@@ -422,6 +424,9 @@ export async function mountDesignPage(context: RenderContext) {
             detachEditor = mountWorkEditor({
                 element: selected,
                 opened: opened(),
+                ...(basis.breakpointProjection ? {
+                    initialBreakpointProjection: basis.breakpointProjection,
+                } : {}),
                 ...(studioProject && !revision && !frozen ? { figmaImport: {
                     projectKey: studioProject.projectKey, ...projectSource,
                     onImported: (id, issues) => open(id, { followLocation: true, diagnostics: issues }),
@@ -458,7 +463,13 @@ export async function mountDesignPage(context: RenderContext) {
         selected.setAttribute('data-design-open', '');
         selected.style.cssText = 'position:fixed;inset:0;height:100%';
         showStatus('');
-        if (preferenceFailure) unavailable(preferenceFailure.error, recover, 'Could not load Design breakpoint preferences.');
+        const mounted = detachEditor;
+        const reportBreakpointFailure = (error: unknown) => {
+            if (mounted === detachEditor) unavailable(error, recover, 'Could not load Design breakpoint preferences.');
+        };
+        void basis.breakpointProjection?.then(() => {
+            if (preferenceFailure) reportBreakpointFailure(preferenceFailure.error);
+        }, reportBreakpointFailure);
         if (diagnostics.length > 0) {
             const heading = document.createElement('p');
             heading.textContent = 'Imported with fidelity differences';
@@ -557,8 +568,12 @@ export async function mountDesignPage(context: RenderContext) {
         let panelBreakpointReads: ReturnType<typeof breakpointReads> | undefined;
         const dispose = mountDesignPanelWidget({
             element: card, signal, session: { serverId, sessionId: id }, launchInput, executeAction,
-            readCandidate: async (ref, readOptions) => openedWork(await readWork(ref.artifactId, ref.revision, readOptions,
-                panelBreakpointReads ??= breakpointReads(readOptions))),
+            readCandidate: async (ref, readOptions) => {
+                const basis = await readWork(ref.artifactId, ref.revision, readOptions,
+                    panelBreakpointReads ??= breakpointReads(readOptions));
+                return openedWork(basis, basis.breakpointProjection
+                    ? await untilReadRetires(basis.breakpointProjection, readOptions.signal) : undefined);
+            },
             onOpenInDetails: candidate => hostApi.openSurface(DESIGN_DETAILS_ID, {
                 artifactId: candidate.ref.artifactId, revision: candidate.ref.revision, frameId: candidate.frameId,
                 ...(isRecord(launchInput) && typeof launchInput.panelRunId === 'string' ? { panelRunId: launchInput.panelRunId } : {}),

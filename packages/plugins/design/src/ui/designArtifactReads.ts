@@ -121,8 +121,10 @@ export async function readDesignWorkDocument(
     ...(scope.includeAssets === false ? { includeAssets: false } : {}),
   });
   const breakpointProjection = breakpoints && preferences
-    ? await readOpenedDesignBreakpoints(decoded, { ...breakpoints, readPreferences: () => preferences })
+    ? readOpenedDesignBreakpoints(decoded, { ...breakpoints, readPreferences: () => preferences })
     : undefined;
+  // The page can render the opened Work before its optional breakpoint context settles.
+  void breakpointProjection?.catch(() => undefined);
   return { ...decoded, breakpointProjection };
 }
 
