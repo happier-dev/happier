@@ -103,6 +103,10 @@ const BLOCK_TITLE_KEYS = {
 function blockTitle(
   presentation: BuiltinUsagePublicPresentationV1,
 ): string | undefined {
+  if (presentation.widgetId === 'usage_flow') return t('usage.board.charts.inputRiver');
+  if (presentation.widgetId === 'usage_run_length' && presentation.inputs.style === 'runLength') {
+    return t('publicIdentity.publicData.fields.sessionDurations');
+  }
   // Rhythm's hour forms are their own blocks: Night owl's "When agents work" and "Week tide".
   const key = presentation.widgetId === 'usage_rhythm' && presentation.inputs.style === 'weekdayHour' ? 'hours'
     : presentation.widgetId === 'usage_rhythm' && presentation.inputs.style === 'weekTide' ? 'tide'

@@ -433,6 +433,33 @@ describe('built-in widgets by host surface', () => {
         expect(everyBuiltIn('home')).toContain('plugin-builtin:project_readme');
         expect(everyBuiltIn('project')).toEqual(expect.arrayContaining(['plugin-builtin:project_readme']));
     });
+    it.each([
+        { widgetId: 'usage_flow', style: 'agentRiver' },
+        { widgetId: 'usage_run_length', style: 'runLength' },
+        { widgetId: 'usage_machines', style: undefined },
+    ])('offers and configures $widgetId in a custom public profile layout', async ({ widgetId, style }) => {
+        const addInstance = vi.fn(async () => ({ ok: true as const }));
+        const sections = buildAccountWidgetAddSections({
+            candidates: selectBuiltinWidgetCandidates(), instances: [], addInstance, labels,
+            scope: { serverId: 's', accountId: 'a', owner: { kind: 'corePage', pageId: 'public-profile', area: 'main', layoutId: 'custom' } },
+        });
+        const entry = sections.flatMap(section => section.entries).find(entry => entry.id === `plugin-builtin:${widgetId}`);
+        const setup = entry?.setup?.();
+        if (!setup) throw new Error(`Missing setup for ${widgetId}`);
+        if (style !== undefined) {
+            const styleField = setup.fields.find(entry => entry.field.path === 'style')?.field;
+            expect(styleField?.options).toContainEqual(expect.objectContaining({ value: style }));
+        }
+        const bindings = style === undefined ? {} : { style: { kind: 'value' as const, value: style } };
+        const draft = { ...setup.initial, bindings };
+        expect(setup.resolve(draft)).toEqual({ status: 'ready', input: style === undefined ? {} : { style } });
+        await setup.submit(draft);
+        expect(addInstance).toHaveBeenCalledWith(
+            expect.objectContaining({ definition: { kind: 'builtin', id: widgetId }, bindings }),
+            expect.any(String),
+        );
+    });
+
     it('offers Session-target and app widgets in a page area for explicit target selection', () => {
         const candidates = [...selectBuiltinWidgetCandidates(), configurable('summary', 'Summary')];
         const sections = buildAccountWidgetAddSections({ candidates, instances: [], addInstance: vi.fn(), labels,

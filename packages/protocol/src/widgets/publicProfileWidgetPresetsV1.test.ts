@@ -59,10 +59,32 @@ describe('public profile layout presets', () => {
     expect(project(true)).toContain(hours[0]);
   });
 
+  it('offers the Agent river and Turn lengths in Data-rich and shares each only with its own consent', async () => {
+    const layout = validatePublicProfileLayout(await copiedPreset('dataRich'));
+    const project = (weeklyAgentMix: boolean, sessionDurations: boolean) => projectPublicProfile({
+      context, metadata: {}, snapshot, layout, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1,
+      policy: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1,
+        fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields, weeklyAgentMix, sessionDurations } },
+    })?.layout.items.flatMap(item => item.kind === 'widget' && item.presentation.kind === 'usage'
+      && (item.presentation.widgetId === 'usage_flow' || item.presentation.widgetId === 'usage_run_length')
+      ? [item.presentation] : []) ?? [];
+
+    expect(project(false, false)).toEqual([]);
+    expect(project(true, false)).toEqual([{ kind: 'usage', widgetId: 'usage_flow', inputs: { style: 'agentRiver' } }]);
+    expect(project(false, true)).toEqual([{ kind: 'usage', widgetId: 'usage_run_length', inputs: { style: 'runLength' } }]);
+  });
+
+  it('uses the Agent river in Story to show how the mix changed', async () => {
+    const layout = await copiedPreset('story');
+    expect(layout.items).toContainEqual(expect.objectContaining({
+      kind: 'widget', presentation: { kind: 'usage', widgetId: 'usage_flow', inputs: { style: 'agentRiver' } },
+    }));
+  });
+
   it.each(PUBLIC_PROFILE_LAYOUT_PRESET_IDS_V1)('%s is a valid copied layout whose every block survives consent to the items it needs', async id => {
     const layout = validatePublicProfileLayout(await copiedPreset(id, presentation => `title:${presentation.widgetId}`));
     expect(layout.items.length).toBeGreaterThan(0);
-    const policy = { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields, punch: true } };
+    const policy = { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields, punch: true, weeklyAgentMix: true, sessionDurations: true } };
     const view = projectPublicProfile({ context, policy, metadata: {}, snapshot, layout,
       appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1 });
     const shown = view?.layout.items.flatMap(item => item.kind === 'widget' ? [item.id] : item.children.map(child => child.id)) ?? [];

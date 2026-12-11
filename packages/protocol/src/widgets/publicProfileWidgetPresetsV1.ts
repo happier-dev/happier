@@ -23,10 +23,19 @@ const tide = { kind: 'usage', widgetId: 'usage_rhythm', inputs: { style: 'weekTi
 const parallel = { kind: 'usage', widgetId: 'usage_parallel', inputs: { style: 'peak' } } as const satisfies BuiltinUsagePublicPresentationV1;
 const shipped = { kind: 'usage', widgetId: 'usage_outcomes', inputs: { style: 'shipped' } } as const satisfies BuiltinUsagePublicPresentationV1;
 
+const river = { kind: 'usage', widgetId: 'usage_flow', inputs: { style: 'agentRiver' } } as const satisfies BuiltinUsagePublicPresentationV1;
+const turnLengths = { kind: 'usage', widgetId: 'usage_run_length', inputs: { style: 'runLength' } } as const satisfies BuiltinUsagePublicPresentationV1;
+
 const PRESETS: Readonly<Record<PublicProfileLayoutPresetIdV1, readonly Placement[]>> = {
   minimal: [['totals', 'full', totals], ['days', 'full', sky], ['crew', 'medium', crew], ['planet', 'medium', planet]],
-  dataRich: [['days', 'full', sky], ['crew', 'medium', crew], ['shipped', 'medium', shipped], ['orbit', 'wide', orbit]],
-  story: [['planet', 'medium', planet], ['shipped', 'medium', shipped], ['days', 'full', sky], ['orbit', 'medium', orbit], ['crew', 'medium', crew]],
+  dataRich: [
+    ['days', 'full', sky], ['river', 'full', river], ['crew', 'medium', crew], ['shipped', 'medium', shipped],
+    ['orbit', 'wide', orbit], ['turn-lengths', 'full', turnLengths],
+  ],
+  story: [
+    ['planet', 'medium', planet], ['shipped', 'medium', shipped], ['days', 'full', sky], ['orbit', 'medium', orbit],
+    ['crew', 'medium', crew], ['river', 'full', river],
+  ],
   nightOwl: [['hours', 'full', hours], ['totals', 'full', totals], ['tide', 'medium', tide], ['parallel', 'medium', parallel]],
 };
 
