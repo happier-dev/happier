@@ -33,6 +33,10 @@ import {
   ProjectAccountRowMutationResponseV1Schema,
 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import {
+  USAGE_NATIVE_EVENT_INGEST_BATCH_PATH,
+  UsageNativeEventIngestBatchResponseSchema,
+} from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import tweetnacl from 'tweetnacl';
 
 import { createTestAccountRecoveryAuth, createTestAuth } from './auth';
@@ -49,6 +53,7 @@ export const USAGE_QA_PRESETS = {
   small: { days: 14, sessions: 16, outsideSessions: 4, inputSpread: 60_000 },
   scale: { days: 84, sessions: 800, outsideSessions: 200, inputSpread: 60_000 },
   steady: { days: 84, sessions: 800, outsideSessions: 200, inputSpread: 4_000 },
+  census: { days: 30, sessions: 240, outsideSessions: 146_731, inputSpread: 60_000 },
 } as const;
 
 export function isUsageQaPreset(value: string): value is keyof typeof USAGE_QA_PRESETS {
@@ -65,6 +70,9 @@ const AGENTS = [
 ] as const;
 const PROJECTS = ['Happier app', 'Design system', 'Billing service', 'Build scripts'];
 const TASKS = ['Fix reconnect', 'Review rate limits', 'Simplify settings', 'Update onboarding'];
+const CENSUS_NATIVE_ROOTS = 7;
+// Reuse the native WAL integration probe's batch size for fixture ingestion.
+const CENSUS_INGEST_BATCH_SIZE = 64;
 
 export async function seedUsageQaAccount(input: Readonly<{
   baseUrl: string;
@@ -74,6 +82,7 @@ export async function seedUsageQaAccount(input: Readonly<{
 }>) {
   const { baseUrl } = input;
   const preset = USAGE_QA_PRESETS[input.preset];
+  const census = input.preset === 'census';
   const nowMs = input.nowMs ?? Date.now();
   let auth = await createTestAuth(baseUrl, { allowPlain: true });
   const recoveryKey = formatRecoveryKey(auth.accountSigningSeed);
@@ -152,7 +161,8 @@ export async function seedUsageQaAccount(input: Readonly<{
   });
   if (machine.status !== 200 || machine.machine?.id !== machine.machineId) throw new Error(`Usage QA Machine registration failed (status=${machine.status})`);
   const { machineId } = machine;
-  const workspaces = PROJECTS.map(label => {
+  const projectLabels = census ? [...PROJECTS, 'Usage research', 'Release tooling'] : PROJECTS;
+  const workspaces = projectLabels.map(label => {
     const rootPath = `${homeDir}/code/${label.toLowerCase().replaceAll(' ', '-')}`;
     return {
       id: randomUUID(), serverId, machineId, label, rootPath, createdAtMs: nowMs - preset.days * DAY,
@@ -172,22 +182,70 @@ export async function seedUsageQaAccount(input: Readonly<{
     }),
   ));
   if (projects.status !== 'updated') throw new Error(`Usage QA Project rows refused (status=${projects.status})`);
+
+  function observationContext(ordinal: number, population: number) {
+    const root = ordinal % CENSUS_NATIVE_ROOTS;
+    const agent = AGENTS[census ? root % 2 : ordinal % AGENTS.length];
+    const workspace = workspaces[Math.floor(ordinal / (census ? 2 : AGENTS.length)) % workspaces.length];
+    const day = Math.floor(ordinal * preset.days / population);
+    const start = nowMs - day * DAY - (60 + (ordinal * 37) % 600) * MINUTE;
+    const duration = (5 + (ordinal * 7) % 40) * MINUTE;
+    return { ordinal, root, agent, workspace, start, duration };
+  }
+
+  function buildObservation(
+    context: ReturnType<typeof observationContext>,
+    identity: { sessionId: string } | { nativeSessionKey: string; link?: UsageEventIngestRequest['nativeSessionLink'] },
+    turnId: string,
+  ) {
+    const { ordinal, root, agent, workspace, start, duration } = context;
+    const inputTokens = 700 + (ordinal * 371) % preset.inputSpread;
+    const output = 100 + (ordinal * 137) % 5_000;
+    const cacheRead = ordinal % 5 === 0 ? 500 : 0;
+    const total = inputTokens + output + cacheRead;
+    const observedAt = start + duration - 1;
+    const native = 'nativeSessionKey' in identity;
+    return UsageEventIngestRequestSchema.parse({
+      ...(native ? {
+        subject: { kind: 'native', machineId, agent: { pluginId: `happier.agent.${agent.id}`, localId: agent.id },
+          sourceRootKey: census ? `usage-qa-native-${root}` : 'usage-qa-native', nativeSessionKey: identity.nativeSessionKey },
+        ...(identity.link ? { nativeSessionLink: identity.link } : {}),
+        accounting: { status: 'available', historyComplete: true, inputIncludesCache: false, outputIncludesReasoning: false },
+      } : {
+        sessionId: identity.sessionId,
+        metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true, asOfMs: observedAt,
+          inputIncludesCache: false, outputIncludesReasoning: false } },
+      }),
+      externalKey: turnId, turnId, observedAt, agentId: agent.id, machineId,
+      backendMode: agent.backend, modelId: agent.model, projectKey: workspace.projectKey, workspaceId: workspace.id,
+      source: native ? agent.outside : agent.inside, scope: 'turn_delta', isCumulative: false,
+      context: { usedTokens: inputTokens + cacheRead, windowTokens: 200_000 },
+      tokens: { input: inputTokens, output, cacheRead, reasoning: 0, cacheWrite: 0, total },
+      cost: {
+        reportedUsd: ordinal % 4 === 1 ? total / 900_000 : null,
+        estimatedUsd: null, currency: 'USD',
+        billingContext: agent.id === 'muse' ? 'subscription_included' : 'api_usage',
+      },
+    });
+  }
+
   const events = await runStressTaskCountWithConcurrencyLimit(
-    preset.sessions + preset.outsideSessions,
+    preset.sessions + (census ? 0 : preset.outsideSessions),
     16,
     async index => {
       const outside = index >= preset.sessions;
       const ordinal = outside ? index - preset.sessions : index;
-      const agent = AGENTS[ordinal % AGENTS.length];
-      const { id: workspaceId, label: project, rootPath: path, projectKey } =
-        workspaces[Math.floor(ordinal / AGENTS.length) % workspaces.length];
-      const day = Math.floor(ordinal * preset.days / (outside ? preset.outsideSessions : preset.sessions));
-      const start = nowMs - day * DAY - (60 + (ordinal * 37) % 600) * MINUTE;
-      const duration = (5 + (ordinal * 7) % 40) * MINUTE;
+      const context = observationContext(ordinal, outside ? preset.outsideSessions : preset.sessions);
+      const { agent, workspace: { label: project, rootPath: path }, start, duration } = context;
       const turnId = randomUUID();
       const sessionKey = randomUUID();
+      if (outside) {
+        const event = buildObservation(context, { nativeSessionKey: sessionKey }, turnId);
+        await writeUsageEvent({ baseUrl, token: auth.token, request: event });
+        return { total: event.tokens.total ?? 0 };
+      }
       let sessionId: string | undefined;
-      if (!outside) {
+      {
         const task = TASKS[Math.floor(ordinal / AGENTS.length + ordinal) % TASKS.length];
         const name = `${task} · ${project} ${ordinal + 1}`;
         const metadata = { name, path, homeDir, machineId, host: machineMetadata.host, flavor: agent.id };
@@ -232,42 +290,46 @@ export async function seedUsageQaAccount(input: Readonly<{
         });
         if (imported.imported !== messages.length) throw new Error('Usage QA transcript import was incomplete');
       }
-      const inputTokens = 700 + (ordinal * 371) % preset.inputSpread;
-      const output = 100 + (ordinal * 137) % 5_000;
-      const cacheRead = ordinal % 5 === 0 ? 500 : 0;
-      const total = inputTokens + output + cacheRead;
-      const observedAt = start + duration - 1;
-      const requestBody = UsageEventIngestRequestSchema.parse({
-        ...(outside ? {
-          subject: { kind: 'native', machineId, agent: { pluginId: `happier.agent.${agent.id}`, localId: agent.id },
-            sourceRootKey: 'usage-qa-native', nativeSessionKey: sessionKey },
-          accounting: { status: 'available', historyComplete: true, inputIncludesCache: false, outputIncludesReasoning: false },
-        } : {
-          sessionId,
-          metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true, asOfMs: observedAt,
-            inputIncludesCache: false, outputIncludesReasoning: false } },
-        }),
-        externalKey: turnId, turnId, observedAt, agentId: agent.id, machineId,
-        backendMode: agent.backend, modelId: agent.model, projectKey, workspaceId,
-        source: outside ? agent.outside : agent.inside, scope: 'turn_delta', isCumulative: false,
-        context: { usedTokens: inputTokens + cacheRead, windowTokens: 200_000 },
-        tokens: { input: inputTokens, output, cacheRead, reasoning: 0, cacheWrite: 0, total },
-        cost: {
-          reportedUsd: ordinal % 4 === 1 ? total / 900_000 : null,
-          estimatedUsd: null, currency: 'USD',
-          billingContext: agent.id === 'muse' ? 'subscription_included' : 'api_usage',
-        },
-      });
+      const requestBody = buildObservation(context, { sessionId }, turnId);
       await writeUsageEvent({ baseUrl, token: auth.token, request: requestBody });
-      return { sessionId, total, duration };
+      let nativeLink: UsageEventIngestRequest | undefined;
+      if (census) {
+        // The fixture owns synthetic identities. Claim each through the ordinary Session route.
+        const externalIdentityTag = `direct:v1:${createHash('sha256').update(sessionKey).digest('hex')}`;
+        await request(`/v2/sessions/${sessionId}`, 'PATCH', { externalIdentityTag });
+        nativeLink = buildObservation(context, { nativeSessionKey: sessionKey, link: { sessionId, externalIdentityTag } }, randomUUID());
+      }
+      return { sessionId, total: requestBody.tokens.total ?? 0, duration, nativeLink };
     },
   );
   const sampleSession = events.find(event => event.sessionId);
   if (!sampleSession?.sessionId) throw new Error('Usage QA sample Session missing');
-  const quota = await seedUsageQaQuota({ request, material, nowMs, writePolicy });
+  let eventCount = events.length;
+  let tokens = events.reduce((sum, event) => sum + event.total, 0);
+  if (census) {
+    const linkedEvents = events.flatMap(({ nativeLink }) => nativeLink ? [nativeLink] : []);
+    const nativeCount = linkedEvents.length + preset.outsideSessions;
+    for (let offset = 0; offset < nativeCount; offset += CENSUS_INGEST_BATCH_SIZE) {
+      const batch = Array.from({ length: Math.min(CENSUS_INGEST_BATCH_SIZE, nativeCount - offset) }, (_, index) => {
+        const linked = linkedEvents[offset + index];
+        if (linked) return linked;
+        const ordinal = offset + index - linkedEvents.length;
+        const context = observationContext(ordinal, preset.outsideSessions);
+        const nativeSessionKey = `usage-qa-outside-${Math.floor(ordinal / CENSUS_NATIVE_ROOTS) % preset.sessions}`;
+        return buildObservation(context, { nativeSessionKey }, `usage-qa-native-observation-${ordinal}`);
+      });
+      const receipt = UsageNativeEventIngestBatchResponseSchema.parse(await request(USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, 'POST', { events: batch }));
+      if (receipt.failure || receipt.acknowledgedCount !== batch.length) {
+        throw new Error(`Usage QA native import stopped at ${offset + receipt.acknowledgedCount} (${receipt.failure?.error ?? 'incomplete batch'})`);
+      }
+      eventCount += batch.length;
+      tokens += batch.reduce((sum, event) => sum + (event.tokens.total ?? 0), 0);
+    }
+  }
+  const quota = await seedUsageQaQuota({ request, material, nowMs, writePolicy, includeCensusAccount: census });
   return {
     auth, accountMode: account.mode, recoveryKey, quota, sampleSessionId: sampleSession.sessionId, sampleWorkDurationMs: sampleSession.duration,
-    counts: { days: preset.days, sessions: preset.sessions, outsideSessions: preset.outsideSessions, events: events.length, tokens: events.reduce((sum, event) => sum + event.total, 0) },
+    counts: { days: preset.days, sessions: preset.sessions, outsideSessions: preset.outsideSessions, events: eventCount, tokens },
   };
 }
 

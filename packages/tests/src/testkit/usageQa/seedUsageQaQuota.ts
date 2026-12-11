@@ -36,12 +36,16 @@ export async function seedUsageQaQuota(input: Readonly<{
   material: AccountScopedCryptoMaterial | null;
   nowMs: number;
   writePolicy: AdmittedAccountWritePolicy;
+  includeCensusAccount?: boolean;
 }>) {
   const { material, nowMs, request, writePolicy } = input;
   const day = PROVIDER_ACCOUNT_USAGE_DAY_MS;
   const dayStartAtMs = Math.floor(nowMs / day) * day - 2 * day;
   const range = { startAtMs: dayStartAtMs, endAtMs: dayStartAtMs + day };
-  return await Promise.all(PLAN_FIXTURES.map(async ({ service, mode, label, plan, price }, index) => {
+  const plans = input.includeCensusAccount
+    ? [...PLAN_FIXTURES, { ...PLAN_FIXTURES[0], label: 'Codex Studio Secondary' }]
+    : PLAN_FIXTURES;
+  return await Promise.all(plans.map(async ({ service, mode, label, plan, price }, index) => {
     const ref = { service, accountId: `usage-qa-${index}` };
     const source = { ref, bindingKind: 'account' as const };
     const organizationId = `usage-qa-org-${index}`;

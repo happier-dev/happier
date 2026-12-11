@@ -1,6 +1,9 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { Readable } from 'node:stream';
+import type { ReadableStream } from 'node:stream/web';
 
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import {
@@ -10,6 +13,7 @@ import {
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { formatUsageAnalyticsBatchAccept } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { UsageNativeImportCoverageResultSchema } from '@happier-dev/protocol/usage/usageNativeImportCoverage';
 import {
   UsageAnalyticsBreakdownDimensionSchema,
@@ -35,15 +39,70 @@ import { expect, it } from 'vitest';
 
 import { createTestAuth } from '../../src/testkit/auth';
 import { fetchJson } from '../../src/testkit/http';
+import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { startServerLight } from '../../src/testkit/process/serverLight';
-import { seedUsageQaAccount } from '../../src/testkit/usageAnalytics';
+import { isUsageQaPreset, seedUsageQaAccount } from '../../src/testkit/usageAnalytics';
+
+const preset = process.env.HAPPIER_E2E_USAGE_QA_PRESET ?? 'small';
+const census = preset === 'census';
+const profileDir = census ? process.env.HAPPIER_E2E_USAGE_QA_CPU_PROFILE_DIR : undefined;
+
+async function profileCensusRequest(baseUrl: string, token: string, seededAt: number, pid: number | undefined) {
+  const query = { dateRange: { startMs: seededAt - 30 * 86_400_000, endMs: seededAt },
+    includeSeries: true, breakdowns: ['agent', 'model', 'project'] };
+  const fromUs = Number(process.hrtime.bigint() / 1000n);
+  const response = await fetch(`${baseUrl}/v2/usage/query-batch`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
+      Accept: formatUsageAnalyticsBatchAccept() },
+    body: JSON.stringify({ queries: [query], contributionQueries: [query] }),
+  });
+  expect(response.status).toBe(200);
+  expect(response.headers.get('content-type')).toContain('ndjson');
+  if (!response.body) throw new Error('Usage census NDJSON returned no body');
+  const lines = createInterface({ input: Readable.fromWeb(response.body as ReadableStream<Uint8Array>), crlfDelay: Infinity });
+  let eventCount: number | undefined;
+  let rows = 0;
+  let firstAggregateUs: number | undefined;
+  let firstContributionUs: number | undefined;
+  for await (const line of lines) {
+    const frame = UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line));
+    const result = frame.results[0];
+    if (result && 'value' in result) {
+      eventCount = result.value.totals.eventCount;
+      firstAggregateUs ??= Number(process.hrtime.bigint() / 1000n);
+    }
+    for (const page of frame.contributionPages ?? []) {
+      if (page.rows.length) firstContributionUs ??= Number(process.hrtime.bigint() / 1000n);
+      rows += page.rows.length;
+    }
+  }
+  const toUs = Number(process.hrtime.bigint() / 1000n);
+  expect(eventCount).toBe(147_211);
+  expect(rows).toBe(eventCount);
+  expect(firstAggregateUs).toBeDefined();
+  expect(firstContributionUs).toBeDefined();
+  if (firstAggregateUs === undefined || firstContributionUs === undefined) throw new Error('Usage census stream was incomplete');
+  expect(firstAggregateUs).toBeLessThanOrEqual(firstContributionUs);
+  console.info('[usage-census-profile-window]', JSON.stringify({ pid, fromUs, firstAggregateUs, firstContributionUs, toUs,
+    eventCount, rows, serverTiming: response.headers.get('server-timing') }));
+}
 
 it('seeds a fresh Account with coherent signed Usage views', async () => {
-  const preset = process.env.HAPPIER_E2E_USAGE_QA_PRESET === 'scale' ? 'scale' : 'small';
+  if (!isUsageQaPreset(preset)) throw new Error(`Unknown Usage QA preset: ${preset}`);
   const testDir = await mkdtemp(join(tmpdir(), 'happier-usage-qa-'));
   let server: Awaited<ReturnType<typeof startServerLight>> | undefined;
+  let postgres: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>> | undefined;
   try {
-    server = await startServerLight({ testDir, dbProvider: 'sqlite', extraEnv: { HAPPIER_FEATURE_CONNECTED_SERVICES_QUOTAS__ENABLED: 'true' } });
+    if (profileDir) {
+      if (!isAbsolute(profileDir) || /\s/.test(profileDir)) throw new Error('Use an absolute, space-free Usage CPU profile directory');
+      await mkdir(profileDir, { recursive: true });
+    }
+    if (census) postgres = await startDatabaseWorkbenchPostgres();
+    server = await startServerLight({ testDir, dbProvider: postgres ? 'postgres' : 'sqlite', extraEnv: {
+      ...(postgres ? { DATABASE_URL: postgres.homeDatabaseUrl } : {}),
+      HAPPIER_FEATURE_CONNECTED_SERVICES_QUOTAS__ENABLED: 'true',
+      ...(profileDir ? { NODE_OPTIONS: [process.env.NODE_OPTIONS, '--cpu-prof', `--cpu-prof-dir=${profileDir}`].filter(Boolean).join(' ') } : {}),
+    } });
     const { baseUrl } = server;
     const full = UsageAnalyticsQueryRequestSchema.parse({
       includeSeries: true,
@@ -61,7 +120,7 @@ it('seeds a fresh Account with coherent signed Usage views', async () => {
       const result = await fetchJson<unknown>(baseUrl + '/v2/usage/query-batch', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ queries }),
+        body: JSON.stringify({ queries }), timeoutMs: census ? 180_000 : undefined,
       });
       expect(result.status).toBe(200);
       return UsageAnalyticsQueryBatchResponseSchema.parse(result.data);
@@ -70,12 +129,14 @@ it('seeds a fresh Account with coherent signed Usage views', async () => {
     const empty = await read(control.token, [full]);
     expect(empty.results[0]).toMatchObject({ value: { totals: { eventCount: 0 } } });
 
-    const fixture = await seedUsageQaAccount({ baseUrl, preset });
+    const seededAt = Date.now();
+    const fixture = await seedUsageQaAccount({ baseUrl, preset, nowMs: seededAt });
+    if (profileDir) await profileCensusRequest(baseUrl, fixture.auth.token, seededAt, server.proc.child.pid);
     const batch = await read(fixture.auth.token, [
       full,
-      { ...full, filters: { execution: 'happier' } },
-      { ...full, filters: { execution: 'outside' } },
-      { ...full, filters: { sessionIds: [fixture.sampleSessionId] } },
+      { ...(census ? {} : full), filters: { execution: 'happier' } },
+      { ...(census ? {} : full), filters: { execution: 'outside' } },
+      { ...(census ? { breakdowns: ['session'] } : full), filters: { sessionIds: [fixture.sampleSessionId] } },
     ]);
     const results = batch.results.map(result => {
       if ('error' in result) throw new Error(result.error);
@@ -87,13 +148,13 @@ it('seeds a fresh Account with coherent signed Usage views', async () => {
     expect(all.totals.eventCount).toBe(fixture.counts.events);
     expect(all.totals.tokens.total).toBe(fixture.counts.tokens);
     expect(all.series?.reduce((sum, day) => sum + (day.tokens.total ?? 0), 0)).toBe(fixture.counts.tokens);
-    expect(happier.totals.eventCount).toBe(fixture.counts.sessions);
+    expect(happier.totals.eventCount).toBe(fixture.counts.sessions * (census ? 2 : 1));
     expect(outside.totals.eventCount).toBe(fixture.counts.outsideSessions);
     expect(session.breakdowns?.session).toHaveLength(1);
-    expect(session.totals.eventCount).toBe(1);
-    expect(all.breakdowns?.agent).toHaveLength(4);
-    expect(all.breakdowns?.project).toHaveLength(4);
-    expect(all.breakdowns?.workspace).toHaveLength(4);
+    expect(session.totals.eventCount).toBe(census ? 2 : 1);
+    expect(all.breakdowns?.agent).toHaveLength(census ? 2 : 4);
+    expect(all.breakdowns?.project).toHaveLength(census ? 6 : 4);
+    expect(all.breakdowns?.workspace).toHaveLength(census ? 6 : 4);
     expect(all.activity?.calendarDays?.length).toBeGreaterThan(1);
     expect(all.insights?.sessionsUsed).toBe(fixture.counts.sessions);
     expect(all.leaders?.sessions?.length).toBeGreaterThan(0);
@@ -121,8 +182,15 @@ it('seeds a fresh Account with coherent signed Usage views', async () => {
       getActionSpec(USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1).serverTransport!.path,
       { agents: [], machines: [], sources: [] },
     ));
-    expect(imports.imports).toHaveLength(4);
-    expect(imports.imports.reduce((sum, item) => sum + item.recordCount, 0)).toBe(fixture.counts.outsideSessions);
+    expect(imports.imports).toHaveLength(census ? 2 : 4);
+    expect(imports.imports.reduce((sum, item) => sum + item.recordCount, 0)).toBe(census ? 146_971 : outside.totals.eventCount);
+    if (census) {
+      expect(imports.imports.map(item => item.agentId).sort()).toEqual(['claude', 'codex']);
+      expect(fixture.counts.sessions).toBe(240);
+      expect(all.totals.eventCount).toBe(147_211);
+      expect(outside.totals.eventCount).toBe(146_731);
+      expect(fixture.quota).toHaveLength(3);
+    }
 
     const projects = ProjectAccountRowListResponseV1Schema.parse(await signed(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { kinds: ['workspace-ref'] }));
     expect(projects.status).toBe('listed');
@@ -174,6 +242,8 @@ it('seeds a fresh Account with coherent signed Usage views', async () => {
       expect(openedSummary.windows[0]?.peakUsed).toBe(expectedUsed[2]);
     }
   } finally {
-    try { await server?.stop(); } finally { await rm(testDir, { recursive: true, force: true }); }
+    try { await server?.stop(); } finally {
+      try { await postgres?.stop(); } finally { await rm(testDir, { recursive: true, force: true }); }
+    }
   }
-}, 180_000);
+}, census ? 600_000 : 180_000);
