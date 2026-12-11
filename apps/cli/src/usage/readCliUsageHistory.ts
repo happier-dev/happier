@@ -18,7 +18,7 @@ import { createUsageSessionEvidenceStreamDecoder, USAGE_SESSION_EVIDENCE_PATH, U
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { readUsageAccountingSnapshots, readUsageCompactBatchSupport } from '@/api/usageAccountingReads';
-import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
 import axios from '@/api/client/credentialAxios';
@@ -99,8 +99,8 @@ async function readCliUsageHistory(
         if (refusal) throw createActionExecuteFailureError(refusal);
         return response;
     };
-    let storageRead: ReturnType<typeof resolveCliAccountStorageContext> | undefined;
-    const readStorage = () => storageRead ??= resolveCliAccountStorageContext({ credentials, serverBaseUrl: serverUrl, signal,
+    let storageRead: ReturnType<typeof resolveCliAccountContentStorageContext> | undefined;
+    const readStorage = () => storageRead ??= resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: serverUrl, signal,
         authorizationHeaders: headers({ method: 'GET', path: '/v1/account/encryption/currentness' }) });
     const cryptoFor = (raw: Parameters<typeof resolveCredentialSessionContentCrypto>[1], storage: Awaited<ReturnType<typeof readStorage>>) => {
         const resolved = resolveCredentialSessionContentCrypto(credentials, raw, storage.recipientEnvelopeReadiness);

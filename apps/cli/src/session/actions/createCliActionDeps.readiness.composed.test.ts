@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
@@ -30,7 +31,7 @@ import { QualifiedConnectedAccountCredentialSnapshotV4Schema, sealQualifiedConne
 vi.mock('socket.io-client', () => ({ io: vi.fn() }));
 
 function createReadinessSessionFixture(overrides: Parameters<typeof createSessionRecordFixture>[0] & { metadata: string }) {
-  const fields = buildSessionMetadataEnvelopeFields({ credentials: { token: 'fixture', encryption: null }, accountEncryptionMode: 'plain',
+  const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token: 'fixture', encryption: null }, accountEncryptionMode: 'plain',
     storedContentMode: 'plain', metadata: JSON.parse(overrides.metadata), agentState: null });
   const shared = overrides.effectiveAccess !== undefined && overrides.effectiveAccess.level !== 'owner';
   const sharedDisplay = fields.displayProjectionV1 ? { ...fields.displayProjectionV1 } : undefined;

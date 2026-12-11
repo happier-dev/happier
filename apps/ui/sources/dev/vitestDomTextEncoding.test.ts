@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import {
+import { admitAccountWritePolicy,
     openAccountScopedBlobCiphertext,
     sealAccountScopedBlobCiphertext,
 } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -25,7 +25,7 @@ describe('DOM TextEncoder boundary', () => {
         };
         const payload = { probe: 'Voice saved-secret binding' };
         const ciphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material,
             payload,

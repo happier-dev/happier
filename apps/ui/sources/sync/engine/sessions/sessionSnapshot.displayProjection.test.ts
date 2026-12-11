@@ -1,3 +1,5 @@
+import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -44,7 +46,7 @@ it.each([[2, 1], [32, 17], [200, 370]])('publishes a hydrated query page once fo
     const sessionIds = Array.from({ length: sessionCount }, (_, index) => `session-${index}`);
     await encoder.initializeSessions(new Map([[sessionIds[0]!, dataKey]]), { serverId });
     const sessionEncryption = encoder.getSessionEncryption(sessionIds[0]!)!;
-    const crypto = createSessionDisplayCrypto({ sessionMode: 'e2ee', accountMode: 'plain', credentials, sessionEncryption });
+    const crypto = createSessionDisplayCrypto({ accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('plain', credentials), sessionMode: 'e2ee', accountMode: 'plain', credentials, sessionEncryption });
     const dataEncryptionKey = encodeBase64(await encoder.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }));
     const viewer = createSessionOwnerViewerFixture(createSessionFixture({ id: 'viewer-template' }));
     const sessions = await Promise.all(sessionIds.map(async (id, index) => {
@@ -52,7 +54,7 @@ it.each([[2, 1], [32, 17], [200, 370]])('publishes a hydrated query page once fo
         const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1,
             workspace: { name: `Session ${index}`, path: '/workspace', host: `machine-${index % machineCount}` } });
         const plain = deliverConcurrentPage && index > 0;
-        const displayCrypto = plain ? createSessionDisplayCrypto({ sessionMode: 'plain', accountMode: 'plain', credentials }) : crypto;
+        const displayCrypto = plain ? createSessionDisplayCrypto({ accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('plain', credentials), sessionMode: 'plain', accountMode: 'plain', credentials }) : crypto;
         const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
         return createCompactSessionListRowFixture({
             ...createPlainSessionCurrentProjectionRecordFixture({ id, metadataVersion: 2 }),
@@ -308,9 +310,10 @@ it.each(['display', 'full'] as const)('refuses old Account material under a fres
     const sharedMetadata = SessionSharedMetadataV1Schema.parse({ v: 1, summary: { text: 'Current shared title', updatedAt: 3 } });
     const record = { ...createPlainSessionCurrentProjectionRecordFixture({ id, metadataVersion: 3 }),
         metadata: JSON.stringify(sharedMetadata), ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'legacy', secret: oldSecret }, ownerMetadata, randomBytes: size => new Uint8Array(size).fill(73) }) };
     const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
-    const crypto = createSessionDisplayCrypto({ sessionMode: 'plain', accountMode: 'e2ee', credentials });
+    const crypto = createSessionDisplayCrypto({ accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials), sessionMode: 'plain', accountMode: 'e2ee', credentials });
     const projection = SessionDisplayProjectionV1Schema.parse({ v: 1, sourceMetadataVersion: 3, metadataLayoutVersion: 1,
         shared: await crypto.encodeSharedDisplay(display.shared), owner: crypto.encodeOwnerDisplay(display.owner!) });
     let fullReads = 0;
@@ -350,7 +353,7 @@ it.each([['display', 'legacy'], ['document', 'legacy'], ['display', 'dataKey'], 
         const fingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
             createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material,
                 ...(credentialsType === 'dataKey' ? { dataKeyPublicKey: publicKey } : {}) }).contentPublicKeyFingerprint);
-        const crypto = createSessionDisplayCrypto({ sessionMode: 'plain', accountMode: 'e2ee', credentials });
+        const crypto = createSessionDisplayCrypto({ accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials), sessionMode: 'plain', accountMode: 'e2ee', credentials });
         const rows = await Promise.all(['a', 'b', 'c', 'd'].map(async suffix => {
             const id = `owner-material-${suffix}`;
             const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { name: `Private ${suffix}`, path: `/private/${suffix}`, host: 'host' },
@@ -358,7 +361,7 @@ it.each([['display', 'legacy'], ['document', 'legacy'], ['display', 'dataKey'], 
             });
             const sharedMetadata = SessionSharedMetadataV1Schema.parse({ v: 1, summary: { text: 'Shared', updatedAt: 3 } });
             const record = { ...createPlainSessionCurrentProjectionRecordFixture({ id, metadataVersion: 3 }), metadata: JSON.stringify(sharedMetadata),
-                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material, ownerMetadata, randomBytes: size => new Uint8Array(size).fill(75) }) };
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, ownerMetadata, randomBytes: size => new Uint8Array(size).fill(75) }) };
             const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
             const compact = createCompactSessionListRowFixture(record);
             const row = source === 'display' ? { ...compact, displayProjectionV1: SessionDisplayProjectionV1Schema.parse({ v: 1,
@@ -487,7 +490,7 @@ it.each([
     const sharedMetadata = SessionSharedMetadataV1Schema.parse({ v: 1, summary: { text: 'Shared encrypted title', updatedAt: 3 } });
     const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { name: 'Independent private title', path: '/independent', host: 'host' } });
     const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
-    const crypto = createSessionDisplayCrypto({ sessionMode, accountMode, credentials, sessionEncryption: cipher });
+    const crypto = createSessionDisplayCrypto({ accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture(accountMode, credentials), sessionMode, accountMode, credentials, sessionEncryption: cipher });
     const accountCurrentness = accountMode === 'e2ee' ? createLegacyAccountEncryptionCurrentnessFixture({ secret }) : createPlainAccountEncryptionCurrentnessFixture();
     const projection = SessionDisplayProjectionV1Schema.parse({ v: 1, sourceMetadataVersion: 3, metadataLayoutVersion: 1,
         shared: await crypto.encodeSharedDisplay(display.shared), owner: crypto.encodeOwnerDisplay(display.owner!) });
@@ -506,6 +509,7 @@ it.each([
     const record = { ...base, encryptionMode: sessionMode,
         metadata: sessionMode === 'plain' ? JSON.stringify(sharedMetadata) : await cipher.encryptRaw(sharedMetadata),
         ownerMetadata: accountMode === 'plain' ? base.ownerMetadata : sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'legacy', secret }, ownerMetadata, randomBytes: size => new Uint8Array(size).fill(43) }),
         dataEncryptionKey: sessionMode === 'plain' ? null : encodeBase64(await encoder.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })),
     };
@@ -604,7 +608,7 @@ it.each([
         const nextKey = new Uint8Array(32).fill(44);
         await encoder.initializeSessions(new Map([[id, nextKey]]), { serverId });
         const nextCipher = encoder.getSessionEncryption(id)!;
-        const nextCrypto = createSessionDisplayCrypto({ sessionMode, accountMode, credentials, sessionEncryption: nextCipher });
+        const nextCrypto = createSessionDisplayCrypto({ accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture(accountMode, credentials), sessionMode, accountMode, credentials, sessionEncryption: nextCipher });
         offeredRecord = { ...record, metadataVersion: 4,
             metadata: await nextCipher.encryptRaw(SessionSharedMetadataV1Schema.parse({ ...sharedMetadata,
                 summary: { text: 'Changed shared display', updatedAt: 4 } })),
@@ -639,10 +643,11 @@ it.each(['missing', 'unreadable'] as const)('falls back to full owner documents 
     const record = { ...createPlainSessionCurrentProjectionRecordFixture({ id, metadataVersion: 3,
         metadata: { name: 'Full owner title', path: '/full-owner', host: 'host' } }),
         ...(accountMode === 'e2ee' ? { ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'legacy' as const, secret }, ownerMetadata, randomBytes: size => new Uint8Array(size).fill(53) }) } : {}) };
     const display = projectSessionDisplayV1({ sharedMetadata: SessionSharedMetadataV1Schema.parse({ v: 1,
         summary: { text: 'Shared-only title', updatedAt: 3 } }), ownerMetadata });
-    const encoder = createSessionDisplayCrypto({ sessionMode: 'plain', accountMode,
+    const encoder = createSessionDisplayCrypto({ accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture(accountMode, kind === 'unreadable' ? { ...credentials, secret: encodeBase64(new Uint8Array(32).fill(52)) } : credentials), sessionMode: 'plain', accountMode,
         credentials: kind === 'unreadable' ? { ...credentials, secret: encodeBase64(new Uint8Array(32).fill(52)) } : credentials });
     const projection = SessionDisplayProjectionV1Schema.parse({ v: 1, sourceMetadataVersion: 3, metadataLayoutVersion: 1,
         shared: await encoder.encodeSharedDisplay(display.shared),
@@ -717,7 +722,7 @@ it('reads a new shared Action caption after display metadata advances while Agen
     const changed = { ...initial, metadataVersion: 2, metadata: JSON.stringify(sharedMetadata),
         pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 1 };
     const semantic = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
-    const crypto = createSessionDisplayCrypto({ sessionMode: 'plain', accountMode: 'plain', credentials });
+    const crypto = createSessionDisplayCrypto({ accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('plain', credentials), sessionMode: 'plain', accountMode: 'plain', credentials });
     const projection = SessionDisplayProjectionV1Schema.parse({ v: 1, sourceMetadataVersion: 2, metadataLayoutVersion: 1,
         shared: await crypto.encodeSharedDisplay(semantic.shared), owner: crypto.encodeOwnerDisplay(semantic.owner!) });
     let advanced = false;

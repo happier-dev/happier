@@ -5,6 +5,7 @@ import {
     parseWorkspaceExecutionConfigPhysicalKeyV1,
     StoredWorkspaceExecutionConfigContentV1Schema,
     WORKSPACE_EXECUTION_CONFIG_KV_PREFIX_V1,
+    WORKSPACE_EXECUTION_CONFIG_ACCOUNT_SCOPED_BLOB_KIND_V1,
     WorkspaceExecutionConfigChangeHintV1Schema,
     WorkspaceExecutionConfigContentV1Schema,
     type WorkspaceExecutionConfigContentV1,
@@ -14,7 +15,7 @@ import type { WorkspaceExecutionConfigAddressV1 } from '@happier-dev/protocol/wo
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import {
     listReservedAccountScopedKvRowsInTx,
-    mutateReservedAccountScopedKvRowInTx,
+    mutateReservedAccountScopedKvRowInTx, projectEncryptedReservedAccountScopedKvWrite,
     readReservedAccountScopedKvRowMutationConflict,
     readReservedAccountScopedKvRowInSnapshot,
     type ReservedAccountScopedKvRowDomain,
@@ -36,6 +37,7 @@ export const workspaceExecutionConfigRowDomain: ReservedAccountScopedKvRowDomain
         return parsed.success ? parsed.data : null;
     },
     assertEnvelopeForMode: assertWorkspaceExecutionConfigContentForModeV1,
+    readAccountScopedCiphertext: projectEncryptedReservedAccountScopedKvWrite(WORKSPACE_EXECUTION_CONFIG_ACCOUNT_SCOPED_BLOB_KIND_V1),
 });
 
 export async function markWorkspaceExecutionConfigChangedInTx(tx: Tx, input: Readonly<{ accountId: string; rowId: string; revision: number }>): ReturnType<typeof markAccountChanged> {

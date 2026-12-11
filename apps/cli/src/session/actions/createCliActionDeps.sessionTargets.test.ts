@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -391,7 +392,7 @@ describe('CLI Session target composition', () => {
         const ref = { id: 'checkout', serverId: context.serverId, machineId: 'machine-selected', rootPath: '/repo',
           projectKey: 'qa-project', createdAtMs: 1 };
         const key = { kind: 'workspace-ref' as const, serverId: context.serverId, id: ref.id };
-        const projectContent = createProjectAccountRowCipherV1({ mode, material: credentials.encryption,
+        const projectContent = createProjectAccountRowCipherV1({ mode, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), material: credentials.encryption,
           randomBytes: nacl.randomBytes }).seal({ key, value: ref });
         const rows: V2SessionRecord[] = [
           ...Array.from({ length: 2_448 }, (_, index) => ({ ...createSessionNotificationContextFixture(`unrelated-${index}`),
@@ -484,7 +485,7 @@ describe('CLI Session target composition', () => {
       share: null, dataEncryptionKey: null, metadata: secret
         ? encryptSessionPayload({ ctx: { encryptionKey: secret, encryptionVariant: 'legacy' }, payload: { v: 1 } })
         : JSON.stringify({ v: 1 }),
-      ownerMetadata: encryption ? sealSessionOwnerMetadataEnvelopeV1({ material: encryption, ownerMetadata, randomBytes: nacl.randomBytes })
+      ownerMetadata: encryption ? sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: encryption, ownerMetadata, randomBytes: nacl.randomBytes })
         : createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata),
       ...(manager ? { manager: { sessionId: manager } } : {}),
     });
@@ -503,7 +504,7 @@ describe('CLI Session target composition', () => {
       if (record) return { status: 200, data: { session: record } };
       if (String(url).endsWith('/v2/account/settings')) return { status: 200,
         data: AccountSettingsV2GetResponseSchema.parse({ content: encryption
-          ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: encryption, payload: {}, randomBytes: nacl.randomBytes }) }
+          ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material: encryption, payload: {}, randomBytes: nacl.randomBytes }) }
           : { t: 'plain', v: {} }, version: 1 }) };
       throw new Error(`Unexpected Home read: ${url}`);
     });

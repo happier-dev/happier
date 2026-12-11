@@ -1,7 +1,7 @@
 import { AccountScopedResealCompletionResponseSchema, type AccountScopedResealCompletionRequest } from '@happier-dev/protocol/account/encryptionMode';
 import { prepareAccountSettingsReseal } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
-import { openAccountScopedPredecessorCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, openAccountScopedPredecessorCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { openConnectedServiceCredentialCiphertext, sealConnectedServiceCredentialCiphertext } from '@happier-dev/protocol/connect/connectedServiceCipher';
@@ -48,7 +48,7 @@ export async function runSelectedAccountReseal(
             account.assertCurrent();
             signal.throwIfAborted();
             if (!material?.contentRoot) throw new Error('account_scoped_reseal_custody_unavailable');
-            const policy = { accountScopedWriteV2At, material: { ...material, contentRoot: material.contentRoot }, randomBytes: getRandomBytes };
+            const policy = { writePolicy: admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At }), material: { ...material, contentRoot: material.contentRoot }, randomBytes: getRandomBytes };
             const readHistory = async () => {
                 if (history === undefined) {
                     account.assertCurrent();

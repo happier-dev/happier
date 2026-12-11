@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { cpus, platform, arch } from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
@@ -546,6 +547,7 @@ it('projects Account-opened full-detail owner envelopes through the shared title
     const [sharedMetadata] = await cipher.encrypt([{ v: 1, summary: { text: 'Not opened shared title', updatedAt: 1 } }]);
     const base = createOwnerChoicesPage().sessions[0]!;
     const ownerEnvelope = (name?: string, key = secret) => ownerEnvelopes.sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: { type: 'legacy', secret: key }, ownerMetadata: { v: 1,
             workspace: { path: '/private/owner-worktree', host: 'private-owner-host', ...(name ? { name } : {}) } },
         randomBytes: length => new Uint8Array(length).fill(11),
@@ -605,6 +607,7 @@ it('classifies cold compact visibility without keys and opens explicitly demande
             metadata: encodeBase64(metadata!),
             dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })),
             ownerMetadata: ownerEnvelopes.sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: { type: 'legacy', secret: index === 2 ? new Uint8Array(32).fill(91) : secret },
                 ownerMetadata: { v: 1, workspace: { path: `/private/${index}` },
                     ...(index === 1 ? { system: { systemSessionV1: { v: 1, key: 'voice_carrier', hidden: true } } } : {}) },
@@ -660,6 +663,7 @@ it('classifies cold compact visibility without keys and opens explicitly demande
         metadata: { ...projected['choice-0']!.metadata, path: '/retained/worktree', summaryText: 'Retained title' },
     } }]);
     rows[0] = { ...rows[0]!, metadataVersion: 2, ownerMetadata: ownerEnvelopes.sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: { type: 'legacy', secret },
         ownerMetadata: { v: 1, workspace: { path: '/private/0' },
             system: { systemSessionV1: { v: 1, key: 'voice_carrier', hidden: true } } },
@@ -683,6 +687,7 @@ it('opens an unchanged owner envelope once and retains unrelated scoped row subs
     const body = createOwnerChoicesPage();
     body.sessions = body.sessions.slice(0, 2).map(row => ({ ...row,
         ownerMetadata: ownerEnvelopes.sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'legacy', secret },
             ownerMetadata: { v: 1, workspace: { path: '/owner-projection' } },
             randomBytes: length => new Uint8Array(length).fill(row.id === 'choice-0' ? 1 : 2),
@@ -741,6 +746,7 @@ it('opens an unchanged owner envelope once and retains unrelated scoped row subs
         await expect(refresh()).rejects.toThrow();
         expect(readRows()['choice-1']).toBe(unchanged);
         const changedEnvelope = ownerEnvelopes.sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'legacy', secret }, ownerMetadata: { v: 1, workspace: { path: '/owner-projection/changed' } },
             randomBytes: length => new Uint8Array(length).fill(9),
         });

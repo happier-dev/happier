@@ -5,6 +5,7 @@ import { act } from 'react-test-renderer';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
 import { ReviewCommentPublicationPlanV1Schema, buildReviewCommentPublicationEntryV1,
@@ -103,7 +104,8 @@ it.each([
         });
         const signingKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
         const execute = createCliReviewCommentActionExecutorFromCredentials({ credentials: { token: 'fixture', encryption: null },
-                resolveAccountId: () => 'alice', resolveAccountEncryptionMode: async () => 'plain',
+                resolveAccountId: () => 'alice',
+                resolveAccountStorage: async () => ({ mode: 'plain', material: null, admittedWritePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }) }),
                 resolvePrincipalSigningContext: async () => ({ machineId: 'm1', installationId: 'installation',
                     privateKeyBase64Url: Buffer.from(signingKeys.secretKey).toString('base64url') }) });
         let transportFailure: unknown;

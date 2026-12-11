@@ -92,6 +92,7 @@ import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacing
 import { hasAuthoritativeSessionRouteData, isHydratedSessionCurrentForListState } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
 import { validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
 import { createSessionListOwnerContentReader, createSessionDisplayCrypto } from '@/sync/encryption/sessionDisplayCrypto';
+import type { Encryption } from '@/sync/encryption/encryption';
 import { isSessionListRowVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { resolveSessionLiveConsumption } from '@/sync/runtime/sessionLiveConsumption';
 import { admitOpenedSessionListDisplayProjection, SESSION_LIST_OPENED_OWNER_DISPLAY } from '@/sync/domains/session/sessionDocumentAdmission';
@@ -125,6 +126,7 @@ type SessionDataKeyEnvelopeCache = Map<string, string>;
 
 export type SessionListEncryption = SessionDataKeyHydrationEncryption & {
     borrowAdmittedRotatedContentRoot?(fingerprint: string): Promise<Uint8Array | undefined>;
+    readAdmittedAccountResealHistory?: Encryption['readAdmittedAccountResealHistory'];
     initializeSessions: (
         sessionKeys: Map<string, Uint8Array | null>,
         scope?: SessionEncryptionScopeInput,
@@ -1429,7 +1431,7 @@ function awaitUnlessAborted<T>(read: Promise<T>, signal: AbortSignal | undefined
     });
 }
 
-export async function fetchAndApplySessions(params: {
+type FetchAndApplySessionsParams = {
     serverId?: string | null;
     source?: SessionListPageSource;
     /** Inline display opens list-page data without acquiring more Session documents. */
@@ -1488,7 +1490,21 @@ export async function fetchAndApplySessions(params: {
     shouldContinue?: () => boolean;
     log: { log: (message: string) => void };
     clientEncryptionRequirement?: ClientEncryptionRequirement;
-}): Promise<SessionListFetchResult> {
+};
+
+export async function fetchAndApplySessions(params: FetchAndApplySessionsParams): Promise<SessionListFetchResult> {
+    const ownerContentReader = createSessionListOwnerContentReader({ credentials: params.credentials, serverId: params.serverId });
+    try {
+        return await fetchAndApplySessionsWithOwnerContent(params, ownerContentReader);
+    } finally {
+        ownerContentReader.disposeHistory();
+    }
+}
+
+async function fetchAndApplySessionsWithOwnerContent(
+    params: FetchAndApplySessionsParams,
+    ownerContentReader: ReturnType<typeof createSessionListOwnerContentReader>,
+): Promise<SessionListFetchResult> {
     const { credentials, encryption, sessionDataKeys } = params;
     const isQuerySource = params.source?.kind === 'query';
     const inlineDisplayOnly = params.contentDemand === 'list-display';
@@ -1588,9 +1604,21 @@ export async function fetchAndApplySessions(params: {
     let fetchedAttentionPages = 0;
     let source: 'v2' | 'v1' = 'v2';
     let accountCurrentness: AccountEncryptionCurrentnessResponse | AccountEncryptionIdentity | undefined = params.accountCurrentness;
-    const ownerContentReader = createSessionListOwnerContentReader({
-        credentials, serverId: params.serverId, readCurrentness: () => accountCurrentness,
-    });
+    ownerContentReader.setCurrentness(accountCurrentness);
+    const prepareRetainedOwnerMetadata = async (rows: Iterable<SessionListRow>) => {
+        if (!ownerContentReader.canReadHistory()) return;
+        const reads = [];
+        for (const row of rows) {
+            if (row.metadataLayoutVersion !== 1 || row.ownerMetadata?.t !== 'encrypted'
+                || !isSessionCurrent(row.id) || readSessionAccessRole(row, { allowLegacy: true }) !== 'owner') continue;
+            const previous = params.getCurrentSessionListRenderable?.(row.id)?.[SESSION_OWNER_METADATA_PROJECTION]
+                ?? params.getExistingSession?.(row.id)?.[SESSION_OWNER_METADATA_PROJECTION];
+            if (previous?.canReuse?.({ credentials, accountCurrentness, accountMode: accountCurrentness?.mode,
+                ownerMetadataEnvelope: row.ownerMetadata })) continue;
+            reads.push(ownerContentReader.prepareAccountOwnerMetadata(row.ownerMetadata.c));
+        }
+        await Promise.all(reads);
+    };
     // Acquire only when returned rows need owner metadata or recipient readiness.
     // The Session server already admits mode before disclosure. Reuse its live
     // socket identity; independent/unsubscribed reads retain the HTTP fallback.
@@ -1831,12 +1859,14 @@ export async function fetchAndApplySessions(params: {
         })
     ) {
         accountCurrentness = await readAccountCurrentness();
+        ownerContentReader.setCurrentness(accountCurrentness);
         if (!shouldContinue()) return buildFetchResult();
     }
 
     if (accountCurrentness?.rotatedContentKeyFingerprint && sessions.some(row =>
         row.metadataLayoutVersion === 1 && readSessionAccessRole(row, { allowLegacy: true }) === 'owner')) {
-        await ownerContentReader.prepareRotatedMaterial(encryption);
+        await ownerContentReader.prepareRotatedMaterial(encryption, dataKeyHydrationSignal);
+        await prepareRetainedOwnerMetadata(sessions);
         if (!shouldContinue()) return buildFetchResult();
     }
 
@@ -2041,12 +2071,20 @@ export async function fetchAndApplySessions(params: {
             accountMode: accountCurrentness?.mode, credentials, sessionEncryption: encryption?.getSessionEncryption(row.id) });
         // The admission scope binds the exact Home, credentials, Account identity and Session audience.
         // Compare ciphertext bytes across decoded wire objects; a visible row's shared leaf is admitted separately.
-        const owner = row.metadataAudience === 'owner'
+        let owner = row.metadataAudience === 'owner'
             ? previousOwner && previousOwner.ciphertext === ownerCiphertext
                 ? { ok: true as const, display: previousOwner.display }
                 : accountCurrentness ? ownerContentReader.openOwnerDisplay(projection.owner)
                     : { ok: false as const, reason: 'crypto_unavailable' as const }
             : undefined;
+        if (owner?.ok === false && owner.reason === 'invalid_ciphertext' && projection.owner?.t === 'encrypted'
+            && ownerContentReader.canReadHistory()) {
+            owner = await ownerContentReader.openAccountOwnerDisplayFromHistory(projection.owner) ?? owner;
+            if (!isDataKeyHydrationCurrent()) return buildFetchResult();
+            if (!isSessionCurrent(row.id)) continue;
+            previous = readPrevious();
+            if (previous && !classifySessionTupleApplyCurrentness(previous, row).metadataCurrent) continue;
+        }
         const openedOwner = owner?.ok && ownerCiphertext !== undefined
             ? previousOwner?.ciphertext === ownerCiphertext ? previousOwner : { ciphertext: ownerCiphertext, display: owner.display }
             : undefined;
@@ -2158,12 +2196,16 @@ export async function fetchAndApplySessions(params: {
     if (!accountCurrentness && [...fullRows.values()].some(row => row.metadataLayoutVersion === 1
         && readSessionAccessRole(row, { allowLegacy: true }) === 'owner' && row.ownerMetadata != null)) {
         accountCurrentness = await readAccountCurrentness();
+        ownerContentReader.setCurrentness(accountCurrentness);
         if (!shouldContinue()) return buildFetchResult();
     }
     if (accountCurrentness?.rotatedContentKeyFingerprint && [...fullRows.values()].some(row =>
         row.metadataLayoutVersion === 1 && readSessionAccessRole(row, { allowLegacy: true }) === 'owner')) {
-        await ownerContentReader.prepareRotatedMaterial(encryption);
+        await ownerContentReader.prepareRotatedMaterial(encryption, dataKeyHydrationSignal);
+        await prepareRetainedOwnerMetadata(fullRows.values());
     }
+    // Detached hydration consumes the already decoded documents, with no access to the borrowed history keys.
+    ownerContentReader.disposeHistory();
     if (!isDataKeyHydrationCurrent()) return buildFetchResult();
 
     // Older/missing sidecars still use the same admitted full transport parts for
@@ -2313,6 +2355,7 @@ export async function fetchAndApplySessions(params: {
     if (missingEncryptedDataKeySessionIds.size > 0 && !recipientReadiness) {
         try {
             accountCurrentness = await readAccountCurrentness();
+            ownerContentReader.setCurrentness(accountCurrentness);
             recipientReadiness = accountCurrentness.recipientEnvelopeReadiness;
         } catch (error) {
             if (!(error instanceof AccountEncryptionCurrentnessReadinessError)) throw error;

@@ -308,6 +308,7 @@ export async function hydrateProviderAccountUsageStoreFromConnectedServiceInvent
     },
     api: input.api,
     credentials: input.credentials,
+    signal: input.signal,
     store: stagingStore,
     nowMs: input.nowMs,
     resolveUsageIdentity: input.resolveUsageIdentity,

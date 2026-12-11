@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -383,7 +384,7 @@ describe('Plugin collection multi-owner sharing & encryption transition SQL cost
                         t: 'encrypted' as const,
                         k: 'collection' as const,
                         c: sealPluginCollectionPrivatePayloadV1({
-                            writeRule: 'predecessor',
+                            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                             material: { type: 'dataKey', machineKey: rowKey },
                             payload: {},
                             randomBytes,
@@ -404,7 +405,7 @@ describe('Plugin collection multi-owner sharing & encryption transition SQL cost
                     targetEnvelope: {
                         t: 'encrypted' as const,
                         c: sealPluginCollectionPrivatePayloadV1({
-                            writeRule: 'predecessor',
+                            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                             material: { type: 'dataKey', machineKey: accountDataKey },
                             payload: {},
                             randomBytes,

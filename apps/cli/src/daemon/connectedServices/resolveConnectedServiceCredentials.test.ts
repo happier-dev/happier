@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import { buildConnectedServiceCredentialRecord, QualifiedConnectedAccountCredentialSnapshotV4Schema, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol';
 import { resolveConnectedServiceCredentialResolutions, ConnectedServiceCredentialResolutionError } from '@/cloud/connectedServices/resolveConnectedServiceCredentials';
@@ -51,7 +52,7 @@ describe('current qualified credential resolution of retained 0.2 data', () => {
     const content = mode === 'plain' ? { t: 'plain', v: record } : {
       t: 'encrypted',
       c: sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'connected_service_credential',
         material: credentials.encryption,
         payload: record,

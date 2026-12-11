@@ -218,11 +218,13 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                         readTeamCredentialQuotaForUi(account, input, ownedSignal));
                 },
                 readQuota: async input => {
-                    const { getProviderAccountUsageQuota } = await import('@/sync/api/account/apiProviderAccountUsage');
+                    const { getProviderAccountUsageQuota, resolveProviderAccountUsageActionStorage } = await import('@/sync/api/account/apiProviderAccountUsage');
                     assertCurrent();
                     return await getProviderAccountUsageQuota(account.credentials, input, {
                         ...quotaReadOptions,
-                        accountMode: account.resolveAccountMode(), request: account.request, readTransport: account.readTransport, assertCurrent,
+                        accountStorage: resolveProviderAccountUsageActionStorage(account, 'identity', signal),
+                        readWriteStorage: () => resolveProviderAccountUsageActionStorage(account, 'fresh-authority', signal),
+                        request: account.request, readTransport: account.readTransport, assertCurrent,
                         readPacingTargets: async () => {
                             const settings = await account.readSettings();
                             assertCurrent();

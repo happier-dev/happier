@@ -2,7 +2,6 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createPluginCollectionSharingActionExecuteV1 } from '@happier-dev/protocol/plugins/data/collectionSharingActionsV1';
 import { createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PluginCollectionContractReadResultV1Schema, PluginCollectionReadErrorV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { doesPluginCollectionContractMatchRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import { preparePluginJsonSchema, createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -83,7 +82,7 @@ export function createCliPluginCollectionSharingActionDeps(
             ? parsed.data as PluginCollectionLogicalValueV1 : null;
         },
         crypto: { accountMaterial: storage.material,
-          readWritePolicy: async () => admitAccountWritePolicy({ mode: storage.mode, ...(storage.mode === 'e2ee' ? storage.writePolicy : {}) }),
+          readWritePolicy: async () => storage.admittedWritePolicy,
           randomBytes: getRandomBytes,
           openKey: async encryptedDataKey => {
             try {

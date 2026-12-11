@@ -11,10 +11,11 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
-import { ACP_CATALOG_ROWS_ROUTE_V1, ACP_CATALOG_ACCOUNT_ROW_KEY_V1, AcpCatalogRowMutationV1Schema, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { ACP_CATALOG_ROWS_ROUTE_V1, ACP_CATALOG_ACCOUNT_ROW_KEY_V1, ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, AcpCatalogRowMutationV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { applyAcpCatalogSnapshot, getAcpCatalogSnapshot, resetAcpCatalogSnapshotsForTests } from '@/sync/store/settings/acpCatalogSnapshot';
 import { encodeScmDiffSummaryModelOverride } from '@/settings/scmDiffSummary/settings';
@@ -316,7 +317,7 @@ describe('ACP captured Account row snapshots', () => {
             }).contentPublicKeyFingerprint) : null;
         // Both canonical credential modes open unrelated retained roots through the tagged Settings envelope.
         const storedSettings = encrypted ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings', material, payload: raw, randomBytes: length => new Uint8Array(length).fill(11),
         }) } : { t: 'plain' as const, v: raw };
         const mutations: string[] = [];
@@ -930,19 +931,25 @@ describe('ACP captured Account row snapshots', () => {
             expect(getStorage().getState().settingsVersion).toBe(settingsVersion);
         } finally { release(); }
     });
-    it('opens an E2EE destination row with genuine captured material and refuses a plain envelope in that Account', async () => {
+    it('writes current ACP ciphertext after the Home switches policy and still opens the predecessor row', async () => {
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(4) };
         const fingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
             createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint);
-        row = { status: 'present', revision: 3, content: sealAcpCatalogContentV1({ mode: 'e2ee', material,
-            record: { v: 1, definitions: [definition] }, randomBytes: length => new Uint8Array(length).fill(11) }) };
-        setRuntimeFetch(async url => {
+        row = { status: 'present', revision: 3, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            kind: ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material,
+            payload: { v: 1, definitions: [definition] }, randomBytes: length => new Uint8Array(length).fill(11) }) } };
+        let accepted: ReturnType<typeof AcpCatalogRowMutationV1Schema.parse>['content'] | undefined;
+        setRuntimeFetch(async (url, init) => {
             const path = new URL(String(url)).pathname;
             if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
             if (path === '/v1/account/encryption/currentness') return Response.json({ ...createPlainAccountEncryptionCurrentnessFixture(),
-                mode: 'e2ee', contentKeyFingerprint: fingerprint, recipientEnvelopeReadiness: { status: 'available' } });
+                mode: 'e2ee', contentKeyFingerprint: fingerprint, accountScopedWriteV2At: 1, recipientEnvelopeReadiness: { status: 'available' } });
             if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 0 });
-            if (path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json(row);
+            if (path === ACP_CATALOG_ROWS_ROUTE_V1) {
+                if (init?.method !== 'POST') return Response.json(row);
+                accepted = AcpCatalogRowMutationV1Schema.parse(JSON.parse(String(init.body))).content;
+                return Response.json({ status: 'updated', revision: 4, cursor: 4 });
+            }
             if (path === '/v1/artifacts') return Response.json([]);
             return new Response(null, { status: 404 });
         });
@@ -952,6 +959,13 @@ describe('ACP captured Account row snapshots', () => {
         await restoreConnectionToActiveServer(credentials);
         getStorage().setState({ settingsScope: scope });
         expect(await readAcpCatalog(scope)).toMatchObject({ catalog: { status: 'ready', record: { definitions: [definition] } } });
+        const updated = { ...definition, title: 'Updated review' };
+        await expect(writeAcpCatalogRecord(scope, { record: { v: 1, definitions: [updated] }, expectedRevision: 3 }))
+            .resolves.toMatchObject({ status: 'updated', revision: 4 });
+        if (accepted?.t !== 'encrypted') throw new Error('Expected the Home to receive an encrypted ACP row');
+        expect(openAccountScopedBlobCiphertext({ kind: ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1,
+            material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(material.secret) }, ciphertext: accepted.c }))
+            .toMatchObject({ format: 'account_scoped_v2', value: { v: 1, definitions: [updated] } });
         row = { status: 'present', revision: 4, content: { t: 'plain', v: { v: 1, definitions: [definition] } } };
         expect(await readAcpCatalog(scope)).toMatchObject({ catalog: { status: 'unavailable', reason: 'account-mode-mismatch' } });
     });

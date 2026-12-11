@@ -30,7 +30,6 @@ import type { MachineProvisionerSizeV1 } from '@happier-dev/protocol/machines/ma
 import { mergeMachineSetupsV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import type { MachineSetupSourceV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import {
     admitManagedMachinePresetAuthorCensusV1,
@@ -224,9 +223,7 @@ async function sealE2eePresetOverride(scope: ServerAccountScope, projection: Man
     const reader = await resolveReaderKey(scope, signal);
     if (!reader) return null;
     try {
-        return pqcWriterActivationEnabled
-            ? await withManagedMachinePresetRecipientDataKeyV1({ projection, openDataKey: reader.openCurrentDataKey }, dataKey => seal({ dataKey }))
-            : reader.withAccountKey(seal);
+        return await withManagedMachinePresetRecipientDataKeyV1({ projection, openDataKey: reader.openCurrentDataKey }, dataKey => seal({ dataKey }));
     } finally { reader.dispose(); }
 }
 

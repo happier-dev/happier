@@ -11,7 +11,6 @@ import { ApiMachineClient } from './apiMachine';
 
 const { io } = vi.hoisted(() => ({ io: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io }));
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ pqcWriterActivationEnabled: true }));
 
 const originalAdapter = axios.defaults.adapter;
 afterEach(() => {

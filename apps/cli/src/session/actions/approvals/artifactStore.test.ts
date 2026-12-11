@@ -911,7 +911,7 @@ describe('createCliApprovalsArtifactStore', () => {
     const contentKeyFingerprint = encryption ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
       createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'dataKey', machineKey: encryption.machineKey },
         dataKeyPublicKey: encryption.publicKey }).contentPublicKeyFingerprint) : null;
-    const settingsContent = material ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material,
+    const settingsContent = material ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material,
       payload: {}, randomBytes: length => new Uint8Array(length).fill(5) }) } : { t: 'plain', v: {} };
     let folderRevision = 1;
     let folders: PromptLibraryRecordV1 = { key: 'folders', value: { v: 1, folders: [{ id: 'folder', name: 'Folder' }] } };
@@ -922,7 +922,7 @@ describe('createCliApprovalsArtifactStore', () => {
         signingKeyFingerprint: null, contentKeyFingerprint, updatedAt: 1 } };
       if (path === '/v1/account/entity-rows/prompt-library') return { status: 200, data: { status: 'listed',
         rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: key === 'folders' ? folderRevision : 0,
-          content: key === 'folders' ? sealPromptLibraryContentV1({ mode, material, record: folders }) : null })) } };
+          content: key === 'folders' ? sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode, material, record: folders }) : null })) } };
       if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: settingsContent } };
       if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, record ? [record] : []) };
       if (path.startsWith('/v1/artifacts/')) return { status: 200, data: record };

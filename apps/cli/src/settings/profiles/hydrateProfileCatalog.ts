@@ -91,7 +91,7 @@ function refreshCapturedProfileCatalog(input: Parameters<typeof refreshActivePro
             const result = await transferLegacyProfilesV1({ source, catalog, artifactsById, homeServerId,
               providerContributions: lease?.registry.contributes.providersByContributionKey
                 ? [...lease.registry.contributes.providersByContributionKey.values()].map((entry) => entry.definition) : null,
-              mode: source.mode, material: source.material, assertCurrent: store.assertCurrent, signal: input.signal,
+              mode: source.mode, material: source.material, writePolicy: source.writePolicy, assertCurrent: store.assertCurrent, signal: input.signal,
               mutateTransfer: store.mutateTransfer, reloadCatalog: store.readProfileCatalog,
               readSavedSecretRevisions: async (refs) => {
                 const { refreshSavedSecretCatalogForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');

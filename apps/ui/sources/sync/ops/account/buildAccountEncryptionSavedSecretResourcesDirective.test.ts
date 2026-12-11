@@ -6,7 +6,6 @@ import {
   sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
   openSavedSecretResourceStoredContentV1,
@@ -168,17 +167,14 @@ describe('Account-mode migration Saved Secret reseal', () => {
       expect(item.ownerKeyEnvelope).toMatchObject({
         recipientAccountId: ownerId,
         recipientContentPublicKeyFingerprint:
-          pqcWriterActivationEnabled ? targetAccountRecipient.bindingFingerprint
-            : computeContentPublicKeyFingerprint(target.publicKey),
+          targetAccountRecipient.bindingFingerprint,
       });
       const envelope = decodeBase64(item.ownerKeyEnvelope!.encryptedDataKey, 'base64');
-      if (pqcWriterActivationEnabled) {
+      {
         expect(readEncryptedDataKeyEnvelopeV1Tag(envelope)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
         expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: target.secretKey })).toBeNull();
       }
-      const dataKey = pqcWriterActivationEnabled
-        ? openEncryptedDataKeyEnvelopeV1({ envelope, recipient: currentRecipient, purpose: 'saved-secret', kem })
-        : openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: target.secretKey });
+      const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope, recipient: currentRecipient, purpose: 'saved-secret', kem });
       expect(
         openSavedSecretResourceStoredContentV1({
           resourceId: item.resourceId,

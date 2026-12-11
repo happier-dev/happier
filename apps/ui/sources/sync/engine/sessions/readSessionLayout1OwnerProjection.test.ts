@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
     SessionOwnerMetadataV1Schema,
     createSessionOwnerMetadataV1,
@@ -67,6 +68,7 @@ describe('readSessionLayout1OwnerMetadata', () => {
             credentials, accountMode: 'e2ee',
             accountCurrentness: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
             ownerMetadataEnvelope: sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: { type: 'legacy', secret }, ownerMetadata: created.ownerMetadata,
                 randomBytes: length => new Uint8Array(length).fill(4),
             }),
@@ -103,6 +105,7 @@ describe('readSessionLayout1OwnerMetadata', () => {
             ? createLegacyAccountEncryptionCurrentnessFixture({ secret })
             : createDataKeyAccountEncryptionCurrentnessFixture({ machineKey, publicKey });
         const envelopes = Array.from({ length: 8 }, (_, index) => sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material, ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { path: `/private/${index}` } }),
             randomBytes: length => new Uint8Array(length).fill(index + 1),
         }));
@@ -133,7 +136,7 @@ describe('readSessionLayout1OwnerMetadata', () => {
         const accountCurrentness = { ...createLegacyAccountEncryptionCurrentnessFixture({ secret }), accountScopedWriteV2At: 1 };
         const material = { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) };
         const envelopes = ['/one', '/two'].map(path => sealSessionOwnerMetadataEnvelopeV1({
-            material, accountScopedWriteV2At: 1, ownerMetadata: { v: 1, workspace: { path } },
+            material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ownerMetadata: { v: 1, workspace: { path } },
             randomBytes: length => new Uint8Array(length).fill(22),
         }));
         const request = vi.fn(async () => Response.json(accountCurrentness));
@@ -202,6 +205,7 @@ describe('readSessionLayout1OwnerMetadata', () => {
         const read = readSessionLayout1OwnerMetadata({
             access: normalizeSessionAccessProjection({ share: null }, { allowLegacy: true }),
             ownerMetadataEnvelope: sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: { type: 'legacy', secret }, ownerMetadata, randomBytes: (length) => new Uint8Array(length).fill(1),
             }),
             credentials: { token: 'child-token' },
@@ -245,6 +249,7 @@ describe('readSessionLayout1OwnerMetadata', () => {
             ownerMetadataEnvelope: accountMode === 'plain'
                 ? createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata)
                 : sealSessionOwnerMetadataEnvelopeV1({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     material: { type: 'legacy', secret }, ownerMetadata,
                     randomBytes: (length) => new Uint8Array(length).fill(1),
                 }),
@@ -258,6 +263,7 @@ describe('readSessionLayout1OwnerMetadata', () => {
             ownerMetadataEnvelope: accountMode === 'plain'
                 ? createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata)
                 : sealSessionOwnerMetadataEnvelopeV1({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     material: { type: 'legacy', secret },
                     ownerMetadata,
                     randomBytes: (length) => new Uint8Array(length).fill(1),
@@ -282,6 +288,7 @@ describe('readSessionLayout1OwnerMetadata', () => {
             accountMode: 'e2ee',
             accountCurrentness: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
             ownerMetadataEnvelope: sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: { type: 'legacy', secret },
                 ownerMetadata,
                 randomBytes: (length) => new Uint8Array(length).fill(1),
@@ -295,6 +302,7 @@ describe('readSessionLayout1OwnerMetadata', () => {
 
     it('reuses only an unchanged encrypted envelope under the same credential authority', () => {
         const envelope = sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'legacy', secret }, ownerMetadata,
             randomBytes: length => new Uint8Array(length).fill(3),
         });
@@ -349,6 +357,7 @@ describe('readSessionLayout1OwnerMetadata', () => {
             access: normalizeSessionAccessProjection({ share: null }, { allowLegacy: true }),
             accountMode: 'e2ee' as const, accountCurrentness: currentness,
             ownerMetadataEnvelope: sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: kind === 'legacy' ? { type: 'legacy', secret } : { type: 'dataKey', machineKey: secret },
                 ownerMetadata, randomBytes: length => new Uint8Array(length).fill(3),
             }),
@@ -387,6 +396,7 @@ describe('readSessionLayout1OwnerMetadata', () => {
         {
             accountMode: 'plain' as const,
             ownerMetadataEnvelope: sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: { type: 'legacy' as const, secret },
                 ownerMetadata,
                 randomBytes: (length: number) =>
@@ -425,6 +435,7 @@ describe('readSessionLayout1OwnerMetadata', () => {
             access: normalizeSessionAccessProjection({ share: null }, { allowLegacy: true }),
             accountMode: 'e2ee',
             ownerMetadataEnvelope: sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: {
                     type: 'dataKey',
                     machineKey: new Uint8Array(32).fill(9),
@@ -444,6 +455,7 @@ describe('readSessionLayout1OwnerMetadata', () => {
             access: normalizeSessionAccessProjection({ share: { accessLevel: 'view', canApprovePermissions: false } }, { allowLegacy: true }),
             accountMode: 'e2ee',
             ownerMetadataEnvelope: sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: { type: 'legacy', secret },
                 ownerMetadata,
                 randomBytes: (length) => new Uint8Array(length).fill(1),

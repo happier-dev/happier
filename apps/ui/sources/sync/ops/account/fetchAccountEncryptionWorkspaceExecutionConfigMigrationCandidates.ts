@@ -1,18 +1,20 @@
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createWorkspaceExecutionConfigApiV1 } from '@/sync/api/workspaces/workspaceExecutionConfig';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import { openWorkspaceExecutionConfigContentV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
+import { createStoredWorkspaceExecutionConfigContentReaderV1, WorkspaceExecutionConfigContentErrorV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
 import type { AccountEncryptionWorkspaceExecutionConfigMigrationCandidate } from './buildAccountEncryptionWorkspaceExecutionConfigDirective';
 
 /** The transition consumes the complete Home census, including unavailable-row failures. */
 export async function fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates(params: Readonly<{
-  credentials: AuthCredentials; mode: 'plain' | 'e2ee';
+  storage: Parameters<typeof createStoredWorkspaceExecutionConfigContentReaderV1>[0];
   request(path: string, init?: RequestInit): Promise<Response>;
 }>): Promise<readonly AccountEncryptionWorkspaceExecutionConfigMigrationCandidate[]> {
-  const material = params.mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(params.credentials);
+  if (params.storage.mode === 'e2ee' && !params.storage.material) throw new WorkspaceExecutionConfigContentErrorV1('locked');
   const { rows } = await createWorkspaceExecutionConfigApiV1({ request: params.request }).list();
-  return rows.flatMap((row) => row.content === null ? [] : [{
-    rowId: row.rowId, revision: row.revision,
-    value: openWorkspaceExecutionConfigContentV1({ rowId: row.rowId, mode: params.mode, material, content: row.content }),
-  }]);
+  const reader = createStoredWorkspaceExecutionConfigContentReaderV1(params.storage);
+  try {
+    return await Promise.all(rows.flatMap(row => row.content === null ? [] : [
+      reader.open(row.rowId, row.content).then(value => ({ rowId: row.rowId, revision: row.revision, value })),
+    ]));
+  } finally {
+    reader.dispose();
+  }
 }

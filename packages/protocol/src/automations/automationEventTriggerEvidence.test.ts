@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  admitAccountWritePolicy,
   openAccountScopedBlobCiphertext,
   readAccountScopedCiphertextKindByte,
   sealAccountScopedBlobCiphertext,
@@ -32,8 +33,10 @@ describe('Automation Event trigger evidence', () => {
     const binding = { accountId: 'account-1', automationId: 'automation-1', triggerId: 'trigger-1' };
     const before = deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({ ...binding, material, evidence });
     const currentMaterial = { ...material, contentRoot: new Uint8Array(32).fill(17) };
-    const ciphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'current', kind: 'automation_trigger_evidence', material: currentMaterial, payload: evidence,
+    const { c: ciphertext } = sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      material: currentMaterial,
+      evidence,
       randomBytes: length => new Uint8Array(length).fill(23),
     });
     const reopened = openAccountScopedBlobCiphertext({
@@ -50,7 +53,7 @@ describe('Automation Event trigger evidence', () => {
 
   it('uses the dedicated byte-19 Account cipher domain and a purpose-separated equality tag', () => {
     const triggerEvidence = sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
-      writeRule: 'predecessor', material,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material,
       evidence,
       randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index + 1),
     });
@@ -59,7 +62,7 @@ describe('Automation Event trigger evidence', () => {
     expect(isAutomationTriggerEvidenceCiphertextV1(triggerEvidence.c)).toBe(true);
 
     const wrongDomain = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'automation_run_result',
       material,
       payload: evidence,

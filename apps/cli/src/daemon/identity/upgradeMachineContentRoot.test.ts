@@ -29,7 +29,6 @@ const token = (sid?: string) => `e30.${Buffer.from(JSON.stringify({ sub: account
 afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
-    vi.doUnmock('@happier-dev/protocol/crypto/pqcWriterActivation');
     vi.resetModules();
 });
 
@@ -66,7 +65,6 @@ async function readFixture() {
 }
 
 it('does not probe the absent upgrade route when activation is off', async () => {
-    vi.doMock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ pqcWriterActivationEnabled: false }));
     await withPredecessorInstallation(async ({ scope }) => {
         const get = vi.spyOn((await import('axios')).default, 'get').mockResolvedValue({ status: 404 });
         const { upgradeOwnMachineContentRoot } = await import('./upgradeMachineContentRoot');
@@ -76,7 +74,6 @@ it('does not probe the absent upgrade route when activation is off', async () =>
 });
 
 it('acknowledges the retained 0.2 installation when authenticated Account currentness reports enrollment', async () => {
-    vi.doMock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ pqcWriterActivationEnabled: true }));
     vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', '1');
     await withPredecessorInstallation(async ({ scope, secret, incumbent, identity, readStoredCredentials }) => {
         const { readSettings, writeSettings } = await import('@/persistence');

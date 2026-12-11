@@ -1,11 +1,11 @@
 import { deriveSettingsSecretsKeySetV1, decryptSecretValueWithKeysV1 } from '../../crypto/settingsSecretStringsV1.js';
-import type { AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
+import { openAccountScopedStoredContentWithHistory, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '../../crypto/accountScopedCipher.js';
 import { resolveCatalogRowInitializationV1 } from './catalogRowInitialization.js';
 import { deriveSavedSecretImportResourceIdV1 } from './savedSecretMutationOwner.js';
 import { formatSharedSavedSecretRefV1 } from './savedSecretReferenceV1.js';
 import { SavedSecretResourceContentV1Schema } from './savedSecretResourceContentSchemaV1.js';
 import { hasConfiguredSecretStringValue } from './notificationChannels.js';
-import { readLegacyNotificationChannelInventoryV1, openNotificationChannelCatalogContentV1, isCompleteLegacyNotificationChannelSourceV1,
+import { readLegacyNotificationChannelInventoryV1, openNotificationChannelCatalogContentV1, NOTIFICATION_CHANNELS_CIPHER_KIND_V1, isCompleteLegacyNotificationChannelSourceV1,
   type NotificationChannelRecordV1, type NotificationChannelCatalogRecordV1,
   type NotificationChannelCatalogDiagnosticV1, type NotificationChannelCatalogSnapshotV1,
   type NotificationChannelCatalogUnavailableReasonV1,
@@ -71,7 +71,7 @@ export type NotificationChannelSourceTransferV1 = Readonly<{
     Readonly<{ status: 'complete' }> | Readonly<{ status: 'cleanup-pending'; versions: readonly number[] }>>;
 }>;
 type LoadInput = Readonly<{
-  mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; signal?: AbortSignal;
+  mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; readPredecessorHistory?: ReadAccountScopedPredecessorHistory; signal?: AbortSignal;
   settingsSecretsReadKeys?: readonly (Uint8Array | null | undefined)[];
   readRow(): Promise<NotificationChannelCatalogReadResponseV1>;
   transfer?: NotificationChannelSourceTransferV1;
@@ -103,7 +103,9 @@ async function readCatalog(input: LoadInput): Promise<ReadCatalog> {
   if (row.status === 'absent') return row;
   if (row.status === 'deleted') return { status: 'ready', channels: [], revision: row.revision, diagnostics: [] };
   if (row.status !== 'present') return { status: 'unavailable', reason: row.status };
-  const opened = openNotificationChannelCatalogContentV1({ ...input, content: row.content });
+  const opened = await openAccountScopedStoredContentWithHistory({ ...input, kind: NOTIFICATION_CHANNELS_CIPHER_KIND_V1, content: row.content },
+    predecessorHistory => openNotificationChannelCatalogContentV1({ ...input, content: row.content, predecessorHistory }));
+  if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
   if (opened.status === 'unavailable') return opened;
   return opened.status === 'partial'
     ? { status: 'partial', channels: opened.record.channels, revision: row.revision, diagnostics: opened.diagnostics }
@@ -142,7 +144,7 @@ export async function loadNotificationChannelCatalogV1(input: LoadInput): Promis
       if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
     }
     const prepared = prepareNotificationChannelInventory(retained, { accountId: transfer.accountId,
-      settingsSecretsReadKeys: input.settingsSecretsReadKeys ?? (input.material ? deriveSettingsSecretsKeySetV1(input.material).readKeys : []) });
+      settingsSecretsReadKeys: input.settingsSecretsReadKeys ?? (input.material && input.material.type !== 'contentRoot' ? deriveSettingsSecretsKeySetV1(input.material).readKeys : []) });
     if (catalog.status === 'absent') {
       if (prepared.status === 'unavailable') return prepared;
       if (prepared.status === 'partial') return { status: 'partial', channels: prepared.record.channels,

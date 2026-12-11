@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { store, getString, set, deleteKey } = vi.hoisted(() => {
@@ -87,7 +88,7 @@ describe('warmCachePersistence', () => {
                 createdAtMs: 2, strategy: 'retained-provider-strategy', requestId: 'private-request' } } }),
         });
         const semantic = projectSessionDisplayV1({ sharedMetadata: { v: 1, sessionTurnProgressV1: retry }, ownerMetadata });
-        const sealed = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', display: semantic.owner! });
+        const sealed = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), accountMode: 'plain', display: semantic.owner! });
         if (!sealed.ok) throw new Error(sealed.reason);
         const opened = openSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', envelope: sealed.envelope });
         if (!opened.ok) throw new Error(opened.reason);

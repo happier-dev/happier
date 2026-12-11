@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -226,9 +227,9 @@ describe('requestInactiveSessionResume', () => {
     const newer = { ...stop, requestId: 'stop-during-resume', requestedAtMs: 101 };
     const savedMetadata = { ...metadata, sessionExplicitStopV1: stop };
     const plainCredentials = { token: 'plain-owner', encryption: null };
-    const initial = buildSessionMetadataEnvelopeFields({ credentials: plainCredentials, accountEncryptionMode: 'plain',
+    const initial = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: plainCredentials, accountEncryptionMode: 'plain',
       storedContentMode: 'plain', metadata: savedMetadata, agentState: null });
-    const latest = buildSessionMetadataEnvelopeFields({ credentials: plainCredentials, accountEncryptionMode: 'plain',
+    const latest = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: plainCredentials, accountEncryptionMode: 'plain',
       storedContentMode: 'plain', metadata: { ...metadata, sessionExplicitStopV1: newer }, agentState: null });
     const saved = createSessionRecordFixture({ id: 'session-1', machineId: 'machine-1', encryptionMode: 'plain',
       dataEncryptionKey: null, metadataLayoutVersion: 1, metadataVersion: 1, share: null,

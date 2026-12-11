@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import childProcesses from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -156,7 +157,7 @@ it.each([
   if (scenario.stop === 'archived') raw.archivedAt = 1;
   if (scenario.stop === 'authority-unavailable') raw.metadata = JSON.stringify({ ...metadata, sessionExplicitStopV1: {} });
   const updateEnvelopeMetadata = (current: Record<string, unknown>) => {
-    const envelope = buildSessionMetadataEnvelopeFields({ credentials: h.requester.bootstrap.credentials,
+    const envelope = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: h.requester.bootstrap.credentials,
       accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata: current, agentState: null });
     raw.metadataLayoutVersion = envelope.metadataLayoutVersion;
     raw.metadata = envelope.sharedMetadata.ciphertext;

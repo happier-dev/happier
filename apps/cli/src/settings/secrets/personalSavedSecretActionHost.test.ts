@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -327,7 +327,7 @@ describe('personal Saved Secret key rotation', () => {
                 recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } } };
             if (path === '/v2/account/settings') return { status: 200, data: { version: 0,
                 content: mode === 'plain' ? { t: 'plain', v: {} } : { t: 'encrypted',
-                    c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: credentials.encryption!, payload: {},
+                    c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material: credentials.encryption!, payload: {},
                         randomBytes: length => new Uint8Array(length).fill(11) }) } } };
             if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
             if (path === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [], nextCursor: null,

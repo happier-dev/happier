@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -83,7 +84,7 @@ describe('core e2e: connected services v2 materialize codex auth.json on spawn',
     });
 
     const ciphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret },
       payload: record,

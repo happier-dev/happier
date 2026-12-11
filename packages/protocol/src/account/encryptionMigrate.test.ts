@@ -4,7 +4,7 @@ import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js
 import { KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH } from '../auth/keyChallenge.js';
 
 import { encodeBase64 } from '../crypto/base64.js';
-import { sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/installationIdentity.js';
 import {
   sealSessionOwnerMetadataEnvelopeV1,
@@ -210,7 +210,7 @@ describe('account/encryptionMigrate', () => {
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(15) };
     const seal = (kind: typeof domains[number][1], marker: string) => ({
       t: 'encrypted' as const,
-      c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload: { privateMarker: marker },
+      c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind, material, payload: { privateMarker: marker },
         randomBytes: length => new Uint8Array(length).fill(23) }),
     });
     const directives = Object.fromEntries(domains.map(([field, kind]) => [field, {
@@ -417,6 +417,7 @@ describe('account/encryptionMigrate', () => {
   };
 
   const encryptedSessionOwnerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
     material: {
       type: 'legacy',
       secret: new Uint8Array(32).fill(7),
@@ -755,18 +756,18 @@ describe('account/encryptionMigrate', () => {
     } as const;
     expect(AccountEncryptionMigrateRequestSchema.safeParse(base).success)
       .toBe(true);
-    const ownerDisplay = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', display: { v: 1, name: 'Retained title' } });
+    const ownerDisplay = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), accountMode: 'plain', display: { v: 1, name: 'Retained title' } });
     if (!ownerDisplay.ok) throw new Error('Expected canonical owner display fixture');
     const withOwnerDisplay = { ...base, sessions: { action: 'migrate', items: [{ ...base.sessions.items[0], ownerDisplay: ownerDisplay.envelope }] } };
     expect(AccountEncryptionMigrateRequestSchema.safeParse(withOwnerDisplay).success).toBe(true);
     const boundDisplay = AccountEncryptionMigrateRequestSchema.parse(withOwnerDisplay);
     if (boundDisplay.sessions.action !== 'migrate') throw new Error('Expected Session migration fixture');
-    const changedDisplay = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', display: { v: 1, name: 'Substituted title' } });
+    const changedDisplay = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), accountMode: 'plain', display: { v: 1, name: 'Substituted title' } });
     if (!changedDisplay.ok) throw new Error('Expected canonical changed display fixture');
     expect(createAccountEncryptionMigrateRequestBindingDigestV1({ accountId: 'account-1', sourceMode: 'e2ee', request: {
       ...boundDisplay, sessions: { action: 'migrate', items: [{ ...boundDisplay.sessions.items[0]!, ownerDisplay: changedDisplay.envelope }] },
     } })).not.toEqual(createAccountEncryptionMigrateRequestBindingDigestV1({ accountId: 'account-1', sourceMode: 'e2ee', request: boundDisplay }));
-    const encryptedOwnerDisplay = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', display: { v: 1, name: 'Retained title' },
+    const encryptedOwnerDisplay = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountMode: 'e2ee', display: { v: 1, name: 'Retained title' },
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) }, randomBytes: length => new Uint8Array(length).fill(13) });
     if (!encryptedOwnerDisplay.ok) throw new Error('Expected canonical encrypted display fixture');
     expect(AccountEncryptionMigrateRequestSchema.safeParse({ ...withOwnerDisplay,

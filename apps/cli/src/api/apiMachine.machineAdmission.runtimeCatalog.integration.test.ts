@@ -463,7 +463,7 @@ describe('ApiMachineClient machine admission transport', () => {
     let custodianProjectRowMutationRequests = 0;
     const custodianMutationDiagnostics: Array<{ path: string; sourcePacketReceived: boolean; signedRequester: boolean;
       workspaces: Array<{ machineId: string; rootPath: string }> }> = [];
-    const settingsContent = settings.prepareAccountSettingsV2Content({ credentials: actorCredentials, raw: {}, envelopeKind: 'plain' });
+    const settingsContent = settings.prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: actorCredentials, raw: {}, envelopeKind: 'plain' });
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true,
       ordinaryTarget: targetKind === 'ordinary target' || targetKind === 'git worktree ordinary target' || targetKind === 'source admission refused',
       gitWorktreeSeed: targetKind === 'git worktree target' || targetKind === 'git worktree ordinary target',

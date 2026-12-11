@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema, MachineSetupReportInputV1Schema, machineSetupApplyTargetFromPlanV1,
@@ -97,7 +98,7 @@ describe('admitted Machine setup snapshot lifetime', () => {
       if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
       if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: currentness };
       if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { version: 1,
-        content: sealAccountSettingsV2RawContent({ credentials: member, raw: {}, envelopeKind: mode === 'plain' ? 'plain' : 'encrypted', randomBytes }) } };
+        content: sealAccountSettingsV2RawContent({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: member, raw: {}, envelopeKind: mode === 'plain' ? 'plain' : 'encrypted', randomBytes }) } };
       return boundaryGet(url, config);
     });
     const contextFor = async (actionId: 'machines.setup.plan' | 'machines.setup.apply') => {

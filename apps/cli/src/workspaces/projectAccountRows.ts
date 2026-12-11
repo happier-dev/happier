@@ -1,4 +1,5 @@
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { AxiosResponse } from 'axios';
@@ -13,7 +14,7 @@ import {
   assertProjectAccountRowPayloadBindingV1,
   buildProjectAccountRowPhysicalKeyV1,
   type ProjectAccountRowKeyV1, type ProjectAccountRowPayloadV1,
-  type ProjectAccountRowContentV1, type ProjectAccountOrganizationV1,
+  type ProjectAccountOrganizationV1,
   type ProjectAccountRowMutationRequestV1, type ProjectAccountRowMutationResponseV1,
   type ProjectAccountRowListRequestV1, type ProjectAccountRowV1,
 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -21,7 +22,7 @@ import {
   assertIndexedProjectAccountSnapshotTransition, parseIndexedProjectAccountSnapshotV1, parseProjectAccountSnapshotV1,
   type ProjectAccountSnapshotV1,
 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
-import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { createProjectAccountRowCipherV1, createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { peekObservedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { logger } from '@/ui/logger';
@@ -30,7 +31,8 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { configuration } from '@/configuration';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import type { StoredCredentials } from '@/persistence';
-import { AccountSettingsEncryptionMaterialUnavailableError, hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
+import { AccountSettingsEncryptionMaterialUnavailableError, hasUsableAccountSettingsEncryptionMaterial,
+  readRotatedSettingsEncryption } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
 import { createWorkspaceRefResolverV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -273,8 +275,8 @@ function headers(credentials: StoredCredentials) {
   return { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' };
 }
 /**
- * `identity` (snapshot reads only) borrows the held Account observation; mutations keep the
- * default fresh read until their seal moves under the server write fence (P03 R2).
+ * `identity` (snapshot reads only) borrows the held Account observation.
+ * An encrypted mutation admits its writer from fresh Account currentness.
  */
 async function readMode(input: ReadInput, usage: 'identity' | 'fresh-authority' = 'fresh-authority'): Promise<'plain' | 'e2ee'> {
   await assertRequesterCurrent(input);
@@ -293,16 +295,34 @@ async function readMode(input: ReadInput, usage: 'identity' | 'fresh-authority' 
   if (result.mode === 'e2ee' && !hasUsableAccountSettingsEncryptionMaterial(input.credentials)) throw new AccountSettingsEncryptionMaterialUnavailableError();
   return result.mode;
 }
-function openRow(key: ProjectAccountRowKeyV1, content: ProjectAccountRowContentV1, mode: 'plain' | 'e2ee', input: ReadInput): ProjectAccountRowPayloadV1 {
-  if ((mode === 'plain') !== (content.t === 'plain')) throw rowError('project_account_mode_mismatch');
-  const cipher = input.authorization?.requesterAccountProjection?.projectAccountRowCipher
-    ?? createProjectAccountRowCipherV1({ mode, material: mode === 'plain' ? null : resolveCliAccountScopedCryptoMaterial(input.credentials!), randomBytes: n => new Uint8Array(randomBytes(n)) });
-  try { return cipher.open(key, content); }
-  catch { throw rowError('project_account_row_invalid'); }
+async function prepareRowReader(input: ReadInput, mode: 'plain' | 'e2ee') {
+  const projection = input.authorization?.requesterAccountProjection?.projectAccountRowCipher;
+  if (projection) return projection;
+  const credentials = input.credentials;
+  if (mode === 'plain') return createProjectAccountRowReaderV1({ mode });
+  if (!credentials) throw new AccountSettingsEncryptionMaterialUnavailableError();
+  if (!readRotatedSettingsEncryption(credentials)) {
+    return createProjectAccountRowReaderV1({ mode, material: resolveCliAccountScopedCryptoMaterial(credentials) });
+  }
+  const admitted = await resolveCliAccountContentStorageContext({ credentials, usage: 'identity',
+    serverBaseUrl: baseUrl(input), signal: input.signal, predecessor: 'read' });
+  await assertRequesterCurrent(input);
+  if (admitted.mode !== mode) throw rowError('project_account_mode_mismatch');
+  return createProjectAccountRowReaderV1({ mode, material: admitted.material, readPredecessorHistory: admitted.readPredecessorHistory });
 }
-function sealRow(payload: ProjectAccountRowPayloadV1, mode: 'plain' | 'e2ee', input: ReadInput): ProjectAccountRowContentV1 {
-  return (input.authorization?.requesterAccountProjection?.projectAccountRowCipher
-    ?? createProjectAccountRowCipherV1({ mode, material: mode === 'plain' ? null : resolveCliAccountScopedCryptoMaterial(input.credentials!), randomBytes: n => new Uint8Array(randomBytes(n)) })).seal(payload);
+async function prepareRowWriter(input: ReadInput, mode: 'plain' | 'e2ee') {
+  if (input.authorization) {
+    const projected = input.authorization.requesterAccountProjection?.projectAccountRowCipher;
+    if (!projected?.seal) throw rowError('project_requester_authority_unavailable');
+    return { open: projected.open, seal: projected.seal };
+  }
+  if (mode === 'plain') return createProjectAccountRowCipherV1({ mode, material: null });
+  const admitted = await resolveCliAccountContentStorageContext({ credentials: input.credentials, serverBaseUrl: baseUrl(input),
+    signal: input.signal, predecessor: 'read' });
+  await assertRequesterCurrent(input);
+  if (admitted.mode !== mode) throw rowError('project_account_mode_mismatch');
+  return createProjectAccountRowCipherV1({ mode, material: admitted.material,
+    writePolicy: admitted.admittedWritePolicy, randomBytes: n => new Uint8Array(randomBytes(n)) });
 }
 export type OpenedProjectAccountRowMutationRequest = Readonly<{
   mutations: readonly Readonly<{
@@ -316,11 +336,12 @@ export type OpenedProjectAccountRowMutationRequest = Readonly<{
 export type OpenedProjectAccountRowMutationResponse = Exclude<ProjectAccountRowMutationResponseV1, { status: 'updated' }>
   | (Extract<ProjectAccountRowMutationResponseV1, { status: 'updated' }> & Readonly<{ openedRows: readonly OpenedProjectAccountRow[] }>);
 async function submitOpenedRows(input: ReadInput & Readonly<{ request: OpenedProjectAccountRowMutationRequest }>, mode: 'plain' | 'e2ee'): Promise<OpenedProjectAccountRowMutationResponse> {
+  const cipher = input.request.mutations.some(mutation => mutation.payload !== null) ? await prepareRowWriter(input, mode) : null;
   const request = ProjectAccountRowMutationRequestV1Schema.parse({
     ...input.request,
     mutations: input.request.mutations.map(mutation => ({
       key: mutation.key, expectedRevision: mutation.expectedRevision,
-      content: mutation.payload === null ? null : sealRow(assertProjectAccountRowPayloadBindingV1(mutation.key, mutation.payload), mode, input),
+      content: mutation.payload === null ? null : cipher!.seal(assertProjectAccountRowPayloadBindingV1(mutation.key, mutation.payload)),
     })),
   });
   input.signal?.throwIfAborted();
@@ -340,7 +361,8 @@ async function submitOpenedRows(input: ReadInput & Readonly<{ request: OpenedPro
         throw rowError('project_account_row_acknowledgement_invalid');
       }
       pending.delete(identity);
-      const payload = row.content === null ? null : openRow(row.key, row.content, mode, input);
+      if (row.content !== null && !cipher) throw rowError('project_account_row_acknowledgement_invalid');
+      const payload = row.content === null ? null : cipher!.open(row.key, row.content);
       if (!isDeepStrictEqual(payload, mutation.payload === null ? null : assertProjectAccountRowPayloadBindingV1(mutation.key, mutation.payload))) {
         throw rowError('project_account_row_acknowledgement_invalid');
       }
@@ -408,7 +430,23 @@ async function fetchRows(input: ReadInput, mode: 'plain' | 'e2ee', selection: Pr
     selectedRows = result.rows;
   }
   await timeWebLatencyPhase('projectRows.responseAdmission', () => assertRequesterCurrent(input));
-  return selectedRows.map(row => ({ key: row.key, revision: row.revision, payload: row.content === null ? null : openRow(row.key, row.content, mode, input) }));
+  const contents = selectedRows.flatMap(row => {
+    if (row.content === null) return [];
+    if ((mode === 'plain') !== (row.content.t === 'plain')) throw rowError('project_account_mode_mismatch');
+    return [{ key: row.key, content: row.content }];
+  });
+  if (contents.length === 0) return selectedRows.map(row => ({ key: row.key, revision: row.revision, payload: null }));
+  const reader = await prepareRowReader(input, mode);
+  let payloads: readonly ProjectAccountRowPayloadV1[];
+  try {
+    payloads = reader.openStoredRows ? await reader.openStoredRows(contents) : contents.map(row => reader.open(row.key, row.content));
+  } catch {
+    input.signal?.throwIfAborted();
+    throw rowError('project_account_row_invalid');
+  }
+  if (reader.openStoredRows) await assertRequesterCurrent(input);
+  let nextPayload = 0;
+  return selectedRows.map(row => ({ key: row.key, revision: row.revision, payload: row.content === null ? null : payloads[nextPayload++]! }));
 }
 async function fetchSnapshot(input: ReadInput, mode: 'plain' | 'e2ee', selection: ProjectAccountRowListRequestV1 | Readonly<{ key: ProjectAccountRowKeyV1 }>): Promise<ActiveProjectAccountRowsSnapshot> {
   return projectSnapshotFromRows(await fetchRows(input, mode, selection), scopeKey(input), mode);

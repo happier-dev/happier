@@ -36,7 +36,7 @@ import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretUpdateInputV1Sch
     SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountSettingsPersistedObjectSchema } from '@happier-dev/protocol/account/settings/accountSettingsPersistedObject';
 import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -208,7 +208,7 @@ describe('Saved Secret native responsibility review through its real delete owne
             if (url.pathname === '/v1/account/encryption/currentness') return Response.json({ mode: 'e2ee', version: 1,
                 settingsVersion: approved ? 5 : 4, signingKeyFingerprint: null, contentKeyFingerprint, updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } });
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'encrypted',
-                c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: targetMaterial, payload: source, randomBytes: tweetnacl.randomBytes }) }, version: approved ? 5 : 4 });
+                c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material: targetMaterial, payload: source, randomBytes: tweetnacl.randomBytes }) }, version: approved ? 5 : 4 });
             if (url.pathname === PROFILE_ROWS_ROUTE_V1) return Response.json({ status: 'listed', rows: [], complete: true,
                 nextCursor: null, referenceGuardRevision: 3, transferControl: { status: 'absent' }, diagnostics: [] });
             if (url.pathname === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 3 });

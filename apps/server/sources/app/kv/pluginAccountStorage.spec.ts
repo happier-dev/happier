@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -241,7 +242,7 @@ describe("plugin Account KV storage", () => {
             machineKey: new Uint8Array(32).fill(29),
         };
         const ciphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: "plugin_collection_private_payload",
             material,
             payload: { v: 1, values: {} },

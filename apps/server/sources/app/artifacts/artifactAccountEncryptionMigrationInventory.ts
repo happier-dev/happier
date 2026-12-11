@@ -1,5 +1,4 @@
 import { decodeArtifactKindV1, resolveArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import type { ArtifactAccountEncryptionMigrationInventoryV1, ArtifactAccountEncryptionMigrationOwnershipV1 } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
 import type { Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
@@ -48,7 +47,7 @@ export async function readArtifactAccountEncryptionMigrationInventoryInTx(params
                 artifactId: row.id, uiRelease: row.pluginUiArtifact?.release ?? null, packageRelease: row.packageAssetRelease, envelopes });
         if (!ownership) return null;
         items.push({ id: row.id, ownership, publicAudience: projectArtifactPublicAudience(row.publicShare ?? null, row.signedInLink != null),
-            ...(pqcWriterActivationEnabled ? { dataKeyPurpose: resolveArtifactDataKeyPurposeV1(decodeArtifactKindV1(row.kind).kindHint) } : {}),
+            ...({ dataKeyPurpose: resolveArtifactDataKeyPurposeV1(decodeArtifactKindV1(row.kind).kindHint) }),
             header: Buffer.from(opened.header).toString('base64'), headerVersion: row.headerVersion,
             body: Buffer.from(opened.body).toString('base64'), bodyVersion: row.bodyVersion,
             dataEncryptionKey: Buffer.from(row.dataEncryptionKey).toString('base64'), revisions,

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios, { AxiosError, type InternalAxiosRequestConfig } from "axios";
 import { buildProviderAccountUsageRecordId } from "@happier-dev/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,6 +32,8 @@ import {
     unlinkQualifiedConnectedAccountQuotaV4,
     writeQualifiedProviderAccountUsageV4,
 } from "./qualifiedConnectedAccountApi";
+
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 vi.mock("./serverHttpBaseUrl", () => ({
     resolveServerHttpBaseUrl: () => "https://server.example",
@@ -232,7 +235,7 @@ describe("qualified Connected Account V4 API", () => {
             staleAfterMs: 300_000, source: 'runtimeSignal', confidence: 'confirmed', state: 'loaded_data', meters: [] });
         const source = { ref: { service, accountId: 'work' }, bindingKind: 'account' as const };
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-        const sealed = sealProviderAccountUsageSnapshot({ snapshot, material, randomBytes: length => new Uint8Array(length).fill(2) });
+        const sealed = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot, material, randomBytes: length => new Uint8Array(length).fill(2) });
         const write = { source, expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', expectedConfigurationRevision: null,
             recordId: snapshot.recordId, recordKey, status: 'ok', fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs,
             ...(accountMode === 'plain' ? { payloadMode: 'plain_json_v1', snapshot }

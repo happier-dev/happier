@@ -5,9 +5,8 @@ import {
   resolveAccountContentSecretKey,
   resolveAccountScopedCipherKeyV2,
   sealAccountScopedJsonFrameV2,
-  usesAccountScopedV2Writes,
   type AccountScopedContentCryptoMaterial,
-  type AccountScopedWritePolicy,
+  type AdmittedAccountWritePolicy,
 } from './accountScopedCipher.js';
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX, ACCOUNT_SCOPED_RAW_KV_KIND_BYTE, readAccountScopedCiphertextKindByte } from './accountScopedCipherEnvelope.js';
 import { decodeBase64, encodeBase64 } from './base64.js';
@@ -45,10 +44,12 @@ export function createAccountKvCipher(params: Readonly<{
   mode: 'plain' | 'e2ee';
   material: AccountScopedContentCryptoMaterial | null;
   dataKeyCipher: (key: Uint8Array) => AccountKvDataKeyCipher;
+  /** Opening requires no write authorization. Sealing encrypted rows does. */
+  writePolicy?: AdmittedAccountWritePolicy;
   randomBytes?: (length: number) => Uint8Array;
   /** Read-only recovery material owned by this open; cleared before it returns. */
   readPredecessorHistory?: () => Promise<RecoverySelectedResealHistory | null>;
-}> & AccountScopedWritePolicy): AccountKvCipher {
+}>): AccountKvCipher {
   // Plain Accounts do not even construct a key-bearing platform adapter.
   const material = params.mode === 'e2ee' ? params.material : null;
   if (params.mode === 'e2ee' && !material) {
@@ -95,9 +96,10 @@ export function createAccountKvCipher(params: Readonly<{
       return null;
     });
   }
-  const switched = usesAccountScopedV2Writes(params);
+  const switched = params.writePolicy?.writeRule === 'current';
   async function sealEncrypted(value: unknown): Promise<string> {
     if (!material) throw new AccountKvCipherError('account_stored_json_mode_mismatch');
+    if (!params.writePolicy) throw new AccountKvCipherError('account_stored_json_encryption_material_unavailable');
     if (!switched) {
       assertAccountScopedLegacyWriteMaterial(material);
       return await readAes().seal(value);

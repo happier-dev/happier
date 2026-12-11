@@ -115,6 +115,10 @@ export async function fetchAccountEncryptionCurrentnessFromServer(params: Accoun
   const serverBaseUrl = (params.serverBaseUrl ?? resolveServerHttpBaseUrl())
     .replace(/\/+$/, '');
   const canCoalesce = !params.request && !params.authorizationHeaders && params.timeoutMs === undefined;
+  const admit = async (parsed: AccountEncryptionCurrentnessResponse) => {
+    await admitCliReportedAccountMode(parsed.mode, params.credentials ?? { token: params.token });
+    return parsed;
+  };
   if (canCoalesce) {
     params.signal?.throwIfAborted();
     const key = `${serverBaseUrl}\0${params.token}\0${params.allowCredentialRecovery === false ? '0' : '1'}`;
@@ -135,11 +139,9 @@ export async function fetchAccountEncryptionCurrentnessFromServer(params: Accoun
       entry = { promise, controller, waiters: 0 };
       inFlightCurrentnessReads.set(key, entry);
     }
-    const parsed = await awaitWithAbortSignal(entry, params.signal);
-    if (params.credentials) await admitCliReportedAccountMode(parsed.mode, params.credentials);
-    return parsed;
+    return await admit(await awaitWithAbortSignal(entry, params.signal));
   }
-  return await fetchAccountEncryptionCurrentnessFromServerUncoalesced({ ...params, serverBaseUrl });
+  return await admit(await fetchAccountEncryptionCurrentnessFromServerUncoalesced({ ...params, serverBaseUrl }));
 }
 
 async function fetchAccountEncryptionCurrentnessFromServerUncoalesced(
@@ -244,6 +246,5 @@ async function fetchAccountEncryptionCurrentnessFromServerUncoalesced(
       'Account encryption currentness response is invalid',
     );
   }
-  await admitCliReportedAccountMode(parsed.data.mode, params.credentials ?? { token: params.token });
   return parsed.data;
 }

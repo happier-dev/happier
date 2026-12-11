@@ -12,6 +12,7 @@ it('admits a source-owned native completion without a separate Event trigger', (
 import { QualifiedConnectedAccountRefJsonSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 
 import {
+  admitAccountWritePolicy,
   readAccountScopedCiphertextKindByte,
   sealAccountScopedBlobCiphertext,
 } from '../crypto/accountScopedCipher.js';
@@ -1161,7 +1162,7 @@ describe('Automation event V1 contracts', () => {
       },
     } as const;
     const encryptedTriggerEvidenceCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'automation_trigger_evidence',
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
       payload: { v: 1 },
@@ -1282,7 +1283,7 @@ describe('Automation event V1 contracts', () => {
 
   it('keeps encrypted private Event evidence canonically encoded and within the stored-envelope bound', () => {
     const ciphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'automation_trigger_evidence',
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
       payload: { v: 1 },

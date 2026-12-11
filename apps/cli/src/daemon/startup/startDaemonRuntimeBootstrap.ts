@@ -827,7 +827,6 @@ export async function startDaemonConnectedServiceRuntime(
                 signal,
                 requestPurpose: 'connected-accounts:startup-hydration',
               }),
-            getAccountEncryptionMode: async () => await params.api.getAccountEncryptionMode({ signal }),
           },
           credentials: params.credentials,
           store: params.providerAccountUsageStore,

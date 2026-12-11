@@ -12,6 +12,7 @@ import { readCollectionResourceRecipientCensusesBatchInTx, type CollectionResour
 import { publishCollectionSharingRowIdsChangedInTx } from './sharingStorage';
 import { validateResourceAccountEncryptionMigrationKeysInTx } from '@/app/teams/resourceGrantAccess';
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
+import { readAccountScopedTargetWritesRejectionInTx } from "@/app/encryption/accountScopedWritePolicy";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
@@ -22,6 +23,7 @@ import {
     advancePluginCollectionRevision,
     assertPluginCollectionStoredContentForAccountTransition,
     PluginCollectionMutationOperationError,
+    readPluginCollectionAccountScopedWrites,
 } from "./mutation";
 import { applyPluginCollectionUsageDeltaInTx, buildPluginCollectionUsageSnapshot, createPluginCollectionUsageDelta } from "./usageTotals";
 
@@ -531,6 +533,10 @@ export async function validatePluginCollectionAccountEncryptionTransitionStageIn
     if (validated.length !== params.items.length) {
         return { status: "migration_incomplete" };
     }
+    if (await readAccountScopedTargetWritesRejectionInTx(params.tx, params.accountId, params.toMode,
+        validated.flatMap(({ item }) => readPluginCollectionAccountScopedWrites(item.targetEnvelope)))) {
+        return { status: "invalid_content" };
+    }
     return { status: "validated", items: validated };
 }
 
@@ -671,6 +677,10 @@ export async function applyPluginCollectionAccountEncryptionTransitionInTx(
             }
             return { status: "invalid_content" };
         }
+    }
+    if (await readAccountScopedTargetWritesRejectionInTx(params.tx, params.accountId, params.toMode,
+        [...targetContentByRowId.values()].flatMap(readPluginCollectionAccountScopedWrites))) {
+        return { status: "invalid_content" };
     }
 
     const groups = groupRowsByCollection(loaded.rows);

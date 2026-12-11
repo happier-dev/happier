@@ -1,4 +1,6 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import tweetnacl from 'tweetnacl';
 
 import {
     openAccountScopedBlobCiphertext,
@@ -24,6 +26,10 @@ import {
 import {
     createAccountPluginSettingsRecordStorage,
 } from './accountPluginSettingsRecordStorage';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountXWingSeedV1, deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 const model = {
     identity: { pluginId: 'example.tasks', qualifiedId: 'example.tasks/settings/account' },
@@ -42,11 +48,12 @@ const e2eeMaterial: AccountScopedCryptoMaterial = {
     machineKey: new Uint8Array(32).fill(7),
 };
 
+const e2eePublicKey = tweetnacl.box.keyPair.fromSecretKey(e2eeMaterial.machineKey).publicKey;
 const e2eeCredentials: StoredCredentials = {
     token: 'e2ee-token',
     encryption: {
         type: 'dataKey',
-        publicKey: new Uint8Array(32).fill(3),
+        publicKey: e2eePublicKey,
         machineKey: e2eeMaterial.machineKey,
     },
 };
@@ -59,6 +66,50 @@ const settingsModel = createStablePluginSettingsModel({ pluginId: 'example.tasks
 
 describe('Account plugin Settings record storage', () => {
     afterEach(() => clearActiveAccountSettingsSnapshot());
+
+    it('updates and reads back the reserved record after rotating a recovery key', async () => {
+        const secret = new Uint8Array(32).fill(28);
+        const recoveryLocator = new Uint8Array(32).fill(29);
+        const contentRoot = deriveAccountContentRootV2(secret);
+        const { publicKey, secretKey } = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+        secretKey.fill(0);
+        const currentness = createAccountEncryptionCurrentnessFixture({
+            mode: 'e2ee', accountScopedWriteV2At: 8,
+            rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey),
+        });
+        const original = { v: 1, values: { theme: 'dark' } };
+        let revision = 1;
+        let content: unknown = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1, material: e2eeMaterial,
+            payload: original, randomBytes: length => new Uint8Array(length).fill(3),
+        }) };
+        const adapter = createAccountPluginSettingsRecordStorage({
+            readCredentials: async () => ({ token: 'rotated-settings-token', encryption: {
+                type: 'legacy', secret, recoveryLocator, legacyContentKey: e2eeMaterial.machineKey,
+            } }),
+            isCurrentAccount: () => true,
+            resolveBaseUrl: () => 'https://plugin-settings.example',
+            http: {
+                get: async url => ({ status: 200, data: url.endsWith('/currentness') ? currentness
+                    : url.endsWith('/encryption') ? { mode: 'e2ee', updatedAt: 8 }
+                        : { status: 'present', revision, content } }),
+                post: async (_url, request) => {
+                    if (typeof request !== 'object' || request === null
+                        || !('content' in request) || !('expectedRevision' in request)
+                        || request.expectedRevision !== revision) return { status: 400, data: null };
+                    content = request.content;
+                    return { status: 200, data: { status: 'updated', revision: ++revision } };
+                },
+            },
+        });
+        const access = await adapter.bindOperation();
+        await expect(access.readRecord(model)).resolves.toEqual({ status: 'present', revision: 1, values: original.values });
+        const values = { theme: 'light' };
+        await expect(access.writeRecord(model, { expectedRevision: 1, values })).resolves.toEqual({ status: 'updated', revision: 2 });
+        expect(content).toMatchObject({ t: 'encrypted', c: expect.stringMatching(/^pqc2:/) });
+        await expect(access.readRecord(model)).resolves.toEqual({ status: 'present', revision: 2, values });
+    });
 
     it.each([
         ['record-http', 'plugin_settings_record_http_error', 503],
@@ -126,7 +177,7 @@ describe('Account plugin Settings record storage', () => {
         };
         const payload = { v: 1, values: { theme: 'dark', authorData: { retained: true } }, retired: true };
         const content = mode === 'plain' ? { t: 'plain', v: payload } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1, material: e2eeMaterial, payload,
             randomBytes: length => new Uint8Array(length).fill(3),
         }) };
@@ -192,7 +243,7 @@ describe('Account plugin Settings record storage', () => {
                     : { status: 200, data: { status: 'present', revision: 4, content: mode === 'plain'
                         ? { t: 'plain', v: values }
                         : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-                            writeRule: 'predecessor',
+                            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                             kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1,
                             material: e2eeMaterial, payload: values, randomBytes: (size) => new Uint8Array(size).fill(9),
                         }) } } },
@@ -551,7 +602,13 @@ describe('Account plugin Settings record storage', () => {
     });
 
     it('seals Account E2EE values with the dedicated settings domain and fails closed without material', async () => {
-        const get = vi.fn().mockResolvedValue({ status: 200, data: { mode: 'e2ee', updatedAt: 1 } });
+        const get = vi.fn(async (url: string) => ({
+            status: 200,
+            data: url.endsWith('/currentness') ? createAccountEncryptionCurrentnessFixture({
+                mode: 'e2ee',
+                contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(e2eePublicKey),
+            }) : { mode: 'e2ee', updatedAt: 1 },
+        }));
         const post = vi.fn().mockResolvedValue({
             status: 200,
             data: { status: 'updated', revision: 1 },

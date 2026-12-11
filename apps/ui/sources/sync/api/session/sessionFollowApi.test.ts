@@ -9,7 +9,7 @@ import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGov
 import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { SessionAutoFollowPreferencesV1Schema } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { act } from 'react-test-renderer';
@@ -524,7 +524,7 @@ describe('Follow exact Home Action transport', () => {
         const definition = { v: 1 as const, enabled: true, policy: { preset: 'quiet' as const }, filter: normalizeSessionListFilterV1() };
         const rules = Array.from({ length: 20 }, (_, index) => {
             const rule = { ruleId: `rule-${index}`, receiver: { kind: 'session' as const, sessionId: `receiver-${index}` }, version: 0 };
-            return { ...rule, content: sealSessionFollowRuleContentV1({ ...rule, definition, mode, material }) };
+            return { ...rule, content: sealSessionFollowRuleContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, ...rule, definition, mode, material }) };
         });
         env.request.mockImplementation(async url => {
             const path = new URL(url).pathname;

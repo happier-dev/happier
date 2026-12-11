@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import axios from 'axios';
@@ -147,6 +148,7 @@ describe('sessionControl.sessionsHttp authentication status handling', () => {
         status: 'resolved',
         desiredSessionEncryptionMode: 'plain',
         accountEncryptionCurrentness: plainAccountEncryptionCurrentness,
+        accountWritePolicy: admitAccountWritePolicy(plainAccountEncryptionCurrentness),
         serverSupportsFeatureSnapshot: true,
       })),
     }));
@@ -239,6 +241,7 @@ describe('sessionControl.sessionsHttp authentication status handling', () => {
         status: 'resolved',
         desiredSessionEncryptionMode: 'plain',
         accountEncryptionCurrentness: plainAccountEncryptionCurrentness,
+        accountWritePolicy: admitAccountWritePolicy(plainAccountEncryptionCurrentness),
         serverSupportsFeatureSnapshot: true,
       })),
     }));
@@ -268,6 +271,7 @@ describe('sessionControl.sessionsHttp authentication status handling', () => {
         status: 'resolved',
         desiredSessionEncryptionMode: 'plain',
         accountEncryptionCurrentness: plainAccountEncryptionCurrentness,
+        accountWritePolicy: admitAccountWritePolicy(plainAccountEncryptionCurrentness),
         serverSupportsFeatureSnapshot: true,
       })),
     }));
@@ -337,6 +341,7 @@ describe('sessionControl.sessionsHttp authentication status handling', () => {
             status: 'resolved',
             desiredSessionEncryptionMode: 'plain',
             accountEncryptionCurrentness: plainAccountEncryptionCurrentness,
+            accountWritePolicy: admitAccountWritePolicy(plainAccountEncryptionCurrentness),
             serverSupportsFeatureSnapshot: true,
           });
         }),

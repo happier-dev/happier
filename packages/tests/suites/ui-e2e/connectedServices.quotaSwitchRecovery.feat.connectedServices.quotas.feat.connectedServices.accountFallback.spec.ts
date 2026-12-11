@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -48,6 +49,8 @@ import { setUiFeatureToggle } from '../../src/testkit/uiE2e/setUiFeatureToggle';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
 import { ensureAccountReadyForConnect } from '../../src/testkit/uiE2e/ensureAccountReadyForConnect';
 import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../src/testkit/uiE2e/browserDiagnostics';
+
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 const CONNECTED_SERVICE_FEATURE_ENV = {
@@ -363,7 +366,7 @@ async function createConnectedServiceProfile(params: Readonly<{
         },
     });
     const ciphertext = sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: params.secret },
         payload: record,
@@ -797,7 +800,7 @@ test.describe('ui e2e: connected-service quota switch and recovery surfaces', ()
                     ref, expectedCredentialRevision: null,
                     authenticationModeId: BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID[serviceId].authenticationModeByCredentialKind.oauth,
                     content: sealQualifiedConnectedAccountContentEnvelope({
-                        kind: 'credential', accountMode: 'e2ee', material: { type: 'legacy', secret: auth.secret },
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee', material: { type: 'legacy', secret: auth.secret },
                         payload: { v: 1, values: { accessToken: 'disposable-saved-reset-token' } }, randomBytes,
                     }),
                     metadata: { scopes: [], displayName: 'Saved reset account', providerIdentity: { accountId: `acct-${profileId}`, email: 'saved-reset@example.test' } },
@@ -839,7 +842,7 @@ test.describe('ui e2e: connected-service quota switch and recovery surfaces', ()
                 method: 'POST', headers: { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     recordId: snapshot.recordId, recordKey, payloadMode: 'sealed_account_scoped_v1', status: 'ok',
-                    sealedPayload: sealProviderAccountUsageSnapshot({ material: { type: 'legacy', secret: auth.secret }, snapshot, randomBytes }),
+                    sealedPayload: sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, material: { type: 'legacy', secret: auth.secret }, snapshot, randomBytes }),
                     fetchedAt: now, staleAfterMs: snapshot.staleAfterMs,
                     source: { ref, bindingKind: 'account' },
                     expectedCredentialRevision: credentialRevision, expectedConfigurationRevision: credential.data?.configurationRevision ?? null,

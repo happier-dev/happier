@@ -16,23 +16,29 @@ import { runTasksWithLimit } from '@/sync/runtime/orchestration/runTasksWithLimi
 import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, type AutomationDefinitionListResponse } from '@happier-dev/protocol/automations/automationApiV3';
 import {
+    isAvailableE2eeAutomationAccountEncryptionV1,
     resolveValidatedAutomationAccountEncryptionV1,
-    type AvailableAutomationAccountEncryptionV1,
 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import {
     hasPrivateAutomationDefinitionDisplayCarrierV1,
-    readAutomationDefinitionDisplayV1,
+    materializeAutomationDefinitionDisplaysV1,
 } from '@happier-dev/protocol/automations/automationDefinitionDisplayReaderV1';
 import { fetchBorrowedAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
 import { deriveAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
+import { createAccountScopedCryptoMaterialSnapshotV1, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
+import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 
 async function openAutomationListDisplays<T extends AutomationDefinitionListResponse['automations'][number]>(params: Readonly<{
     credentials: AuthCredentials;
     requestContext?: AutomationRequestContext;
     readCurrentness?: (signal: AbortSignal) => ReturnType<typeof fetchBorrowedAccountEncryptionCurrentness>;
     serverId: string | null | undefined;
+    serverUrl?: string;
+    signal?: AbortSignal;
     automations: T[];
     shouldContinue: () => boolean;
 }>): Promise<T[]> {
@@ -44,34 +50,47 @@ async function openAutomationListDisplays<T extends AutomationDefinitionListResp
         (path: string, init?: RequestInit) => requestContext.request(path, init, { includeAuth: false }),
         requestContext.request,
     ) : undefined;
-    const resolveEncryption = async (): Promise<AvailableAutomationAccountEncryptionV1> => {
+    const retired = new AbortController();
+    const retirement = requestContext?.accountLifetime?.onRetire(() => retired.abort());
+    const cancellation = mergeAbortSignals([retired.signal, params.signal, requestContext?.invocationSignal]);
+    const signal = cancellation.signal;
+    let readPredecessorHistory: ReadAccountScopedPredecessorHistory | undefined;
+    try {
+        const currentness = params.readCurrentness?.(signal) ?? fetchBorrowedAccountEncryptionCurrentness(
+            params.credentials, { request, readTransport: requestContext?.readTransport, signal },
+        );
         const resolved = await resolveValidatedAutomationAccountEncryptionV1({
-            signal: new AbortController().signal,
-            resolveAccountEncryptionCurrentness: params.readCurrentness ?? (signal => fetchBorrowedAccountEncryptionCurrentness(
-                params.credentials, { request, readTransport: requestContext?.readTransport, signal },
-            )),
-            resolveAccountEncryptionMaterial: async () => deriveAccountScopedCryptoMaterialSnapshot(
-                params.credentials,
-                params.serverId,
-                true,
-            ),
+            signal,
+            resolveAccountEncryptionCurrentness: () => currentness,
+            resolveAccountEncryptionMaterial: async () => {
+                const observed = await currentness;
+                if (!observed.rotatedContentKeyFingerprint) {
+                    return deriveAccountScopedCryptoMaterialSnapshot(params.credentials, params.serverId, true);
+                }
+                const storage = await resolveAccountScopedStorageContext(params.credentials, {
+                    usage: 'identity', request, serverId: params.serverId, serverUrl: params.serverUrl, signal,
+                    readIdentity: async () => projectAccountEncryptionIdentity(observed),
+                });
+                if (storage.mode !== 'e2ee' || !storage.material.contentRoot) return null;
+                readPredecessorHistory = storage.readPredecessorHistory;
+                return createAccountScopedCryptoMaterialSnapshotV1({
+                    accountEncryptionMode: 'e2ee',
+                    material: { type: 'contentRoot', contentRoot: storage.material.contentRoot },
+                });
+            },
         });
+        if (!params.shouldContinue() || signal.aborted) return params.automations;
         if (resolved.kind !== 'available') {
             throw Object.assign(new Error('automation_stored_content_unavailable'), { code: 'automation_stored_content_unavailable' });
         }
-        return resolved;
-    };
-    const opened = await resolveEncryption();
-    if (!params.shouldContinue()) return params.automations;
-    const automations = params.automations.map((automation) => {
-        if (!hasPrivateAutomationDefinitionDisplayCarrierV1(automation)) return automation;
-        const display = readAutomationDefinitionDisplayV1({ definition: automation, encryption: opened });
-        if (display.kind !== 'available') {
-            throw Object.assign(new Error('automation_stored_content_unavailable'), { code: 'automation_stored_content_unavailable' });
-        }
-        return { ...automation, name: display.display.name, description: display.display.description };
-    });
-    return automations;
+        const encryption = isAvailableE2eeAutomationAccountEncryptionV1(resolved)
+            ? { ...resolved, readPredecessorHistory } : resolved;
+        const displays = await materializeAutomationDefinitionDisplaysV1(params.automations, encryption);
+        return params.shouldContinue() && !signal.aborted ? displays : params.automations;
+    } finally {
+        cancellation.dispose();
+        retirement?.dispose();
+    }
 }
 
 /** Exact demanded definition names, opened by the same private-display owner as Automation lists. */
@@ -95,7 +114,7 @@ export async function readAutomationDefinitionDisplaysByIds(
         }
         if (!shouldContinue()) return [];
         const opened = await openAutomationListDisplays({ credentials: context.credentials, requestContext: context,
-            serverId: context.serverId, automations: rows, shouldContinue,
+            serverId: context.serverId, serverUrl: context.endpointUrl, automations: rows, shouldContinue, signal: options.signal,
             readCurrentness: context.readBorrowedAccountEncryptionCurrentness });
         return shouldContinue() ? opened.flatMap(row =>
             row.name ? [{ automationId: row.id, displayName: row.name }] : []) : [];

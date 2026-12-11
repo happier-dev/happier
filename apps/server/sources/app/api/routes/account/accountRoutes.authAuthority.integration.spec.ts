@@ -14,7 +14,6 @@ import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute'
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
-import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 
 function createTestApp() {
     const app = Fastify({ logger: false });
@@ -355,7 +354,7 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
         }
     });
 
-    it.runIf(pqcWriterActivationEnabled)("projects only the authenticated Account recipient on currentness", async () => {
+    it("projects only the authenticated Account recipient on currentness", async () => {
         const actor = await createRotatedE2eeAccount({ seed: 201 });
         const other = await createRotatedE2eeAccount({ seed: 202 });
         const actorToken = await auth.createToken(actor.accountId, { session: "actor-currentness" }, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });

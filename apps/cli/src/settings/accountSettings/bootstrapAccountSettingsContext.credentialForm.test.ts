@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
+import { admitAccountWritePolicy,
   deriveAccountMachineKeyFromRecoverySecret,
   sealAccountScopedBlobCiphertext,
 } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -48,7 +48,7 @@ it.each([
 
     const settingsContent = {
       t: 'encrypted',
-      c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: material.dataKey,
+      c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material: material.dataKey,
         payload: { themePreference: 'dark' }, randomBytes: nacl.randomBytes }),
     } as const;
     const start = (startingCredentials: Credentials) => runAddedHostedSession({
@@ -120,7 +120,7 @@ it('reauthenticates the Settings publication after a same Account credential epo
               fetches++;
               return { settingsVersion: 1, settingsContent: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
                 kind: 'account_settings', material: { type: 'contentRoot', contentRoot: root },
-                writeRule: 'current', payload: { themePreference }, randomBytes: nacl.randomBytes,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), payload: { themePreference }, randomBytes: nacl.randomBytes,
               }) } };
             },
           },
@@ -157,11 +157,11 @@ it('opens an active personal Saved Secret with current Settings custody after ro
     encryption: { type: 'rotatedContent', contentRoot, recoveryLocator },
   };
   const encryptedValue = encryptSecretStringForAccount('synthetic-current-secret', {
-    material, accountScopedWriteV2At: 1, randomBytes: nacl.randomBytes,
+    material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes: nacl.randomBytes,
   });
   expect(encryptedValue.t).toBe('enc-v2');
   const settingsContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-    kind: 'account_settings', material, writeRule: 'current', randomBytes: nacl.randomBytes,
+    kind: 'account_settings', material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes: nacl.randomBytes,
     payload: { secrets: [{ id: 'personal_current', name: 'Current', kind: 'token', createdAt: 1, updatedAt: 1,
       encryptedValue: { _isSecretValue: true, encryptedValue } }] },
   }) } as const;
@@ -184,7 +184,7 @@ it('opens an active personal Saved Secret with current Settings custody after ro
       deps: { resolveCachePath: () => 'unused', readCache: async () => null, writeCache: async () => {},
         fetchFromServer: async () => ({ settingsVersion: 2, settingsContent: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
           kind: 'account_settings', material: { type: 'contentRoot', contentRoot: nextRoot },
-          writeRule: 'current', randomBytes: nacl.randomBytes, payload: {},
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes: nacl.randomBytes, payload: {},
         }) } }),
       },
     });

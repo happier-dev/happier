@@ -2,6 +2,7 @@ import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 
 import {
@@ -10,7 +11,7 @@ import {
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
   type AccountScopedContentCryptoMaterial,
-  type AccountScopedWriteRule,
+  type AdmittedAccountWritePolicy,
 } from '../crypto/accountScopedCipher.js';
 import { MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } from './automationEventV1.js';
 import {
@@ -130,7 +131,7 @@ type AutomationRunFailureDetailStoredEnvelopeSealModeV1 =
   | Readonly<{
       mode: 'e2ee';
       material: AccountScopedContentCryptoMaterial;
-      writeRule: AccountScopedWriteRule;
+      writePolicy: AdmittedAccountWritePolicy;
       randomBytes: (length: number) => Uint8Array;
     }>;
 
@@ -183,7 +184,7 @@ export function sealAutomationRunFailureDetailStoredEnvelopeV1(params: Readonly<
   return AutomationRunFailureDetailStoredEnvelopeV1Schema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
-      writeRule: params.writeRule,
+      writePolicy: params.writePolicy,
       kind: AUTOMATION_RUN_FAILURE_DETAIL_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material: params.material,
       payload,
@@ -197,6 +198,7 @@ export function openAutomationRunFailureDetailStoredEnvelopeV1(params: Readonly<
   mode: 'plain' | 'e2ee';
   envelope: unknown;
   material?: AccountScopedContentCryptoMaterial;
+  predecessorHistory?: RecoverySelectedResealHistory;
 }>): AutomationRunFailureDetailStoredContentOpenResultV1 {
   const outer = validateAutomationRunFailureDetailStoredEnvelopeOuterForModeV1(params);
   if (outer.kind !== 'available') return outer;
@@ -210,6 +212,7 @@ export function openAutomationRunFailureDetailStoredEnvelopeV1(params: Readonly<
       kind: AUTOMATION_RUN_FAILURE_DETAIL_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material: params.material,
       ciphertext: outer.envelope.c,
+      predecessorHistory: params.predecessorHistory,
     });
     if (!opened) return { kind: 'contentInvalid' };
     rawPayload = opened.value;

@@ -22,7 +22,6 @@ import { computeMachineContentRootRequestIdV1, createMachineContentRootDirectAck
     signMachineContentRootRequestV1, type MachineContentRootUpgradeSlotV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 
 const writer = vi.hoisted(() => ({ active: false }));
-vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({ get pqcWriterActivationEnabled() { return writer.active; } }));
 
 describe("Machine content key transition (real route and SQLite)", () => {
     let harness: LightSqliteHarness;

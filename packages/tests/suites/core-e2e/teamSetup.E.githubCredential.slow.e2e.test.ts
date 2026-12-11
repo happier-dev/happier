@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
@@ -233,7 +234,7 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
     // authentication UI to validate this deliberately non-real token upstream.
     const payload = projectQualifiedConnectedAccountCredentialPlaintextV1({ ref,
       authenticationModeId: 'fine-grained-pat', payload: { v: 1, values: { token } }, metadata, now: Date.now() });
-    const content = sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee',
+    const content = sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
       material: { type: 'dataKey', machineKey: account.auth.accountMachineKey }, payload, randomBytes });
     const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse({ ref,
       authenticationModeId: 'fine-grained-pat', content, metadata, expectedCredentialRevision: null,

@@ -55,7 +55,7 @@ async function shareRailwayCredential(home: DeploymentSocketHomeFixture, account
     const written = await mutateQualifiedConnectedServiceCredential({
         accountId: custodian.id, ref: account, authenticationModeId, expectedCredentialRevision: null, directExportContract,
         contributionContractVersion, metadata: { scopes: [] },
-        content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee',
+        content: sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
             material: { type: 'dataKey', machineKey: keys.secretKey, publicKey: keys.publicKey }, payload: credential, randomBytes: nacl.randomBytes }),
     });
     if (written.status !== 'written') throw new Error(`Team Railway credential refused: ${written.status}`);
@@ -146,7 +146,7 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
     const token = randomUUID();
     await runWithServerHttpBaseUrl(home.baseUrl, () => mutateQualifiedConnectedAccountCredentialV4({ token: home.token,
         mutation: { ref: credentialRef, authenticationModeId: 'token', expectedCredentialRevision: null,
-            content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', material,
+            content: sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee', material,
                 payload: { v: 1, values: { token } }, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }),
             metadata: { displayName: 'Railway fixture Account', scopes: [] },
         } }));

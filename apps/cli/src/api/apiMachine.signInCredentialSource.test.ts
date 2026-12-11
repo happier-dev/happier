@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { osStore } from '@/testkit/machines/nativeSoftwareInstall';
 import axios, { AxiosHeaders } from 'axios';
 import tweetnacl from 'tweetnacl';
@@ -50,7 +51,7 @@ describe('Machine sign-in credential source Account custody', () => {
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
       if (path === '/v1/account/entity-rows/connected-accounts/purposes') return { status: 200, data: {
-        status: 'present', revision: 1, content: sealConnectedAccountCatalogContentV1({ mode: 'plain', material: null,
+        status: 'present', revision: 1, content: sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null,
           record: catalog(isBob ? requesterConnected : !requesterConnected) }),
       } };
       throw new Error(`Unexpected sign-in metadata request: ${path}`);

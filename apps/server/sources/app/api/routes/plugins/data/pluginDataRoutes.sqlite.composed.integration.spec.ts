@@ -1788,7 +1788,7 @@ describe("plugin collection UI query route", () => {
         const second = { ...initial, id: "private-row-two", privateNote: "Second private note" };
         const { ref } = await seedCurrentCollectionAccount({ accountId: owner, mode: "e2ee", rows: [initial, second].map(value => ({ rowId: value.id,
             revision: 1, status: value.status, title: value.title, contentEnvelope: { t: "encrypted" as const,
-                c: sealPluginCollectionPrivatePayloadV1({ writeRule: 'predecessor', material, payload: { privateNote: value.privateNote }, randomBytes }) } })) });
+                c: sealPluginCollectionPrivatePayloadV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, payload: { privateNote: value.privateNote }, randomBytes }) } })) });
         await createAccount({ id: recipient, mode: "e2ee", seq: 1 });
         const secretByAccount = new Map<string, Uint8Array>();
         for (const accountId of [owner, recipient]) {
@@ -1809,7 +1809,7 @@ describe("plugin collection UI query route", () => {
             const options = (accountId: string) => ({ accountId, contract, isValidLogicalValue: valid,
                 parseStoredLogicalValue: (value: unknown) => valid(value) ? value : null, requireCurrent: () => {},
                 crypto: { accountMaterial: accountId === owner ? material : null,
-                    readWritePolicy: async () => admitAccountWritePolicy({ mode: "e2ee" }), randomBytes,
+                    readWritePolicy: async () => admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), randomBytes,
                     openKey: async (envelope: string) => openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope),
                         recipientSecretKeyOrSeed: secretByAccount.get(accountId)! }) },
                 request: async (path: string, body: unknown) => {
@@ -1848,7 +1848,7 @@ describe("plugin collection UI query route", () => {
             expect(ordinary.json().row.encryptedDataKey).toEqual(expect.any(String));
             const replace = await app.inject({ method: "POST", url: "/v1/plugins/data/mutate", headers: { ...V3_HEADERS, "x-test-user-id": owner }, payload: {
                 pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, writerContext: { schemaVersion: ref.schemaVersion, contractDigest: ref.contractDigest }, operations: [{ kind: "put", rowId: initial.id, expectedRevision: 3,
-                    content: { t: "encrypted", c: sealPluginCollectionPrivatePayloadV1({ writeRule: 'predecessor', material, payload: { privateNote: "Wrong key" }, randomBytes }) },
+                    content: { t: "encrypted", c: sealPluginCollectionPrivatePayloadV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, payload: { privateNote: "Wrong key" }, randomBytes }) },
                     projection: { status: initial.status, title: initial.title } }] } });
             expect(replace.json()).toMatchObject({ error: "collection_content_mode_mismatch" });
             await ownerClient.revokeGrant(initial.id, { principal: { kind: "account", accountId: recipient } });
@@ -1863,7 +1863,7 @@ describe("plugin collection UI query route", () => {
             const recreatedWithoutResourceKey = await app.inject({ method: "POST", url: "/v1/plugins/data/mutate",
                 headers: { ...V3_HEADERS, "x-test-user-id": owner }, payload: { pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, writerContext: { schemaVersion: ref.schemaVersion, contractDigest: ref.contractDigest },
                     operations: [{ kind: "put", rowId: second.id, expectedRevision: 3,
-                        content: { t: "encrypted", c: sealPluginCollectionPrivatePayloadV1({ writeRule: 'predecessor', material, payload: { privateNote: "Private recreation" }, randomBytes }) },
+                        content: { t: "encrypted", c: sealPluginCollectionPrivatePayloadV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, payload: { privateNote: "Private recreation" }, randomBytes }) },
                         projection: { status: initial.status, title: initial.title } }] } });
             expect(recreatedWithoutResourceKey.statusCode).toBe(200);
             await expect(peerClient.get({ ownerAccountId: owner, rowId: second.id })).rejects.toMatchObject({ code: "collection_unavailable" });
@@ -1878,7 +1878,7 @@ describe("plugin collection UI query route", () => {
         const initial = { id: `later-row-${readKind}`, status: "open" as const, title: "Shared before join", privateNote: "Team private note" };
         await seedCurrentCollectionAccount({ accountId: owner, mode: "e2ee", rows: [{ rowId: initial.id, revision: 1, status: initial.status,
             title: initial.title, contentEnvelope: { t: "encrypted" as const,
-                c: sealPluginCollectionPrivatePayloadV1({ writeRule: 'predecessor', material, payload: { privateNote: initial.privateNote }, randomBytes }) } }] });
+                c: sealPluginCollectionPrivatePayloadV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, payload: { privateNote: initial.privateNote }, randomBytes }) } }] });
         const secretByAccount = new Map<string, Uint8Array>();
         for (const accountId of [owner, early, removed, later, outsider]) {
             if (accountId !== owner) await createAccount({ id: accountId, mode: "e2ee", seq: 1 });
@@ -1902,7 +1902,7 @@ describe("plugin collection UI query route", () => {
             const client = (accountId: string) => createPluginCollectionSharingClientV1<Value>({ accountId, contract, isValidLogicalValue: valid,
                 parseStoredLogicalValue: (value: unknown) => valid(value) ? value : null, requireCurrent: () => {},
                 crypto: { accountMaterial: accountId === owner ? material : null,
-                    readWritePolicy: async () => admitAccountWritePolicy({ mode: "e2ee" }), randomBytes,
+                    readWritePolicy: async () => admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), randomBytes,
                     openKey: async (envelope: string) => openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope),
                         recipientSecretKeyOrSeed: secretByAccount.get(accountId)! }) },
                 request: async (path: string, body: unknown) => {
@@ -2119,7 +2119,7 @@ describe("plugin collection UI query route", () => {
 
         await transitionFenceAcquired.promise;
         const oldModeContent = sealPluginCollectionPrivatePayloadV1({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: "legacy", secret: new Uint8Array(32).fill(9) },
             payload: { privateNote: "must not cross the Account transition" },
             randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -3742,7 +3742,7 @@ describe("plugin collection UI query route", () => {
                 contentEnvelope: toPrismaJson({
                     t: "encrypted",
                     c: sealPluginCollectionPrivatePayloadV1({
-                        writeRule: 'predecessor',
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                         material: { type: "dataKey", machineKey: new Uint8Array(32).fill(9) },
                         payload: { privateNote: "correct encryption domain" },
                         randomBytes: (length) => new Uint8Array(length).fill(7),
@@ -3923,7 +3923,7 @@ describe("plugin collection UI query route", () => {
         const content = mode === "plain"
             ? { t: "plain" as const, v: { privateNote: "private provider detail" } }
             : { t: "encrypted" as const, c: sealPluginCollectionPrivatePayloadV1({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: { type: "legacy", secret: new Uint8Array(32).fill(9) },
                 payload: { privateNote: "private provider detail" },
                 randomBytes,
@@ -3964,7 +3964,7 @@ describe("plugin collection UI query route", () => {
         const content = mode === "e2ee"
             ? { t: "plain" as const, v: { privateNote: "wrong Account mode" } }
             : { t: "encrypted" as const, c: sealPluginCollectionPrivatePayloadV1({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: { type: "legacy", secret: new Uint8Array(32).fill(9) },
                 payload: { privateNote: "wrong Account mode" },
                 randomBytes,
@@ -6826,7 +6826,7 @@ describe("plugin collection UI query route", () => {
             data: { id: "machine-e2ee", accountId, metadata: "{}" },
         });
         const ciphertext = sealPluginCollectionPrivatePayloadV1({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: "legacy", secret: new Uint8Array(32).fill(9) },
             payload: { privateNote: "must not reach the relation resolver" },
             randomBytes: (length) => new Uint8Array(length).fill(3),

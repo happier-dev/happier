@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionMetadataTuplePatchV1Schema, V2SessionByIdResponseSchema } from '@happier-dev/protocol';
@@ -35,7 +36,7 @@ const origin = (sourceRoot = 'C:\\Users\\person\\project'): SessionProjectFilesO
 });
 
 function createHome() {
-  const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+  const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
     metadata: createTestMetadata({ sessionCreationCorrespondenceV1: correspondence() }), agentState: null });
   let raw = createSessionRecordFixture({ id: 'same-session', encryptionMode: 'plain', metadataLayoutVersion: 1,
     metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,

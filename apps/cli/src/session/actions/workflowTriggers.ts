@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createAccountHealthCheckSourceReaderV1, createAccountHealthCheckSourceSnapshotReaderV1,
   createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
-import { resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { WorkflowTriggerActionsDependencies } from '@happier-dev/protocol';
 
 import { createAutomationDefinition, deleteAutomationDefinition, getAutomationDefinition,
@@ -11,7 +10,7 @@ import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEnc
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { getRandomBytes } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
-import { createAutomationAccountEncryptionMaterialSnapshotV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
+import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { resolveAutomationTemplateRetainedSession } from '@/daemon/automation/automationRetainedSession';
@@ -91,13 +90,9 @@ export function createCliAutomationEncryptionResolver(params: Readonly<{
 }>, read = fetchAccountEncryptionCurrentness) {
   const token = params.credentials.token;
   return async () => {
-      const resolved = await resolveValidatedAutomationAccountEncryptionV1({
-        signal: params.signal ?? new AbortController().signal,
-        resolveAccountEncryptionCurrentness: (signal) => read({
-          token, signal,
-          ...(params.serverHttpBaseUrl ? { serverBaseUrl: params.serverHttpBaseUrl } : {}),
-        }),
-        resolveAccountEncryptionMaterial: async () => createAutomationAccountEncryptionMaterialSnapshotV1(params.credentials),
+      const resolved = await resolveAutomationWorkerAccountEncryption({
+        token, credentials: params.credentials, signal: params.signal, serverBaseUrl: params.serverHttpBaseUrl,
+        readCurrentness: read,
       });
       if (resolved.kind === 'unavailable' && 'cause' in resolved
         && classifyServerEndpointError(resolved.cause).retryable) throw resolved.cause;

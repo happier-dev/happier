@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io-client';
@@ -57,6 +58,7 @@ describe('Session activity startup socket recovery', () => {
         const metadata = createTestMetadata({ machineId: 'machine-1',
             ...(options.quotaRecovery ? { sessionUsageLimitRecoveryV1: options.quotaRecovery } : {}) });
         const fields = options.quotaRecovery ? buildSessionMetadataEnvelopeFields({
+            writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
             credentials: { token: 'test-token', encryption: null }, accountEncryptionMode: 'plain',
             metadata, agentState: null, storedContentMode: 'plain',
         }) : null;
@@ -116,7 +118,7 @@ describe('Session activity startup socket recovery', () => {
             resetAtMs: null, nextCheckAtMs: null, attemptCount: 0, maxAttempts: 0,
             lastProbeError: null, resumePromptMode: 'off', selectedAuth: { kind: 'native' } };
         const { client, connect, goOffline, metadataWriteFailure } = createClient({ sessionId, quotaRecovery, durable: true });
-        const fields = buildSessionMetadataEnvelopeFields({ credentials: { token: 'test-token', encryption: null },
+        const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token: 'test-token', encryption: null },
             accountEncryptionMode: 'plain', metadata: client.getMetadataSnapshot()!, agentState: null, storedContentMode: 'plain' });
         let raw = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', active: true,
             latestTurnStatus: 'failed', lastRuntimeIssue: issue, metadataLayoutVersion: 1, metadataVersion: 1,

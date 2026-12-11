@@ -15,7 +15,6 @@ import { signAccountContentKeyBindingV1 } from '../../crypto/accountContentKeyBi
 import { openEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { computeContentPublicKeyFingerprint } from '../../machines/identity/contentPublicKeyFingerprint.js';
-import { pqcWriterActivationEnabled } from '../../crypto/pqcWriterActivation.js';
 
 const contract = normalizePluginAccountCollectionContractV1({ pluginId: 'example.documents', contribution: {
   id: 'documents', schemaVersion: 1, rowIdField: 'id', identityFields: [],
@@ -25,7 +24,7 @@ const contract = normalizePluginAccountCollectionContractV1({ pluginId: 'example
   uiQueries: [], relations: [], migrations: [],
 } });
 type Document = Readonly<{ id: string; title: string; note: string }>;
-const historicalWritePolicy = admitAccountWritePolicy({ mode: 'e2ee' });
+const historicalWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 const valid = (value: unknown): value is Document => value !== null && typeof value === 'object'
   && 'id' in value && typeof value.id === 'string' && 'title' in value && typeof value.title === 'string'
   && 'note' in value && typeof value.note === 'string';
@@ -72,12 +71,9 @@ describe('Collection sharing client through authenticated transport', () => {
     const grant = client.setGrant('document', {
       principal: { kind: 'account', accountId: 'peer' }, accessLevel: 'edit', expectedRevision: 1,
     });
-    if (pqcWriterActivationEnabled) {
+    {
       await expect(grant).rejects.toMatchObject({ code: 'recipient_key_unavailable', outcome: 'refused' });
       expect(mutations).toEqual([]);
-    } else {
-      await expect(grant).resolves.toEqual({ changed: true });
-      expect(mutations).toHaveLength(1);
     }
   });
 

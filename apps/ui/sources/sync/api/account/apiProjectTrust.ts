@@ -8,14 +8,16 @@ import {
     type ProjectWorkflowTrustValueV1, type QualifiedProjectTrustProjectV1,
 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule, usesAccountScopedV2Writes, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { isLegacyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { createAccountScopedBlobHistoryReader, openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext,
+    type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { resolveAccountScopedCryptoMaterialFromCredentials, resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import { fetchAccountEncryptionIdentity, type AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
-import { captureEncryptionGenerationCurrentness, type Encryption } from '@/sync/encryption/encryption';
+import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import type { AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
+import { captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 
 const StoredReadSchema = createStoredReadSchema(ProjectTrustReadResponseV1Schema);
@@ -44,7 +46,7 @@ export class ProjectTrustOperationError extends Error {
         super(code); this.name = 'ProjectTrustOperationError';
     }
 }
-type Account = Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'credentials' | 'request' | 'assertCurrent' | 'resolveAccountEncryption'>;
+type Account = Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'credentials' | 'request' | 'assertCurrent' | 'resolveAccountEncryption'> & Readonly<{ endpointUrl?: string }>;
 type TrustRequest = (path: string, init?: RequestInit) => Promise<Response>;
 function failure(code: ProjectTrustErrorCode): never { throw new ProjectTrustOperationError(code); }
 function preserveScopeFailure(error: unknown): void {
@@ -55,13 +57,14 @@ function materialFor(credentials: AuthCredentials, mode: 'plain' | 'e2ee'): Acco
     try { return resolveAccountScopedCryptoMaterialFromCredentials(credentials, true); }
     catch { return failure('project_trust_encryption_material_unavailable'); }
 }
-function openContentPayload(input: ProjectTrustRowContentV1, mode: 'plain' | 'e2ee', material: AccountScopedContentCryptoMaterial | null): unknown {
+async function openContentPayload(input: ProjectTrustRowContentV1, mode: 'plain' | 'e2ee', material: AccountScopedContentCryptoMaterial | null,
+    open = openAccountScopedBlobCiphertextWithHistory): Promise<unknown> {
     let content: ProjectTrustRowContentV1;
     try { content = assertProjectTrustRowContentForModeV1(input, mode); }
     catch { return failure('project_trust_content_mode_mismatch'); }
     if (content.t === 'plain') return content.v;
     if (!material) return failure('project_trust_encryption_material_unavailable');
-    return openAccountScopedBlobCiphertext({ kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, material, ciphertext: content.c })?.value;
+    return (await open({ kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, material, ciphertext: content.c }))?.value;
 }
 function bindOpened<T extends { project: QualifiedProjectTrustProjectV1 }>(
     parsed: { success: true; data: T } | { success: false }, project: QualifiedProjectTrustProjectV1,
@@ -70,8 +73,9 @@ function bindOpened<T extends { project: QualifiedProjectTrustProjectV1 }>(
     try { return assertProjectTrustValueBindingV1(parsed.data, project); }
     catch { return failure('project_trust_identity_mismatch'); }
 }
-function openContent(project: QualifiedProjectTrustProjectV1, input: ProjectTrustContentV1, mode: 'plain' | 'e2ee', material: AccountScopedContentCryptoMaterial | null): ProjectTrustValueV1 {
-    return bindOpened(StoredProjectTrustValueV1Schema.safeParse(openContentPayload(input, mode, material)), project);
+async function openContent(project: QualifiedProjectTrustProjectV1, input: ProjectTrustContentV1, mode: 'plain' | 'e2ee',
+    material: AccountScopedContentCryptoMaterial | null, open = openAccountScopedBlobCiphertextWithHistory): Promise<ProjectTrustValueV1> {
+    return bindOpened(StoredProjectTrustValueV1Schema.safeParse(await openContentPayload(input, mode, material, open)), project);
 }
 async function responseJson(response: Response): Promise<unknown> {
     if (!response.ok) {
@@ -105,6 +109,7 @@ async function readResponse(request: TrustRequest, path: string, body: unknown, 
 export async function fetchProjectTrustInventory(params: Readonly<{
     material: AccountScopedContentCryptoMaterial | null; mode: 'plain' | 'e2ee'; request: TrustRequest;
     project?: QualifiedProjectTrustProjectV1; assertCurrent?: () => void; signal?: AbortSignal;
+    readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
 }>): Promise<readonly OpenedProjectTrustRow[]> {
     const project = params.project === undefined ? undefined : QualifiedProjectTrustProjectV1Schema.parse(params.project);
     params.assertCurrent?.();
@@ -113,10 +118,18 @@ export async function fetchProjectTrustInventory(params: Readonly<{
     const raw = await responseJson(response); params.assertCurrent?.();
     const parsed = StoredListSchema.safeParse(raw);
     if (!parsed.success) return failure('project_trust_storage_unavailable');
-    return parsed.data.rows.flatMap(row => {
-        if (project && (row.project.serverId !== project.serverId || row.project.projectId !== project.projectId)) return failure('project_trust_identity_mismatch');
-        return row.content === null ? [] : [{ project: row.project, revision: row.revision, value: openContent(row.project, row.content, params.mode, params.material) }];
-    });
+    const history = createAccountScopedBlobHistoryReader(params.readPredecessorHistory);
+    try {
+        const rows = await Promise.all(parsed.data.rows.flatMap(row => {
+            if (project && (row.project.serverId !== project.serverId || row.project.projectId !== project.projectId)) return failure('project_trust_identity_mismatch');
+            return row.content === null ? [] : [openContent(row.project, row.content, params.mode, params.material, history.open)
+                .then(value => ({ project: row.project, revision: row.revision, value }))];
+        }));
+        params.assertCurrent?.();
+        return rows;
+    } finally {
+        history.dispose();
+    }
 }
 
 /** Account conversion requires every purpose at the captured Home. */
@@ -127,16 +140,15 @@ export async function fetchProjectTrustMigrationInventory(params: Readonly<{
     const response = await readResponse(params.request, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, {});
     const parsed = StoredInventorySchema.safeParse(await responseJson(response));
     if (!parsed.success) return failure('project_trust_storage_unavailable');
-    return parsed.data.rows.flatMap((row): OpenedProjectTrustInventoryRow[] => {
+    return Promise.all(parsed.data.rows.flatMap((row): Promise<OpenedProjectTrustInventoryRow>[] => {
         if (row.content === null) return [];
         const { project, revision } = row;
         if ('purpose' in row) {
-            const payload = openContentPayload(row.content, params.mode, material);
-            return [{ project, revision, purpose: row.purpose,
-                value: bindOpened(StoredProjectWorkflowTrustValueV1Schema.safeParse(payload), project) }];
+            return [openContentPayload(row.content, params.mode, material).then(payload => ({ project, revision, purpose: row.purpose,
+                value: bindOpened(StoredProjectWorkflowTrustValueV1Schema.safeParse(payload), project) }))];
         }
-        return [{ project, revision, value: openContent(project, row.content, params.mode, material) }];
-    });
+        return [openContent(project, row.content, params.mode, material).then(value => ({ project, revision, value }))];
+    }));
 }
 
 /** Internal port for the already-admitted projectAction family, using that invocation's captured Account. */
@@ -145,43 +157,16 @@ export function createProjectTrustClientForAccount(account: Account) {
         try {
             const { encryption } = await account.resolveAccountEncryption(signal);
             const lifetime = captureEncryptionGenerationCurrentness(encryption);
-            const identity = await fetchAccountEncryptionIdentity(account.credentials, { request: account.request, usage, signal });
+            const context = await resolveAccountScopedStorageContext(account.credentials, { encryption, request: account.request,
+                serverId: account.serverId, serverUrl: account.endpointUrl, usage, signal });
             account.assertCurrent();
-            const accountScopedWriteV2At = identity.accountScopedWriteV2At ?? null;
-            if (identity.mode === 'plain') return { mode: identity.mode, material: null, accountScopedWriteV2At };
-            if (!encryption || !lifetime.isCurrent()) return failure('project_trust_encryption_material_unavailable');
-            const switched = usesAccountScopedV2Writes(identity);
-            const fingerprint = identity.rotatedContentKeyFingerprint;
-            const material: AccountScopedContentCryptoMaterial | undefined = fingerprint
-                ? await resolveRotatedMaterial(fingerprint, switched, encryption)
-                : resolveCurrentAccountScopedCryptoMaterialSnapshot({
-                    credentials: account.credentials, accountCurrentness: identity,
-                    serverId: account.serverId, includeContentRoot: switched,
-                })?.material;
-            account.assertCurrent();
-            if (!material || signal?.aborted || !lifetime.isCurrent()) return failure('project_trust_encryption_material_unavailable');
-            return { mode: identity.mode, material, accountScopedWriteV2At };
+            if (signal?.aborted || !lifetime.isCurrent()) return failure('project_trust_encryption_material_unavailable');
+            return context;
         } catch (error) {
             preserveScopeFailure(error);
             if (error instanceof ProjectTrustOperationError) throw error;
             return failure('project_trust_encryption_material_unavailable');
         }
-    }
-    async function resolveRotatedMaterial(
-        fingerprint: string,
-        switched: boolean,
-        encryption: Encryption,
-    ): Promise<AccountScopedContentCryptoMaterial | undefined> {
-        if (!switched) return undefined;
-        const contentRoot = await encryption.borrowAdmittedRotatedContentRoot(fingerprint);
-        if (!contentRoot) return undefined;
-        if (!isLegacyAuthCredentials(account.credentials) || !account.credentials.legacyContentKey) {
-            return { type: 'contentRoot', contentRoot };
-        }
-        const predecessor = resolveAccountScopedCryptoMaterialFromCredentials(account.credentials);
-        return predecessor?.type === 'dataKey' && predecessor.predecessorReadOnly
-            ? { ...predecessor, contentRoot }
-            : { type: 'contentRoot', contentRoot };
     }
     async function verifyReadMode(mode: 'plain' | 'e2ee', signal?: AbortSignal) {
         const current = await modeContext('fresh-authority', signal);
@@ -198,7 +183,8 @@ export function createProjectTrustClientForAccount(account: Account) {
         if (!parsed.success) return failure('project_trust_storage_unavailable');
         const row = parsed.data;
         const result: OpenedProjectTrustRead = row.status === 'present'
-            ? { status: 'present', revision: row.revision, value: openContent(project, row.content, context.mode, context.material) } : row;
+            ? { status: 'present', revision: row.revision, value: await openContent(project, row.content, context.mode, context.material,
+                args => openAccountScopedBlobCiphertextWithHistory({ ...args, readPredecessorHistory: context.readPredecessorHistory })) } : row;
         await verifyReadMode(context.mode, signal);
         return result;
     }
@@ -224,7 +210,7 @@ export function createProjectTrustClientForAccount(account: Account) {
         read,
         async list(project?: QualifiedProjectTrustProjectV1, signal?: AbortSignal): Promise<readonly OpenedProjectTrustRow[]> {
             const context = await modeContext('identity', signal);
-            const rows = await fetchProjectTrustInventory({ material: context.material, mode: context.mode,
+            const rows = await fetchProjectTrustInventory({ ...context,
                 request: (path, init) => account.request(path, init, { retry: 'none' }), project, signal, assertCurrent: account.assertCurrent });
             await verifyReadMode(context.mode, signal);
             return rows;
@@ -236,7 +222,7 @@ export function createProjectTrustClientForAccount(account: Account) {
             const content: ProjectTrustContentV1 = context.mode === 'plain' ? { t: 'plain', v: value } : { t: 'encrypted',
                 c: sealAccountScopedBlobCiphertext({ kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1,
                     material: context.material ?? failure('project_trust_encryption_material_unavailable'), payload: value, randomBytes: getRandomBytes,
-                    writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At: context.accountScopedWriteV2At }) }) };
+                    writePolicy: context.writePolicy }) };
             return mutate(ProjectTrustMutationRequestV1Schema.parse({ project: value.project, expectedRevision: decision.expectedRevision, content }), signal);
         },
         async revoke(input: Readonly<{ project: QualifiedProjectTrustProjectV1; expectedRevision: number; expectedEffectDigest: string }>, signal?: AbortSignal): Promise<ProjectTrustMutationResponseV1 | Readonly<{ status: 'notFound' }>> {

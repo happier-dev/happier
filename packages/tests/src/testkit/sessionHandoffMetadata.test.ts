@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -163,6 +164,7 @@ describe('fetchSessionMetadataV2', () => {
       metadataLayoutVersion: 1,
       metadata: encryptDataKeyBase64(sharedMetadata, sessionDataKey),
       ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: { type: 'dataKey', machineKey: accountMachineKey },
         ownerMetadata,
         randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index + 31),
@@ -192,6 +194,7 @@ describe('fetchSessionMetadataV2', () => {
       metadataLayoutVersion: 1,
       metadata: encryptLegacyBase64(sharedMetadata, sessionSecret),
       ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: { type: 'legacy', secret: accountSecret },
         ownerMetadata: createOwnerMetadata(),
         randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index + 47),
@@ -245,6 +248,7 @@ describe('fetchSessionMetadataV2', () => {
       encryptionMode: 'plain',
       metadata: JSON.stringify(sharedMetadata),
       ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: { type: 'dataKey', machineKey: accountMachineKey },
         ownerMetadata: createOwnerMetadata(),
         randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index + 61),

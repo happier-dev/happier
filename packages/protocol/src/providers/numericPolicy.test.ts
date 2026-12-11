@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 
 import { ProviderCatalogDeclarationV1Schema } from './catalog/descriptorV1.js';
@@ -51,7 +52,7 @@ describe('Provider values are admitted by semantics and their real transport own
     const settings = assertProviderSettingsV1WithinLimits(input);
     expect(parseProviderSettingsV1Narrow(input)).toEqual({ settings, diagnostics: [] });
     const { catalog } = splitProviderSettingsV1(settings);
-    const content = sealProviderConnectionsContentV1({ catalog, mode: 'plain', material: null });
+    const content = sealProviderConnectionsContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), catalog, mode: 'plain', material: null });
     expect(openProviderConnectionsContentV1({ content, mode: 'plain', material: null })).toEqual({ status: 'opened', catalog });
     expect(() => assertProviderSettingsV1WithinLimits({ ...input, manualModelsByConnectionId: { missing: models } })).toThrow();
   });

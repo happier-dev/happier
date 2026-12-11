@@ -1,3 +1,4 @@
+import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { AutomationStoredContentEnvelopeV1Schema } from './automationStoredContentEnvelopeV1.js';
 import {
@@ -25,6 +26,7 @@ export type AutomationStoredWorkflowDefinitionV2OpenResult =
 export function openAutomationStoredWorkflowDefinitionV2(params: Readonly<{
   workflow: unknown;
   encryption: AvailableAutomationAccountEncryptionV1;
+  predecessorHistory?: RecoverySelectedResealHistory;
 }>): AutomationStoredWorkflowDefinitionV2OpenResult {
   const envelope = createStoredReadSchema(AutomationStoredContentEnvelopeV1Schema).safeParse(params.workflow);
   if (!envelope.success) return { kind: 'contentInvalid' };
@@ -38,6 +40,7 @@ export function openAutomationStoredWorkflowDefinitionV2(params: Readonly<{
       kind: 'automation_template_payload',
       material: params.encryption.material.material,
       ciphertext: envelope.data.c,
+      predecessorHistory: params.predecessorHistory,
     });
     if (!opened) return { kind: 'contentInvalid' };
     raw = opened.value;

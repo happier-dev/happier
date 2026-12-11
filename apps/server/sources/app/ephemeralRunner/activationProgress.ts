@@ -23,6 +23,8 @@ import { db } from "@/storage/db";
 import { publishRunnerActivationChangedInTx } from "./activationChanges";
 import {
     readRunnerCreatorCurrentnessInTx,
+    isRunnerCreatorVerifierCiphertextAllowed,
+    type RunnerCreatorCurrentness,
     reconcileRunnerActivationCurrentnessInTx,
 } from "./activationCurrentness";
 import {
@@ -63,7 +65,7 @@ async function reviewMatchesCanonicalCredentialSelectionInTx(
 
 async function withCurrentClaimedActivation<T>(
     activationId: string,
-    action: (tx: Tx, row: ActivationRow) => Promise<T>,
+    action: (tx: Tx, row: ActivationRow, current: Extract<RunnerCreatorCurrentness, { status: "ready" }>) => Promise<T>,
 ): Promise<T | null> {
     const result = await inTx(async (tx) => {
         const initial = await tx.ephemeralRunnerActivation.findUnique({
@@ -83,7 +85,7 @@ async function withCurrentClaimedActivation<T>(
         const current = await readRunnerCreatorCurrentnessInTx(tx, row.creatorAccountId);
         const reconciled = await reconcileRunnerActivationCurrentnessInTx(tx, row, current);
         if (reconciled.state === "closed" || current.status !== "ready") return null;
-        return { value: await action(tx, reconciled) };
+        return { value: await action(tx, reconciled, current) };
     });
     return result === null ? null : result.value;
 }
@@ -149,7 +151,7 @@ export async function storeRunnerActivationReview(params: Readonly<{
     activationId: string;
     review: RunnerActivationReviewV1;
 }>): Promise<StoreRunnerActivationProgressResult<RunnerActivationReviewV1>> {
-    const result = await withCurrentClaimedActivation(params.activationId, async (tx, row) => {
+    const result = await withCurrentClaimedActivation(params.activationId, async (tx, row, current) => {
         if (row.creatorAccountId !== params.creatorAccountId || row.state !== "claimed" || row.endpointFacts === null) {
             return { status: "unavailable" } as const;
         }
@@ -177,7 +179,9 @@ export async function storeRunnerActivationReview(params: Readonly<{
         } else {
             const claim = RunnerClaimV1Schema.safeParse(row.claim);
             const machineBinding = params.review.machineContentKeyBinding;
-            if (!claim.success || machineBinding === null || !verifyRunnerMachineContentKeyBindingV1({
+            if (!claim.success || machineBinding === null
+                || !isRunnerCreatorVerifierCiphertextAllowed(current, machineBinding.creatorVerifierFactCiphertext)
+                || !verifyRunnerMachineContentKeyBindingV1({
                 binding: machineBinding,
                 expectedPayload: {
                     v: 1,

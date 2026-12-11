@@ -12,7 +12,6 @@ import { reconcileManagedMachine as reconcileManagedMachineShared, reconcileMana
     createManagedBootstrapSshCredential, readManagedBootstrapCredential, bindManagedMachineRoleCredentials,
     createManagedOpaquePresetReviewedChildPortV1, buildManagedBootstrapInput, type ManagedReconciliationEnrollment, type ManagedBootstrapRegistration, type ManagedBootstrapRegistrationSource } from '@happier-dev/cli-common/machines/managed';
 import tweetnacl from 'tweetnacl';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { sameAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -190,24 +189,16 @@ async function prepareBootstrapCredential(params: ManagedMachineReconciliationIn
         if (currentness.mode === 'plain' ? stored.encryption !== null : stored.encryption === null) {
             throw new ManagedMachineControllerError('credential_unavailable');
         }
-        if (pqcWriterActivationEnabled) {
+        {
             const { resolveCliAccountContentStorageForIdentity } = await import('@/api/client/accountKvJsonTransport');
             await resolveCliAccountContentStorageForIdentity({
                 currentness, credentials: stored, signal: params.options.signal,
             }).catch(() => { throw new ManagedMachineControllerError('credential_unavailable'); });
         }
-        const cryptoSnapshot = !pqcWriterActivationEnabled && currentness.mode === 'e2ee' && stored.encryption && stored.encryption.type !== 'rotatedContent'
-            ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: stored.encryption,
-                ...(stored.encryption.type === 'dataKey' ? { dataKeyPublicKey: stored.encryption.publicKey } : {}),
-            }) : null;
+        const cryptoSnapshot = null;
         let resourceDataKey: Buffer | null = null;
         let recipientMachineKey: Uint8Array | null = null;
         try {
-            if (!pqcWriterActivationEnabled && currentness.mode === 'e2ee' && (!cryptoSnapshot
-                || convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(cryptoSnapshot.contentPublicKeyFingerprint)
-                    !== currentness.contentKeyFingerprint)) {
-                throw new ManagedMachineControllerError('credential_unavailable');
-            }
             const bootstrapCredential = kind === 'native-token' ? createPrivateBearerCredential() : await new Promise<string>((resolve, reject) => {
                 generateKeyPair('rsa', { modulusLength: 3072,
                     publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
@@ -217,31 +208,12 @@ async function prepareBootstrapCredential(params: ManagedMachineReconciliationIn
             const resourceId = randomUUID();
             const content = { v: 1 as const, name: 'Managed machine bootstrap', kind: 'other' as const, value };
             let credential: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>;
-            if (pqcWriterActivationEnabled) {
+            {
                 const { prepareSavedSecretResourceCreateForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
                 credential = await prepareSavedSecretResourceCreateForOperation({
                     credentials: stored, accountId: machine.custodianAccountId, accountMode: currentness.mode,
                     serverHttpBaseUrl: params.input.serverUrl, signal: params.options.signal, randomBytes,
                     resourceId, displayName: content.name, kind: content.kind, content,
-                });
-            } else {
-                resourceDataKey = cryptoSnapshot ? randomBytes(32) : null;
-                const storedContent = resourceDataKey
-                    ? sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', content, resourceDataKey, randomBytes })
-                    : sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content });
-                const material = cryptoSnapshot?.material;
-                recipientMachineKey = material ? resolveAccountContentSecretKey(material) : null;
-                const recipientPublicKey = recipientMachineKey ? tweetnacl.box.keyPair.fromSecretKey(recipientMachineKey).publicKey : null;
-                if (resourceDataKey && !recipientPublicKey) throw new ManagedMachineControllerError('credential_unavailable');
-                credential = SharedSavedSecretCreateInputV1Schema.parse({
-                    resourceId, displayName: content.name, kind: content.kind, encryptionMode: currentness.mode, storedContent,
-                    accountGrants: [], teamGrants: [], groupGrants: [],
-                    keyEnvelopes: resourceDataKey && recipientPublicKey ? [{
-                        recipientAccountId: machine.custodianAccountId,
-                        encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy',
-                            dataKey: resourceDataKey, recipientPublicKey, randomBytes })).toString('base64'),
-                        recipientContentPublicKeyFingerprint: cryptoSnapshot!.contentPublicKeyFingerprint,
-                    }] : [],
                 });
             }
             // The server invokes the canonical SavedSecret mutation and records
@@ -283,24 +255,10 @@ export async function readBootstrapCredentialValue(params: BootstrapCredentialCu
     const scope = { token: credentials.token, serverBaseUrl: serverUrl, signal };
     const observed = readObservedAccountEncryptionCurrentnessWitness(scope);
     const admitted = await (observed ?? fetchAccountEncryptionCurrentness({ ...scope, credentials }));
-    if (pqcWriterActivationEnabled) {
+    {
         const { resolveCliAccountContentStorageForIdentity } = await import('@/api/client/accountKvJsonTransport');
         await resolveCliAccountContentStorageForIdentity({ currentness: admitted, credentials, signal })
             .catch(() => { throw new ManagedMachineControllerError('credential_unavailable'); });
-    } else {
-        const cryptoSnapshot = credentials.encryption && credentials.encryption.type !== 'rotatedContent'
-            ? createAccountScopedCryptoMaterialSnapshotV1({
-                accountEncryptionMode: 'e2ee', material: credentials.encryption,
-                ...(credentials.encryption.type === 'dataKey' ? { dataKeyPublicKey: credentials.encryption.publicKey } : {}),
-            }) : null;
-        const contentKeyFingerprint = cryptoSnapshot
-            ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(cryptoSnapshot.contentPublicKeyFingerprint) : null;
-        if (cryptoSnapshot?.material.type === 'dataKey') cryptoSnapshot.material.machineKey.fill(0);
-        else if (cryptoSnapshot?.material.type === 'legacy') cryptoSnapshot.material.secret.fill(0);
-        if (admitted.mode === 'plain' ? credentials.encryption !== null
-            : !contentKeyFingerprint || admitted.contentKeyFingerprint !== contentKeyFingerprint) {
-            throw new ManagedMachineControllerError('credential_unavailable');
-        }
     }
     const resourceId = machine.bootstrapCredentialRef.resourceId;
     return runWithServerHttpBaseUrl(serverUrl, () => withExactSavedSecretResourceForOperation({
@@ -924,7 +882,7 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
     const preparation = preset?.preparationExecution;
     try {
         const authorization = params.options.context?.externalActionExecutionAuthorization;
-        const daemonAcquiredGuest = pqcWriterActivationEnabled && correlation.resource.origin === 'created'
+        const daemonAcquiredGuest = correlation.resource.origin === 'created'
             && (contribution.definition.billing.location === 'cloud' || machine.enrollmentIdentity?.kind === 'guestProcess')
             && authorization?.binding.accountId === machine.custodianAccountId
             && readManagedMachineRequesterEnrollmentAccountIdV1(machine) === undefined

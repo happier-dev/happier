@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
@@ -113,7 +114,7 @@ describe('Doc thread executable invitations through authenticated HTTP', () => {
                 .toMatchObject({ createdByAccountId: writer.id });
             const birthBody = { tag: randomUUID(), metadataLayoutVersion: 1, encryptionMode: mode,
                 sharedMetadata: { ciphertext: dataKey ? encodeBase64(encrypt(dataKey, 'dataKey', { v: 1 })) : JSON.stringify({ v: 1 }) },
-                ownerMetadata: writerKeys ? sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1 },
+                ownerMetadata: writerKeys ? sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata: { v: 1 },
                     material: { type: 'dataKey', machineKey: writerKeys.secretKey }, randomBytes: tweetnacl.randomBytes })
                     : { t: 'plain', v: { v: 1 } },
                 dataEncryptionKey: writerKeys ? encodeBase64(envelope(writerKeys.publicKey)) : null,

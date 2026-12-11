@@ -20,15 +20,15 @@ describe('Automation Run failure detail sealing', () => {
       accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(19) },
     }) : undefined;
     const encryption: AdmittedAutomationAccountEncryptionV1 = material
-      ? { kind: 'available' as const, witness: { ...witness, mode: 'e2ee' as const, contentKeyFingerprint: 'content-key-41' }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material }
+      ? { kind: 'available' as const, witness: { ...witness, mode: 'e2ee' as const, contentKeyFingerprint: 'content-key-41' }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material }
       : { kind: 'available' as const, witness: { ...witness, mode: 'plain' as const, contentKeyFingerprint: null } };
     const currentEncryption: AdmittedAutomationAccountEncryptionV1 = contentIdentityMatches
       ? material
-        ? { kind: 'available', writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material, witness: { mode: 'e2ee', contentKeyFingerprint: 'content-key-41', version: 42 } }
+        ? { kind: 'available', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, witness: { mode: 'e2ee', contentKeyFingerprint: 'content-key-41', version: 42 } }
         : { kind: 'available', witness: { mode: 'plain', contentKeyFingerprint: null, version: 42 } }
       : { kind: 'available' as const,
         witness: { mode: 'e2ee' as const, version: 42, contentKeyFingerprint: 'rotated-content-key' },
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(20) } }),
       };
     // Run persistence and machine transport are external boundaries. Admission
@@ -80,7 +80,7 @@ describe('Automation Run failure detail sealing', () => {
       workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
     } : null;
     const definitionEnvelope = material && uninstalled
-      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload',
+      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'automation_template_payload',
         material: material.material, payload: definitionContent, randomBytes: length => new Uint8Array(length).fill(7) }) }
       : { t: 'plain', v: definitionContent };
     await executeClaimedRun({

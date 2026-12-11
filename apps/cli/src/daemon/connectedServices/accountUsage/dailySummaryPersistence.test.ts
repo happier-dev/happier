@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import axios from '@/api/client/credentialAxios';
 import { buildProviderAccountUsageRecordId, type ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
@@ -7,6 +8,8 @@ import { buildProviderAccountUsageDaySummaryV1, computeProviderAccountUsageDaySu
   sealProviderAccountUsageDaySummaryV1, ProviderAccountUsageDaySummaryWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { createProviderAccountUsageDaySummaryAdmission, persistProviderAccountUsageWithDaySummaries } from './persistence';
 import { logger } from '@/ui/logger';
+
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 function openPlainWrite(value: unknown) {
   const write = ProviderAccountUsageDaySummaryWriteV1Schema.parse(value);
@@ -29,14 +32,18 @@ describe('key-holding quota summary maintenance', () => {
       return { v: summary.v, recordId, dayStartAtMs: 0, lastSnapshot: summary.lastSnapshot, windows: summary.windows };
     };
 
-    it.each(['plain', 'e2ee'] as const)('rewrites a covered %s legacy encoding without rereading exact history', async accountMode => {
+    it.each(['plain', 'e2ee', 'activated'] as const)('rewrites a covered %s legacy encoding without rereading exact history', async fixtureMode => {
+      const accountMode = fixtureMode === 'plain' ? 'plain' : 'e2ee';
+      const contentRoot = new Uint8Array(32).fill(8);
+      const writePolicy = admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: fixtureMode === 'activated' ? 1 : null });
       const previous = buildProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: 0, snapshots: [sample(100, 100)] });
       const coverage = { observationCount: 1, frontier: { id: '100', observedAtMs: 100 } };
-      const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
+      const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7),
+        ...(fixtureMode === 'activated' ? { contentRoot } : {}) };
       const randomBytes = (n: number) => new Uint8Array(n).fill(3);
       const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
       const content = accountMode === 'plain' ? { t: 'plain' as const, v: previous }
-        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_day_summary', material, payload: previous, randomBytes }) };
+        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'provider_account_usage_day_summary', material, payload: previous, randomBytes }) };
       const retained = { v: 1 as const, clockBoundsVersion: 1 as const, coverage, content };
       const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
         const query = JSON.parse(new URL(String(url)).searchParams.get('query')!);
@@ -47,12 +54,54 @@ describe('key-holding quota summary maintenance', () => {
       });
       const put = vi.spyOn(axios, 'put').mockResolvedValue({ status: 200, data: { success: true } });
       try {
-        expect(await maintainProviderAccountUsageDaySummaries({ token: 'token', recordId, accountMode, material, randomBytes, nowMs: 200 }))
+        expect(await maintainProviderAccountUsageDaySummaries({ token: 'token', recordId, accountMode, material, writePolicy, randomBytes, nowMs: 200 }))
           .toEqual({ status: 'written', days: 1 });
         const write = ProviderAccountUsageDaySummaryWriteV1Schema.parse(put.mock.calls[0]![1]);
         expect(write.baseSummaryDigest).toBe(computeProviderAccountUsageDaySummaryBasisDigest(retained));
         expect(write.payload.encoding).toBe('snapshot_table_v1');
-        expect(openProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: 0, accountMode, material, content: write.payload.content })).toEqual(previous);
+        const publishedMaterial = fixtureMode === 'activated' ? { type: 'contentRoot' as const, contentRoot } : material;
+        expect(openProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: 0, accountMode, material: publishedMaterial,
+          content: write.payload.content })).toEqual(previous);
+      } finally { get.mockRestore(); put.mockRestore(); }
+    });
+
+    it('reopens day maintenance when Home admits the current write rule after a stale write refusal', async () => {
+      const summary = buildProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: 0, snapshots: [sample(100, 100)] });
+      const coverage = { observationCount: 1, frontier: { id: '100', observedAtMs: 100 } };
+      const contentRoot = new Uint8Array(32).fill(8);
+      const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7), contentRoot };
+      const randomBytes = (length: number) => new Uint8Array(length).fill(3);
+      const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+      const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+        writePolicy: predecessorUsageWritePolicy, kind: 'provider_account_usage_day_summary', material, payload: summary, randomBytes,
+      }) };
+      const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: {
+        summaries: [{ dayStartAtMs: 0, payload: { v: 1, clockBoundsVersion: 1, coverage, content } }],
+        missingDays: [{ dayStartAtMs: 0, coverage, rewriteOnly: true }],
+      } });
+      const put = vi.spyOn(axios, 'put')
+        .mockResolvedValueOnce({ status: 409, data: { error: 'provider_account_usage_storage_mode_mismatch' } })
+        .mockResolvedValue({ status: 200, data: { success: true } });
+      const { maintain } = createProviderAccountUsageDaySummaryAdmission();
+      const input = {
+        token: 'token', recordId, accountMode: 'e2ee' as const, material, randomBytes, nowMs: 200,
+        target: {
+          source: { ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId: 'account' }, bindingKind: 'account' as const },
+          expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', expectedConfigurationRevision: 'cfg-current',
+        },
+      } satisfies Parameters<typeof maintain>[0];
+      try {
+        const predecessor = { ...input, writePolicy: predecessorUsageWritePolicy };
+        const refusal = { status: 'refused', days: 0, operation: 'put', errorCode: 'provider_account_usage_storage_mode_mismatch' };
+        expect(await maintain(predecessor)).toEqual(refusal);
+        expect(await maintain(predecessor)).toEqual(refusal);
+        expect(put).toHaveBeenCalledTimes(1);
+
+        const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+        expect(await maintain({ ...input, writePolicy })).toEqual({ status: 'written', days: 1 });
+        const write = ProviderAccountUsageDaySummaryWriteV1Schema.parse(put.mock.calls.at(-1)?.[1]);
+        expect(openProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: 0, accountMode: 'e2ee',
+          material: { type: 'contentRoot', contentRoot }, content: write.payload.content })).toEqual(summary);
       } finally { get.mockRestore(); put.mockRestore(); }
     });
 
@@ -62,7 +111,7 @@ describe('key-holding quota summary maintenance', () => {
       const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
       const randomBytes = (n: number) => new Uint8Array(n).fill(3);
       const content = accountMode === 'plain' ? { t: 'plain' as const, v: previous }
-        : sealProviderAccountUsageDaySummaryV1({ summary: previous, material, randomBytes });
+        : sealProviderAccountUsageDaySummaryV1({ writePolicy: predecessorUsageWritePolicy, summary: previous, material, randomBytes });
       const { sealProviderAccountUsageSnapshot } = await import('@happier-dev/protocol/connect/accountUsage');
       const ranges: number[] = [];
       const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -80,13 +129,13 @@ describe('key-holding quota summary maintenance', () => {
         return { status: 200, data: { entries: observations.filter(snapshot => snapshot.fetchedAtMs >= query.history.range.startAtMs)
           .map(snapshot => ({ id: String(snapshot.fetchedAtMs), observedAtMs: snapshot.fetchedAtMs, record: {
             content: accountMode === 'plain' ? { t: 'plain', v: snapshot }
-              : { t: 'encrypted', c: sealProviderAccountUsageSnapshot({ snapshot, material, randomBytes }).ciphertext },
+              : { t: 'encrypted', c: sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot, material, randomBytes }).ciphertext },
             metadata: { fetchedAt: snapshot.fetchedAtMs, staleAfterMs: 1000, status: 'ok' }, sources: [],
           } })), nextCursor: null } };
       });
       const put = vi.spyOn(axios, 'put').mockResolvedValue({ status: 200, data: { success: true } });
       try {
-        expect(await maintainProviderAccountUsageDaySummaries({ token: 'token', recordId, accountMode, material, randomBytes, nowMs: 86_400_200 }))
+        expect(await maintainProviderAccountUsageDaySummaries({ token: 'token', recordId, accountMode, material, writePolicy: predecessorUsageWritePolicy, randomBytes, nowMs: 86_400_200 }))
           .toEqual({ status: 'written', days: 1 });
         expect(ranges).toEqual([0]);
         const { ProviderAccountUsageDaySummaryWriteV1Schema } = await import('@happier-dev/protocol/connect/providerAccountUsageDaySummary');
@@ -148,7 +197,7 @@ describe('key-holding quota summary maintenance', () => {
       const previous = legacySummary([sample(100, 9100)]);
       const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
       const content = reason === 'mode_mismatch' ? { t: 'plain' as const, v: previous }
-        : sealProviderAccountUsageDaySummaryV1({ summary: previous, material, randomBytes: n => new Uint8Array(n).fill(3) });
+        : sealProviderAccountUsageDaySummaryV1({ writePolicy: predecessorUsageWritePolicy, summary: previous, material, randomBytes: n => new Uint8Array(n).fill(3) });
       const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: {
         summaries: [{ dayStartAtMs: 0, payload: { v: 1, coverage: { observationCount: 0, frontier: null }, content } }],
         missingDays: [{ dayStartAtMs: 0, coverage: { observationCount: 0, frontier: null } }],
@@ -323,7 +372,7 @@ describe('key-holding quota summary maintenance', () => {
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
     const randomBytes = (n: number) => new Uint8Array(n).fill(3);
     const { sealProviderAccountUsageSnapshot } = await import('@happier-dev/protocol/connect/accountUsage');
-    const sealed = sealProviderAccountUsageSnapshot({ snapshot, material, randomBytes });
+    const sealed = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot, material, randomBytes });
     let historyReads = 0;
     const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
       if (String(url).includes('/day-summaries')) return { status: 200, data: { summaries: [], missingDays: [0, day].map(dayStartAtMs => ({ dayStartAtMs,
@@ -338,7 +387,7 @@ describe('key-holding quota summary maintenance', () => {
     });
     const put = vi.spyOn(axios, 'put').mockResolvedValue({ status: 200, data: { success: true } });
     try {
-      expect(await maintainProviderAccountUsageDaySummaries({ token: 'token', recordId, accountMode: 'e2ee', material, randomBytes, nowMs: day + 200 }))
+      expect(await maintainProviderAccountUsageDaySummaries({ token: 'token', recordId, accountMode: 'e2ee', material, writePolicy: predecessorUsageWritePolicy, randomBytes, nowMs: day + 200 }))
         .toEqual({ status: 'partial', days: 1, unavailableDays: [{ dayStartAtMs: 0, reason: 'content_unavailable' }] });
       expect(put.mock.calls).toHaveLength(1);
       expect(put.mock.calls[0]?.[1]).toMatchObject({ dayStartAtMs: day });
@@ -354,15 +403,15 @@ describe('key-holding quota summary maintenance', () => {
     const summary = buildProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: 0, snapshots: [old] });
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
     const randomBytes = (n: number) => new Uint8Array(n).fill(3);
-    const content = accountMode === 'plain' ? { t: 'plain' as const, v: summary } : sealProviderAccountUsageDaySummaryV1({ summary, material, randomBytes });
+    const content = accountMode === 'plain' ? { t: 'plain' as const, v: summary } : sealProviderAccountUsageDaySummaryV1({ writePolicy: predecessorUsageWritePolicy, summary, material, randomBytes });
     const { sealProviderAccountUsageSnapshot } = await import('@happier-dev/protocol/connect/accountUsage');
-    const sealed = sealProviderAccountUsageSnapshot({ snapshot: next, material, randomBytes });
+    const sealed = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot: next, material, randomBytes });
     const get = vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: String(url).includes('/day-summaries')
       ? { summaries: [{ dayStartAtMs: 0, payload: { v: 1, coverage: { observationCount: 0, frontier: null }, content } }], missingDays: [{ dayStartAtMs: 0, coverage: { observationCount: 1, frontier: { id: 'new', observedAtMs: 200 } } }] }
       : { entries: [{ id: 'new', observedAtMs: 200, record: { content: accountMode === 'plain' ? { t: 'plain', v: next } : { t: 'encrypted', c: sealed.ciphertext }, metadata: { fetchedAt: 200, staleAfterMs: 1000, status: 'ok' }, sources: [] } }], nextCursor: null } }));
     const put = vi.spyOn(axios, 'put').mockResolvedValue({ status: 200, data: { success: true } });
     try {
-      expect(await maintainProviderAccountUsageDaySummaries({ token: 'token', recordId, accountMode, material, randomBytes, nowMs: 300 })).toEqual({ status: 'written', days: 1 });
+      expect(await maintainProviderAccountUsageDaySummaries({ token: 'token', recordId, accountMode, material, writePolicy: predecessorUsageWritePolicy, randomBytes, nowMs: 300 })).toEqual({ status: 'written', days: 1 });
       const written = put.mock.calls[0]?.[1];
       const { ProviderAccountUsageDaySummaryWriteV1Schema } = await import('@happier-dev/protocol/connect/providerAccountUsageDaySummary');
       const payload = ProviderAccountUsageDaySummaryWriteV1Schema.parse(written).payload;

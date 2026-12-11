@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { type ConnectedAccountDirectExportProjectionV1, ConnectedAccountDirectExportProjectionV1Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { randomBytes } from "node:crypto";
 import { humanizeConnectedServiceIdentity, resolveConnectedAccountPrimaryNameV1 } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
@@ -17,7 +16,14 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
-import { readAccountScopedWritePolicyRejectionInTx, type AccountScopedWritePolicyChanged } from '../../../../encryption/accountScopedWritePolicy';
+import {
+    areAccountScopedWritesAllowedForFencedRow,
+    readAccountScopedTargetWritesRejectionInTx,
+    readAccountScopedWritePolicyRejectionInTx,
+    readAccountScopedWritesRejectionInTx,
+    type AccountScopedWrite,
+    type AccountScopedWritePolicyChanged,
+} from '@/app/encryption/accountScopedWritePolicy';
 import type { AccountScopedResealCompletionRequest } from '@happier-dev/protocol/account/encryptionMode';
 import type { ReadyAccountEncryptionTransitionFence } from '@/app/encryption/accountEncryptionTransition';
 import { acquireAccountCredentialSourceTeamAdmissionInTx, type AccountCredentialSourceChange } from '@/app/teams/teamChanges';
@@ -1042,7 +1048,7 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
     const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, 'exclusive');
     if (fence.status !== 'ready') return { status: 'storage_mode_mismatch' };
     const accountMode = accountEncryptionTransitionMode ?? fence.account.currentness.encryptionMode;
-    if (resealingLegacy && (!pqcWriterActivationEnabled || accountEncryptionTransitionMode
+    if (resealingLegacy && (accountEncryptionTransitionMode
         || accountMode !== 'e2ee' || fence.account.accountScopedWriteV2At === null)) {
         return { status: 'revision_required' };
     }
@@ -1057,12 +1063,18 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
         return { status: "storage_mode_mismatch" };
     }
 
-    if (!accountEncryptionTransitionMode && params.content.t === 'encrypted') {
-        const rejection = await readAccountScopedWritePolicyRejectionInTx(tx, params.accountId, fence, {
-            kind: 'connected_service_credential', ciphertext: params.content.c,
-        });
-        if (rejection) return rejection;
+    const writes: AccountScopedWrite[] = [];
+    if (params.content.t === "encrypted") {
+        writes.push({ kind: "connected_service_credential", ciphertext: params.content.c });
     }
+    const initialConfiguration = params.initialConfiguration?.replacementContentEnvelope;
+    if (initialConfiguration?.t === "encrypted") {
+        writes.push({ kind: "qualified_connected_account_configuration", ciphertext: initialConfiguration.c });
+    }
+    const rejection = accountEncryptionTransitionMode
+        ? await readAccountScopedTargetWritesRejectionInTx(tx, params.accountId, accountEncryptionTransitionMode, writes, fence)
+        : await readAccountScopedWritesRejectionInTx(tx, params.accountId, writes, fence);
+    if (rejection) return rejection;
 
     const current = await readCurrentByQualifiedRef(tx, params.accountId, params.ref);
     const currentProjection = current
@@ -1773,6 +1785,7 @@ async function mutateQualifiedConnectedAccountConfigurationForModeInTx(
             encryptionMode: true,
             contentPublicKey: true,
             contentPublicKeySig: true,
+            accountScopedWriteV2At: true,
         },
     });
     if (!account) return { status: "not_found" };
@@ -1789,6 +1802,15 @@ async function mutateQualifiedConnectedAccountConfigurationForModeInTx(
         params.replacementContentEnvelope,
     )) {
         return { status: "storage_mode_mismatch" };
+    }
+    if (params.replacementContentEnvelope.t === "encrypted") {
+        const writes = [{
+            kind: "qualified_connected_account_configuration", ciphertext: params.replacementContentEnvelope.c,
+        }] satisfies AccountScopedWrite[];
+        const allowed = accountEncryptionTransitionMode
+            ? !await readAccountScopedTargetWritesRejectionInTx(tx, params.accountId, accountEncryptionTransitionMode, writes)
+            : areAccountScopedWritesAllowedForFencedRow(account, writes);
+        if (!allowed) return { status: "storage_mode_mismatch" };
     }
 
     const row = await readCurrentByQualifiedRef(
@@ -2475,7 +2497,7 @@ async function readQualifiedCredentialHealthMutationInTx(
     }
     const assigningRevision = canonical.expectedCredentialRevision === null
         && projection.revisionSemantics === "legacy_unfenced";
-    if (assigningRevision && ((!pqcWriterActivationEnabled || (projection.format !== "legacy_v2" && projection.format !== "legacy_v3"))
+    if (assigningRevision && (((projection.format !== "legacy_v2" && projection.format !== "legacy_v3"))
         || accountModeResult.accountMode !== "e2ee" || !accountModeResult.accountScopedWriteV2At
         || canonical.health.status !== "needs_reauth" || !canonical.health.reconnectRequired)) {
         return { status: "revision_required" };

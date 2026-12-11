@@ -1,3 +1,4 @@
+import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
@@ -6,8 +7,10 @@ import {
   getAccountScopedBlobCiphertextLengthV2,
   isAccountScopedBlobCiphertextForKind,
   openAccountScopedBlobCiphertext,
+  openAccountScopedBlobCiphertextWithHistory,
   sealAccountScopedBlobCiphertext,
-  type AccountScopedCryptoMaterial,
+  type AccountScopedContentCryptoMaterial,
+  type AdmittedAccountWritePolicy,
 } from '../../crypto/accountScopedCipher.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import {
@@ -109,12 +112,13 @@ export const PLUGIN_ACCOUNT_STORAGE_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1 
   'plugin_account_kv_private_payload' as const;
 
 export function sealPluginAccountStoragePrivatePayloadV1(params: Readonly<{
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
+  writePolicy: AdmittedAccountWritePolicy;
   payload: PluginAccountStorageRowV1;
   randomBytes: (length: number) => Uint8Array;
 }>): string {
   return sealAccountScopedBlobCiphertext({
-    writeRule: 'predecessor',
+    writePolicy: params.writePolicy,
     kind: PLUGIN_ACCOUNT_STORAGE_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1,
     material: params.material,
     payload: PluginAccountStorageRowV1Schema.parse(params.payload),
@@ -124,7 +128,7 @@ export function sealPluginAccountStoragePrivatePayloadV1(params: Readonly<{
 
 /** Opens and validates only an exact Account-KV ciphertext domain. */
 export function openPluginAccountStoragePrivatePayloadV1(params: Readonly<{
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
   ciphertext: string;
 }>): PluginAccountStorageRowV1 | null {
   const opened = openAccountScopedBlobCiphertext({
@@ -132,8 +136,23 @@ export function openPluginAccountStoragePrivatePayloadV1(params: Readonly<{
     material: params.material,
     ciphertext: params.ciphertext,
   });
-  if (!opened) return null;
-  const parsed = PluginAccountStorageRowV1StoredSchema.safeParse(opened.value);
+  return parseOpenedPluginAccountStorageRow(opened?.value);
+}
+
+/** A whole-row read can recover the exact retained row before its next compare-and-swap. */
+export async function openPluginAccountStoragePrivatePayloadWithHistoryV1(params: Readonly<{
+  material: AccountScopedContentCryptoMaterial;
+  ciphertext: string;
+  readPredecessorHistory?: () => Promise<RecoverySelectedResealHistory | null>;
+}>): Promise<PluginAccountStorageRowV1 | null> {
+  const opened = await openAccountScopedBlobCiphertextWithHistory({
+    ...params, kind: PLUGIN_ACCOUNT_STORAGE_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1,
+  });
+  return parseOpenedPluginAccountStorageRow(opened?.value);
+}
+
+function parseOpenedPluginAccountStorageRow(value: unknown): PluginAccountStorageRowV1 | null {
+  const parsed = PluginAccountStorageRowV1StoredSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
 }
 

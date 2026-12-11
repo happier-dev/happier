@@ -34,7 +34,7 @@ import {
 } from "@happier-dev/protocol";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
-import { sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { createSessionDraftPrivatePayloadV2 } from "@happier-dev/protocol/drafts/sessionDraftsV2";
 import { createEmptyPluginAccountKvRowV1, setPluginAccountKvEntryV1, sealPluginAccountStoragePrivatePayloadV1 } from "@happier-dev/protocol/plugins/data/accountKvV1";
 import { buildPluginAccountStoragePhysicalKey } from "@/app/kv/accountScopedKv";
@@ -223,6 +223,7 @@ describe("Account encryption migration exact replay", () => {
         });
         const sessionOwnerMaterial = { type: "legacy", secret: new Uint8Array(32).fill(41) } as const;
         const sourceOwnerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: sessionOwnerMaterial, ownerMetadata: { v: 1 }, randomBytes: length => new Uint8Array(length).fill(17),
         });
         const session = await db.session.create({ data: {
@@ -250,7 +251,7 @@ describe("Account encryption migration exact replay", () => {
         expect(await mutateSessionDraft({
             accountId: account.id, address, expectedRevision: "absent",
             content: { t: "encrypted", v: 2, c: sealAccountScopedBlobCiphertext({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 kind: "account_session_draft_private_payload", material: sessionOwnerMaterial,
                 payload: createSessionDraftPrivatePayloadV2(address, content.v.document),
                 randomBytes: length => new Uint8Array(length).fill(23),
@@ -302,6 +303,7 @@ describe("Account encryption migration exact replay", () => {
             const catalog = await db.userKVStore.create({ data: {
                 accountId: account.id, key: buildPluginAccountStoragePhysicalKey(TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1.pluginId),
                 version: 3, value: new TextEncoder().encode(JSON.stringify({ t: "encrypted", c: sealPluginAccountStoragePrivatePayloadV1({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     material: sessionOwnerMaterial, payload: catalogPayload, randomBytes: length => new Uint8Array(length).fill(29),
                 }) })),
             } });

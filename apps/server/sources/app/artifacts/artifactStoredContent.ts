@@ -6,7 +6,6 @@ import { isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag }
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { readSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSchema";
 import * as privacyKit from "privacy-kit";
@@ -113,7 +112,7 @@ export function artifactStoredContentMatchesAccountMode(params: Readonly<{
             && isPlainStoredContent(params.header)
             && isPlainStoredContent(params.body);
     }
-    if (pqcWriterActivationEnabled) {
+    {
         const ownerTag = readEncryptedDataKeyEnvelopeV1Tag(params.dataEncryptionKey);
         // The Home has no content root, so the notices it writes to a switched Account
         // are wrapped OTHER to that Account's current PQ key (`writeAccountNotice`).

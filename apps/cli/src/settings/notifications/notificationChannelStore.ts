@@ -12,10 +12,9 @@ import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogReadResponseV
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -72,7 +71,7 @@ export function createCliNotificationChannelStore(input: Readonly<{
   const readRow = async () => NotificationChannelCatalogReadResponseV1Schema.parse(await request(NOTIFICATION_CHANNELS_ROUTE_V1));
   const readStorageContext = async (usage: 'identity' | 'fresh-authority' = 'fresh-authority') => {
     await assertCurrent();
-    const context = await resolveCliAccountStorageContext({ credentials: input.credentials, serverBaseUrl: base, usage,
+    const context = await resolveCliAccountContentStorageContext({ credentials: input.credentials, serverBaseUrl: base, usage,
       signal: input.signal, shouldContinue: isCurrent, authorizationHeaders: headers });
     await assertCurrent();
     return context;
@@ -164,7 +163,7 @@ export function createCliNotificationChannelStore(input: Readonly<{
             }))).flat();
             const mutation = NotificationChannelCatalogMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
               sourceSettingsVersion: value.sourceSettingsVersion,
-              content: sealNotificationChannelCatalogContentV1({ ...context, record: value.record }),
+              content: sealNotificationChannelCatalogContentV1({ ...context, writePolicy: context.admittedWritePolicy, record: value.record }),
               savedSecretRevisions: value.signingSecrets.map(secret => ({ resourceRef: formatSharedSavedSecretRefV1(secret.resourceId),
                 revision: preparation.resources.savedSecretResources?.find(resource => resource.resourceId === secret.resourceId)?.revision ?? 1 })) });
             const beforeDispatch = await readSourceSnapshot(true);
@@ -189,7 +188,7 @@ export function createCliNotificationChannelStore(input: Readonly<{
           }
           const mutation = NotificationChannelCatalogMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
             sourceSettingsVersion: value.sourceSettingsVersion,
-            content: sealNotificationChannelCatalogContentV1({ ...context, record: value.record }), savedSecretRevisions: [] });
+            content: sealNotificationChannelCatalogContentV1({ ...context, writePolicy: context.admittedWritePolicy, record: value.record }), savedSecretRevisions: [] });
           return NotificationChannelCatalogMutationResponseV1Schema.parse(await request(NOTIFICATION_CHANNELS_ROUTE_V1, mutation));
         },
         admitSourceCleanup: async (prepared: Extract<NotificationChannelSourcePreparationV1, { status: 'ready' }>) => {
@@ -213,7 +212,10 @@ export function createCliNotificationChannelStore(input: Readonly<{
           const result = await replaceAccountSettingsV2RawForOwnerCutover({ credentials: input.credentials,
             signal: input.signal, raw: value.raw, expectedVersion: value.expectedVersion,
             envelopeKind: context.mode === 'plain' ? 'plain' : 'encrypted', deps: {
-              resolveAccountEncryptionMode: async () => current.mode,
+              resolveAccountSettingsWriteAuthority: async () => ({
+                mode: current.mode,
+                writePolicy: current.admittedWritePolicy,
+              }),
               updateSettings: async mutation => AccountSettingsV2UpdateResponseSchema.parse(await request('/v2/account/settings', mutation)),
             } });
           if (result.success) await publishSource(value.raw, result.version);

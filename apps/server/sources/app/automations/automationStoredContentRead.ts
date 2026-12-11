@@ -34,6 +34,7 @@ export type AutomationExecutionInputOuterValidation =
     | Readonly<{
         kind: "available";
         input: RetainedAutomationRunExecutionInputV2;
+        templateCiphertext: string | null;
     }>
     | Readonly<{ kind: "contentInvalid" | "modeMismatch" }>;
 
@@ -374,7 +375,9 @@ export function validateRetainedAutomationRunExecutionInputV2OuterForMode(params
     })) {
         return { kind: "modeMismatch" };
     }
-    return { kind: "available", input: retained.recipe };
+    return { kind: "available", input: retained.recipe,
+        templateCiphertext: retained.template.envelope.kind === "happier_automation_template_encrypted_v1"
+            ? retained.template.envelope.payloadCiphertext : null };
 }
 
 /** Read the exact released-V2 frozen Run shape after Account-mode validation. */
@@ -400,7 +403,7 @@ export function assertAutomationExecutionInputEnvelopeOuterForMode(params: {
     raw: string | null;
     mode: "plain" | "e2ee";
     retainedV2OriginKind?: "scheduled" | "manual";
-}): void {
+}): Readonly<{ templateCiphertext: string | null; evidenceCiphertext: string | null }> | undefined {
     if (params.raw === null) {
         return;
     }
@@ -417,7 +420,10 @@ export function assertAutomationExecutionInputEnvelopeOuterForMode(params: {
         ) {
             throw new AutomationStoredContentReadError("modeMismatch");
         }
-        return;
+        return {
+            templateCiphertext: strictRecipe.recipe.template.t === "encrypted" ? strictRecipe.recipe.template.c : null,
+            evidenceCiphertext: strictRecipe.recipe.triggerEvidence?.t === "encrypted" ? strictRecipe.recipe.triggerEvidence.c : null,
+        };
     }
     if (params.retainedV2OriginKind === undefined) {
         throw new AutomationStoredContentReadError("contentInvalid");
@@ -430,4 +436,5 @@ export function assertAutomationExecutionInputEnvelopeOuterForMode(params: {
     if (validation?.kind !== "available") {
         throw new AutomationStoredContentReadError(validation?.kind ?? "contentInvalid");
     }
+    return { templateCiphertext: validation.templateCiphertext, evidenceCiphertext: null };
 }

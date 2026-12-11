@@ -1,4 +1,6 @@
-import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createProviderAccountUsageRecoveryReader, ProviderAccountUsageReadErrorV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import * as z from 'zod/mini';
 import { ConnectedServiceUsageSourceV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -9,7 +11,7 @@ import { ProviderAccountUsageRecordIdSchema } from '@happier-dev/protocol/connec
 import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { isProviderAccountUsageIdentityMatch, type ProviderAccountUsageOrganizationContext } from '@happier-dev/protocol/connect/accountUsage';
 import type { PluginConnectedAccountDescriptorContributionV2 } from '@happier-dev/protocol';
-import { openProviderAccountUsageEncryptedContentV4 } from '@happier-dev/protocol/connect/accountUsage';
+import { hasProviderAccountUsageEncryptedContentPurposeV4, openProviderAccountUsageEncryptedContentV4 } from '@happier-dev/protocol/connect/accountUsage';
 import { parseBuiltInLegacyProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readBuiltInLegacyConnectedServiceIdForQualifiedService } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -37,7 +39,7 @@ type ProviderAccountUsageV4Record = Readonly<{
 }>;
 
 export type ProviderAccountUsageHydrationApi = Readonly<{
-  getAccountEncryptionMode?: () => Promise<'plain' | 'e2ee' | 'unknown'>;
+  currentnessRequest?: Parameters<typeof resolveCliAccountContentStorageContext>[0]['request'];
   readProviderAccountUsageRecord: (args: Readonly<{
     recordId: ProviderAccountUsageRecordId;
   }>) => Promise<ProviderAccountUsageV4Record | null>;
@@ -116,17 +118,6 @@ type HydratedProviderAccountUsageSnapshot = Readonly<{
   sources: readonly QualifiedConnectedServiceUsageSourceV4[];
 }>;
 
-async function resolveAccountEncryptionModeForHydration(
-  api: ProviderAccountUsageHydrationApi,
-): Promise<'plain' | 'e2ee' | 'unknown'> {
-  if (!api.getAccountEncryptionMode) return 'unknown';
-  try {
-    return await api.getAccountEncryptionMode();
-  } catch {
-    return 'unknown';
-  }
-}
-
 function parseQualifiedUsageSources(
   value: unknown,
 ): readonly QualifiedConnectedServiceUsageSourceV4[] {
@@ -138,7 +129,8 @@ function parseQualifiedUsageSources(
 
 async function openProviderAccountUsageSnapshotForHydration(input: Readonly<{
   api: ProviderAccountUsageHydrationApi;
-  credentials: StoredCredentials;
+  material?: AccountScopedContentCryptoMaterial;
+  recovery: ReturnType<typeof createProviderAccountUsageRecoveryReader>;
   recordId: ProviderAccountUsageRecordId;
   accountEncryptionMode: 'plain' | 'e2ee' | 'unknown';
 }>): Promise<HydratedProviderAccountUsageSnapshot | null> {
@@ -176,7 +168,7 @@ async function openProviderAccountUsageSnapshotForHydration(input: Readonly<{
       { recordId: input.recordId },
     );
   }
-  const material = resolveCliAccountScopedPredecessorMaterial(input.credentials);
+  const { material } = input;
   if (!material) {
     throw new ConnectedServiceStoredContentUnavailableError(
       'provider_account_usage_snapshot',
@@ -184,20 +176,16 @@ async function openProviderAccountUsageSnapshotForHydration(input: Readonly<{
       { recordId: input.recordId },
     );
   }
-  let openedSnapshot: ProviderAccountUsageSnapshotV1 | null = null;
+  let openedSnapshot: ProviderAccountUsageSnapshotV1;
   try {
-    openedSnapshot = openProviderAccountUsageEncryptedContentV4({
-      material,
-      content: response.content,
+    const content = response.content;
+    openedSnapshot = await input.recovery.open(predecessorHistory => {
+      const snapshot = openProviderAccountUsageEncryptedContentV4({ material, content, predecessorHistory });
+      if (!snapshot) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable',
+        hasProviderAccountUsageEncryptedContentPurposeV4(content));
+      return snapshot;
     });
   } catch {
-    throw new ConnectedServiceStoredContentUnavailableError(
-      'provider_account_usage_snapshot',
-      'stored_content_corrupt',
-      { recordId: input.recordId },
-    );
-  }
-  if (!openedSnapshot) {
     throw new ConnectedServiceStoredContentUnavailableError(
       'provider_account_usage_snapshot',
       'stored_content_corrupt',
@@ -272,6 +260,7 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
   ) => Promise<ProviderAccountUsageCurrentSourceResolution | null>;
   api: ProviderAccountUsageHydrationApi;
   credentials: StoredCredentials;
+  signal?: AbortSignal;
   store: Pick<ProviderAccountUsageStore, 'recordSnapshot' | 'removeSource'>;
   nowMs: number;
   resolveUsageIdentity?: ProviderAccountUsageUsageIdentityResolver;
@@ -388,14 +377,18 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
     distinctRecordIds.add(parsedRecordId.data);
   }
 
-  let accountMode: ReturnType<typeof resolveAccountEncryptionModeForHydration> | undefined;
+  const storage = distinctRecordIds.size ? resolveCliAccountContentStorageContext({
+    credentials: input.credentials, usage: 'identity', signal: input.signal, request: input.api.currentnessRequest,
+  }).catch(() => {
+    input.signal?.throwIfAborted();
+    return undefined;
+  }) : undefined;
+  const recovery = createProviderAccountUsageRecoveryReader(async () => (await storage)?.readPredecessorHistory?.() ?? null);
   const records = new Map([...distinctRecordIds].map((recordId) => [recordId, (async () => {
     try {
+      const admitted = await storage;
       const hydrated = await openProviderAccountUsageSnapshotForHydration({
-        api: input.api,
-        credentials: input.credentials,
-        recordId,
-        accountEncryptionMode: await (accountMode ??= resolveAccountEncryptionModeForHydration(input.api)),
+        api: input.api, material: admitted?.material ?? undefined, recovery, recordId, accountEncryptionMode: admitted?.mode ?? 'unknown',
       });
       return { kind: 'opened', hydrated } as const;
     } catch (error) {
@@ -449,7 +442,7 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
       return { kind: 'ownership_unproven' } as const;
     }
     return { kind: 'ownership_unproven' } as const;
-  }));
+  })).finally(recovery.dispose);
 
   for (let index = 0; index < orderedSources.length; index += 1) {
     const source = orderedSources[index]!;

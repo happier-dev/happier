@@ -7,7 +7,7 @@ import {
     type ProjectAccountOrganizationV1, type ProjectAccountAuthoringSessionV1,
 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { assertProjectAccountSnapshotTransition, parseProjectAccountSnapshotV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
-import type { ProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import type { ProjectAccountRowCipherV1, ProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { isManagedWorkspaceRefV2, type WorkspaceAddressV1, type WorkspaceAddressV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { ProjectRepositoryObservationV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { resolveWorkspaceRefByAddress, resolveWorkspaceRefById, resolveWorkspaceRefByScope, resolveWorkspaceRefRemoval, upsertWorkspaceRefByScope,
@@ -36,8 +36,11 @@ function isOrganizationPayload(payload: ProjectAccountRowPayloadV1): payload is 
 }
 
 /** One Account/Home-owned materialization of the reserved physical rows. */
-export function createProjectAccountRowsSync(options: Readonly<{
-    scope: ServerAccountScope; transport: ProjectAccountRowsTransport; cipher: ProjectAccountRowCipherV1;
+export function createProjectAccountRowsSync(options: (Readonly<{
+    cipher: ProjectAccountRowReaderV1;
+    resolveWriteCipher(signal?: AbortSignal): Promise<ProjectAccountRowCipherV1>;
+}> | Readonly<{ cipher: ProjectAccountRowCipherV1; resolveWriteCipher?: never }>) & Readonly<{
+    scope: ServerAccountScope; transport: ProjectAccountRowsTransport;
     isCurrent(): boolean; apply(snapshot: ProjectAccountRowsSnapshot, source: 'census' | 'projection', materialization?: ProjectAccountRowsMaterialization): void;
     onCensusRevalidated?(): void;
     onRefreshFailure?(error: unknown): void;
@@ -92,12 +95,15 @@ export function createProjectAccountRowsSync(options: Readonly<{
         const snapshot = parseProjectAccountSnapshotV1({ workspaceRefs, relationships });
         return { ...snapshot, scope: options.scope, status: 'ready', coverage: 'complete', organizations, pinnedEnvironmentIds, revisionsByPhysicalKey, authoringSessionsByPhysicalKey };
     }
-    function openContent(key: ProjectAccountRowKeyV1, content: ProjectAccountRowV1['content'], prior?: OpenedRow) {
+    function openContent(key: ProjectAccountRowKeyV1, content: ProjectAccountRowV1['content'], prior?: OpenedRow,
+        reader: ProjectAccountRowReaderV1 = options.cipher) {
         if (content === null) return null;
         if (prior && areAccountSettingsJsonValuesEqual(prior.row.content, content)) return prior.payload;
-        return options.cipher.open(key, content);
+        return reader.open(key, content);
     }
-    function observe(rows: readonly ProjectAccountRowV1[], source: 'census' | 'projection' = 'projection', materialization?: ProjectAccountRowsMaterialization): ProjectAccountRowsSnapshot {
+    function observe(rows: readonly ProjectAccountRowV1[], source: 'census' | 'projection' = 'projection',
+        materialization?: ProjectAccountRowsMaterialization, reader?: ProjectAccountRowReaderV1,
+        preopened?: ReadonlyMap<ProjectAccountRowV1, ProjectAccountRowPayloadV1>): ProjectAccountRowsSnapshot {
         assertCurrent();
         const merged = new Map(opened);
         for (const key of materialization?.absentPhysicalKeys ?? []) merged.delete(key);
@@ -108,7 +114,7 @@ export function createProjectAccountRowsSync(options: Readonly<{
             seen.add(key);
             const prior = merged.get(key);
             if (!prior || row.revision >= prior.row.revision) {
-                const payload = openContent(row.key, row.content, prior);
+                const payload = preopened?.get(row) ?? openContent(row.key, row.content, prior, reader);
                 // Legacy-shaped structural acknowledgements omit this server-owned leaf.
                 // The relation changes only through its record operation, or checkout deletion.
                 const authoringSession = row.content !== null ? row.authoringSession ?? prior?.row.authoringSession : undefined;
@@ -123,6 +129,22 @@ export function createProjectAccountRowsSync(options: Readonly<{
             for (const key of materialization?.absentPhysicalKeys ?? []) notifyMaterialization(undefined, key);
         }
         return snapshot;
+    }
+    async function observeStored(rows: readonly ProjectAccountRowV1[], source: 'census' | 'projection',
+        signal?: AbortSignal, materialization?: ProjectAccountRowsMaterialization): Promise<ProjectAccountRowsSnapshot> {
+        if (!options.cipher.openStoredRows) return observe(rows, source, materialization);
+        const pending = rows.flatMap(row => {
+            const prior = rowFor(row.key);
+            return row.content === null || (prior && (prior.row.revision > row.revision
+                || areAccountSettingsJsonValuesEqual(prior.row.content, row.content))) ? [] : [{ row, key: row.key, content: row.content }];
+        });
+        if (pending.length === 0) return observe(rows, source, materialization);
+        const absences = materialization?.absentPhysicalKeys.map(key => ({ key, prior: opened.get(key) }));
+        const payloads = await options.cipher.openStoredRows(pending);
+        assertCurrent(); signal?.throwIfAborted();
+        return observe(rows, source, materialization && absences ? {
+            ...materialization, absentPhysicalKeys: absences.filter(absence => opened.get(absence.key) === absence.prior).map(absence => absence.key),
+        } : materialization, undefined, new Map(pending.map(({ row }, index) => [row, payloads[index]!] as const)));
     }
     async function refresh(signal?: AbortSignal, { fresh = false }: { fresh?: boolean } = {}): Promise<ProjectAccountRowsSnapshot> {
         signal?.throwIfAborted();
@@ -141,7 +163,7 @@ export function createProjectAccountRowsSync(options: Readonly<{
                 return held;
             }
             if (result.status !== 'listed') throw failure(`project_account_rows_${result.status}`);
-            const snapshot = observe(result.rows, 'census');
+            const snapshot = await observeStored(result.rows, 'census', cancellation.signal);
             censusValidator = result.validator;
             return snapshot;
         });
@@ -199,10 +221,10 @@ export function createProjectAccountRowsSync(options: Readonly<{
             // can remain queued behind reconnect resume. Recover the committed row through
             // the existing exact-read owner; an absent or unavailable read retains the normal
             // pushed materialization waiter registered above.
-            void options.transport.read(key, { signal }).then(committed => {
+            void options.transport.read(key, { signal }).then(async committed => {
                 if (committed.status !== 'present') return;
                 try {
-                    observe([committed.row]);
+                    await observeStored([committed.row], 'projection', signal);
                     const resolved = resolveWorkspaceRefByAddress(held?.workspaceRefs ?? [], address);
                     if (resolved.kind === 'resolved') finish(undefined, resolved.ref);
                 } catch (error: unknown) {
@@ -252,7 +274,7 @@ export function createProjectAccountRowsSync(options: Readonly<{
         assertCurrent();
         if (rows.length === 0 && absentPhysicalKeys.length === 0) return completed;
         try {
-            observe(rows, 'projection', { absentPhysicalKeys, refreshSucceeded: !failed });
+            await observeStored(rows, 'projection', signal, { absentPhysicalKeys, refreshSucceeded: !failed });
         } catch (error: unknown) {
             notifyMaterialization(error);
             if (options.isCurrent()) options.onRefreshFailure?.(error);
@@ -261,10 +283,21 @@ export function createProjectAccountRowsSync(options: Readonly<{
         return completed;
     }
     function rowFor(key: ProjectAccountRowKeyV1) { return opened.get(buildProjectAccountRowPhysicalKeyV1(key)); }
+    type Mutation = Readonly<{ key: ProjectAccountRowKeyV1; expectedRevision: number | 'absent'; payload: ProjectAccountRowPayloadV1 | null }>;
+    type OpenedRequest = Omit<ProjectAccountRowMutationRequestV1, 'mutations'> & { mutations: Mutation[] };
     function mutation(payload: ProjectAccountRowPayloadV1 | null, key: ProjectAccountRowKeyV1,
         expectedRevision: number | 'absent' = rowFor(key)?.row.revision ?? 'absent') {
-        return { key, expectedRevision,
-            content: payload === null ? null : options.cipher.seal(ProjectAccountRowPayloadV1Schema.parse(payload)) };
+        return { key, expectedRevision, payload };
+    }
+    async function sealRequest(request: OpenedRequest, signal?: AbortSignal) {
+        const cipher = request.mutations.some(intent => intent.payload !== null)
+            ? options.resolveWriteCipher ? await options.resolveWriteCipher(signal) : options.cipher
+            : undefined;
+        assertCurrent(); signal?.throwIfAborted();
+        const sealed: ProjectAccountRowMutationRequestV1 = { ...request, mutations: request.mutations.map(({ key, expectedRevision, payload }) => ({
+            key, expectedRevision, content: payload === null ? null : cipher!.seal(ProjectAccountRowPayloadV1Schema.parse(payload)),
+        })) };
+        return { request: sealed, cipher };
     }
     function assertAcknowledgement(request: ProjectAccountRowMutationRequestV1, result: Extract<ProjectAccountRowMutationResponseV1, { status: 'updated' }>) {
         if (result.rows.length !== request.mutations.length) throw failure('project_account_row_acknowledgement_invalid');
@@ -274,13 +307,13 @@ export function createProjectAccountRowsSync(options: Readonly<{
                 || !areAccountSettingsJsonValuesEqual(acknowledged.content, intent.content)) throw failure('project_account_row_acknowledgement_invalid');
         }
     }
-    async function commit(request: ProjectAccountRowMutationRequestV1, signal?: AbortSignal): Promise<'updated' | 'conflict'> {
-        assertCurrent(); signal?.throwIfAborted();
+    async function commit(openedRequest: OpenedRequest, signal?: AbortSignal): Promise<'updated' | 'conflict'> {
+        const { request, cipher } = await sealRequest(openedRequest, signal);
         const result = await options.transport.mutate(request, { signal }); assertCurrent();
         if (result.status === 'conflict') return 'conflict';
         if (result.status !== 'updated') throw failure(`project_account_rows_${result.status}`);
         assertAcknowledgement(request, result);
-        observe(result.rows);
+        observe(result.rows, 'projection', undefined, cipher);
         return 'updated';
     }
     /** Action demand reads open only the selected private row. Hints maintain the inventory projection. */
@@ -292,8 +325,14 @@ export function createProjectAccountRowsSync(options: Readonly<{
         if (result.status === 'absent') return null;
         if (result.status === 'deleted') return { revision: result.revision, payload: null };
         if (result.status !== 'present') throw failure(`project_account_rows_${result.status}`);
-        return { revision: result.row.revision,
-            payload: openContent(key, result.row.content, rowFor(key)) };
+        const content = result.row.content;
+        const prior = rowFor(key);
+        const payload = options.cipher.openStoredRows && content !== null
+            && (!prior || !areAccountSettingsJsonValuesEqual(prior.row.content, content))
+            ? (await options.cipher.openStoredRows([{ key, content }]))[0]!
+            : openContent(key, content, prior);
+        assertCurrent(); signal?.throwIfAborted();
+        return { revision: result.row.revision, payload };
     }
     async function readWorkspaceRef(address: WorkspaceAddressV2, signal?: AbortSignal): Promise<WorkspaceRefV1 | null> {
         const row = await readSelectedRow({ kind: 'workspace-ref', serverId: address.serverId, id: address.workspaceId }, signal);
@@ -315,8 +354,10 @@ export function createProjectAccountRowsSync(options: Readonly<{
         assertCurrent(); input.signal?.throwIfAborted();
         const key = { kind: 'project-session-defaults' as const, serverId: input.serverId, projectKey: input.projectKey };
         const value = input.defaults === null ? null : ProjectSessionDefaultsV1Schema.parse(input.defaults);
-        const request = { mutations: [{ key, expectedRevision: input.expectedRevision,
-            content: value === null ? null : options.cipher.seal({ key, value }) }], expectedRefs: [], topologyChange: false } satisfies ProjectAccountRowMutationRequestV1;
+        const { request } = await sealRequest({
+            mutations: [mutation(value === null ? null : { key, value }, key, input.expectedRevision)],
+            expectedRefs: [], topologyChange: false,
+        }, input.signal);
         const result = await options.transport.mutate(request, { signal: input.signal });
         if (result.status === 'conflict') return { status: 'conflict' as const, revision: result.revision };
         if (result.status !== 'updated') throw failure(`project_account_rows_${result.status}`);
@@ -340,7 +381,9 @@ export function createProjectAccountRowsSync(options: Readonly<{
         if (previous?.payload && areAccountSettingsJsonValuesEqual(before, value)) {
             return { status: 'updated' as const, revision: previous.revision, value: before };
         }
-        const request = { mutations: [mutation({ key, value }, key, observed)], expectedRefs: [], topologyChange: false } satisfies ProjectAccountRowMutationRequestV1;
+        const { request, cipher } = await sealRequest({
+            mutations: [mutation({ key, value }, key, observed)], expectedRefs: [], topologyChange: false,
+        }, input.signal);
         const result = await options.transport.mutate(request, { signal: input.signal });
         if (result.status === 'conflict') return { status: 'conflict' as const, revision: result.revision };
         if (result.status !== 'updated') throw failure(`project_account_rows_${result.status}`);
@@ -351,7 +394,7 @@ export function createProjectAccountRowsSync(options: Readonly<{
         // parsed value is also the receipt when a newer projection already won.
         // An accepted effect receipt remains true after navigation; only the current Home gets its projection.
         if (options.isCurrent()) {
-            observe(result.rows);
+            observe(result.rows, 'projection', undefined, cipher);
         }
         return { status: 'updated' as const, revision: row.revision, value };
     }
@@ -375,7 +418,7 @@ export function createProjectAccountRowsSync(options: Readonly<{
             const previous = rowFor(organizationKey)?.payload;
             const organization = previous && isOrganizationPayload(previous) ? previous.value : {};
             const nextOrganization = input.pinned === undefined ? organization : { ...organization, pinned: input.pinned };
-            const request: ProjectAccountRowMutationRequestV1 = { mutations: [], expectedRefs: [], topologyChange: false };
+            const request: OpenedRequest = { mutations: [], expectedRefs: [], topologyChange: false };
             if (nextRef.label !== ref.label || nextRef.projectKey !== ref.projectKey) {
                 const { lastOpenedAtMs: _recency, ...structural } = nextRef;
                 request.mutations.push(mutation({ key, value: ProjectAccountWorkspaceRefV1Schema.parse(structural) }, key));
@@ -400,7 +443,7 @@ export function createProjectAccountRowsSync(options: Readonly<{
             const before = payload && 'pinnedEnvironmentIds' in payload.value ? payload.value.pinnedEnvironmentIds : NO_PINNED_ENVIRONMENTS;
             if (before.includes(input.environmentId) === input.pinned) return { pinnedEnvironmentIds: before };
             const next = input.pinned ? [input.environmentId, ...before] : before.filter(id => id !== input.environmentId);
-            const request = { mutations: [mutation({ key, value: { pinnedEnvironmentIds: next } }, key)], expectedRefs: [], topologyChange: false } satisfies ProjectAccountRowMutationRequestV1;
+            const request = { mutations: [mutation({ key, value: { pinnedEnvironmentIds: next } }, key)], expectedRefs: [], topologyChange: false } satisfies OpenedRequest;
             if (await commit(request, input.signal) === 'conflict') continue;
             return { pinnedEnvironmentIds: next };
         }
@@ -440,7 +483,7 @@ export function createProjectAccountRowsSync(options: Readonly<{
                 workspaceRefs: before.workspaceRefs.map(ref => ref === existing ? { ...ref, ...acceptedFacts } : ref),
             });
             const key = { kind: 'workspace-ref' as const, serverId: existing.serverId, id: existing.id };
-            const request = { mutations: [mutation({ key, value: structural }, key)], expectedRefs: [], topologyChange: false } satisfies ProjectAccountRowMutationRequestV1;
+            const request = { mutations: [mutation({ key, value: structural }, key)], expectedRefs: [], topologyChange: false } satisfies OpenedRequest;
             if (await commit(request, signal) === 'conflict') continue;
             return { ok: true, workspaceRefId: existing.id };
         }
@@ -512,7 +555,7 @@ export function createProjectAccountRowsSync(options: Readonly<{
             const key = { kind: 'workspace-ref' as const, serverId: ref.serverId, id: ref.id };
             const structural = ProjectAccountWorkspaceRefV1Schema.parse((({ lastOpenedAtMs: _recency, ...value }) => value)(ref));
             const topologyChange = !existing;
-            const request: ProjectAccountRowMutationRequestV1 = { mutations: [mutation({ key, value: structural }, key)], expectedRefs: [], topologyChange };
+            const request: OpenedRequest = { mutations: [mutation({ key, value: structural }, key)], expectedRefs: [], topologyChange };
             if (topologyChange) {
                 const graph = { kind: 'relationship-graph' as const };
                 request.mutations.push(mutation({ key: graph, value: { relationships: [...before.relationships] } }, graph));

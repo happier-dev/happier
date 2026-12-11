@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -37,7 +38,7 @@ describe('observeExternalSessionBirth', () => {
         provisioner: { pluginId: 'happier.machine.lima', localId: 'lima' }, presetId: 'test-preset',
       },
     } } : actionInput;
-    const fields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
       storedContentMode: 'plain', agentState: null, metadata: { path: '/guest/session', host: 'guest', machineId: 'guest',
         sessionCreationCorrespondenceV1: { ...correspondence,
           externalActionRequestDigest: scenario === 'different submission' ? 'b'.repeat(43) : digest } } });

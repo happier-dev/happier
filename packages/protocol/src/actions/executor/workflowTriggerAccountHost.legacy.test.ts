@@ -21,7 +21,7 @@ import { AUTOMATION_TEMPLATE_V02_PLAIN, AUTOMATION_TEMPLATE_V02_ENCRYPTED, AUTOM
 
 const plain: AdmittedAutomationAccountEncryptionV1 = { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
 const encrypted: AdmittedAutomationAccountEncryptionV1 = { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-  writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
+  writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
 
 function fixture(templateCiphertext: string, encryption = plain, targetType: AutomationDefinitionDetail['targetType'] = 'newSession') {
   let row: AutomationDefinitionDetail = { id: 'legacy-one', name: 'Release review', description: null, enabled: true,

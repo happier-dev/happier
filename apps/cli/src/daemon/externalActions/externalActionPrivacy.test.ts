@@ -28,6 +28,7 @@ import {
 } from '@happier-dev/protocol';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { connect } from '@happier-dev/sdk';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture, createCompactSessionListQueryResponseFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -262,9 +263,11 @@ describe('private external Action origins with the real CLI executor', () => {
       const projection = admitted?.requesterAccountProjection;
       expect(projection && { accountId: projection.accountId, mode: projection.accountEncryptionMode })
         .toEqual({ accountId: principal.accountId, mode });
-      // The requester's own Account codec, not the custodian's: a row it seals opens under the requester material.
       const key = { kind: 'project-organization', serverId: binding.serverIdentityId, projectKey: 'requester-project' } as const;
-      expect(projection!.projectAccountRowCipher.open(key, projection!.projectAccountRowCipher.seal({ key, value: { pinned: true } })))
+      const requesterCipher = createProjectAccountRowCipherV1({ mode, material: mode === 'e2ee' ? material : null,
+        writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+        randomBytes: length => new Uint8Array(length).fill(3) });
+      expect(projection!.projectAccountRowCipher.open(key, requesterCipher.seal({ key, value: { pinned: true } })))
         .toMatchObject({ value: { pinned: true } });
     } finally { executed.mockRestore(); network.mockRestore(); }
   });

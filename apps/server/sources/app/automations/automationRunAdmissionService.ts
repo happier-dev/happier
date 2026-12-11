@@ -6,7 +6,8 @@ import { AutomationCloudGscTargetSchema, AutomationRunExecutionInputV1Schema, to
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { deriveAutomationManualOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
+import { AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND, normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
+import { StoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { automationRunExecutionTargetTypeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { automationReplyHandoffIdForRunV1 } from '@happier-dev/protocol/automations/automationReplyHandoffIdentityV1';
@@ -25,6 +26,7 @@ import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGua
 import { classifyMachinePresenceAtInstant } from "@/app/presence/machinePresenceAtInstant";
 import { resolveMachineAdmissionsInTx, type WorkflowMachineAdmission } from '@/app/machines/machineAccess';
 import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
+import { readAccountScopedWritesRejectionInTx, type AccountScopedWrite, type AccountScopedWritePolicyChanged } from "@/app/encryption/accountScopedWritePolicy";
 import { publishWorkflowRunMachineWakeInTx } from '@/app/workflows/workflowRunMachineRouting';
 import { publishAdmittedAutomationWorkflowRunChangeTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
@@ -85,6 +87,7 @@ export type AutomationRunAdmissionIneligibleReason =
     | "idempotencyKeyInvalid"
     | "featureDisabled"
     | "definitionInvalid"
+    | "account_scoped_write_policy_changed"
     | "observationOnly"
     | "seo_crawl_definition_changed"
     | "concurrentRunLimitReached"
@@ -95,7 +98,7 @@ export type AutomationRunAdmissionIneligibleReason =
 export type AutomationRunAdmissionResult =
     | Readonly<{ kind: "admitted"; run: AutomationRunItem }>
     | Readonly<{ kind: "rejoined"; run: AutomationRunItem }>
-    | Readonly<{ kind: "ineligible"; reason: AutomationRunAdmissionIneligibleReason }>;
+    | Readonly<{ kind: "ineligible"; reason: AutomationRunAdmissionIneligibleReason; writePolicyRefusal?: AccountScopedWritePolicyChanged }>;
 
 export type AutomationRunReplyHandoffAdmission = Readonly<{
     contextEnvelope: string;
@@ -159,6 +162,12 @@ function parseTriggerEvidenceEnvelope(raw: string | null | undefined): unknown |
     } catch {
         return undefined;
     }
+}
+
+function readAdmissionCiphertext(raw: string | null | undefined): string | null {
+    if (raw == null) return null;
+    const parsed = StoredContentEnvelopeV1Schema.safeParse(parseTriggerEvidenceEnvelope(raw));
+    return parsed.success && parsed.data.t === "encrypted" ? parsed.data.c : null;
 }
 
 export function causeCarriesOccurrenceEvidence(cause: AutomationRunCause): cause is Extract<AutomationRunCause,
@@ -339,6 +348,7 @@ type PreparedAutomationRunAdmission = Readonly<{
     cause: AutomationRunCause;
     executionInputEnvelope: string | null;
     workflowDefinitionEnvelope: string | null;
+    frozenTemplateCiphertext: string | null;
     automation: Omit<AutomationAdmissionDefinition, 'assignments'> & Readonly<{
         assignments: readonly Readonly<{ machineId: string; priority: number; admittedMachineRole?: MachineAccessRoleV1;
             machine: Readonly<{ accountId: string; installationId: string | null }> }>[];
@@ -394,7 +404,7 @@ export function freezeAutomationRunInput(params: Readonly<{
     triggerEvidenceEnvelope: string | null | undefined;
     recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
     parsedTemplate?: ParsedAutomationTemplate;
-}>): Readonly<{ kind: "available"; executionInputEnvelope: string; workflowDefinitionEnvelope: string | null }>
+}>): Readonly<{ kind: "available"; executionInputEnvelope: string; workflowDefinitionEnvelope: string | null; frozenTemplateCiphertext: string | null }>
     | Readonly<{ kind: "ineligible"; reason: "definitionInvalid" | "featureDisabled" }> {
     const automation = params.definition;
     const cause = params.cause;
@@ -419,7 +429,8 @@ export function freezeAutomationRunInput(params: Readonly<{
             assignmentMachineIds: [...params.assignmentMachineIds],
         });
         return frozen.kind === "available"
-            ? { kind: "available", executionInputEnvelope: frozen.serialized, workflowDefinitionEnvelope: null }
+            ? { kind: "available", executionInputEnvelope: frozen.serialized, workflowDefinitionEnvelope: null,
+                frozenTemplateCiphertext: executionRecipe.template.t === "encrypted" ? executionRecipe.template.c : null }
             : { kind: "ineligible", reason: "definitionInvalid" };
     }
     const workflowRecipe = params.parsedTemplate !== undefined
@@ -438,17 +449,19 @@ export function freezeAutomationRunInput(params: Readonly<{
             || !triggerEvidenceMatchesCause(cause, triggerEvidence)
         ) return { kind: "ineligible", reason: "definitionInvalid" };
         const workflowDefinitionEnvelope = createCanonicalJsonSigningInput(workflowRecipe.workflow);
-        return { kind: "available", executionInputEnvelope: workflowDefinitionEnvelope, workflowDefinitionEnvelope };
+        return { kind: "available", executionInputEnvelope: workflowDefinitionEnvelope, workflowDefinitionEnvelope,
+            frozenTemplateCiphertext: workflowRecipe.workflow.t === "encrypted" ? workflowRecipe.workflow.c : null };
     }
     const legacyCause = cause.kind === "manual" || (cause.kind === "trigger" && cause.triggerKind === "schedule");
     let legacyTemplate: unknown;
     try { legacyTemplate = JSON.parse(automation.templateCiphertext); } catch { legacyTemplate = null; }
+    const retainedTemplate = normalizeAutomationTemplateEnvelopeStoredRead(legacyTemplate);
     if (
         !legacyCause
         || automation.targetType === null
         || automation.targetType === "execution_run"
         || triggerEvidence !== null
-        || normalizeAutomationTemplateEnvelopeStoredRead(legacyTemplate) === null
+        || retainedTemplate === null
     ) return { kind: "ineligible", reason: "definitionInvalid" };
     const origin = toAutomationRunExecutionInputV1Origin(cause);
     if (!origin) return { kind: "ineligible", reason: "definitionInvalid" };
@@ -462,6 +475,8 @@ export function freezeAutomationRunInput(params: Readonly<{
             origin,
         })),
         workflowDefinitionEnvelope: null,
+        frozenTemplateCiphertext: retainedTemplate.envelope.kind === AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND
+            ? retainedTemplate.envelope.payloadCiphertext : null,
     };
 }
 
@@ -631,7 +646,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
         }
     }
 
-    const frozen = cloud ? { kind: 'available' as const, executionInputEnvelope: null, workflowDefinitionEnvelope: null }
+    const frozen = cloud ? { kind: 'available' as const, executionInputEnvelope: null, workflowDefinitionEnvelope: null, frozenTemplateCiphertext: null }
         : freezeAutomationRunInput({
         definition: automation,
         cause,
@@ -651,6 +666,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
             // attachment below changes custody under the same transaction.
             executionInputEnvelope: frozen.executionInputEnvelope,
             workflowDefinitionEnvelope: frozen.workflowDefinitionEnvelope,
+            frozenTemplateCiphertext: frozen.frozenTemplateCiphertext,
             automation: admissionAutomation,
             ...(usePresetTarget && admittedPreset ? { presetTarget: admittedPreset } : {}),
             terminal: botPaused ? { state: "skipped", errorCode: "bot_paused" }
@@ -1322,7 +1338,36 @@ export async function admitAutomationRunsTx(params: Readonly<{
         if (params.shouldStop?.()) break;
         const { position } = placedAdmissions[index]!;
         if (result.kind === "prepared") {
-            const { request, cause } = result.admission;
+            const { request, cause, terminal, frozenTemplateCiphertext, workflowDefinitionEnvelope, executionInputEnvelope } = result.admission;
+            const writes: AccountScopedWrite[] = [];
+            if (terminal?.state !== "skipped" && frozenTemplateCiphertext !== null) {
+                writes.push({ kind: "automation_template_payload", ciphertext: frozenTemplateCiphertext });
+            }
+            const occurrenceEvidence = readAdmissionCiphertext(request.triggerEvidenceEnvelope);
+            if (occurrenceEvidence !== null) writes.push({ kind: "automation_trigger_evidence", ciphertext: occurrenceEvidence });
+            if (terminal?.state !== "skipped") {
+                const executionEvidence = workflowDefinitionEnvelope === null && executionInputEnvelope !== null
+                    ? readAdmissionCiphertext(request.executionTriggerEvidenceEnvelope) : null;
+                if (executionEvidence !== null && executionEvidence !== occurrenceEvidence) {
+                    writes.push({ kind: "automation_trigger_evidence", ciphertext: executionEvidence });
+                }
+                const replyContext = readAdmissionCiphertext(request.replyHandoff?.contextEnvelope);
+                if (replyContext !== null) writes.push({ kind: "automation_conversation_reply_context", ciphertext: replyContext });
+            }
+            if (writes.length > 0) {
+                const fence = batchCache.accountFence
+                    ?? await acquireAccountEncryptionTransitionFenceInTx(params.tx, params.accountId, "content");
+                batchCache.accountFence = fence;
+                if (fence.status !== "ready") {
+                    results[position] = { kind: "ineligible", reason: "definitionInvalid" };
+                    continue;
+                }
+                const refusal = await readAccountScopedWritesRejectionInTx(params.tx, params.accountId, writes, fence);
+                if (refusal) {
+                    results[position] = { kind: "ineligible", reason: refusal.status, writePolicyRefusal: refusal };
+                    continue;
+                }
+            }
             const deadlineId = watchDeadlineId(request, cause);
             const deadline = deadlineId ? triggersById.get(deadlineId) : undefined;
             if (deadline?.scheduleKind === "once" && deadline.automationId === request.automationId) {

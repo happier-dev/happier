@@ -5,7 +5,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerProjectAccountRowRoutes } from '@/app/api/routes/projects/registerProjectAccountRowRoutes';
-import { buildProjectAccountRowPhysicalKeyV1, type ProjectAccountRowKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { buildProjectAccountRowPhysicalKeyV1, PROJECT_ACCOUNT_ROW_BLOB_KIND_V1, type ProjectAccountRowKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeWorkspaceSyncPolicyDigest, signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
 import { encodeAccountScopedKvJson } from '@/app/kv/accountScopedKv';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
@@ -230,12 +231,24 @@ describe('Project Account rows (SQLite integration)', () => {
             const checkoutKey = refKey('encrypted-checkout');
             await db.userKVStore.create({ data: { accountId: account.id, key: buildProjectAccountRowPhysicalKeyV1(checkoutKey), version: 0,
                 value: new TextEncoder().encode(JSON.stringify(content)) } });
+            const switchedAt = 5000;
+            await db.account.update({ where: { id: account.id }, data: { accountScopedWriteV2At: new Date(switchedAt) } });
+            expect(await send(content, 0)).toEqual({ status: 'invalid-stored-content' });
+            expect((await app.inject({ method: 'POST', url: '/v1/account/project-rows/read', headers: { 'x-test-user-id': account.id }, payload: { key } })).json())
+                .toEqual({ status: 'present', row: { key, revision: 0, content } });
+            const currentContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                kind: PROJECT_ACCOUNT_ROW_BLOB_KIND_V1,
+                material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(5), contentRoot: new Uint8Array(32).fill(6) },
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: switchedAt }),
+                payload: { key, value: {} }, randomBytes: tweetnacl.randomBytes,
+            }) };
+            expect(await send(currentContent, 0)).toMatchObject({ status: 'updated', rows: [{ key, revision: 1 }] });
             const session = { serverId: 'other-home', sessionId: 'encrypted-authoring-session' };
             expect((await app.inject({ method: 'POST', url: '/v1/account/project-rows/authoring-session', headers: { 'x-test-user-id': account.id },
                 payload: { key: checkoutKey, session } })).json()).toEqual({ status: 'recorded', row: { key: checkoutKey, revision: 1, content, authoringSession: session } });
             expect((await app.inject({ method: 'POST', url: '/v1/account/project-rows/read', headers: { 'x-test-user-id': account.id },
                 payload: { key: checkoutKey } })).json()).toEqual({ status: 'present', row: { key: checkoutKey, revision: 1, content } });
-            expect(await send(plain(key, { hidden: true }), 0)).toMatchObject({ status: 'account-mode-mismatch' });
+            expect(await send(plain(key, { hidden: true }), 1)).toMatchObject({ status: 'account-mode-mismatch' });
             await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'plain' } });
             expect((await app.inject({ method: 'POST', url: '/v1/account/project-rows/list', headers: { 'x-test-user-id': account.id }, payload: {} })).json()).toEqual({ status: 'account-mode-mismatch' });
         });

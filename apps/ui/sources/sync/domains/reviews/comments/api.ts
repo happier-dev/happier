@@ -1,16 +1,18 @@
 import { getActionSpec } from '@happier-dev/protocol/actions';
 import { buildReviewCommentPlainMutationTransportInputV1, type ReviewCommentResourceCryptoV1 } from '@happier-dev/protocol/reviews/comments/content';
-import { buildReviewCommentPublicationTransportRequestV1, openReviewCommentPublicationTransportResponseV1 } from '@happier-dev/protocol/reviews/comments/publicationTransport';
+import { buildReviewCommentPublicationTransportRequestV1, openReviewCommentPublicationTransportResponseV1, type ReviewCommentPublicationCryptoContextV1 } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import { executeReviewCommentTransportV1, type ReviewCommentTransportRequestV1 } from '@happier-dev/protocol/reviews/comments/transport';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ReviewCommentActionIdV1, ReviewCommentBulkTransitionRequestV1, ReviewCommentClaimPublicationDispatchRequestV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import type { ReviewCommentAttachEvidenceRequestV1, ReviewCommentCreateRequestV1, ReviewCommentEditRequestV1, ReviewCommentRedactRequestV1, ReviewCommentReplyRequestV1, ReviewCommentSetDispositionRequestV1, ReviewCommentTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 
-import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { fetchAccountEncryptionMode, type AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
+import { fetchAccountEncryptionIdentity, type AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
 import { readReviewJsonResponse } from '@/sync/api/reviews/readReviewJsonResponse';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { AccountStorageCurrentnessUnavailableError, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
@@ -32,26 +34,30 @@ export type CreateReviewCommentsHttpActionExecutorParams = Readonly<{
     }>>;
 }>;
 
-export type ReviewCommentEventStorageContext =
+export type ReviewCommentEventStorageContext = Readonly<{ writePolicy: AdmittedAccountWritePolicy }> & (
     | Readonly<{ accountId: string; mode: 'plain' }>
-    | Readonly<{ accountId: string; mode: 'e2ee'; material?: AccountScopedCryptoMaterial }>;
+    | Readonly<{ accountId: string; mode: 'e2ee'; material?: AccountScopedContentCryptoMaterial;
+        readPredecessorHistory?: () => Promise<RecoverySelectedResealHistory | null>; }>
+);
 
-async function resolveDefaultEventStorageContext(usage: AccountEncryptionReadUsage, signal?: AbortSignal): Promise<ReviewCommentEventStorageContext> {
-    const credentials = await TokenStorage.getCredentials();
-    if (!credentials) {
-        throw new Error('review_comment_credentials_unavailable');
-    }
-    const accountId = parseToken(credentials.token);
-    const mode = (await fetchAccountEncryptionMode(credentials, { usage, signal })).mode;
-    if (mode === 'plain') return { accountId, mode };
+export async function resolveReviewCommentEventStorageContext(accountId: string, credentials: AuthCredentials,
+    options: Parameters<typeof resolveAccountScopedStorageContext>[1]): Promise<ReviewCommentEventStorageContext> {
     try {
-        return {
-            accountId,
-            mode: 'e2ee',
-            material: resolveAccountScopedCryptoMaterialFromCredentials(credentials),
-        };
-    } catch {
-        throw new Error('review_comment_encryption_material_unavailable');
+        if (options.usage === 'fresh-authority') {
+            const currentness = await fetchAccountEncryptionIdentity(credentials, options);
+            return { accountId, mode: currentness.mode, writePolicy: admitAccountWritePolicy({
+                mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null,
+            }) };
+        }
+        return { accountId, ...await resolveAccountScopedStorageContext(credentials, options) };
+    } catch (cause) {
+        options.signal?.throwIfAborted();
+        const code = options.usage === 'fresh-authority' && isAccountModeDowngradeUnverifiedError(cause)
+            ? 'review_comment_encryption_mode_mismatch'
+            : cause instanceof AccountStorageCurrentnessUnavailableError && cause.reason === 'encryption-material-unavailable'
+                ? 'review_comment_encryption_material_unavailable' : null;
+        if (!code) throw cause;
+        throw Object.assign(new Error(code, { cause }), { code });
     }
 }
 
@@ -155,7 +161,12 @@ export function createReviewCommentsHttpActionExecutor(
     params: CreateReviewCommentsHttpActionExecutorParams = {},
 ): ReviewCommentUiActionExecutor {
     const request = params.request ?? serverFetch;
-    const resolveEventStorageContext = params.resolveEventStorageContext ?? resolveDefaultEventStorageContext;
+    const resolveEventStorageContext = params.resolveEventStorageContext ?? (async (usage, signal) => {
+        const credentials = await TokenStorage.getCredentials();
+        if (!credentials) throw new Error('review_comment_credentials_unavailable');
+        return resolveReviewCommentEventStorageContext(parseToken(credentials.token), credentials,
+            { usage, signal, request: params.request, readTransport: params.readTransport });
+    });
     const randomBytes = params.randomBytes ?? getRandomBytes;
     const readResourceContext = async (reviewId: string, signal?: AbortSignal) => {
         if (!params.resolveReviewResourceContext) throw Object.assign(new Error('review_comment_encryption_material_unavailable'), {
@@ -164,14 +175,14 @@ export function createReviewCommentsHttpActionExecutor(
         const { accountId, resource } = await params.resolveReviewResourceContext(reviewId, signal);
         return { accountId, mode: resource.mode, material: null, resource };
     };
-    return async (actionId, input, options) => {
+    const execute = async (actionId: ReviewCommentActionIdV1, input: unknown, options: Parameters<ReviewCommentUiActionExecutor>[2],
+        openAccountContext: (storage: ReviewCommentEventStorageContext) => Promise<ReviewCommentPublicationCryptoContextV1>) => {
         const logicalInput = parseReviewCommentInput<Record<string, unknown>>(actionId, input);
         if (actionId === 'reviews.comments.get' && typeof logicalInput.reviewId !== 'string') {
             return executeReviewCommentTransportV1({ actionId, input: logicalInput, randomBytes,
                 resolveContext: async reviewId => {
                     if (reviewId) return readResourceContext(reviewId, options?.signal);
-                    const storage = await resolveEventStorageContext('identity', options?.signal);
-                    return { ...storage, material: storage.mode === 'plain' ? null : storage.material ?? null };
+                    return openAccountContext(await resolveEventStorageContext('identity', options?.signal));
                 },
                 request: transport => {
                     options?.signal?.throwIfAborted();
@@ -193,7 +204,8 @@ export function createReviewCommentsHttpActionExecutor(
             // publication bytes after their crypto, at the final request port.
             if (method !== 'GET' && method !== 'HEAD' && path !== '/v1/reviews/comments/mutations/prepare') {
                 const current = await resolveEventStorageContext('fresh-authority', options?.signal);
-                if (current.accountId !== storage.accountId || current.mode !== storage.mode) {
+                if (current.accountId !== storage.accountId || current.mode !== storage.mode
+                    || current.writePolicy.writeRule !== storage.writePolicy.writeRule) {
                     throw Object.assign(new Error('review_comment_encryption_mode_mismatch'), {
                         code: 'review_comment_encryption_mode_mismatch',
                     });
@@ -202,7 +214,7 @@ export function createReviewCommentsHttpActionExecutor(
             options?.signal?.throwIfAborted();
             return request(path, options?.signal ? { ...init, signal: options.signal } : init, requestOptions);
         };
-        const context = { ...storage, material: storage.mode === 'plain' ? null : storage.material ?? null };
+        const context = await openAccountContext(storage);
         if (actionId === 'reviews.comments.claimPublicationDispatch') {
             const parsed = logicalInput as ReviewCommentClaimPublicationDispatchRequestV1;
             const transport = buildReviewCommentPublicationTransportRequestV1({ input: parsed, context, randomBytes });
@@ -304,6 +316,20 @@ export function createReviewCommentsHttpActionExecutor(
                 );
                 return parseReviewCommentOutput(actionId, output);
             }
+        }
+    };
+    return async (actionId, input, options) => {
+        let history: RecoverySelectedResealHistory | null | undefined;
+        try {
+            return await execute(actionId, input, options, async storage => {
+                history = storage.mode === 'e2ee' ? await storage.readPredecessorHistory?.() : null;
+                options?.signal?.throwIfAborted();
+                return { accountId: storage.accountId, mode: storage.mode, writePolicy: storage.writePolicy,
+                    material: storage.mode === 'e2ee' ? storage.material ?? null : null,
+                    ...(history ? { predecessorHistory: history } : {}) };
+            });
+        } finally {
+            clearRecoverySelectedResealHistory(history);
         }
     };
 }

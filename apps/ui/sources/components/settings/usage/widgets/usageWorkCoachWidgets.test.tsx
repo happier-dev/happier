@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { USAGE_ANALYTICS_COST_MODES } from '@happier-dev/protocol/usage/usageVocabularyV1';
 import { projectUsagePageCost } from '@happier-dev/protocol/usage/usageCostFacts';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
@@ -1442,7 +1443,7 @@ describe('Work and Coach widget bodies', () => {
   it.each(['plain', 'e2ee'] as const)('names Work from the admitted protected Project producer and retires it on Account loss (%s)', async mode => {
     const previous = storage.getState();
     const scope = { serverId: actionHome!.homes.work!.id, accountId: 'work-account' };
-    const cipher = createProjectAccountRowCipherV1({ mode,
+    const cipher = createProjectAccountRowCipherV1({ mode, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
       material: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(5) },
       randomBytes: length => new Uint8Array(length).fill(3) });
     // Native/owner-root accounting has an organization label without fabricating

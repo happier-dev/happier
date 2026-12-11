@@ -14,6 +14,7 @@ import {
 import { resolveReadableWorkflowRunIdsInTx } from "@/app/workflows/workflowRunAccess";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
+import type { ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
 import { afterTx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
@@ -214,6 +215,7 @@ export async function admitDueAutomationScheduleTriggerTx(params: Readonly<{
 export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
     tx: Tx;
     accountId?: string;
+    accountFence?: ReadyAccountEncryptionTransitionFence;
     candidates: readonly DueAutomationScheduleTriggerCandidate[];
     now: Date;
     presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
@@ -399,6 +401,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                 tx: params.tx,
                 accountId,
                 admissions,
+                ...(params.accountFence ? { accountFence: params.accountFence } : {}),
                 ...(params.presetPoolSelections ? { presetPoolSelections: params.presetPoolSelections } : {}),
                 preloadedTriggers,
                 ...(params.shouldStop ? { shouldStop: params.shouldStop } : {}),

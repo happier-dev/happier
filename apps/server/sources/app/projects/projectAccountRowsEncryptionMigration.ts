@@ -8,9 +8,11 @@ import {
     type ProjectAccountRowV1,
 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { Tx } from '@/storage/inTx';
+import { readAccountScopedTargetWritesRejectionInTx } from '@/app/encryption/accountScopedWritePolicy';
 import { encodeAccountScopedKvJson } from '@/app/kv/accountScopedKv';
 import { applyUserKvMutationsInTx } from '@/app/kv/kvMutate';
 import { listProjectAccountRowsInTx, markProjectAccountRowsChangedBatchInTx } from './projectAccountRowService';
+import { readProjectAccountRowCiphertext } from './projectAccountRowStorage';
 
 type Params = Readonly<{
     accountId: string;
@@ -47,6 +49,13 @@ export async function migrateProjectAccountRowsForAccountModeInTx(tx: Tx, params
         return !item || item.expectedRevision !== row.revision;
     })) return { status: 'migration_incomplete' };
     if (rows.length === 0) return { status: 'applied', rows: [] };
+    const accountScopedWrites = [...items.values()].flatMap(({ content }) => {
+        const write = readProjectAccountRowCiphertext(content);
+        return write ? [write] : [];
+    });
+    if (await readAccountScopedTargetWritesRejectionInTx(tx, params.accountId, params.toMode, accountScopedWrites)) {
+        return { status: 'invalid_content' };
+    }
     const application = await applyUserKvMutationsInTx(tx, { uid: params.accountId }, rows.map(row => {
         const key = buildProjectAccountRowPhysicalKeyV1(row.key);
         const item = items.get(key)!;

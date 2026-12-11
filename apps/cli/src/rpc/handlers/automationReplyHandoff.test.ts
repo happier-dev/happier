@@ -2,6 +2,7 @@ import { unexpectedProjectNativeAdapterResolution } from "@/plugins/testkit/unex
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
+  admitAccountWritePolicy,
   AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1,
   AutomationOccurrenceKeyV1Schema,
   AutomationReplyHandoffDispatchResultV1Schema,
@@ -173,14 +174,14 @@ function createEncryptedRequest(
         mode: 'e2ee',
         correspondence,
         result: { v: 1, kind: 'text', text: 'Completed.' },
-        writeRule: 'predecessor', material: snapshot.material,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: snapshot.material,
         randomBytes: deterministicRandomBytes,
       }),
       replyContextEnvelope: sealAutomationConversationReplyContextStoredEnvelopeV1({
         mode: 'e2ee',
         correspondence: replyContextCorrespondence,
         opaqueContext: { conversationId: 'conversation-1', messageId: 'message-1' },
-        writeRule: 'predecessor', material: snapshot.material,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: snapshot.material,
         randomBytes: deterministicRandomBytes,
       }),
     },

@@ -627,6 +627,15 @@ export function isManagedControllerCodecRootV1(binding: ExternalActionExecutionA
     && ('authentication' in binding || isReviewedMachineSetupCodecV1(binding));
 }
 
+/** The authenticated routing facts that select an invocation codec at the Action receiver. */
+export function usesManagedControllerExternalActionCodecV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
+  return (binding.accountId !== binding.custodianAccountId
+    || binding.requesterOperationRead === true
+    || binding.telemetryCollectorCodec === true
+    || isReviewedMachineSetupCodecV1(binding))
+    && isManagedControllerCodecRootV1(binding);
+}
+
 /** A Machine installation key fingerprint read from E2EE content that Home cannot forge. */
 export type InstallationKeyPinV1 = Readonly<{ machineId: string; installationKeyFingerprint: string }>;
 

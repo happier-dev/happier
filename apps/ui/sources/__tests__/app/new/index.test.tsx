@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
@@ -274,7 +275,7 @@ async function seedConflictingDraft(draftId: string) {
     const values = new Map<string, string>();
     const { createSessionDraftCipher } = await import('@/sync/encryption/sessionDraftEncryption');
     const { getRandomBytes } = await import('@/platform/cryptoRandom');
-    const cipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+    const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
         getSessionContext: () => null, randomBytes: getRandomBytes });
     const otherDevice = repository.createSessionDraftRepository({ syncEnabled: false, cipher,
         storage: { getString: key => values.get(key), getAllKeys: () => [...values.keys()], set: (key, value) => { values.set(key, value); },

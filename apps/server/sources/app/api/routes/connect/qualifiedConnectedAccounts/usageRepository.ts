@@ -7,7 +7,7 @@ import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema
 import { buildQualifiedConnectedAccountLocalSubjectId, QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4, type QualifiedConnectedServiceUsageSourceResolutionV4, type QualifiedConnectedServiceUsageSourceV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
-import { readAccountScopedCiphertextKindByte, isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
+import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import type { ProviderAccountUsagePageProjectionWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
 import { readProviderAccountUsagePageProjection, writeProviderAccountUsagePageProjection } from '../providerAccountUsage/pageProjectionStorage';
 import { daySummaryContentMatches, readProviderAccountUsageDaySummaries, writeProviderAccountUsageDaySummary } from '../providerAccountUsage/daySummaryStorage';
@@ -19,6 +19,7 @@ import { type ConnectedServiceQuotaSnapshotV1, type SealedConnectedServiceQuotaS
 import { isConnectedServiceUsageProviderCompatible } from "@happier-dev/agents";
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
+import { areAccountScopedWritesAllowedForFencedRow, type AccountScopedWrite } from "@/app/encryption/accountScopedWritePolicy";
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { prismaRuntime } from "@/storage/prisma";
@@ -35,7 +36,7 @@ import {
     requestProviderAccountUsageRefresh,
     usageJsonTextSql,
 } from "../providerAccountUsage/recordStorage";
-import { usageSqlName as sqlName } from "../providerAccountUsage/storageSql";
+import { usageObservedAtMs, usageSqlName as sqlName } from "../providerAccountUsage/storageSql";
 import {
     writeProviderAccountUsageRecordWithPolicy,
     type ProviderAccountUsageWritePolicyParams,
@@ -1230,7 +1231,7 @@ export async function writeLegacyConnectedServiceQuotaCompatibilityRecord(
             return;
         }
 
-        if (readAccountScopedCiphertextKindByte(params.sealed.ciphertext) !== 4) {
+        if (!isAccountScopedBlobCiphertextForKind({ kind: "connected_service_quota_snapshot", ciphertext: params.sealed.ciphertext })) {
             throw new ProviderAccountUsagePayloadInvariantError(
                 "Legacy connected-service quota ciphertext has an unsupported kind",
             );
@@ -1522,7 +1523,10 @@ async function readAdmittedProviderAccountUsageBatchQueryInTx(
 export async function writeQualifiedProviderAccountUsageDaySummary(params: Readonly<{ accountId: string }> & ReturnType<typeof ProviderAccountUsageDaySummaryWriteV1Schema.parse>) {
     return await inTx(async tx => {
         await acquireAccountChangePublicationLocksInTx(tx, [params.accountId], { intent: 'content' });
-        const admitted = await admitQualifiedProviderAccountUsageRecordInTx(tx, params);
+        const content = params.payload.content;
+        const write: AccountScopedWrite | undefined = content.t === "encrypted"
+            ? { kind: "provider_account_usage_day_summary", ciphertext: content.c } : undefined;
+        const admitted = await admitQualifiedProviderAccountUsageRecordInTx(tx, params, { write });
         if (admitted.status !== 'resolved') return admitted.status;
         if (!daySummaryMatchesRecord(params.payload, admitted.record, params.dayStartAtMs)) return 'storage_mode_mismatch' as const;
         const { accountId, ...value } = params;
@@ -1536,7 +1540,9 @@ export async function writeQualifiedProviderAccountUsageDaySummary(params: Reado
 export async function writeQualifiedProviderAccountUsagePageProjection(params: Readonly<{ accountId: string }> & ReturnType<typeof ProviderAccountUsagePageProjectionWriteV1Schema.parse>) {
     return await inTx(async tx => {
         await acquireAccountChangePublicationLocksInTx(tx, [params.accountId], { intent: 'content' });
-        const admitted = await admitQualifiedProviderAccountUsageRecordInTx(tx, params);
+        const write: AccountScopedWrite | undefined = params.content.t === "encrypted"
+            ? { kind: "provider_account_usage_page_projection", ciphertext: params.content.c } : undefined;
+        const admitted = await admitQualifiedProviderAccountUsageRecordInTx(tx, params, { write });
         if (admitted.status !== 'resolved') return admitted.status;
         if (!projectionMatchesMode(params, admitted.record)) return 'storage_mode_mismatch' as const;
         const { accountId, ...value } = params;
@@ -2103,29 +2109,41 @@ type QualifiedProviderAccountUsageAdmission =
 async function admitQualifiedProviderAccountUsageRecordInTx(
     tx: QualifiedUsageStorage,
     params: Readonly<{ accountId: string; recordId: string; source?: QualifiedConnectedServiceUsageSourceV4 }>,
-    options?: Readonly<{ includePageProjection: boolean; requireRevisionedCredentials?: boolean }>,
+    options?: Readonly<{ includePageProjection?: boolean; requireRevisionedCredentials?: boolean; write?: AccountScopedWrite }>,
 ): Promise<QualifiedProviderAccountUsageAdmission> {
     const rows = await readQualifiedProviderAccountUsageAdmissionRowsInTx(tx, params,
-        { includePageProjection: options?.includePageProjection ?? false, addressedSource: params.source !== undefined });
-    return admitQualifiedProviderAccountUsageRows(rows, params, options);
+        { includePageProjection: options?.includePageProjection ?? false, addressedSource: params.source !== undefined, checkWritePolicy: options?.write !== undefined });
+    const admitted = admitQualifiedProviderAccountUsageRows(rows, params, options);
+    if (admitted.status === "resolved" && options?.write) {
+        const account = rows[0];
+        if (!account || account.accountScopedWriteV2AtMs === undefined || !areAccountScopedWritesAllowedForFencedRow({
+            encryptionMode: account.accountEncryptionMode,
+            accountScopedWriteV2At: account.accountScopedWriteV2AtMs === null ? null : new Date(Number(account.accountScopedWriteV2AtMs)),
+        }, [options.write])) return { status: "storage_mode_mismatch" };
+    }
+    return admitted;
 }
 
 async function readQualifiedProviderAccountUsageAdmissionRowsInTx(
     tx: QualifiedUsageStorage,
     params: Readonly<{ accountId: string; recordId: string }>,
-    options: Readonly<{ includePageProjection: boolean; addressedSource: boolean }>,
+    options: Readonly<{ includePageProjection: boolean; addressedSource: boolean; checkWritePolicy?: boolean }>,
 ): Promise<readonly RawAdmittedUsageRow[]> {
     const recordCols = buildProviderAccountUsageRecordRawSelectColumns(
         'r',
         options,
         'rec_',
     );
+    const writePolicyColumn = options.checkWritePolicy
+        ? prismaRuntime.sql`${usageObservedAtMs(prismaRuntime.sql`a.${sqlName('accountScopedWriteV2At')}`)} AS ${sqlName('accountScopedWriteV2AtMs')},`
+        : prismaRuntime.empty;
     return options.addressedSource
         ? await tx.$queryRaw<RawAdmittedUsageRow[]>(prismaRuntime.sql`SELECT
             a.${sqlName('publicKey')} AS ${sqlName('accountPublicKey')},
             a.${sqlName('encryptionMode')} AS ${sqlName('accountEncryptionMode')},
             a.${sqlName('contentPublicKey')} AS ${sqlName('accountContentPublicKey')},
             a.${sqlName('contentPublicKeySig')} AS ${sqlName('accountContentPublicKeySig')},
+            ${writePolicyColumn}
             ${recordCols},
             r.${sqlName('providerId')} AS ${sqlName('rec_providerId')},
             r.${sqlName('accountSubjectId')} AS ${sqlName('rec_accountSubjectId')},
@@ -2161,6 +2179,7 @@ async function readQualifiedProviderAccountUsageAdmissionRowsInTx(
             a.${sqlName('encryptionMode')} AS ${sqlName('accountEncryptionMode')},
             a.${sqlName('contentPublicKey')} AS ${sqlName('accountContentPublicKey')},
             a.${sqlName('contentPublicKeySig')} AS ${sqlName('accountContentPublicKeySig')},
+            ${writePolicyColumn}
             ${recordCols},
             r.${sqlName('providerId')} AS ${sqlName('rec_providerId')},
             r.${sqlName('accountSubjectId')} AS ${sqlName('rec_accountSubjectId')},

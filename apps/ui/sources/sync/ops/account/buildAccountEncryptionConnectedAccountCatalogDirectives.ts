@@ -1,5 +1,5 @@
 import type { AccountEncryptionMigrateRequest } from '@happier-dev/protocol/account/encryptionMigrate';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountEncryptionMigrateConnectedConfigurationsDirectiveV1Schema,
   AccountEncryptionMigrateConnectedPurposesDirectiveV1Schema, sealConnectedAccountCatalogMigrationContentV1,
   type ConnectedAccountCatalogMigrationSourceV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -12,15 +12,15 @@ export type AccountEncryptionConnectedAccountCatalogMigrationCandidates = Readon
   connectedConfigurations?: AccountEncryptionConnectedAccountCatalogMigrationCandidate;
   connectedPurposes?: AccountEncryptionConnectedAccountCatalogMigrationCandidate;
 }>;
-type Target = Readonly<{ mode: 'plain' }> | Readonly<{
-  mode: 'e2ee'; material: AccountScopedCryptoMaterial; randomBytes(length: number): Uint8Array;
+type Target = Readonly<{ mode: 'plain'; writePolicy: AdmittedAccountWritePolicy }> | Readonly<{
+  mode: 'e2ee'; writePolicy: AdmittedAccountWritePolicy; material: AccountScopedContentCryptoMaterial; randomBytes(length: number): Uint8Array;
 }>;
 
 export function buildAccountEncryptionConnectedAccountCatalogDirectives(
   candidates: AccountEncryptionConnectedAccountCatalogMigrationCandidates, target: Target,
 ): Pick<AccountEncryptionMigrateRequest, 'connectedConfigurations' | 'connectedPurposes'> {
   const directives: Pick<AccountEncryptionMigrateRequest, 'connectedConfigurations' | 'connectedPurposes'> = {};
-  const sealTarget = { mode: target.mode, material: target.mode === 'plain' ? null : target.material,
+  const sealTarget = { mode: target.mode, writePolicy: target.writePolicy, material: target.mode === 'plain' ? null : target.material,
     ...(target.mode === 'e2ee' ? { randomBytes: target.randomBytes } : {}) };
   for (const key of ['connectedConfigurations', 'connectedPurposes'] as const) {
     const candidate = candidates[key];

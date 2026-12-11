@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import fastify from 'fastify';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { expect, it, vi } from 'vitest';
@@ -27,7 +28,7 @@ it.each(['plain', 'e2ee'] as const)('tells the child once for an observed attach
     const secret = new Uint8Array(32).fill(17);
     const credentials: StoredCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: mode === 'plain' ? null : { type: 'legacy', secret } };
     const installationId = readOrCreateInstallationIdentitySync().installationId;
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: mode,
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode,
       ...(mode === 'plain' ? { storedContentMode: mode } : { storedContentMode: mode, encryptionKey: secret, encryptionVariant: 'legacy' }),
       metadata: { path: homeDir, host: 'host', machineId }, agentState: null });
     const child = { ...createSessionNotificationContextFixture(sessionId), ...createSessionRecordFixture({ id: sessionId, ownerAccountId: accountId, encryptionMode: mode,

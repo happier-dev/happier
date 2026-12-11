@@ -12,10 +12,6 @@ import { createDirectTransferImportSessionManager } from './directTransferImport
 import { resolveMachineTransferRuntimeConfig } from './transferRuntimeConfig';
 import { createBufferTransferPayloadSource, createFileTransferPayloadSource } from './transferPayloadSource';
 
-const writerActivation = vi.hoisted(() => ({ enabled: false }));
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
-  get pqcWriterActivationEnabled() { return writerActivation.enabled; },
-}));
 const fileOpenBoundary = vi.hoisted(() => ({ observe: vi.fn() }));
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -95,7 +91,7 @@ describe('direct peer machine transfer', () => {
       } as const;
 
       await expect(lifecycle.requestPreparedTransfer(request)).resolves.toMatchObject({ status: 200 });
-      writerActivation.enabled = true;
+
       const response = await lifecycle.requestPreparedTransfer(request);
       expect(response.status).toBe(401);
       expect(JSON.parse(response.body)).toMatchObject({ errorCode: 'machine_carrier_unavailable' });
@@ -116,7 +112,6 @@ describe('direct peer machine transfer', () => {
       await requestDirectPeerTransferToFile({ transferId, endpointCandidates: before.endpointCandidates, destinationPath: beforePath });
       expect(await readFile(beforePath)).toEqual(bytes);
 
-      writerActivation.enabled = true;
       const after = await publish();
       const afterPath = join(destinationDirectory, 'after');
       const endpoint = after.endpointCandidates.find(candidate => candidate.kind === 'http')!;
@@ -134,7 +129,7 @@ describe('direct peer machine transfer', () => {
       })).rejects.toMatchObject({ code: 'machine_carrier_unavailable' });
       expect(await readdir(destinationDirectory)).toEqual(['before']);
     } finally {
-      writerActivation.enabled = false;
+
       await lifecycle.stop();
       await rm(destinationDirectory, { recursive: true, force: true });
     }
@@ -144,7 +139,7 @@ describe('direct peer machine transfer', () => {
     { kind: 'direct export', bindsGrant: false },
     { kind: 'grant-bound Session handoff publication', bindsGrant: true },
   ])('serves and opens the finite manifest for $kind across carrier retries', async ({ kind, bindsGrant }) => {
-    writerActivation.enabled = true;
+
     const bytes = Buffer.alloc(512 * 1024 + 1, 21);
     const transferId = kind;
     const admission = { homeId: 'admitted-home', accountId: 'admitted-account', grantId: 'admitted-grant' };
@@ -182,7 +177,7 @@ describe('direct peer machine transfer', () => {
       expect((await start('other-grant')).statusCode).toBe(401);
       expect((await readChunk(0, 'other-grant')).statusCode).toBe(401);
     } finally {
-      writerActivation.enabled = false;
+
       await lifecycle.stop();
     }
   });
@@ -378,7 +373,7 @@ describe('direct peer machine transfer', () => {
   });
 
   it.each(['filesystem', 'prepared payload'] as const)('requires finite admission to open and read a %s export', async kind => {
-    writerActivation.enabled = true;
+
     const registry = createDirectPeerTransferRegistry({ advertisedPort: 46001 });
     const admission = { homeId: 'home', accountId: 'requester', grantId: 'grant' };
     let admitted: typeof admission | undefined;
@@ -495,7 +490,7 @@ describe('direct peer machine transfer', () => {
     } finally { await registry.dispose(); }
   });
   afterEach(() => {
-    writerActivation.enabled = false;
+
     delete process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS;
     delete process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT;
     delete process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_TTL_MS;

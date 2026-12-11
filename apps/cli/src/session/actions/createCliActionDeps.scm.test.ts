@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { buildReviewUnits } from '@happier-dev/protocol/scm/comparisonOccurrences';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -115,7 +116,7 @@ describe('Session-backed SCM owner workspace', () => {
             mode: 'e2ee', ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' }, payload: { v: 1 },
           }) : JSON.stringify({ v: 1 }),
           ownerMetadata: scenario === 'absent' ? undefined : encrypted
-            ? sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata,
+            ? sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata,
               material: { type: 'dataKey', machineKey: scenario === 'wrongKey' ? new Uint8Array(32).fill(19) : machineKey },
               randomBytes: (length) => new Uint8Array(length).fill(20),
             }) : { t: 'plain' as const, v: ownerMetadata },

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFile, mkdtemp, writeFile, rm } from 'node:fs/promises';
@@ -477,6 +478,7 @@ describe('declared Composer callback services through admitted runtime compositi
                 app.get('/v1/account/encryption/currentness', async () => account.dependencies.resolveAccountEncryptionCurrentness());
                 app.get('/v1/account/profile', async () => ({ id: 'composer-fixture-account' }));
                 app.get('/v2/account/settings', async () => ({ version: 1, content: prepareAccountSettingsV2Content({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     credentials: requesterCredentials, raw: {}, envelopeKind: 'encrypted', randomBytes: nacl.randomBytes,
                 }) }));
             }
@@ -523,7 +525,7 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
             projection: { sourceQualifiedId: `${sourceIdentity.pluginId}/${sourceIdentity.localId}`,
                 lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1 },
             content: requesterCredentials.encryption ? { t: 'encrypted', c: sealPluginCollectionPrivatePayloadV1({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: requesterCredentials.encryption, payload: { configured: source.configuredInstance }, randomBytes: nacl.randomBytes,
             }) } : { t: 'plain', v: { configured: source.configuredInstance } },
         };

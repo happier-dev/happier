@@ -6,7 +6,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { AccountApiTokenCredentialV1Schema } from '../auth/accountApiTokens.js';
 import {
-  assertAccountScopedLegacyWriteMaterial, openAccountScopedBlobCiphertext, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext,
+  assertAccountScopedLegacyWriteMaterial, openAccountScopedBlobCiphertext, resolveAccountContentSecretKey, sealExternalActionTransportCiphertext,
   type AccountScopedContentCryptoMaterial, type AccountScopedWriteRule, type AdmittedAccountWritePolicy,
 } from '../crypto/accountScopedCipher.js';
 import {
@@ -215,8 +215,8 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...discussionOperands,
     ...sessionBatchOperands,
     ...(teamCredentialResourceId === undefined ? {} : { teamCredentialResourceId }),
-    payload: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ material: params.material, randomBytes: params.randomBytes,
-      writeRule, kind, payload }) },
+    payload: { t: 'encrypted', c: sealExternalActionTransportCiphertext({ material: params.material, randomBytes: params.randomBytes,
+      framing: params.writePolicy, payload }) },
     ...(managedAdmission ? { managedAdmission } : {}),
     ...(workspaceSyncAdmission ? { workspaceSyncAdmission } : {}),
     ...(params.sessionSpawnAdmission ? { sessionSpawnAdmission: params.sessionSpawnAdmission } : {}),
@@ -388,8 +388,8 @@ export function prepareExternalActionResponseV2(params: ResponseSealOptions & Re
     requestPayloadDigest: computeCanonicalDomainSeparatedDigest('happier:external_action_request:v2', [params.request.payload.c]),
     execution: projected.response.execution });
   const response: ExternalActionResponseEnvelopeV2 = { v: 2, actionId: payload.actionId, requestId: payload.requestId,
-    payload: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ material: params.material, randomBytes: params.randomBytes,
-      writeRule: frameOf(params.request.payload.c), kind, payload }) } };
+    payload: { t: 'encrypted', c: sealExternalActionTransportCiphertext({ material: params.material, randomBytes: params.randomBytes,
+      framing: { requestCiphertext: params.request.payload.c }, payload }) } };
   const body = JSON.stringify(response);
   return { response, body, byteLength: measurePluginJsonUtf8Bytes(body, 'externalActionResponse') };
 }

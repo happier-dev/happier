@@ -15,7 +15,7 @@ import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actio
 import type { ReviewCommentPrincipalHeaderV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentCreateResponseV1Schema, ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { prepareWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import type { AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -152,7 +152,8 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
             axios.defaults.adapter = adapter;
             try {
                 const execute = createCliReviewCommentActionExecutorFromCredentials({ credentials: { token, encryption: null },
-                    resolveAccountId: () => account.id, resolveAccountEncryptionMode: async () => 'plain',
+                    resolveAccountId: () => account.id,
+                    resolveAccountStorage: async () => ({ mode: 'plain', material: null, admittedWritePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }) }),
                     resolvePrincipalSigningContext: async () => ({ machineId: attack === 'machine' ? otherMachineId : machineId,
                         installationId: attack === 'machine' ? otherInstallationId : installationId,
                         privateKeyBase64Url: Buffer.from(keyPair.secretKey).toString('base64url') }) });
@@ -456,7 +457,9 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
                 let signerMachineId = machineId;
                 const transport = createCliReviewCommentActionExecutorFromCredentials({ credentials: { token,
                     encryption: mode === 'plain' ? null : { type: 'dataKey', publicKey: accountKeys.publicKey, machineKey: accountKeys.secretKey } },
-                    resolveAccountId: () => account.id, resolveAccountEncryptionMode: async () => mode,
+                    resolveAccountId: () => account.id,
+                    resolveAccountStorage: async () => ({ mode, material: mode === 'plain' ? null : material.material,
+                        admittedWritePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }) }),
                     resolvePrincipalSigningContext: async () => ({ machineId: signerMachineId,
                         installationId: signerMachineId === machineId ? installationId : otherInstallationId,
                         privateKeyBase64Url: Buffer.from(keyPair.secretKey).toString('base64url') }) });

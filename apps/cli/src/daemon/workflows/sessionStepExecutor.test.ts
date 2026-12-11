@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAutomaticApprovalContinuation } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { artifactKindListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
@@ -105,7 +106,7 @@ function installWorkflowLaunchProfileAccount(
   const record = ProfileRecordV1Schema.parse({ v: 1, id: profile.id, enabled: true, promptStack: [], secretBindings: {},
     definition: { kind: 'inline', profile } });
   const page = ProfileRowsListResponseV1Schema.parse({ status: 'listed', rows: [{ id: record.id, revision: 1,
-    content: sealProfileRecordContentV1({ mode: 'plain', material: null, record }) }],
+    content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record }) }],
     nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } });
   const read = readiness.get.getMockImplementation()!;
   // Only the Home HTTP boundary is supplied; Profile opening and start admission stay real.

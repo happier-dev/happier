@@ -1,4 +1,4 @@
-import type { AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy, ReadAccountScopedPredecessorHistory } from '../crypto/accountScopedCipher.js';
 import { SavedSecretCatalogReferenceCensusV1Schema, type SharedSavedSecretCreateInputV1,
   type SavedSecretCatalogReferenceCensusV1 } from '../account/settings/savedSecretResourceActionsV1.js';
 import type { LegacyRemoteHostRecordV1, RemoteHostRecordV1, RemoteHostCatalogRecordV1, RemoteHostCatalogSnapshotV1,
@@ -8,7 +8,8 @@ import { loadRemoteHostCatalogV1, readRetainedRemoteHostCatalogV1, RemoteHostCat
 
 export type RemoteHostRetainedSourceV1 = Readonly<{ version: number; raw: Readonly<Record<string, unknown>> }>;
 export type RemoteHostCatalogProjectionPortsV1 = Readonly<{
-  mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; signal?: AbortSignal;
+  mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; writePolicy: AdmittedAccountWritePolicy;
+  readPredecessorHistory?: ReadAccountScopedPredecessorHistory; signal?: AbortSignal;
   assertCurrent(): void;
   readRow(): Promise<RemoteHostCatalogRowReadResponseV1>;
   readSource(): Promise<RemoteHostRetainedSourceV1>;
@@ -39,7 +40,7 @@ function sameHostSource(legacy: LegacyRemoteHostRecordV1, current: RemoteHostRec
 export const loadRemoteHostCatalogProjectionV1: RemoteHostCatalogProjectionLoaderV1 = async input => {
   const assertCurrent = () => { input.signal?.throwIfAborted(); input.assertCurrent(); };
   const project = (row: RemoteHostCatalogRowReadResponseV1) => loadRemoteHostCatalogV1({
-    mode: input.mode, material: input.material, signal: input.signal, readRow: async () => row,
+    mode: input.mode, material: input.material, readPredecessorHistory: input.readPredecessorHistory, signal: input.signal, readRow: async () => row,
   });
   // Return publication promises outside the domain catch so caller admission
   // refusals preserve their type instead of becoming generic catalog failures.
@@ -102,7 +103,7 @@ export const loadRemoteHostCatalogProjectionV1: RemoteHostCatalogProjectionLoade
         return publish({ status: 'unavailable', reason: 'remote_host_source_changed' });
       }
       const packet = { mutation: RemoteHostCatalogRowMutationV1Schema.parse({ expectedRevision: 'absent', sourceSettingsVersion: source.version,
-        content: sealRemoteHostCatalogContentV1({ mode: input.mode, material: input.material, record }),
+        content: sealRemoteHostCatalogContentV1({ mode: input.mode, material: input.material, writePolicy: input.writePolicy, record }),
         referencedSavedSecretRevisions: prepared.referencedSavedSecretRevisions,
       }), ...(prepared.resources.length ? { savedSecretResources: prepared.resources,
         referenceCensus: SavedSecretCatalogReferenceCensusV1Schema.parse({ scope: 'catalogs', accountMode: input.mode, catalogs: {},

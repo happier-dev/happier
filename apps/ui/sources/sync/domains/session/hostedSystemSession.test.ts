@@ -1,4 +1,6 @@
+import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import {
     createPlainSessionOwnerMetadataEnvelopeV1,
@@ -115,7 +117,7 @@ describe('createHostedSystemSessionEnsurer', () => {
         const routes: string[] = [];
         const result = await createSessionCreateOrLoad({
             credentials, accountMode: 'e2ee', encryption,
-            accountOwnerContent: { material, writePolicy: { accountScopedWriteV2At: 123 } },
+            accountOwnerContent: { material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 123 }) },
             selfBirthTarget: { machineId: 'target-machine', installationId: 'target-installation' },
             tag: 'current-owner', metadata: { name: 'Rooted Session', path: '/private/birth' },
             randomBytes: tweetnacl.randomBytes, assertCurrent: () => {},
@@ -141,6 +143,7 @@ describe('createHostedSystemSessionEnsurer', () => {
         const encryption = await createEncryptionFromAuthCredentials(credentials);
         const routes: string[] = [];
         const result = await createSessionCreateOrLoad({
+            accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials),
             credentials, accountMode: 'e2ee', encryption,
             selfBirthTarget: { machineId: 'target-machine', installationId: 'target-installation' },
             tag: 'self-birth', metadata: { name: 'Rooted Session' }, randomBytes: tweetnacl.randomBytes, assertCurrent: () => {},
@@ -171,6 +174,7 @@ describe('createHostedSystemSessionEnsurer', () => {
         const credentials = accountMode === 'plain' ? { token: 'requester-token' } : createDataKeyCredentials();
         const encryption = accountMode === 'e2ee' ? await createEncryptionFromAuthCredentials(credentials) : null;
         await createSessionCreateOrLoad({
+            accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture(accountMode, credentials),
             credentials, accountMode, encryption,
             tag: 'timing-birth', metadata: { path: '/private-workspace', host: 'private-host',
                 forkV1: { v: 1, parentSessionId: 'private-parent', parentCutoffSeqInclusive: 7,
@@ -194,6 +198,7 @@ describe('createHostedSystemSessionEnsurer', () => {
         const tag = deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'browser-template-copy' });
         let posted: Record<string, unknown> | undefined;
         const result = await createSessionCreateOrLoad({
+            accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture(accountMode, accountMode === 'plain' ? { token: 'requester-token' } : createDataKeyCredentials('requester-token')),
             credentials: accountMode === 'plain' ? { token: 'requester-token' } : createDataKeyCredentials('requester-token'),
             accountMode, encryption: accountMode === 'e2ee' ? createEncryptionFixture() : null,
             tag, metadata: { name: 'My copy' }, randomBytes: length => new Uint8Array(length).fill(4), assertCurrent: () => {},
@@ -212,6 +217,7 @@ describe('createHostedSystemSessionEnsurer', () => {
         let current = true;
         const input = {
             credentials: { token: 'requester-token' }, accountMode: 'plain', encryption: null,
+            accountOwnerContent: { material: null, writePolicy: admitAccountWritePolicy({ mode: 'plain' }) },
             tag: 'action:requester-creation', metadata: {},
             randomBytes: (length: number) => new Uint8Array(length),
             assertCurrent: () => { if (!current) throw new Error('scope_changed'); },
@@ -504,6 +510,7 @@ describe('createHostedSystemSessionEnsurer', () => {
         const request = vi.fn();
 
         await expect(createSessionCreateOrLoad({
+            accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', createLegacyCredentials()),
             credentials: createLegacyCredentials(),
             accountMode: 'e2ee',
             encryption,
@@ -761,7 +768,7 @@ it.each([{ accountMode: 'plain', recipientReady: false }, { accountMode: 'e2ee',
     const signing = tweetnacl.sign.keyPair();
     const calls: string[] = [];
     let posted: unknown;
-    await createSessionCreateOrLoad({ credentials, accountMode, encryption, tag: 'selected-birth', metadata: { name: 'Bot' },
+    await createSessionCreateOrLoad({ accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture(accountMode, credentials), credentials, accountMode, encryption, tag: 'selected-birth', metadata: { name: 'Bot' },
         initialAccess, primaryTeamId: 'team', organizationPlacement, teamCredentialBindings: [], manager: { sessionId: 'lead' },
         randomBytes: tweetnacl.randomBytes, assertCurrent: () => {},
         request: async (path, init) => {

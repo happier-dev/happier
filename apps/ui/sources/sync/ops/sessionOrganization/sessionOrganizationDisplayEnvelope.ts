@@ -1,4 +1,6 @@
-import { openSessionOrganizationDisplayEnvelopeV1, prepareSessionOrganizationDisplayEnvelopeForAccountModeV1, SessionOrganizationContentEnvelopeSchema, type SessionOrganizationContentEnvelope, type SessionOrganizationDisplayState as ProtocolSessionOrganizationDisplayState } from '@happier-dev/protocol/sessions/organization/content';
+import { createSessionOrganizationDisplayReaderV1, openSessionOrganizationDisplayEnvelopeV1, prepareSessionOrganizationDisplayEnvelopeForAccountModeV1, SessionOrganizationContentEnvelopeSchema, type SessionOrganizationContentEnvelope, type SessionOrganizationDisplayState as ProtocolSessionOrganizationDisplayState } from '@happier-dev/protocol/sessions/organization/content';
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AccountEncryptionMigrateSessionOrganizationDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 import type { SessionOrganizationAccountEncryptionMigrationInventory } from '@happier-dev/protocol/sessions/organization/accountEncryptionMigrationInventory';
 import type { SessionOrganizationFolder } from '@happier-dev/protocol/sessions/organization/folders';
@@ -7,13 +9,10 @@ import type { SessionOrganizationSnapshot } from '@happier-dev/protocol/sessions
 import type { SessionOrganizationTag } from '@happier-dev/protocol/sessions/organization/tags';
 import type { SessionOrganizationSessionAppearance } from '@happier-dev/protocol/sessions/organization/appearances';
 
-import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
-import {
-    isTokenOnlyAuthCredentials,
-    type AuthCredentials,
-} from '@/auth/storage/tokenStorage';
+import { isTokenOnlyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
+import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { AccountStorageCurrentnessUnavailableError, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import type {
@@ -26,47 +25,33 @@ import type {
 } from '@/sync/domains/session/organization/types';
 
 type PlainSessionOrganizationDisplayEnvelope = Extract<SessionOrganizationContentEnvelope, { t: 'plain' }>;
-type EncryptedSessionOrganizationDisplayEnvelope = Extract<SessionOrganizationContentEnvelope, { t: 'encrypted' }>;
+type SessionOrganizationDisplayScope = Readonly<{
+    credentials: AuthCredentials;
+    serverId?: string;
+    serverUrl?: string;
+    request?: (path: string, init?: RequestInit) => Promise<Response>;
+}>;
 
-function sealDisplayPayload(params: Readonly<{
-    machineKey: Uint8Array;
-    payload: unknown;
-}>): string {
-    const envelope = prepareSessionOrganizationDisplayEnvelopeForAccountModeV1({
-        accountMode: 'e2ee',
-        material: { type: 'dataKey', machineKey: params.machineKey },
-        envelope: plainEnvelope(params.payload),
-        randomBytes: getRandomBytes,
-    });
-    if (envelope?.t !== 'encrypted') throw new Error('Session organization display was not sealed');
-    return envelope.c;
+function displayScopeRequest(scope: SessionOrganizationDisplayScope) {
+    return scope.request ?? (scope.serverUrl
+        ? createServerFetchAtEndpoint({
+            endpointUrl: scope.serverUrl,
+            runtimeOrigin: resolveSavedHomeRuntimeOrigin(scope.serverUrl) ?? undefined,
+            credentials: scope.credentials,
+        })
+        : undefined);
 }
 
-function openDisplayPayload(params: Readonly<{
-    machineKey: Uint8Array;
-    ciphertext: string;
-}>): Readonly<
-    | { status: 'opened'; value: unknown }
-    | { status: 'unreadable' }
-> {
-    const opened = openSessionOrganizationDisplayEnvelopeV1({
-        material: { type: 'dataKey', machineKey: params.machineKey },
-        envelope: { t: 'encrypted', c: params.ciphertext },
-    });
-    return opened.status === 'available'
-        ? { status: 'opened', value: opened.value }
-        : { status: 'unreadable' };
-}
-
-async function getAccountMachineKey(credentials: AuthCredentials): Promise<Uint8Array> {
-    const encryption = await createEncryptionFromAuthCredentials(credentials);
-    return encryption.getContentPrivateKey();
-}
-
-async function getAccountMachineKeyForRead(credentials: AuthCredentials): Promise<Uint8Array | null> {
-    return isTokenOnlyAuthCredentials(credentials)
-        ? null
-        : await getAccountMachineKey(credentials);
+async function captureDisplayReader(scope: SessionOrganizationDisplayScope) {
+    try {
+        const storage = await resolveAccountScopedStorageContext(scope.credentials, {
+            usage: 'identity', allowPredecessorHome: true, request: displayScopeRequest(scope), serverId: scope.serverId, serverUrl: scope.serverUrl,
+        });
+        return createSessionOrganizationDisplayReaderV1(storage);
+    } catch (error) {
+        if (!(error instanceof AccountStorageCurrentnessUnavailableError)) throw error;
+        return createSessionOrganizationDisplayReaderV1({ material: null });
+    }
 }
 
 function plainEnvelope(value: unknown): PlainSessionOrganizationDisplayEnvelope {
@@ -92,131 +77,46 @@ export type OpenSessionOrganizationDisplayEnvelopeResult = Readonly<{
     displayState: SessionOrganizationDisplayState;
 }>;
 
-export async function prepareSessionOrganizationDisplayEnvelope(params: Readonly<{
-    credentials: AuthCredentials;
-    value: unknown;
-    accountMode?: 'plain' | 'e2ee';
-    serverUrl?: string;
-    request?: (path: string, init?: RequestInit) => Promise<Response>;
-}>): Promise<SessionOrganizationContentEnvelope> {
-    const request = params.request ?? (params.serverUrl
-        ? createServerFetchAtEndpoint({
-            endpointUrl: params.serverUrl,
-            // The saved Home's selected address, so a Keep survives the Account-mode read.
-            runtimeOrigin: resolveSavedHomeRuntimeOrigin(params.serverUrl) ?? undefined,
-            credentials: params.credentials,
-        })
-        : undefined);
-    const accountMode = params.accountMode
-        ?? (await fetchAccountEncryptionMode(params.credentials, { request, usage: 'fresh-authority' })).mode;
-    const envelope = prepareSessionOrganizationDisplayEnvelopeForAccountModeV1({
-        envelope: plainEnvelope(params.value), accountMode,
-        material: accountMode === 'plain' ? null
-            : { type: 'dataKey', machineKey: await getAccountMachineKey(params.credentials) },
-        randomBytes: getRandomBytes,
+export async function captureSessionOrganizationDisplayWriter(params: SessionOrganizationDisplayScope) {
+    const storage = await resolveAccountScopedStorageContext(params.credentials, {
+        usage: 'fresh-authority', allowPredecessorHome: true, request: displayScopeRequest(params), serverId: params.serverId, serverUrl: params.serverUrl,
     });
+    return (envelope: SessionOrganizationContentEnvelope | null | undefined): SessionOrganizationContentEnvelope | null =>
+        prepareSessionOrganizationDisplayEnvelopeForAccountModeV1({
+            envelope, accountMode: storage.mode, material: storage.material, writePolicy: storage.writePolicy, randomBytes: getRandomBytes,
+        });
+}
+
+export async function prepareSessionOrganizationDisplayEnvelope(params: SessionOrganizationDisplayScope & Readonly<{
+    value: unknown;
+}>): Promise<SessionOrganizationContentEnvelope> {
+    const prepare = await captureSessionOrganizationDisplayWriter(params);
+    const envelope = prepare(plainEnvelope(params.value));
     if (!envelope) throw new Error('Session organization display is unavailable');
     return envelope;
 }
 
-export async function prepareSessionOrganizationDisplayEnvelopeForWrite(params: Readonly<{
-    credentials: AuthCredentials;
+export async function prepareSessionOrganizationDisplayEnvelopeForWrite(params: SessionOrganizationDisplayScope & Readonly<{
     envelope: SessionOrganizationContentEnvelope | null | undefined;
-    accountMode?: 'plain' | 'e2ee';
-    serverUrl?: string;
-    request?: (path: string, init?: RequestInit) => Promise<Response>;
 }>): Promise<SessionOrganizationContentEnvelope | null> {
     if (!params.envelope) return null;
     if (params.envelope.t === 'encrypted') return params.envelope;
-    return prepareSessionOrganizationDisplayEnvelope({
-        credentials: params.credentials,
-        value: params.envelope.v,
-        accountMode: params.accountMode,
-        serverUrl: params.serverUrl,
-        request: params.request,
-    });
+    return prepareSessionOrganizationDisplayEnvelope({ ...params, value: params.envelope.v });
 }
 
-export async function openSessionOrganizationDisplayEnvelope(params: Readonly<{
-    credentials: AuthCredentials;
+export async function openSessionOrganizationDisplayEnvelope(params: SessionOrganizationDisplayScope & Readonly<{
     envelope: SessionOrganizationContentEnvelope | null | undefined;
 }>): Promise<OpenSessionOrganizationDisplayEnvelopeResult> {
     const envelope = params.envelope ?? null;
-    if (!envelope) {
-        return {
-            envelope: null,
-            displayState: { status: 'available', value: null },
-        };
+    if (envelope?.t !== 'encrypted') {
+        return { envelope, displayState: openSessionOrganizationDisplayEnvelopeV1({ envelope }) };
     }
-    if (envelope.t === 'plain') {
-        return {
-            envelope,
-            displayState: { status: 'available', value: envelope.v },
-        };
+    const reader = await captureDisplayReader(params);
+    try {
+        return { envelope, displayState: await reader.open(envelope) };
+    } finally {
+        reader.dispose();
     }
-    const machineKey = await getAccountMachineKeyForRead(params.credentials);
-    if (!machineKey) {
-        return {
-            envelope,
-            displayState: {
-                status: 'locked',
-                reason: 'account_key_unavailable',
-            },
-        };
-    }
-    const value = openDisplayPayload({
-        machineKey,
-        ciphertext: (envelope as EncryptedSessionOrganizationDisplayEnvelope).c,
-    });
-    return value.status === 'unreadable'
-        ? {
-            envelope,
-            displayState: {
-                status: 'locked',
-                reason: 'content_unreadable',
-            },
-        }
-        : {
-            envelope,
-            displayState: {
-                status: 'available',
-                value: value.value,
-            },
-        };
-}
-
-function openDisplayEnvelopeWithMachineKey(
-    machineKey: Uint8Array,
-    envelope: SessionOrganizationContentEnvelope | null | undefined,
-): OpenSessionOrganizationDisplayEnvelopeResult {
-    if (!envelope) {
-        return {
-            envelope: null,
-            displayState: { status: 'available', value: null },
-        };
-    }
-    if (envelope.t === 'plain') {
-        return {
-            envelope,
-            displayState: { status: 'available', value: envelope.v },
-        };
-    }
-    const value = openDisplayPayload({ machineKey, ciphertext: envelope.c });
-    return value.status === 'unreadable'
-        ? {
-            envelope,
-            displayState: {
-                status: 'locked',
-                reason: 'content_unreadable',
-            },
-        }
-        : {
-            envelope,
-            displayState: {
-                status: 'available',
-                value: value.value,
-            },
-        };
 }
 
 export async function buildSessionOrganizationAccountEncryptionMigrationDirective(
@@ -225,6 +125,9 @@ export async function buildSessionOrganizationAccountEncryptionMigrationDirectiv
         sourceCredentials: AuthCredentials;
         targetCredentials: AuthCredentials | null;
         toMode: 'plain' | 'e2ee';
+        targetWritePolicy?: AdmittedAccountWritePolicy;
+        sourceMaterial?: AccountScopedContentCryptoMaterial | null;
+        readPredecessorHistory?: () => Promise<RecoverySelectedResealHistory | null>;
     }>,
 ): Promise<AccountEncryptionMigrateSessionOrganizationDirective> {
     const rows = [
@@ -256,84 +159,53 @@ export async function buildSessionOrganizationAccountEncryptionMigrationDirectiv
         );
     }
 
-    const sourceMachineKey = rows.some(
-        ({ row }) => row.display.t === 'encrypted',
-    )
-        ? await getAccountMachineKeyForRead(params.sourceCredentials)
-        : null;
-    if (
-        rows.some(({ row }) => row.display.t === 'encrypted')
-        && !sourceMachineKey
-    ) {
-        throw new Error(
-            'Account encryption material is unavailable for Session Organization source content',
-        );
+    const sourceMaterial = params.toMode === 'plain' ? params.sourceMaterial ?? (
+        isTokenOnlyAuthCredentials(params.sourceCredentials) ? null
+            : resolveAccountScopedCryptoMaterialFromCredentials(params.sourceCredentials, true, true)
+    ) : null;
+    if (params.toMode === 'plain' && !sourceMaterial) {
+        throw new Error('Account encryption material is unavailable for Session Organization source content');
     }
-    if (params.toMode === 'e2ee' && !params.targetCredentials) {
-        throw new Error(
-            'Account encryption material is unavailable for Session Organization target content',
-        );
-    }
-    const targetMachineKey = params.toMode === 'e2ee'
-        ? await getAccountMachineKey(params.targetCredentials!)
+    const target = params.toMode === 'e2ee' && params.targetCredentials && params.targetWritePolicy
+        ? { material: resolveAccountScopedCryptoMaterialFromCredentials(params.targetCredentials, true, true), policy: params.targetWritePolicy }
         : null;
+    if (params.toMode === 'e2ee' && !target) {
+        throw new Error('Account encryption material is unavailable for Session Organization target content');
+    }
 
-    const reseal = (
-        envelope: SessionOrganizationContentEnvelope,
-    ): SessionOrganizationContentEnvelope => {
-        const sourceValue = envelope.t === 'plain'
-            ? { status: 'opened' as const, value: envelope.v }
-            : openDisplayPayload({
-                machineKey: sourceMachineKey!,
-                ciphertext: envelope.c,
-            });
-        if (sourceValue.status === 'unreadable') {
-            throw new Error(
-                'Session Organization source display content is unreadable',
-            );
-        }
-        return params.toMode === 'plain'
-            ? plainEnvelope(sourceValue.value)
-            : {
-                t: 'encrypted',
-                c: sealDisplayPayload({
-                    machineKey: targetMachineKey!,
-                    payload: sourceValue.value,
-                }),
-            };
+    const source = createSessionOrganizationDisplayReaderV1({ material: sourceMaterial, readPredecessorHistory: params.readPredecessorHistory });
+    const reseal = async (envelope: SessionOrganizationContentEnvelope): Promise<SessionOrganizationContentEnvelope> => {
+        const opened = await source.open(envelope);
+        if (opened.status === 'locked') throw new Error('Session Organization source display content is unreadable');
+        const plain = plainEnvelope(opened.value);
+        if (!target) return plain;
+        const sealed = prepareSessionOrganizationDisplayEnvelopeForAccountModeV1({
+            envelope: plain, accountMode: 'e2ee', material: target.material, writePolicy: target.policy, randomBytes: getRandomBytes,
+        });
+        if (!sealed) throw new Error('Session Organization target display content is unavailable');
+        return sealed;
     };
 
-    return {
-        action: 'migrate',
-        expectedVersion: params.inventory.version,
-        folders: params.inventory.folders.map((folder) => ({
-            folderId: folder.folderId,
-            expectedDisplay: folder.display,
-            display: reseal(folder.display),
-        })),
-        tags: params.inventory.tags.map((tag) => ({
-            tagId: tag.tagId,
-            expectedDisplay: tag.display,
-            display: reseal(tag.display),
-        })),
-        labels: params.inventory.labels.map((label) => ({
-            labelKind: label.labelKind,
-            scopeKey: label.scopeKey,
-            expectedDisplay: label.display,
-            display: reseal(label.display),
-        })),
-        ...(params.inventory.sessionAppearances ? {
-            sessionAppearances: params.inventory.sessionAppearances.map((appearance) => ({
-                sessionId: appearance.sessionId,
-                expectedDisplay: appearance.display,
-                display: reseal(appearance.display),
-            })),
-        } : {}),
-    };
+    try {
+        const [folders, tags, labels, sessionAppearances] = await Promise.all([
+            Promise.all(params.inventory.folders.map(async folder => ({ folderId: folder.folderId,
+                expectedDisplay: folder.display, display: await reseal(folder.display) }))),
+            Promise.all(params.inventory.tags.map(async tag => ({ tagId: tag.tagId,
+                expectedDisplay: tag.display, display: await reseal(tag.display) }))),
+            Promise.all(params.inventory.labels.map(async label => ({ labelKind: label.labelKind, scopeKey: label.scopeKey,
+                expectedDisplay: label.display, display: await reseal(label.display) }))),
+            params.inventory.sessionAppearances && Promise.all(params.inventory.sessionAppearances.map(async appearance => ({
+                sessionId: appearance.sessionId, expectedDisplay: appearance.display, display: await reseal(appearance.display),
+            }))),
+        ]);
+        return { action: 'migrate', expectedVersion: params.inventory.version, folders, tags, labels,
+            ...(sessionAppearances === undefined ? {} : { sessionAppearances }) };
+    } finally {
+        source.dispose();
+    }
 }
 
-export async function openSessionOrganizationFolderDisplay(params: Readonly<{
-    credentials: AuthCredentials;
+export async function openSessionOrganizationFolderDisplay(params: SessionOrganizationDisplayScope & Readonly<{
     folder: SessionOrganizationFolder;
 }>): Promise<UiSessionOrganizationFolder> {
     const unavailableDisplayState = mapProtocolUnavailableDisplayState(params.folder.displayState);
@@ -344,7 +216,7 @@ export async function openSessionOrganizationFolderDisplay(params: Readonly<{
         };
     }
     const opened = await openSessionOrganizationDisplayEnvelope({
-        credentials: params.credentials,
+        ...params,
         envelope: params.folder.display,
     });
     return {
@@ -354,8 +226,7 @@ export async function openSessionOrganizationFolderDisplay(params: Readonly<{
     };
 }
 
-export async function openSessionOrganizationTagDisplay(params: Readonly<{
-    credentials: AuthCredentials;
+export async function openSessionOrganizationTagDisplay(params: SessionOrganizationDisplayScope & Readonly<{
     tag: SessionOrganizationTag;
 }>): Promise<UiSessionOrganizationTag> {
     const unavailableDisplayState = mapProtocolUnavailableDisplayState(params.tag.displayState);
@@ -366,7 +237,7 @@ export async function openSessionOrganizationTagDisplay(params: Readonly<{
         };
     }
     const opened = await openSessionOrganizationDisplayEnvelope({
-        credentials: params.credentials,
+        ...params,
         envelope: params.tag.display,
     });
     return {
@@ -376,8 +247,7 @@ export async function openSessionOrganizationTagDisplay(params: Readonly<{
     };
 }
 
-export async function openSessionOrganizationLabelDisplay(params: Readonly<{
-    credentials: AuthCredentials;
+export async function openSessionOrganizationLabelDisplay(params: SessionOrganizationDisplayScope & Readonly<{
     label: SessionOrganizationLabel;
 }>): Promise<UiSessionOrganizationLabel> {
     const unavailableDisplayState = mapProtocolUnavailableDisplayState(params.label.displayState);
@@ -388,7 +258,7 @@ export async function openSessionOrganizationLabelDisplay(params: Readonly<{
         };
     }
     const opened = await openSessionOrganizationDisplayEnvelope({
-        credentials: params.credentials,
+        ...params,
         envelope: params.label.display,
     });
     return {
@@ -398,8 +268,7 @@ export async function openSessionOrganizationLabelDisplay(params: Readonly<{
     };
 }
 
-export async function openSessionOrganizationSnapshotDisplayEnvelopes(params: Readonly<{
-    credentials: AuthCredentials;
+export async function openSessionOrganizationSnapshotDisplayEnvelopes(params: SessionOrganizationDisplayScope & Readonly<{
     snapshot: SessionOrganizationSnapshot;
 }>): Promise<UiSessionOrganizationSnapshot> {
     const { sessionAppearances, ...snapshot } = params.snapshot;
@@ -415,85 +284,27 @@ export async function openSessionOrganizationSnapshotDisplayEnvelopes(params: Re
         || (sessionAppearances ?? []).some(
             (appearance) => !appearance.displayState && appearance.display?.t === 'encrypted',
         );
-    const machineKey = hasEncryptedDisplay
-        ? await getAccountMachineKeyForRead(params.credentials)
-        : null;
-    const open = (
-        envelope: SessionOrganizationContentEnvelope | null,
-    ): OpenSessionOrganizationDisplayEnvelopeResult => {
-        if (envelope?.t === 'encrypted' && !machineKey) {
-            return {
-                envelope,
-                displayState: {
-                    status: 'locked',
-                    reason: 'account_key_unavailable',
-                },
-            };
-        }
-        return machineKey
-            ? openDisplayEnvelopeWithMachineKey(machineKey, envelope)
-            : {
-                envelope,
-                displayState: {
-                    status: 'available',
-                    value: envelope?.t === 'plain' ? envelope.v : null,
-                },
-            };
-    };
-    const folders = params.snapshot.folders.map((folder) => {
-        const unavailableDisplayState = mapProtocolUnavailableDisplayState(folder.displayState);
-        const opened = unavailableDisplayState
-            ? { envelope: folder.display, displayState: unavailableDisplayState }
-            : open(folder.display);
-        return {
-            ...folder,
-            display: opened.envelope,
-            displayState: opened.displayState,
-        };
+    const reader = hasEncryptedDisplay ? await captureDisplayReader(params) : createSessionOrganizationDisplayReaderV1({});
+    const open = async <T extends Readonly<{ display: SessionOrganizationContentEnvelope | null; displayState?: ProtocolSessionOrganizationDisplayState }>>(row: T) => ({
+        ...row,
+        displayState: mapProtocolUnavailableDisplayState(row.displayState) ?? await reader.open(row.display),
     });
-    const tags = params.snapshot.tags.map((tag) => {
-        const unavailableDisplayState = mapProtocolUnavailableDisplayState(tag.displayState);
-        const opened = unavailableDisplayState
-            ? { envelope: tag.display, displayState: unavailableDisplayState }
-            : open(tag.display);
-        return {
-            ...tag,
-            display: opened.envelope,
-            displayState: opened.displayState,
-        };
-    });
-    const labels = params.snapshot.labels.map((label) => {
-        const unavailableDisplayState = mapProtocolUnavailableDisplayState(label.displayState);
-        const opened = unavailableDisplayState
-            ? { envelope: label.display, displayState: unavailableDisplayState }
-            : open(label.display);
-        return {
-            ...label,
-            display: opened.envelope,
-            displayState: opened.displayState,
-        };
-    });
-
-    return {
-        ...snapshot,
-        folders,
-        tags,
-        labels,
-        ...(sessionAppearances === undefined ? {} : {
-            sessionAppearances: sessionAppearances.map(appearance => ({
-                ...appearance,
-                displayState: mapProtocolUnavailableDisplayState(appearance.displayState) ?? open(appearance.display).displayState,
-            })),
-        }),
-    };
+    try {
+        const [folders, tags, labels, appearances] = await Promise.all([
+            Promise.all(snapshot.folders.map(open)), Promise.all(snapshot.tags.map(open)),
+            Promise.all(snapshot.labels.map(open)), sessionAppearances && Promise.all(sessionAppearances.map(open)),
+        ]);
+        return { ...snapshot, folders, tags, labels, ...(appearances === undefined ? {} : { sessionAppearances: appearances }) };
+    } finally {
+        reader.dispose();
+    }
 }
 
-export async function openSessionOrganizationSessionAppearanceDisplay(params: Readonly<{
-    credentials: AuthCredentials;
+export async function openSessionOrganizationSessionAppearanceDisplay(params: SessionOrganizationDisplayScope & Readonly<{
     appearance: SessionOrganizationSessionAppearance;
 }>): Promise<UiSessionOrganizationSessionAppearance> {
     const unavailableDisplayState = mapProtocolUnavailableDisplayState(params.appearance.displayState);
     if (unavailableDisplayState) return { ...params.appearance, displayState: unavailableDisplayState };
-    const opened = await openSessionOrganizationDisplayEnvelope({ credentials: params.credentials, envelope: params.appearance.display });
+    const opened = await openSessionOrganizationDisplayEnvelope({ ...params, envelope: params.appearance.display });
     return { ...params.appearance, displayState: opened.displayState };
 }

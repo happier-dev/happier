@@ -8,7 +8,6 @@ import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/acc
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveEd25519KeyPair, signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import type { ResourceCurrentAccountRecipientV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { decodeBase64, encodeBase64, encrypt, getRandomBytes } from '@/api/encryption';
@@ -115,14 +114,6 @@ describe('Session creation recipient pass key binding', () => {
 
   it('seals the returned Session key that opens its shared metadata to the Team member', async () => {
     const session = returnedRow(sessionKey, encodeBase64(encrypt(sessionKey, 'dataKey', { v: 1 })));
-    if (!pqcWriterActivationEnabled) {
-      const pass = runPass(session);
-      await pass.result;
-      expect(pass.sealed.map(envelope => openEncryptedDataKeyEnvelopeV1({
-        envelope: decodeBase64(envelope), recipientSecretKeyOrSeed: member.content.secretKey,
-      }))).toEqual([sessionKey]);
-      return;
-    }
 
     const recipient = await createXWingDraft11Recipient(getRandomBytes(32));
     const signingSeed = getRandomBytes(32);

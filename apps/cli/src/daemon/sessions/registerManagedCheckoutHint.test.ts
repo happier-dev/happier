@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -64,7 +65,7 @@ describe('managed checkout hint publication', () => {
         if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
           signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0,
           recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
-        const fields = buildSessionMetadataEnvelopeFields({ credentials: { token: 'owner-token', encryption: null },
+        const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token: 'owner-token', encryption: null },
           accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata: current, agentState: null });
         return { status: 200, data: { session: createSessionRecordFixture({ id: 'session', encryptionMode: 'plain',
           metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,

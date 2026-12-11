@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createHash } from "crypto";
 import type { FastifyRequest } from "fastify";
@@ -219,6 +220,7 @@ describe("publicShareRoutes plaintext sessions (integration)", () => {
             sessionMode: "plain", display: semantic.shared,
         });
         const ownerDisplay = sealSessionOwnerDisplayEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
             accountMode: "e2ee", display: semantic.owner, material, randomBytes,
         });
         if (!sharedDisplay.ok || sharedDisplay.envelope.t !== "plain" || !ownerDisplay.ok || ownerDisplay.envelope.t !== "encrypted") {
@@ -231,7 +233,7 @@ describe("publicShareRoutes plaintext sessions (integration)", () => {
         await db.session.create({ data: {
             id: sessionId, accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: "plain",
             metadata: JSON.stringify(sharedMetadata), metadataVersion: 0, metadataLayoutVersion: 1,
-            ownerMetadata: JSON.stringify(sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata, material, randomBytes })),
+            ownerMetadata: JSON.stringify(sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata, material, randomBytes })),
             agentState: "owner-private-agent-state", agentStateVersion: 9,
             displayProjectionV1: JSON.stringify(displayProjectionV1),
         } });

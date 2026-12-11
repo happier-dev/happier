@@ -326,7 +326,7 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
 
     const material = accountEncryption.material.material;
     const accountId = await resolveAccountId(args.signal);
-    const writeRule = accountEncryption.writePolicy.writeRule;
+    const { writePolicy } = accountEncryption;
     const evidence = buildAutomationConversationOccurrenceEvidenceV1({
       accountMode: 'e2ee',
       bindingId: input.bindingId,
@@ -351,7 +351,7 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
         replyContextEnvelope: sealAutomationConversationReplyContextStoredEnvelopeV1({
           mode: 'e2ee',
           material,
-          writeRule,
+          writePolicy,
           randomBytes,
           correspondence: { automationId: input.automationId, occurrenceKey },
           opaqueContext: input.resultDelivery.opaqueContext,
@@ -361,10 +361,10 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
       const { pullRequest: _privateSelection, ...correspondence } = input.hostEvidence;
       return correspondence;
     })();
-    const accountEnvelope = sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({ material, writeRule, evidence, randomBytes });
+    const accountEnvelope = sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({ material, writePolicy, evidence, randomBytes });
     const executionEvidence = { ...evidence, observationReceivedAt: Date.now() };
     const installationEvidence = scopedTrigger && await writeInstallationEvidence?.({
-      accountId, automationId: input.automationId, material, writeRule, randomBytes, accountEnvelope,
+      accountId, automationId: input.automationId, material, writeRule: writePolicy.writeRule, randomBytes, accountEnvelope,
       evidence: executionEvidence, signal: args.signal,
       occurrence: { triggerId: scopedTrigger.triggerId, triggerRevision: scopedTrigger.triggerRevision, occurrenceKey },
     });
@@ -382,7 +382,7 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
         triggerEvidenceEnvelope: installationEvidence ?? accountEnvelope,
         executionTriggerEvidenceEnvelope: sealAutomationRunTriggerEvidenceEnvelopeV1({
           material,
-          writeRule,
+          writePolicy,
           randomBytes,
           evidence: executionEvidence,
         }),

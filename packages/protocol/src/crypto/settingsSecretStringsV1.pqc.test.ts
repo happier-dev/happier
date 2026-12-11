@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest';
 
+import { admitAccountWritePolicy } from './accountScopedCipher.js';
+
 import {
   decryptSecretValueForAccount,
   deriveSettingsSecretsKeySetV1,
@@ -26,14 +28,23 @@ it('accepts and opens strict enc-v2 secret strings independently of the write po
     .toBeNull();
 });
 
+it('refuses to write a nested Settings secret without Account write admission', () => {
+  const missing = { material, randomBytes } as Parameters<typeof encryptSecretStringForAccount>[1];
+  expect(() => encryptSecretStringForAccount(plaintext, missing)).toThrow(TypeError);
+});
+
 it('writes and selectively re-seals only when the Account write policy uses v2', () => {
   const priorKeys = deriveSettingsSecretsKeySetV1(material);
   const prior = encryptSecretStringV1(plaintext, priorKeys.writeKey, randomBytes);
-  expect(encryptSecretStringForAccount(plaintext, { material, randomBytes })).toEqual(prior);
-  expect(encryptSecretStringForAccount(plaintext, { material, randomBytes, accountScopedWriteV2At: 1 })).toEqual(encryptedValue);
+  expect(encryptSecretStringForAccount(plaintext, { material, randomBytes,
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+  })).toEqual(prior);
+  expect(encryptSecretStringForAccount(plaintext, { material, randomBytes,
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+  })).toEqual(encryptedValue);
   const unrelated = { c: prior.c, provider: 'preserve' };
   const input = { secrets: [{ _isSecretValue: true, encryptedValue: prior, reference: 'keep' }], unrelated };
-  const activated = { material, randomBytes, accountScopedWriteV2At: 1 };
+  const activated = { material, randomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) };
   const resealed = resealAccountSettingsSecrets(input, activated);
   expect(resealed).toEqual({ value: { ...input, secrets: [{ _isSecretValue: true, encryptedValue, reference: 'keep' }] }, changed: true, complete: true });
   expect(resealed.value.unrelated).toBe(unrelated);

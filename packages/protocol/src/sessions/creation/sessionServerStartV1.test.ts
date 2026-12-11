@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  admitAccountWritePolicy,
   createAccountScopedCryptoMaterialSnapshotV1,
   sealAccountScopedBlobCiphertext,
 } from '../../crypto/accountScopedCipher.js';
@@ -97,7 +98,7 @@ describe('SessionServerStartSpawnDraftV1Schema', () => {
     const encryptedRequestEnvelope = {
       t: 'encrypted' as const,
       c: sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'automation_session_start_request' as never,
         material: material.material,
         // This is intentionally not a Session V2 input. The server must only
@@ -160,7 +161,7 @@ describe('SessionServerStartSpawnDraftV1Schema', () => {
       requestEnvelope: {
         t: 'encrypted',
         c: sealAccountScopedBlobCiphertext({
-          writeRule: 'predecessor',
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
           kind: 'automation_session_start_request' as never,
           material: material.material,
           payload: { opaqueToServer: true },

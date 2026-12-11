@@ -1,13 +1,14 @@
-import type { AccountPetEntryOpenModeV1 } from '@happier-dev/protocol/pets/accountPetEncryptionV1';
-
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { fetchAccountEncryptionIdentity, type AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
-import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import type { AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
+import { resolveAccountScopedStorageContext, type AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
+import { AccountStorageCurrentnessUnavailableError } from '@/sync/encryption/accountStorageReadFailure';
 import type { ServerFetch } from '@/sync/http/client';
 import { shouldRetryError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 
+export type AccountPetReadOptions = Readonly<{ request?: ServerFetch; serverId?: string; serverUrl?: string; signal?: AbortSignal }>;
+
 export type AccountPetReadAdmission =
-    | Readonly<{ status: 'ready'; account: AccountPetEntryOpenModeV1 }>
+    | Readonly<{ status: 'ready'; account: AccountScopedStorageContext }>
     | Readonly<{
         status: 'unavailable';
         reason: 'custom_pet_sync_unavailable';
@@ -26,21 +27,25 @@ const UNAVAILABLE: AccountPetReadAdmission = Object.freeze({
  */
 export async function resolveAccountPetReadAdmission(
     credentials: AuthCredentials | null | undefined,
-    options: Readonly<{ request?: ServerFetch; usage?: AccountEncryptionReadUsage }> = {},
+    options: AccountPetReadOptions & Readonly<{ usage?: AccountEncryptionReadUsage }> = {},
 ): Promise<AccountPetReadAdmission> {
     if (!credentials) return UNAVAILABLE;
 
     try {
         // Reads borrow the admitted identity; the Home admits each request against persisted mode.
         // Writes pass `fresh-authority` because they seal under the observed mode.
-        const currentness = await fetchAccountEncryptionIdentity(credentials, {
-            ...(options.request ? { request: options.request } : {}),
+        const account = await resolveAccountScopedStorageContext(credentials, {
+            ...options,
+            allowPredecessorHome: true,
             usage: options.usage ?? 'identity',
         });
-        if (currentness.mode === 'plain') return { status: 'ready', account: { mode: 'plain' } };
-        const snapshot = resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials, accountCurrentness: currentness });
-        return snapshot ? { status: 'ready', account: { mode: 'e2ee', material: snapshot.material } } : UNAVAILABLE;
+        return { status: 'ready', account };
     } catch (error) {
+        options.signal?.throwIfAborted();
+        if (error instanceof AccountStorageCurrentnessUnavailableError) {
+            if (error.reason === 'unreachable' && shouldRetryError(error.cause)) throw error.cause ?? error;
+            return UNAVAILABLE;
+        }
         if (shouldRetryError(error)) throw error;
         return UNAVAILABLE;
     }

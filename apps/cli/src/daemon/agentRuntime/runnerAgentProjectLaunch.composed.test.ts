@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { mkdir, rename, symlink, unlink, writeFile } from 'node:fs/promises';
@@ -148,7 +149,7 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
         if (path === '/v1/account/entity-rows/profiles/reference-guard') return { status: 200, data: { status: 'ready', revision: 1 } };
         if (path === '/v1/account/entity-rows/profiles/transfer') return { status: 200, data: { status: 'absent' } };
         if (path === '/v1/account/entity-rows/profiles') return { status: 200, data: { status: 'listed',
-          rows: [{ id: profile.id, revision: 1, content: sealProfileRecordContentV1({ mode: 'plain', material: null, record: profile }) }],
+          rows: [{ id: profile.id, revision: 1, content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record: profile }) }],
           nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } } };
         if (path === '/v1/account/authoring-memory/lastUsedProfile') return { status: 200, data: { status: 'absent' } };
       }

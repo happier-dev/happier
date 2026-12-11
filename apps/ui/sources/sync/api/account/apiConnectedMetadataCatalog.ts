@@ -11,11 +11,9 @@ import {
     type ConnectedPresentationRecordV1, type ConnectedAcknowledgementsRecordV1,
     type QualifiedConnectedEntityRef, type QualifiedAcknowledgementSubject, type LegacyConnectedMetadataInventoryV1,
 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { CapturedAccountSettingsRequest } from './accountSettingsRequest';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageOpeningMaterial } from '@/sync/encryption/accountStorageContext';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { classifyAccountStorageReadFailure, resolveAccountScopedStorageContext, type AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
 import { readCurrentAccountSettingsRawSnapshot, readRetainedAccountSettingsRaw } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
@@ -85,25 +83,16 @@ export async function apiReadConnectedPresentationRow(captured: CapturedRead, si
 export async function apiReadConnectedAcknowledgementsRow(captured: CapturedRead, signal?: AbortSignal) {
     return rawRead(captured, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, ConnectedAcknowledgementsRowReadResponseV1Schema.parse, acknowledgementRowReads, signal);
 }
-type CatalogStorage = Readonly<{ mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null }>;
+type CatalogStorage = AccountScopedStorageContext;
 async function readCatalogStorage(context: ConnectedMetadataAccountContext, usage: AccountEncryptionReadUsage,
     signal?: AbortSignal): Promise<CatalogStorage> {
-    // Embedded API tokens deliberately have no Account encryption authority.
-    if (context.credentialAuthorityKind === 'api_token') {
-        const { encryption } = await context.resolveAccountEncryption();
-        const { mode } = await resolveAccountStorageContext(context.credentials, {
-            encryption, request: context.request, usage, signal,
-        });
-        context.assertCurrent();
-        return { mode, material: mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials) };
-    }
-    const storage = await resolveAccountStorageOpeningMaterial(context.credentials, {
-        serverId: context.serverId,
-        readIdentity: () => usage === 'identity' && !context.prepareRequest
-            ? context.withAccountEncryptionReadRequest(signal, (request, readSignal) => fetchAccountEncryptionIdentity(context.credentials, {
+    const { encryption } = await context.resolveAccountEncryption();
+    const storage = await resolveAccountScopedStorageContext(context.credentials, {
+        encryption, request: context.request, serverId: context.serverId, signal, usage,
+        ...(usage === 'identity' && context.credentialAuthorityKind !== 'api_token' && !context.prepareRequest
+            ? { readIdentity: () => context.withAccountEncryptionReadRequest(signal, (request, readSignal) => fetchAccountEncryptionIdentity(context.credentials, {
                 request, readTransport: context.readTransport, signal: readSignal, usage,
-            }))
-            : fetchAccountEncryptionIdentity(context.credentials, { request: context.request, signal, usage }),
+            })) } : {}),
     });
     context.assertCurrent();
     return storage;
@@ -174,9 +163,9 @@ async function writeRow(context: ConnectedMetadataAccountContext, route: string,
 }
 function writePresentation(context: ConnectedMetadataAccountContext, input: Write<ConnectedPresentationRecordV1>, signal?: AbortSignal,
     readAuthority = () => readCatalogStorage(context, 'fresh-authority', signal)) {
-    return readAuthority().then(({ mode, material }) => writeRow(context, CONNECTED_PRESENTATION_ROWS_ROUTE_V1,
+    return readAuthority().then(({ mode, material, writePolicy }) => writeRow(context, CONNECTED_PRESENTATION_ROWS_ROUTE_V1,
         ConnectedPresentationRowMutationV1Schema.parse({ expectedRevision: input.expectedRevision,
-            content: sealConnectedPresentationContentV1({ mode, material, record: input.record, randomBytes: getRandomBytes }),
+            content: sealConnectedPresentationContentV1({ mode, material, writePolicy, record: input.record, randomBytes: getRandomBytes }),
             ...(input.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: input.sourceSettingsVersion }) }), signal)).then(result => {
         if (result.status === 'updated') {
             try { applyAcknowledgedConnectedMetadata(context.accountLifetime.scope, { kind: 'presentation', record: input.record },
@@ -188,9 +177,9 @@ function writePresentation(context: ConnectedMetadataAccountContext, input: Writ
 }
 function writeAcknowledgements(context: ConnectedMetadataAccountContext, input: Write<ConnectedAcknowledgementsRecordV1>, signal?: AbortSignal,
     readAuthority = () => readCatalogStorage(context, 'fresh-authority', signal)) {
-    return readAuthority().then(({ mode, material }) => writeRow(context, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1,
+    return readAuthority().then(({ mode, material, writePolicy }) => writeRow(context, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1,
         ConnectedAcknowledgementsRowMutationV1Schema.parse({ expectedRevision: input.expectedRevision,
-            content: sealConnectedAcknowledgementsContentV1({ mode, material, record: input.record, randomBytes: getRandomBytes }),
+            content: sealConnectedAcknowledgementsContentV1({ mode, material, writePolicy, record: input.record, randomBytes: getRandomBytes }),
             ...(input.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: input.sourceSettingsVersion }) }), signal)).then(result => {
         if (result.status === 'updated') {
             try { applyAcknowledgedConnectedMetadata(context.accountLifetime.scope, { kind: 'acknowledgements', record: input.record },
@@ -210,7 +199,8 @@ export async function readConnectedMetadataCatalogInContext(context: ConnectedMe
 async function readConnectedMetadataCatalog(context: ConnectedMetadataAccountContext, signal?: AbortSignal,
     publication?: Publication, maintenance = true, fresh = false): Promise<ConnectedMetadataCatalogV1> {
     return withActionAccountRequestSignal(context, signal, async signal => {
-        const { mode, material } = await readCatalogStorage(context, 'identity', signal);
+        const storage = await readCatalogStorage(context, 'identity', signal);
+        const { mode } = storage;
         const captured: CapturedRead = { request: context.request, isCurrent: context.accountLifetime.isCurrent,
             readTransport: context.readTransport, fresh,
             purpose: fresh ? 'mutation-baseline' : publication ? 'publish-catalog' : 'open-catalog' };
@@ -227,7 +217,7 @@ async function readConnectedMetadataCatalog(context: ConnectedMetadataAccountCon
             onReady(catalog, context.accountLifetime.isCurrent);
             disclosed = catalog;
         } : undefined;
-        const result = await loadConnectedMetadataCatalogV1({ mode, material, signal, presentationOnly: publication?.presentationOnly,
+        const result = await loadConnectedMetadataCatalogV1({ ...storage, signal, presentationOnly: publication?.presentationOnly,
         readPresentationRow: () => apiReadConnectedPresentationRow(captured, signal),
         readAcknowledgementsRow: () => apiReadConnectedAcknowledgementsRow(captured, signal),
         hasPendingCleanup: publication?.hasPendingCleanup,

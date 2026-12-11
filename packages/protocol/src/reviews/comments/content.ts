@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { REVIEW_COMMENT_MUTATION_ACTION_IDS_V1 } from '../../actions/actionIds.js';
+import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 
@@ -8,7 +9,8 @@ import {
   isAccountScopedBlobCiphertextForKind,
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
-  type AccountScopedCryptoMaterial,
+  type AccountScopedContentCryptoMaterial,
+  type AdmittedAccountWritePolicy,
 } from '../../crypto/accountScopedCipher.js';
 import {
   StoredJsonContentEnvelopeSchema,
@@ -430,7 +432,8 @@ export function sealReviewCommentSensitiveEnvelopeV1(params: Readonly<{
   | Readonly<{ mode: 'plain' }>
   | Readonly<{
       mode: 'e2ee';
-      material: AccountScopedCryptoMaterial;
+      writePolicy: AdmittedAccountWritePolicy;
+      material: AccountScopedContentCryptoMaterial;
       randomBytes: (length: number) => Uint8Array;
     }>
 )): StoredJsonContentEnvelope {
@@ -450,7 +453,7 @@ export function sealReviewCommentSensitiveEnvelopeV1(params: Readonly<{
   return StoredJsonContentEnvelopeSchema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: params.writePolicy,
       kind: 'review_comment_sensitive',
       material: params.material,
       payload,
@@ -463,7 +466,8 @@ export function openReviewCommentSensitiveEnvelopeV1(params: Readonly<{
   structural: ReviewCommentStructuralV1;
   envelope: StoredJsonContentEnvelope;
   mode: 'plain' | 'e2ee';
-  material?: AccountScopedCryptoMaterial;
+  material?: AccountScopedContentCryptoMaterial;
+  predecessorHistory?: RecoverySelectedResealHistory | null;
 }>): ReviewCommentOpenResultV1 {
   const structural = createStoredReadSchema(ReviewCommentStructuralV1Schema).parse(params.structural);
   const envelope = StoredJsonContentEnvelopeSchema.parse(params.envelope);
@@ -474,7 +478,8 @@ function openParsedSensitiveEnvelope(params: Readonly<{
   structural: ReviewCommentStructuralV1;
   envelope: StoredJsonContentEnvelope;
   mode: 'plain' | 'e2ee';
-  material?: AccountScopedCryptoMaterial;
+  material?: AccountScopedContentCryptoMaterial;
+  predecessorHistory?: RecoverySelectedResealHistory | null;
 }>): ReviewCommentOpenResultV1 {
   const { structural, envelope } = params;
   if (
@@ -499,6 +504,7 @@ function openParsedSensitiveEnvelope(params: Readonly<{
       kind: 'review_comment_sensitive',
       material: params.material,
       ciphertext: envelope.c,
+      predecessorHistory: params.predecessorHistory,
     });
     if (!opened) {
       return { status: 'locked', reason: 'content_unreadable', structural, envelope };
@@ -522,7 +528,8 @@ function openParsedSensitiveEnvelope(params: Readonly<{
 export function openStoredReviewCommentV1(params: Readonly<{
   stored: StoredReviewCommentV1;
   mode: 'plain' | 'e2ee';
-  material?: AccountScopedCryptoMaterial;
+  material?: AccountScopedContentCryptoMaterial;
+  predecessorHistory?: RecoverySelectedResealHistory | null;
 }>): ReviewCommentOpenResultV1 {
   const stored = createStoredReadSchema(StoredReviewCommentV1Schema).parse({
     ...params.stored,
@@ -533,6 +540,7 @@ export function openStoredReviewCommentV1(params: Readonly<{
     envelope: stored.sensitiveEnvelope,
     mode: params.mode,
     material: params.material,
+    predecessorHistory: params.predecessorHistory,
   });
 }
 
@@ -574,7 +582,8 @@ export async function openReviewCommentSensitiveMigrationSourceV1(
   params: Readonly<{
     structural: ReviewCommentStructuralV1;
     source: ReviewCommentSensitiveMigrationSourceV1;
-    material?: AccountScopedCryptoMaterial;
+    material?: AccountScopedContentCryptoMaterial;
+    predecessorHistory?: RecoverySelectedResealHistory | null;
     openLegacyCiphertext?: (ciphertext: string) => Promise<unknown | null>;
   }>,
 ): Promise<ReviewCommentMigrationSourceOpenResultV1> {
@@ -592,6 +601,7 @@ export async function openReviewCommentSensitiveMigrationSourceV1(
       envelope: source.envelope,
       mode: source.envelope.t === 'encrypted' ? 'e2ee' : 'plain',
       material: params.material,
+      predecessorHistory: params.predecessorHistory,
     });
     if (opened.status === 'available') return opened;
     return {
@@ -923,7 +933,8 @@ export function sealReviewCommentEventSensitiveEnvelopeV1(params: Readonly<{
   | Readonly<{ mode: 'plain' }>
   | Readonly<{
       mode: 'e2ee';
-      material: AccountScopedCryptoMaterial;
+      writePolicy: AdmittedAccountWritePolicy;
+      material: AccountScopedContentCryptoMaterial;
       randomBytes: (length: number) => Uint8Array;
     }>
 )): StoredJsonContentEnvelope {
@@ -934,7 +945,7 @@ export function sealReviewCommentEventSensitiveEnvelopeV1(params: Readonly<{
   return StoredJsonContentEnvelopeSchema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: params.writePolicy,
       kind: 'review_comment_event_sensitive',
       material: params.material,
       payload,
@@ -973,7 +984,8 @@ export function buildReviewCommentMutationEventEnvelopeV1(params: Readonly<{
   | Readonly<{ mode: 'plain' }>
   | Readonly<{
       mode: 'e2ee';
-      material: AccountScopedCryptoMaterial;
+      writePolicy: AdmittedAccountWritePolicy;
+      material: AccountScopedContentCryptoMaterial;
       randomBytes: (length: number) => Uint8Array;
     }>
 )): StoredJsonContentEnvelope {
@@ -1001,6 +1013,7 @@ export function buildReviewCommentMutationEventEnvelopeV1(params: Readonly<{
     : sealReviewCommentEventSensitiveEnvelopeV1({
         payload,
         mode: 'e2ee',
+        writePolicy: params.writePolicy,
         material: params.material,
         randomBytes: params.randomBytes,
       });
@@ -1035,7 +1048,8 @@ export function openReviewCommentEventSensitiveEnvelopeV1(params: Readonly<{
   event: ReviewCommentEventV1;
   bound: BoundReviewCommentEventSensitiveEnvelopeV1;
   mode: 'plain' | 'e2ee';
-  material?: AccountScopedCryptoMaterial;
+  material?: AccountScopedContentCryptoMaterial;
+  predecessorHistory?: RecoverySelectedResealHistory | null;
 }>): ReviewCommentEventOpenResultV1 {
   const event = params.event;
   const bound = BoundReviewCommentEventSensitiveEnvelopeV1Schema.parse(params.bound);
@@ -1059,6 +1073,7 @@ export function openReviewCommentEventSensitiveEnvelopeV1(params: Readonly<{
       kind: 'review_comment_event_sensitive',
       material: params.material,
       ciphertext: bound.sensitive.c,
+      predecessorHistory: params.predecessorHistory,
     });
     if (!opened) {
       return { status: 'locked', reason: 'content_unreadable', event, bound };

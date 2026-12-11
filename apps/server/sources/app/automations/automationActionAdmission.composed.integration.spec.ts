@@ -8,7 +8,7 @@ import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationH
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { automationSubjectKeyV1, type AutomationSubjectV1 } from "@happier-dev/protocol/automations/automationSubjectV1";
-import { AutomationTriggerIdSchema, sealAutomationTriggerDefinitionStoredEnvelopeV1,
+import { admitAccountWritePolicy, AutomationTriggerIdSchema, sealAutomationTriggerDefinitionStoredEnvelopeV1,
     createAccountScopedCryptoMaterialSnapshotV1 } from "@happier-dev/protocol";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
@@ -367,7 +367,7 @@ describe("Action occurrence admission through the real router", () => {
                     const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
                     const subject = { kind: "database", serverId, target } as const;
                     const definition = { kind: "action", phase: "after", actionIds: ["scm.commit.create"], subject };
-                    const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: "e2ee", writeRule: 'predecessor', material,
+                    const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: "e2ee", writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material,
                         randomBytes: length => new Uint8Array(length).fill(1),
                         binding: { v: 1, automationId, triggerId, triggerRevision: 0, triggerKind: "action" }, definition });
                     const response = await app.inject({ method: "POST", url: `/v3/automations/${automationId}/triggers`,
@@ -412,7 +412,7 @@ describe("Action occurrence admission through the real router", () => {
                     const subject = { kind: "machine" as const, serverId, machineId: randomUUID() };
                     const definition = { kind: "action", phase: "after", actionIds: ["scm.commit.create"],
                         ...(scoped ? { subject } : {}) };
-                    const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: "e2ee", writeRule: 'predecessor', material,
+                    const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: "e2ee", writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material,
                         randomBytes: length => new Uint8Array(length).fill(1),
                         binding: { v: 1, automationId, triggerId, triggerRevision: 0, triggerKind: "action" }, definition });
                     const response = await app.inject({ method: "POST", url: `/v3/automations/${automationId}/triggers`,
@@ -468,7 +468,7 @@ describe("Action occurrence admission through the real router", () => {
                 for (const claimedReach of [true, false]) {
                     const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
                     const definition = { kind: "action", phase: "after", actionIds: ["scm.commit.create"], subject };
-                    const envelope = mode === "e2ee" ? sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode, writeRule: 'predecessor', material,
+                    const envelope = mode === "e2ee" ? sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material,
                         randomBytes: length => new Uint8Array(length).fill(1),
                         binding: { v: 1, automationId, triggerId, triggerRevision: 0, triggerKind: "action" }, definition })
                         : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode,
@@ -571,7 +571,7 @@ describe("Action occurrence admission through the real router", () => {
                     : kind === "app" ? { kind, serverId: home, projectSourceId: id }
                     : { kind, serverId: home, environmentId: id };
                 const definition = { kind: "action", phase: "after", actionIds: ["scm.commit.create"], subject };
-                const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: "e2ee", writeRule: 'predecessor', material,
+                const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: "e2ee", writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material,
                     randomBytes: length => new Uint8Array(length).fill(1),
                     binding: { v: 1, automationId, triggerId, triggerRevision: 0, triggerKind: "action" }, definition });
                 const response = await app.inject({ method: "POST", url: `/v3/automations/${automationId}/triggers`,
@@ -590,7 +590,7 @@ describe("Action occurrence admission through the real router", () => {
                     if (kind === "session") await db.sessionGrant.updateMany({ where: { sessionId: resourceId, accountId }, data: { accessLevel: "view" } });
                     if (kind === "approvalProfile") await db.artifactGrant.updateMany({ where: { artifactId: resourceId, accountId }, data: { accessLevel: "view" } });
                     if (kind === "app") await db.teamMembership.updateMany({ where: { accountId }, data: { role: "member" } });
-                    const nextEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: "e2ee", writeRule: 'predecessor', material,
+                    const nextEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: "e2ee", writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material,
                         randomBytes: length => new Uint8Array(length).fill(2),
                         binding: { v: 1, automationId, triggerId, triggerRevision: 1, triggerKind: "action" }, definition });
                     const changed = await app.inject({ method: "PATCH", url: `/v3/automations/${automationId}/triggers`,

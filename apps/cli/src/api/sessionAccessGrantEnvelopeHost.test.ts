@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -41,6 +42,7 @@ function serveSession(overrides: Readonly<{
     metadata: overrides.metadata ?? encodeBase64(encrypt(sessionKey, 'dataKey', { v: 1 })), agentState: null, agentStateVersion: 0,
     // Layout-0 rows carry no owner envelope.
     ...(metadataLayoutVersion === 1 ? { ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: { type: 'dataKey', machineKey: holder.secretKey }, ownerMetadata: opened.ownerMetadata, randomBytes: getRandomBytes }) } : {}),
     dataEncryptionKey: encodeBase64(overrides.protectedEnvelope ?? sealEncryptedDataKeyEnvelopeV1({
       purpose: 'session', suite: 'legacy',

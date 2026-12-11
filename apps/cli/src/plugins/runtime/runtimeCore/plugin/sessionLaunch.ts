@@ -139,6 +139,7 @@ function readStoredCredentials(value: unknown): StoredCredentials | null {
             encryption: null,
         };
     }
+    const custody = value.accountE2eeCustody === 'historical' ? { accountE2eeCustody: 'historical' as const } : {};
     if (!isRecord(value.encryption)) {
         return null;
     }
@@ -148,6 +149,7 @@ function readStoredCredentials(value: unknown): StoredCredentials | null {
     ) {
         return {
             token: value.token,
+            ...custody,
             encryption: {
                 type: 'legacy',
                 secret: value.encryption.secret,
@@ -161,6 +163,7 @@ function readStoredCredentials(value: unknown): StoredCredentials | null {
     ) {
         return {
             token: value.token,
+            ...custody,
             encryption: {
                 type: 'dataKey',
                 publicKey: value.encryption.publicKey,
@@ -177,6 +180,7 @@ function readStoredCredentials(value: unknown): StoredCredentials | null {
     ) {
         return {
             token: value.token,
+            ...custody,
             encryption: {
                 type: 'rotatedContent',
                 contentRoot: value.encryption.contentRoot,

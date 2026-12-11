@@ -9,8 +9,7 @@ import type { AuthoringMemoryTransport } from '@/sync/engine/authoringMemory/aut
 import { RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { LastUsedProfileSchema } from '@happier-dev/protocol/account/authoringMemory';
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import { resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
+import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { createAuthoringMemoryCipher } from '@/sync/encryption/authoringMemoryEncryption';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createAuthoringMemorySync } from '@/sync/engine/authoringMemory/authoringMemorySync';
@@ -86,15 +85,20 @@ export function createApiAuthoringMemoryTransport(options: Readonly<{
 
 /** Addressed editors use the same memory domain without publishing into the focused Account. */
 export async function createAuthoringMemorySyncInContext(account: LazyActionAccountContext,
-    options: Pick<Parameters<typeof createAuthoringMemorySync>[0], 'apply' | 'isCurrent'>): Promise<ReturnType<typeof createAuthoringMemorySync>> {
-    const { encryption } = await account.resolveAccountEncryption();
-    const storage = await resolveAccountStorageContext(account.credentials, { encryption, request: account.request, usage: 'fresh-authority' });
-    account.assertCurrent();
+    options: Pick<Parameters<typeof createAuthoringMemorySync>[0], 'apply' | 'isCurrent'> & Readonly<{ request?: typeof account.request }>,
+): Promise<ReturnType<typeof createAuthoringMemorySync>> {
+    const request = options.request ?? account.request;
     return createAuthoringMemorySync({ ...options,
-        transport: createApiAuthoringMemoryTransport({ request: account.request }),
-        cipher: createAuthoringMemoryCipher({ mode: storage.mode,
-            material: storage.mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(account.credentials),
-            randomBytes: getRandomBytes }),
+        transport: createApiAuthoringMemoryTransport({ request }),
+        resolveCipher: async usage => {
+            account.assertCurrent();
+            const { encryption } = await account.resolveAccountEncryption();
+            const storage = await resolveAccountScopedStorageContext(account.credentials, {
+                encryption, request, serverId: account.serverId, serverUrl: account.endpointUrl, usage, allowPredecessorHome: true,
+            });
+            account.assertCurrent();
+            return createAuthoringMemoryCipher({ ...storage, randomBytes: getRandomBytes });
+        },
     });
 }
 
@@ -107,13 +111,17 @@ export async function readAuthoringMemoryLastUsedProfileInContext(
     const request: typeof account.request = (path, init, options) => account.request(path,
         { ...init, signal }, { ...options, retry: 'none' });
     const { encryption } = await account.resolveAccountEncryption();
-    const storage = await resolveAccountStorageContext(account.credentials, { encryption, request, usage: 'fresh-authority' });
+    const storage = await resolveAccountScopedStorageContext(account.credentials, {
+        encryption, request, serverId: account.serverId, serverUrl: account.endpointUrl, signal,
+        usage: 'fresh-authority', allowPredecessorHome: true,
+    });
     assertCurrent();
-    const cipher = createAuthoringMemoryCipher({ mode: storage.mode,
-        material: storage.mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(account.credentials),
-        randomBytes: getRandomBytes });
+    const cipher = createAuthoringMemoryCipher({ ...storage, randomBytes: getRandomBytes });
     const transport = createApiAuthoringMemoryTransport({ request });
     const row = await transport.read('lastUsedProfile');
     assertCurrent();
-    return row.status === 'present' ? LastUsedProfileSchema.parse(cipher.open('lastUsedProfile', row.content)) : null;
+    if (row.status !== 'present') return null;
+    const remembered = LastUsedProfileSchema.parse(await cipher.open('lastUsedProfile', row.content));
+    assertCurrent();
+    return remembered;
 }

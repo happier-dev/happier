@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 /** @vitest-environment jsdom */
 import 'fake-indexeddb/auto';
 import * as React from 'react';
@@ -236,7 +237,7 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
     const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata: owner.ownerMetadata });
     if (!display.owner) throw new Error('Voice History fixture needs owner display');
     const sharedDisplay = sealSessionSharedDisplayEnvelopeV1Sync({ sessionMode: 'plain', display: display.shared });
-    const ownerDisplay = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', display: display.owner });
+    const ownerDisplay = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), accountMode: 'plain', display: display.owner });
     if (!sharedDisplay.ok || !ownerDisplay.ok) throw new Error('Voice History fixture needs plain display envelopes');
     sessionsByHome.get('voice')!.createSessionFromPost('voice-action-history', { method: 'POST', body: JSON.stringify({
         tag: 'system:voice-transcript-history:v1', metadataLayoutVersion: 1,

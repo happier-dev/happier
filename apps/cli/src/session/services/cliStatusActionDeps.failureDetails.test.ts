@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createServer } from 'node:http';
 import { expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -13,7 +14,7 @@ import { createSessionRecordFixture, createSessionNotificationContextFixture } f
 it('retains the captured project-row refusal while withholding the accepted checkout', async () => {
   const sessionId = 'c111111111111111111111111';
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'status-account' })).toString('base64url')}.signature`, encryption: null };
-  const metadata = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+  const metadata = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
     metadata: { path: '/accepted/project', host: 'fixture', machineId: 'status-machine', workspaceId: 'project-checkout', projectId: 'account-project' },
     agentState: {} });
   const session = createSessionRecordFixture({ id: sessionId, share: null, active: false, encryptionMode: 'plain', metadataLayoutVersion: 1,

@@ -15,7 +15,7 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import type { AccountSettingsHistorySavedSecretRecoveryV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
 import type { SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { classifyAccountStorageReadFailure, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
+import { classifyAccountStorageReadFailure, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { resolveSettingsSecretsKeySet } from '@/sync/encryption/resolveSettingsSecretsKeySet';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
 import { applyAcknowledgedNotificationChannelCatalog } from '@/sync/store/settings/notificationChannelCatalogSnapshot';
@@ -74,7 +74,7 @@ export function prepareNotificationChannelCatalogMutationInContext(context: Prof
     pendingResourceIds?: readonly string[];
     settingsMutation?: NotificationChannelCatalogMutationV1['settingsMutation'];
 }>, signal?: AbortSignal): Promise<NotificationChannelCatalogMutationV1> {
-    return admitProfileAccount(context, async (captured, mode, material) => {
+    return admitProfileAccount(context, async (captured, mode, material, writePolicy) => {
         signal?.throwIfAborted();
         if (input.expectedMode !== undefined && input.expectedMode !== mode) {
             throw new NotificationChannelCatalogOperationError('account-mode-mismatch');
@@ -87,7 +87,7 @@ export function prepareNotificationChannelCatalogMutationInContext(context: Prof
         signal?.throwIfAborted();
         captured.assertCurrent();
         return NotificationChannelCatalogMutationV1Schema.parse({ expectedRevision: input.expectedRevision,
-            content: sealNotificationChannelCatalogContentV1({ record, mode, material, randomBytes: getRandomBytes }),
+            content: sealNotificationChannelCatalogContentV1({ record, mode, material, writePolicy, randomBytes: getRandomBytes }),
             ...(input.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: input.sourceSettingsVersion }),
             ...(input.settingsMutation === undefined ? {} : { settingsMutation: input.settingsMutation }),
             savedSecretRevisions: proofs.referencedSavedSecretIds.map((resourceRef, index) => ({ resourceRef,
@@ -174,11 +174,11 @@ async function readNotificationChannelCatalogWithMaintenanceInContext(context: N
     admitInitializationRecord?: (record: NotificationChannelCatalogRecordV1) => void): Promise<NotificationChannelCatalogProjection> {
     const operationAdmission: { failure: Readonly<{ error: unknown }> | null } = { failure: null };
     try {
-        return await admitProfileAccount(context, async (_context, mode, material) => {
+        return await admitProfileAccount(context, async (_context, mode, material, _writePolicy, readPredecessorHistory) => {
             let source: Awaited<ReturnType<typeof context.readRawSettingsSnapshot>> | null = null;
             const project = async (catalog: NotificationChannelCatalogSnapshotV1): Promise<NotificationChannelCatalogProjection> => {
                 const { encryption } = await context.resolveAccountEncryption();
-                const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
+                const current = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request, serverId: context.serverId, usage: 'identity' });
                 context.assertCurrent();
                 return { catalog: current.mode === mode ? catalog : { status: 'unavailable', reason: 'account-mode-mismatch' },
                     rawSettings: source?.raw ?? {}, sourceSettingsVersion: source?.version ?? 0 };
@@ -189,9 +189,9 @@ async function readNotificationChannelCatalogWithMaintenanceInContext(context: N
                 onReady(projection, context.accountLifetime.isCurrent);
                 return projection.catalog.status !== 'unavailable';
             } : undefined;
-            const sourceKeys = await resolveSettingsSecretsKeySet({ credentials: context.credentials, scope: context.accountLifetime.scope });
+            const sourceKeys = material?.type === 'contentRoot' ? null : await resolveSettingsSecretsKeySet({ credentials: context.credentials, scope: context.accountLifetime.scope });
             context.assertCurrent();
-            const catalog = await loadNotificationChannelCatalogV1({ mode, material, signal,
+            const catalog = await loadNotificationChannelCatalogV1({ mode, material, readPredecessorHistory, signal,
                 settingsSecretsReadKeys: sourceKeys?.readKeys ?? [],
                 readRow: () => readNotificationChannelCatalogRowInContext({ request: (path, init) => context.request(path, init, { retry: 'none' }),
                     isCurrent: context.accountLifetime.isCurrent }, signal),

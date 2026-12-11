@@ -140,7 +140,7 @@ export function assertAutomationTemplateEnvelopeForAccountMode(
     accountMode: "e2ee" | "plain",
     targetType: "new_session" | "existing_session" | null,
     legacyTemplateEnvelopeAdmission?: AutomationLegacyTemplateEnvelopeAdmission,
-): void {
+) {
     let parsed: unknown;
     try {
         parsed = JSON.parse(templateCiphertext);
@@ -188,7 +188,7 @@ export function assertAutomationTemplateEnvelopeForAccountMode(
         if (envelope.kind !== AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND) {
             throw new AutomationValidationError("templateCiphertext: expected encrypted template envelope");
         }
-        return;
+        return envelope;
     }
 
     if (
@@ -197,7 +197,7 @@ export function assertAutomationTemplateEnvelopeForAccountMode(
         && targetType === "existing_session"
         && legacyTemplateEnvelopeAdmission?.kind === "legacy-encrypted-existing-session-v1"
     ) {
-        return;
+        return envelope;
     }
     if (envelope.kind === AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND) {
         throw new AutomationValidationError(
@@ -214,7 +214,7 @@ export function assertAutomationTemplateEnvelopeForAccountMode(
     if (typeof sessionDekCandidate === "string" && sessionDekCandidate.trim().length > 0) {
         throw new AutomationValidationError("templateCiphertext: plaintext templates must not include sessionEncryptionKeyBase64");
     }
-
+    return envelope;
 }
 
 function assertScheduleIsComputable(schedule: AutomationScheduleInput): void {

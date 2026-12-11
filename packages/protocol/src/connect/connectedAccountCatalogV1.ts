@@ -1,11 +1,11 @@
-import type { AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { openAccountScopedStoredContentWithHistory, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '../crypto/accountScopedCipher.js';
 import type { AgentConnectedAccountPurposeMigrationDescriptor } from '../account/settings/connectedServicesSettings.js';
 import { resolveCatalogRowInitializationV1 } from '../account/settings/catalogRowInitialization.js';
 import { transferredAccountSettingsSourceNeedsCleanupV1 } from '../account/settings/accountSettingsLegacyCleanup.js';
 import type { ConnectedAccountCatalogUnavailableReasonV1 } from './connectedAccountCatalogSchemasV1.js';
 export { ConnectedAccountCatalogUnavailableReasonV1Schema, type ConnectedAccountCatalogUnavailableReasonV1 } from './connectedAccountCatalogSchemasV1.js';
 import {
-  openConnectedAccountCatalogContentV1, CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1,
+  openConnectedAccountCatalogContentV1, connectedAccountCatalogCipherKindV1, CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1,
   CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1,
   emptyConnectedAccountCatalogRecordV1, readRetainedConnectedAccountCatalogRecordV1,
   type ConnectedAccountCatalogKeyV1, type ConnectedAccountCatalogRecordV1,
@@ -43,7 +43,7 @@ export type ConnectedAccountCatalogSourceCutoverV1 = Readonly<{
     Readonly<{ status: 'complete' }> | Readonly<{ status: 'cleanup-pending'; versions: readonly number[] }>>;
 }>;
 type LoadInput = Readonly<{
-  key: ConnectedAccountCatalogKeyV1; mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; signal?: AbortSignal;
+  key: ConnectedAccountCatalogKeyV1; mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; readPredecessorHistory?: ReadAccountScopedPredecessorHistory; signal?: AbortSignal;
   readRow(): Promise<ConnectedAccountCatalogRowReadResponseV1>;
   maintainSource?: false;
   transfer?: ConnectedAccountCatalogSourceCutoverV1;
@@ -81,7 +81,9 @@ async function readDestination(input: LoadInput): Promise<Exclude<ConnectedAccou
   if (row.status === 'absent') return row;
   if (row.status === 'deleted') return { status: 'ready', record: emptyConnectedAccountCatalogRecordV1(input.key), revision: row.revision };
   if (row.status !== 'present') return { status: 'unavailable', reason: row.status };
-  const opened = openConnectedAccountCatalogContentV1({ ...input, content: row.content });
+  const opened = await openAccountScopedStoredContentWithHistory({ ...input, kind: connectedAccountCatalogCipherKindV1(input.key), content: row.content },
+    predecessorHistory => openConnectedAccountCatalogContentV1({ ...input, content: row.content, predecessorHistory }));
+  if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
   return opened.status === 'opened' ? { status: 'ready', record: opened.record, revision: row.revision }
     : opened.status === 'partial' ? { ...opened, authority: 'active', revision: row.revision } : opened;
 }

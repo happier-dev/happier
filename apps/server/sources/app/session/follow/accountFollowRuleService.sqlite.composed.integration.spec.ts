@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -64,7 +65,7 @@ describe('private Follow rule service (SQLite)', () => {
         } });
         await grant(hiddenFinite.id);
         const receiver = { kind: 'account' } as const;
-        const content = sealSessionFollowRuleContentV1({ ruleId: scope.ruleId, receiver, mode: encryptionMode,
+        const content = sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: encryptionMode, accountScopedWriteV2At: null }), ruleId: scope.ruleId, receiver, mode: encryptionMode,
             material: encryptionMode === 'e2ee' ? { type: 'legacy', secret: new Uint8Array(32).fill(7) } : null,
             definition: { v: 1, enabled: true, filter: normalizeSessionListFilterV1({ scope: 'all_accessible' }),
                 policy: { preset: 'everything' } } });

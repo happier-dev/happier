@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes } from 'node:crypto';
 import {
   appendFile,
@@ -151,7 +152,7 @@ async function writeConnectedCodexCredential(params: Readonly<{
     },
   });
   const ciphertext = sealAccountScopedBlobCiphertext({
-    writeRule: 'predecessor',
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
     kind: 'connected_service_credential',
     material: { type: 'dataKey', machineKey: params.machineKey },
     payload: record,

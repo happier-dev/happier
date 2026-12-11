@@ -1,5 +1,6 @@
 import * as z from 'zod/mini';
 import {
+    PROJECT_ACCOUNT_ROW_BLOB_KIND_V1,
     ProjectAccountAuthoringSessionV1Schema,
     StoredProjectAccountRowContentV1Schema,
     assertProjectAccountRowContentForModeV1,
@@ -7,7 +8,9 @@ import {
     type ProjectAccountRowKeyV1,
     type ProjectAccountRowV1,
 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
-import type { ReservedAccountScopedKvRowDomain } from '@/app/kv/reservedAccountScopedKvRow';
+import { projectEncryptedReservedAccountScopedKvWrite, type ReservedAccountScopedKvRowDomain } from '@/app/kv/reservedAccountScopedKvRow';
+
+export const readProjectAccountRowCiphertext = projectEncryptedReservedAccountScopedKvWrite(PROJECT_ACCOUNT_ROW_BLOB_KIND_V1);
 
 /** Storage-only metadata sits beside, never inside, the private content envelope. */
 const ProjectAccountRowStorageEnvelopeSchema = z.intersection(StoredProjectAccountRowContentV1Schema,

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
@@ -22,7 +23,7 @@ describe('Session client Account encryption currentness usage', () => {
         const token = `e30.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`;
         const credentials = { token, encryption: null };
         const metadata = createTestMetadata({ path: '/currentness-socket', flavor: 'claude' });
-        const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+        const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
             metadata, agentState: null, storedContentMode: 'plain' });
         let raw = createSessionRecordFixture({ id: 'currentness-socket', encryptionMode: 'plain', metadataLayoutVersion: 1,
             metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, metadataVersion: 1,
@@ -89,7 +90,7 @@ describe('Session client Account encryption currentness usage', () => {
         const token = `e30.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.signature`;
         const credentials = { token, encryption: null };
         const metadata = createTestMetadata({ path: '/currentness-usage', flavor: 'claude' });
-        const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+        const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
             metadata, agentState: null, storedContentMode: 'plain' });
         let raw = createSessionRecordFixture({ id: 'currentness-usage', encryptionMode: 'plain', metadataLayoutVersion: 1,
             metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, metadataVersion: 1,
@@ -148,7 +149,7 @@ describe('Session client Account encryption currentness usage', () => {
         const token = `e30.${Buffer.from(JSON.stringify({ sub: 'carol' })).toString('base64url')}.signature`;
         const credentials = { token, encryption: null };
         const metadata = createTestMetadata({ path: '/pre-turn', flavor: 'claude' });
-        const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+        const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
             metadata, agentState: null, storedContentMode: 'plain' });
         const raw = createSessionRecordFixture({ id: 'pre-turn', encryptionMode: 'plain', metadataLayoutVersion: 1,
             metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, metadataVersion: 1,

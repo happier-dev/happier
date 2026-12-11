@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -97,7 +98,7 @@ describe('final machine native catalog scope admission', () => {
       HAPPIER_JS_RUNTIME_PATH: process.execPath };
     reloadConfiguration();
     await writeCredentialsLegacy({ token: credentials.token, secret: credentials.encryption.secret });
-    const content = sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee',
+    const content = sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
       material: credentials.encryption, payload: { v: 1, values: { accessToken: 'fixture-access', refreshToken: 'fixture-refresh',
         idToken: 'fixture-id', providerAccountId: 'fixture-account', expiresAtMs: String(Date.now() + 3_600_000) } },
       randomBytes: length => new Uint8Array(length).fill(3) });

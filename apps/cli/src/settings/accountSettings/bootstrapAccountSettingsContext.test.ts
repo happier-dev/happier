@@ -5,7 +5,7 @@ import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, QualifiedConnectedAccountPurposeBindingsV1Schema } from '@happier-dev/protocol';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -113,7 +113,7 @@ describe('bootstrapAccountSettingsContext', () => {
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_TTL_MS', '0');
     const credentials = createCredentialsStub();
-    const settingsContent = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+    const settingsContent = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
       material: { type: 'legacy', secret: new Uint8Array(32).fill(1) }, payload: {},
       randomBytes: length => new Uint8Array(length).fill(1) }) };
     const observe = (ttlMs: number) => runAddedHostedSession({ environment: {
@@ -323,7 +323,7 @@ describe('bootstrapAccountSettingsContext', () => {
     const get = vi.spyOn(axios, 'get').mockImplementation(async () => {
       const raw = contents[revision++]!;
       const content = mode === 'plain' ? { t: 'plain' as const, v: raw }
-        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(1) }, payload: raw,
           randomBytes: length => new Uint8Array(length).fill(revision) }) };
       return { status: 200, data: { version: revision, content } };
@@ -501,7 +501,7 @@ describe('bootstrapAccountSettingsContext', () => {
     const credentials = mode === 'plain' ? createTokenOnlyCredentialsStub('bob') : createCredentialsStubWithToken('bob');
     const raw = { actionsSettingsV1: {} };
     const content = mode === 'plain' ? { t: 'plain' as const, v: raw }
-      : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+      : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
         material: { type: 'legacy', secret: new Uint8Array(32).fill(1) }, payload: raw,
         randomBytes: length => new Uint8Array(length).fill(7) }) };
     const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { content, version: 9 } });
@@ -538,7 +538,7 @@ describe('bootstrapAccountSettingsContext', () => {
     agentId: 'codex', contributions: readCurrentContributionRegistry(),
   })?.authorizedPurposes.find((scope) => scope.serviceRefs[0]?.localId === 'openai-codex');
   const sealSettings = (raw: unknown) => sealAccountScopedBlobCiphertext({
-    writeRule: 'predecessor',
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
     kind: 'account_settings', material: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
     payload: raw, randomBytes: length => new Uint8Array(length).fill(7),
   });
@@ -590,7 +590,7 @@ describe('bootstrapAccountSettingsContext', () => {
       vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
       const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) };
       const crypto = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material });
-      const purposeContent = sealConnectedAccountCatalogContentV1({ mode: 'e2ee', material,
+      const purposeContent = sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material,
         record: { key: 'purposes', value: valid.connectedAccountPurposeBindingsV1 } });
       if (source === 'cache') {
         await writeAccountSettingsCacheAtomic(resolveAccountSettingsCachePath(createCredentialsStub()), {

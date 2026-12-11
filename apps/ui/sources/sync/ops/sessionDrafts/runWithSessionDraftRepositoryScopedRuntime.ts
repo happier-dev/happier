@@ -1,9 +1,9 @@
 import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { isTokenOnlyAuthCredentials } from '@/auth/storage/tokenStorage';
 import { createApiSessionDraftsTransport } from '@/sync/api/account/apiSessionDrafts';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { isAccountOwnedDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { resolveRuntimeFeatureDecisionOrThrow } from '@/sync/domains/features/featureDecisionInputs';
 import {
     areServerAccountScopesEqual,
@@ -17,6 +17,7 @@ import {
 } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 
 import type { SessionDraftRepositoryScopedRuntime } from './sessionDraftRepository';
+import { SessionDraftContextUnavailableError } from './sessionDraftCipherError';
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 
 type ScopedDraftSession = Awaited<ReturnType<typeof readSessionSnapshotForAuthority>>['session'];
@@ -83,15 +84,24 @@ export async function runWithSessionDraftRepositoryScopedRuntime<TResult>(params
             syncEnabled,
             runtime: {
                 transport: { ...transport, mutate: async mutation => {
-                    const current = await fetchAccountEncryptionMode(credentials, { usage: 'fresh-authority', request, readTransport: authority.readTransport });
-                    if (!isCurrent() || current.mode !== mode.mode) throw new Error('Session draft Account mode changed');
+                    if (!isCurrent()) throw new SessionDraftContextUnavailableError();
+                    // Account content has already acquired fresh authority while sealing.
+                    if (!mutation.content || !isAccountOwnedDraftAddressV2(mutation.address)) {
+                        const current = await fetchAccountEncryptionMode(credentials, { usage: 'fresh-authority', request, readTransport: authority.readTransport });
+                        if (!isCurrent() || current.mode !== mode.mode) throw new Error('Session draft Account mode changed');
+                    }
                     return transport.mutate(mutation);
                 } },
                 cipher: createSessionDraftCipher({
-                    accountMode: mode.mode,
-                    accountCryptoMaterial: mode.mode === 'e2ee' && !isTokenOnlyAuthCredentials(credentials)
-                        ? resolveAccountScopedCryptoMaterialFromCredentials(credentials)
-                        : null,
+                    accountStorage: async usage => {
+                        if (!isCurrent()) throw new SessionDraftContextUnavailableError();
+                        const account = await resolveAccountScopedStorageContext(credentials, {
+                            usage, request, readTransport: authority.readTransport,
+                            serverId: authority.scope.serverId, encryption: authority.context.encryption,
+                        });
+                        if (!isCurrent() || account.mode !== mode.mode) throw new SessionDraftContextUnavailableError();
+                        return account;
+                    },
                     getSessionContext: sessionId => {
                         if (!snapshot || sessionId !== params.sessionId) return null;
                         return snapshot.session.encryptionMode === 'plain' ? { mode: 'plain' }

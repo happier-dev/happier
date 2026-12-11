@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -186,6 +187,7 @@ describe('requestSessionStop machine transport', () => {
     sessionMetadata = {
       encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }), share: null,
       ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: { type: 'legacy', secret },
         ownerMetadata: { v: 1, workspace: { machineId: 'owning-machine' } },
         randomBytes: length => new Uint8Array(length).fill(17),
@@ -319,6 +321,7 @@ describe('requestSessionStop machine transport', () => {
     });
     const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(crypto.contentPublicKeyFingerprint);
     const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials: pairedCredentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
       encryptionVariant: 'legacy', encryptionKey: secret,
       metadata: { machineId, path: '/repo', lifecycleState: 'running',
@@ -597,6 +600,7 @@ describe('requestSessionStop machine transport', () => {
   ])('refuses remote Cloud Stop while preserving authorized observer cleanup ($agentId)', async ({ agentId, agent }) => {
     boundary.mode = 'stopped';
     sessionMetadata.ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: { type: 'legacy', secret },
       ownerMetadata: { v: 1, workspace: { machineId: 'owning-machine' }, nativeSession: {
         runtimeDescriptorV1: { v: 1, agentId, agent },
@@ -870,6 +874,7 @@ describe('requestSessionStop machine transport', () => {
           metadataVersion: 1, agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
           encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }), share: null,
           machineId: 'owning-machine', ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'legacy', secret }, ownerMetadata: { v: 1,
               workspace: { machineId: 'owning-machine' }, runtime: { approvalProfileId: profileId } },
             randomBytes: length => new Uint8Array(length).fill(19),

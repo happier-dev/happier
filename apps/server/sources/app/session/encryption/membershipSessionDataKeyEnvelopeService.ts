@@ -1,5 +1,4 @@
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
-import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import type { Prisma } from "@prisma/client";
 import { decodeBase64, encodeBase64 } from "privacy-kit";
 import { decodeMembershipSessionDataKeyEnvelopeCursorV1, encodeMembershipSessionDataKeyEnvelopeCursorV1, MembershipSessionDataKeyEnvelopeErrorCodeV1Schema, MembershipSessionDataKeyEnvelopeErrorV1Schema, PatchMembershipSessionDataKeyEnvelopesV1Schema, type MembershipSessionDataKeyEnvelopeExceptionsV1, type MembershipSessionDataKeyEnvelopeItemV1, type MembershipSessionDataKeyEnvelopeErrorCodeV1, type MembershipSessionDataKeyEnvelopePageQueryV1, type MembershipSessionDataKeyEnvelopePageV1 } from '@happier-dev/protocol/sessions/encryption/membershipSessionDataKeyEnvelopes';
@@ -341,11 +340,9 @@ export async function readMembershipSessionDataKeyEnvelopePage(input: Readonly<{
             select: RECIPIENT_READINESS_SELECT,
         });
         if (!recipient) return { ok: false, error: "account_not_found" };
-        const currentRecipient = pqcWriterActivationEnabled
-            ? (await readCurrentAccountResourceRecipientsInTx(tx, [subject.recipientAccountId])).get(subject.recipientAccountId)
-            : undefined;
+        const currentRecipient = (await readCurrentAccountResourceRecipientsInTx(tx, [subject.recipientAccountId])).get(subject.recipientAccountId);
         const predecessor = projectRecipientContentKey(recipient, deriveAccountRecipientEnvelopeReadinessFromRow(recipient));
-        const contentKey = pqcWriterActivationEnabled && !currentRecipient && predecessor.status === "available"
+        const contentKey = !currentRecipient && predecessor.status === "available"
             ? { status: "unavailable" as const, reason: "encryption_setup_required" as const } : predecessor;
         if (contentKey.status !== "available" && !currentRecipient) {
             return { ok: true, page: {
@@ -608,15 +605,11 @@ export async function applyMembershipSessionDataKeyEnvelopes(input: Readonly<{
             return { ok: false, error: "recipient_changed" };
         }
 
-        if (pqcWriterActivationEnabled) {
+        {
             const error = await readSessionFanoutRecipientRejectionInTx(tx, validated.entries.map(entry => ({
                 ...entry, recipientAccountId: subject.recipientAccountId,
             })));
             if (error) return { ok: false, error };
-        } else {
-            const recipient = await readClassicalRecipientForEnvelopeWriteInTx(tx, subject.recipientAccountId);
-            if (!recipient) return { ok: false, error: "recipient_changed" };
-            if (recipient.status !== "available") return { ok: false, error: "recipient_key_unavailable" };
         }
 
         const authorized: Array<{ id: string; accountId: string }> = [];

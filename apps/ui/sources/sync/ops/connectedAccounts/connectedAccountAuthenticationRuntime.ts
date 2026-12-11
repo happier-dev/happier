@@ -69,8 +69,8 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
             const record = await persistence.readConfiguration(target.account);
             if (!record) return null;
             if (record.revisionSemantics !== 'revisioned' || record.configurationRevision === null) return configurationUnavailable();
-            return parseConnectedAccountConfigurationRecordContent(persistence.content.open('configuration',
-                await persistence.content.resolveAccountMode(), record.configurationContent), record.configurationRevision, 'account');
+            return parseConnectedAccountConfigurationRecordContent(await persistence.content.open('configuration',
+                undefined, record.configurationContent), record.configurationRevision, 'account');
         }
         const current = await catalog.read();
         if (current.status !== 'ready' || current.record.key !== 'configurations') return configurationUnavailable();
@@ -102,8 +102,7 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
             target: { kind: 'account', ref: target.account }, expectedConfigurationRevision: request.expectedRevision,
             expectedCredentialRevision: credentialRevision,
             ...(request.scopeChange ? { scopeChange: request.scopeChange.effect } : {}),
-            replacementContentEnvelope: persistence.content.seal('configuration',
-                await persistence.content.resolveAccountMode('fresh-authority'), request.replacement),
+            replacementContentEnvelope: await persistence.content.seal('configuration', undefined, request.replacement),
         }));
         return response.configurationRevision === null ? { status: 'unavailable' }
             : { status: 'committed', record: { ...request.replacement, revision: response.configurationRevision } };

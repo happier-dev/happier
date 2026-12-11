@@ -1,6 +1,6 @@
 import { sealAcpCatalogMigrationContentV1, type AcpCatalogRecordV1, type AcpCatalogMigrationSourceV1,
   type AccountEncryptionMigrateAcpCatalogDirectiveV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 export type AccountEncryptionAcpCatalogMigrationCandidate = Readonly<{ revision: number; record: null }>
   | Readonly<{ revision: number; record: AcpCatalogRecordV1; migrationSource: AcpCatalogMigrationSourceV1 }>;
@@ -17,14 +17,14 @@ export function restoreAccountEncryptionAcpCatalogSettingsSource(params: Readonl
 
 export function buildAccountEncryptionAcpCatalogDirective(params: Readonly<{
   candidate?: AccountEncryptionAcpCatalogMigrationCandidate;
-  target: Readonly<{ mode: 'plain' }> | Readonly<{
-    mode: 'e2ee'; material: AccountScopedCryptoMaterial; randomBytes(length: number): Uint8Array;
+  target: Readonly<{ mode: 'plain'; writePolicy: AdmittedAccountWritePolicy }> | Readonly<{
+    mode: 'e2ee'; writePolicy: AdmittedAccountWritePolicy; material: AccountScopedContentCryptoMaterial; randomBytes(length: number): Uint8Array;
   }>;
 }>): AccountEncryptionMigrateAcpCatalogDirectiveV1 | undefined {
   if (!params.candidate) return undefined;
   return { expectedRevision: params.candidate.revision, content: params.candidate.record === null ? null
     : sealAcpCatalogMigrationContentV1({ source: params.candidate.migrationSource, mode: params.target.mode,
-      material: params.target.mode === 'plain' ? null : params.target.material,
+      writePolicy: params.target.writePolicy, material: params.target.mode === 'plain' ? null : params.target.material,
       ...(params.target.mode === 'e2ee' ? { randomBytes: params.target.randomBytes } : {}),
     }) };
 }

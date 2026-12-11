@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -358,7 +359,7 @@ describe('capabilities.invoke connected-service preflight', () => {
     });
     if (credentials.encryption.type !== 'legacy') throw new Error('test expects legacy credentials');
     const ciphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: targetId === 'kimi' ? QualifiedConnectedAccountCredentialPayloadV1Schema.parse({ v: 1, values: {
@@ -393,6 +394,7 @@ describe('capabilities.invoke connected-service preflight', () => {
       target: { kind: 'account', ref: account }, authenticationModeId, revisionSemantics: 'revisioned',
       credentialRevision: revision, configurationRevision,
       configurationContent: sealQualifiedConnectedAccountContentEnvelope({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'configuration', accountMode: 'e2ee',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: { values: { region: 'global' }, secretRefs: {} }, randomBytes,

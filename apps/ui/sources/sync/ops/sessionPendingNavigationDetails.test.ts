@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthCredentials, HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
 import { storage } from '@/sync/domains/state/storage';
@@ -327,7 +328,7 @@ describe('exact-Home pending navigation details', () => {
             metadataLayoutVersion: 1,
             metadata: sessionEncryption ? await sessionEncryption.encryptRaw(sharedMetadata) : JSON.stringify(sharedMetadata),
             ownerMetadata: mode === 'plain' ? createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata)
-                : sealSessionOwnerMetadataEnvelopeV1({ material, ownerMetadata, randomBytes: length => new Uint8Array(length).fill(31) }),
+                : sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, ownerMetadata, randomBytes: length => new Uint8Array(length).fill(31) }),
             dataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64') : null,
             agentState: sessionEncryption ? await sessionEncryption.encryptRaw(agentState) : JSON.stringify(agentState),
             effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],

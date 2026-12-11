@@ -11,7 +11,6 @@ import {
 } from "@happier-dev/protocol/crypto/privateLabelV1";
 import { sealSavedSecretResourceRecipientEnvelopesV1 } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
 import { ApiTokenGrantV1Schema, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
-import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import { AccountRecipientKeyUnavailableError } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 
 import type { Fastify } from "@/app/api/types";
@@ -790,10 +789,6 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                         return sendOAuthError(reply, 400, "invalid_grant", "api_token_encryption_not_ready");
                     }
                     if (encryption.mode === "e2ee") {
-                        const { recipients, homeId } = await inTx(async tx => ({
-                            recipients: await readPrivateLabelRecipientEnvelopeCensusInTx(tx, { ownerAccountId: pending.accountId }),
-                            homeId: pqcWriterActivationEnabled ? await readCurrentServerIdentityId(process.env, tx) : null,
-                        }), { readOnly: true });
                         if (recipients.length === 0) {
                             return sendOAuthError(reply, 400, "invalid_grant", "api_token_encryption_not_ready");
                         }

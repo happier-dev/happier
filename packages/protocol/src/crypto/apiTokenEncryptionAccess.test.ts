@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
 import { AccountApiTokenEncryptionAccessV1Schema } from '../auth/accountApiTokens.js';
-import { deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from './accountScopedCipher.js';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from './accountScopedCipher.js';
 import { decodeBase64, encodeBase64 } from './base64.js';
 import { deriveAccountXWingSeedV1, deriveKey } from './keyDerivation.js';
 import {
@@ -130,7 +130,7 @@ describe('API token content-key wrapping V1', () => {
     expect(openApiTokenEncryptionAccessV1({ context: common, wrappingSecret, encryptionAccess: second })).toBeNull();
     expect(openApiTokenEncryptionAccessV1({ context: secondContext, wrappingSecret: secondSecret, encryptionAccess: first })).toBeNull();
     const ciphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'external_action_transport', material: { type: 'legacy', secret: recoverySecret },
       payload: { direction: 'request', input: { message: 'Account-wide content' } }, randomBytes: () => nonce,
     });

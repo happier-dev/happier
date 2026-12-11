@@ -1,3 +1,5 @@
+import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 // Load the Account fixture before modules that depend on its platform boundaries.
 import { ACCOUNT_ID, ACCOUNT_TOKEN, type SyncAccountChangeWakeSchedulingHarness, account, accountChangeWake, changesResponse, domainHttp, jsonResponse, prepareAccountChangeWakeSchedulingHarness, profileResponseGate, restoreTestAccount, sockets, syncRuntime } from './accountChangeCatchUpTestFixture';
 import { describe, expect, it } from 'vitest';
@@ -216,7 +218,7 @@ describe('sync AccountChange catch-up projection · Home lifetimes', () => {
         await author.initializeSessions(new Map([[sessionId, key]]));
         const cipher = author.getSessionEncryption(sessionId)!;
         const dataEncryptionKey = encodeBase64(await author.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
-        const displayCrypto = createSessionDisplayCrypto({ sessionMode: mode, accountMode: mode, credentials, sessionEncryption: cipher });
+        const displayCrypto = createSessionDisplayCrypto({ accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture(mode, credentials), sessionMode: mode, accountMode: mode, credentials, sessionEncryption: cipher });
         const buildRow = async (version: number, title: string) => {
             const plain = createPlainSessionWithDisplayRecordFixture({ id: sessionId, metadataVersion: version,
                 metadata: { path: '/rename', host: 'home', summary: { text: title, updatedAt: version } } });
@@ -226,7 +228,7 @@ describe('sync AccountChange catch-up projection · Home lifetimes', () => {
             return SessionCurrentProjectionRecordV1Schema.parse({ ...plain, encryptionMode: mode,
                 metadata: await cipher.encryptRaw(JSON.parse(plain.metadata!)),
                 agentState: plain.agentState ? await cipher.encryptRaw(JSON.parse(plain.agentState)) : null,
-                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret },
                     ownerMetadata: plain.ownerMetadata.v, randomBytes: length => new Uint8Array(length).fill(73) }),
                 dataEncryptionKey,
                 displayProjectionV1: { ...plain.displayProjectionV1,

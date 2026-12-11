@@ -468,7 +468,7 @@ it.each([
             spawnDetachedDaemonStartSyncImpl: async (options) => {
               expect(options?.startupSource).toBe('self-restart');
               trackedSessionsByKey = new Map();
-              const adopted = adoptSessionsFromMarkers({
+              const adopted = await adoptSessionsFromMarkers({
                 markers: [marker], trackedSessionsByKey,
                 happyProcesses: [{ pid: runner.pid, command: processCommand, cwd: homeDir, type: 'daemon-spawned-session' }],
                 processIdentityByPid: new Map([[runner.pid, { ...runner, command: processCommand }]]),

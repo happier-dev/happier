@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -6,7 +7,9 @@ import { ProfileRecordV1Schema, ProfileRowMutationV1Schema, ProfileProviderConve
 import { createLegacyProfileCloneRecordV1 } from '@happier-dev/protocol/profiles/read';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createCliProfileStore, createCliProfileStoreForOperation } from './profileStore';
@@ -19,6 +22,33 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
+
+it('writes and opens a private Profile after re-pairing with only the rotated content root', async () => {
+  const contentRoot = new Uint8Array(32).fill(89);
+  const { publicKey, secretKey } = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+  secretKey.fill(0);
+  const credentials = { token: 'rotated-profile-test', encryption: { type: 'rotatedContent' as const,
+    contentRoot, recoveryLocator: new Uint8Array(32).fill(7) } };
+  const record = ProfileRecordV1Schema.parse({ v: 1, id: 'focused', enabled: true, promptStack: [], secretBindings: {},
+    definition: { kind: 'inline', profile: { v: 2, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1 } } });
+  setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 7,
+    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+  vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: {
+    mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+    accountScopedWriteV2At: 940, rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey),
+  } });
+  const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    expect(new URL(String(url)).pathname).toBe(PROFILE_RECORDS_ROUTE_V1);
+    const mutation = ProfileRowMutationV1Schema.parse(body);
+    expect(mutation).toMatchObject({ operation: 'update', expectedRevision: 4, content: { t: 'encrypted', c: expect.stringMatching(/^pqc2:/) } });
+    expect(openProfileRecordContentV1({ mode: 'e2ee', material: { type: 'contentRoot', contentRoot },
+      expectedId: record.id, content: mutation.content })).toEqual({ status: 'opened', record });
+    return { status: 200, data: { status: 'updated', revision: 5, cursor: 5, referenceGuardRevision: 5 } };
+  });
+  await expect(createCliProfileStore({ credentials }).writeRecord({ record, expectedRevision: 4, operation: 'update' }))
+    .resolves.toMatchObject({ status: 'updated', revision: 5 });
+  expect(post).toHaveBeenCalledOnce();
+});
 
 it('migrates Profile seeds through captured Artifact HTTP and the strict update CAS without retiring entry identities', async () => {
   const credentials = { token: 'profile-skill-migration', encryption: null };
@@ -39,7 +69,7 @@ it('migrates Profile seeds through captured Artifact HTTP and the strict update 
     if (path.endsWith('/currentness')) return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
     if (path.endsWith('/entity-rows/profiles')) return { status: 200, data: { status: 'listed',
-      rows: [{ id: record.id, revision, content: sealProfileRecordContentV1({ mode: 'plain', material: null, record }) }],
+      rows: [{ id: record.id, revision, content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record }) }],
       nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: guard, transferControl: { status: 'absent' } } };
     if (path.endsWith('/reference-guard')) return { status: 200, data: { status: 'ready', revision: guard } };
     if (path.endsWith('/transfer')) return { status: 200, data: { status: 'absent' } };
@@ -80,7 +110,7 @@ it.each(['plain', 'e2ee'] as const)('admits a captured lossless legacy clone and
       createdAt: 1, updatedAt: 2 } } });
   const record = createLegacyProfileCloneRecordV1({ source, id: 'machine-login-copy', name: 'Copy', createdAt: 10, updatedAt: 10 });
   if (!record) throw new Error('Expected a supported legacy clone');
-  const content = sealProfileRecordContentV1({ mode, material: mode === 'e2ee' ? material : null, record: source,
+  const content = sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode, material: mode === 'e2ee' ? material : null, record: source,
     randomBytes: length => new Uint8Array(length).fill(8) });
   const contentKeyFingerprint = mode === 'e2ee' ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
     createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint) : null;

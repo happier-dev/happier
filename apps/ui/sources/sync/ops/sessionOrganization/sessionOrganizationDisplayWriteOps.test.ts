@@ -1,9 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createAccountEncryptionModeModuleMock } from '@/dev/testkit';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 const mocks = vi.hoisted(() => ({
-    createEncryptionFromAuthCredentials: vi.fn(),
-    fetchAccountEncryptionMode: vi.fn(),
     fetchSessionOrganizationSnapshot: vi.fn(),
     importLegacySessionOrganization: vi.fn(),
     upsertSessionOrganizationFolder: vi.fn(),
@@ -12,15 +11,13 @@ const mocks = vi.hoisted(() => ({
     randomUUID: vi.fn(),
 }));
 
-vi.mock('@/auth/encryption/createEncryptionFromAuthCredentials', () => ({
-    createEncryptionFromAuthCredentials: mocks.createEncryptionFromAuthCredentials,
-}));
-
-vi.mock('@/sync/api/account/apiAccountEncryptionMode', async (importOriginal) =>
-    await createAccountEncryptionModeModuleMock({
-        importOriginal,
-        overrides: { fetchAccountEncryptionMode: mocks.fetchAccountEncryptionMode },
-    }));
+vi.mock('@/sync/http/client', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/http/client')>();
+    return { ...actual, serverFetch: async (path: string) => {
+        expect(path).toBe('/v1/account/encryption/currentness');
+        return Response.json(createLegacyAccountEncryptionCurrentnessFixture({ secret }));
+    } };
+});
 
 vi.mock('@/sync/api/session/sessionOrganizationApi', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/sync/api/session/sessionOrganizationApi')>();
@@ -38,17 +35,11 @@ vi.mock('@/platform/randomUUID', () => ({
     randomUUID: mocks.randomUUID,
 }));
 
-const credentials = { token: 'token-a', secret: 'secret-a' };
-const machineKey = new Uint8Array(32).fill(8);
+const secret = new Uint8Array(32).fill(8);
+const credentials = { token: 'token-a', secret: encodeBase64(secret, 'base64url') };
 
 describe('session organization display write ops', () => {
     beforeEach(async () => {
-        mocks.createEncryptionFromAuthCredentials.mockReset();
-        mocks.createEncryptionFromAuthCredentials.mockResolvedValue({
-            getContentPrivateKey: () => machineKey,
-        });
-        mocks.fetchAccountEncryptionMode.mockReset();
-        mocks.fetchAccountEncryptionMode.mockResolvedValue({ mode: 'e2ee', updatedAt: 0 });
         mocks.fetchSessionOrganizationSnapshot.mockReset();
         mocks.fetchSessionOrganizationSnapshot.mockResolvedValue({
             snapshot: {

@@ -18,10 +18,6 @@ import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/s
 import { prepareSessionHandoffFiniteSourceExport } from './prepareFiniteSourceExport';
 import { acquireHandoffPayloadTransport } from './prepareTransport';
 
-const writerActivation = vi.hoisted(() => ({ enabled: false }));
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
-  get pqcWriterActivationEnabled() { return writerActivation.enabled; },
-}));
 
 const request: SessionHandoffPrepareTargetRequest = {
   handoffId: 'handoff-finite-transfer', sessionId: 'session', sourceMachineId: 'source', targetMachineId: 'target',
@@ -101,12 +97,11 @@ describe('handoff finite payload transport', () => {
     }
   });
 
-  it.each(['predecessor', 'finite'] as const)('serves and consumes the %s format for the agent bundle and managed seed', async format => {
+  it('serves and consumes finite manifests for the agent bundle and managed seed', async () => {
     const relay = relayFixture();
     const listener = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
     const admission = { homeId: 'home', accountId: 'owner', grantId: 'admitted-handoff-grant' };
     const openManifests: unknown[] = [];
-    writerActivation.enabled = format === 'finite';
     const fetchHttp = globalThis.fetch;
     const httpBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (request, init) => {
       const response = await fetchHttp(request, init);
@@ -141,12 +136,11 @@ describe('handoff finite payload transport', () => {
       expect(openManifests).toHaveLength(2);
       for (const [manifest, transferId] of [[openManifests[0], bundleId], [openManifests[1], managedSeedId]] as const) {
         expect(manifest).toMatchObject({ transferId });
-        if (format === 'finite') expect(manifest).toHaveProperty('encryptedDataKeyEnvelopeBase64', expect.any(String));
-        else expect(manifest).not.toHaveProperty('encryptedDataKeyEnvelopeBase64');
+        expect(manifest).toHaveProperty('encryptedDataKeyEnvelopeBase64', expect.any(String));
       }
       expect(relay.frames).toEqual([]);
     } finally {
-      writerActivation.enabled = false;
+
       httpBoundary.mockRestore();
       await tunnel?.close();
       relay.stop();
@@ -176,7 +170,7 @@ describe('handoff finite payload transport', () => {
 
   it('refuses the classical relay for protected exports when carrier preparation cannot complete', async () => {
     const relay = relayFixture();
-    writerActivation.enabled = true;
+
     try {
       await expect(acquireHandoffPayloadTransport({
         request: { ...request, allowServerRoutedFallback: true }, machineTransferChannel: relay.machineTransferChannel,
@@ -188,7 +182,7 @@ describe('handoff finite payload transport', () => {
       })).rejects.toMatchObject({ code: 'transport_unavailable' });
       expect(relay.frames).toEqual([]);
     } finally {
-      writerActivation.enabled = false;
+
       relay.stop();
     }
   });

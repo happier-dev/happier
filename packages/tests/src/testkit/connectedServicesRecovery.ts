@@ -17,6 +17,7 @@
 // conditions] (plan P9). See the individual test file headers for which live QA
 // each class substitutes for.
 
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -419,7 +420,7 @@ export async function createConnectedServiceProfile(params: Readonly<{
       },
     });
     const content = sealQualifiedConnectedAccountContentEnvelope({
-      kind: 'credential', accountMode: 'e2ee',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
       material: params.fixture.machineKey
         ? { type: 'dataKey', machineKey: params.fixture.machineKey }
         : { type: 'legacy', secret: params.fixture.accountSecret },
@@ -465,7 +466,7 @@ export async function createConnectedServiceProfile(params: Readonly<{
   });
   const machineKey = params.fixture.machineKey;
   const ciphertext = sealAccountScopedBlobCiphertext({
-    writeRule: 'predecessor',
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
     kind: 'connected_service_credential',
     material: machineKey
       ? { type: 'dataKey', machineKey }

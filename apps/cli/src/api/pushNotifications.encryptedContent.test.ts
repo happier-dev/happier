@@ -16,7 +16,6 @@ import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSna
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 // A fixed switched-on setup: encrypted notifications ship with PQC activation.
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ pqcWriterActivationEnabled: true }));
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), infoFile: vi.fn() } }));
 
 // Only Expo's network boundary is replaced; content building, protection and message assembly are real.

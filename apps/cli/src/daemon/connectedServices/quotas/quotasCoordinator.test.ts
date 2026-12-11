@@ -1,3 +1,13 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { AccountEncryptionCurrentnessUnavailableError } from '@/api/client/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import tweetnacl from 'tweetnacl';
 import { computeConnectedServiceAccessTokenFingerprint } from '../refresh/credentialFreshness/tokenFingerprint';
 import { createDeferred } from '@/testkit/async/deferred';
 import { DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS } from './resolveConnectedServiceQuotasDaemonOptions';
@@ -241,6 +251,115 @@ async function createQualifiedQuotaRuntimeFixture(profile: QualifiedConnectedAcc
   };
 }
 
+it('reseals a retained quota Refresh outcome using the authenticated rotated Account root', async () => {
+  const homeUrl = 'https://quota-rotated-home.test';
+  const now = 1_000_000;
+  const oldSecret = new Uint8Array(32).fill(7);
+  const recoverySecret = new Uint8Array(32).fill(9);
+  const contentRoot = deriveAccountContentRootV2(recoverySecret);
+  const { publicKey, secretKey } = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+  secretKey.fill(0);
+  const locator = tweetnacl.sign.keyPair.fromSeed(oldSecret).publicKey;
+  const scope = { homeId: 'srv_quota_rotated_home', accountId: 'rotated-quota-account', locator };
+  const toWire = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+  const token = `e30.${Buffer.from(JSON.stringify({ sub: scope.accountId, sid: 'terminal-sign-in' })).toString('base64url')}.sig`;
+  const credentials = { token, encryption: { type: 'rotatedContent', contentRoot, recoveryLocator: locator } } satisfies StoredCredentials;
+  const currentness = { mode: 'e2ee', version: 2, updatedAt: now, accountScopedWriteV2At: now - 1,
+    signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(locator),
+    contentKeyFingerprint: 'predecessor-content-fingerprint', rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey) };
+  const oldMaterial = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(13) };
+  const capsule = sealAccountRecoveryHistoryV1({ scope, recoverySecret, legacyContentKey: oldMaterial.machineKey,
+    legacySecretboxKey: oldSecret, predecessorContentRoots: [deriveAccountContentRootV2(oldSecret)], randomBytes: tweetnacl.randomBytes });
+  const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
+  const binding = { v: 2 as const, homeId: scope.homeId, accountId: scope.accountId, ed25519Pk: toWire(locator),
+    xWingDraft11Pk: toWire(publicKey), mlDsa65Pk: toWire(await deriveAccountMlDsa65PublicKey(signingSeed)),
+    previousBindingDigest: toWire(new Uint8Array(32).fill(3)), historyDigest: computeAccountRecoveryHistoryDigestV1(capsule),
+    expectedPasswordRevision: null, passwordEnvelopeDigest: null };
+  const possessionSignature = toWire(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(binding),
+    signingSeed, tweetnacl.randomBytes));
+  const profile: QualifiedConnectedAccountProfileV4 = {
+    ref: { service: { pluginId: 'example.rotated-quota', localId: 'account' }, accountId: 'work' }, status: 'connected',
+    authenticationModeId: 'manual', revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuv',
+    configurationRevision: 'cfg-current', configurationReady: true, providerIdentity: { accountId: 'provider-account' }, scopes: [],
+  };
+  const fixture = await createQualifiedQuotaRuntimeFixture(profile, now, { accountConfiguredQuota: true });
+  const source = { ref: profile.ref, bindingKind: 'account' as const };
+  const providerId = buildQualifiedPluginContributionKey(source.ref.service);
+  const recordKey = { providerId, accountSubjectId: 'provider-account', subjectKind: 'account' as const, quotaScope: 'account' as const };
+  const retained: ProviderAccountUsageSnapshotV1 = { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+    providerId, accountSubject: { kind: 'providerSubject', id: recordKey.accountSubjectId }, observedAtMs: now - 1_000,
+    fetchedAtMs: now - 1_000, staleAfterMs: 120_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
+    meters: [{ meterId: 'weekly', label: 'Weekly', used: 25, remaining: 75, limit: 100, utilizationPct: 25,
+      unit: 'requests', resetsAt: now + 60_000, status: 'ok', details: {} }] };
+  const sealed = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, material: oldMaterial,
+    snapshot: retained, randomBytes: tweetnacl.randomBytes });
+  const content = { t: 'encrypted', c: sealed.ciphertext };
+  const metadata = { status: 'ok', fetchedAt: retained.fetchedAtMs, staleAfterMs: retained.staleAfterMs, refreshRequestedAt: now };
+  const quota = { ref: profile.ref, content, metadata, sourceResolution: { source, recordId: retained.recordId,
+    providerAccountId: recordKey.accountSubjectId, fetchedAt: retained.fetchedAtMs, staleAfterMs: retained.staleAfterMs } };
+  const durableWrites: ReturnType<typeof QualifiedProviderAccountUsageWriteV4Schema.parse>[] = [];
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+    expect(String(url)).toBe(`${homeUrl}/v1/features/authenticated`);
+    expect(new Headers(options?.headers).get('authorization')).toBe(`Bearer ${token}`);
+    return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: scope.homeId } } });
+  });
+  const get = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
+    expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
+    expect(new URL(url).origin).toBe(homeUrl);
+    switch (new URL(url).pathname) {
+      case '/v1/account/encryption/currentness': return { status: 200, data: currentness };
+      case '/v1/account/encryption': return { status: 200, data: { mode: currentness.mode, updatedAt: currentness.updatedAt } };
+      case '/v4/connect/qualified/quotas': return { status: 200, data: quota };
+      case '/v4/connect/qualified/provider-account-usage/record':
+        return { status: 200, data: { content, metadata, sources: [source] } };
+      case '/v4/connect/qualified/provider-account-usage/day-summaries':
+        return { status: 200, data: { summaries: [], missingDays: [] } };
+      default: throw new Error(`Unexpected quota read ${url}`);
+    }
+  });
+  const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+    expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
+    expect(new URL(url).origin).toBe(homeUrl);
+    switch (new URL(url).pathname) {
+      case ACCOUNT_RECOVERY_HISTORY_PATH_V1:
+        expect(body).toEqual({ homeId: scope.homeId, accountId: scope.accountId, locator: toWire(locator) });
+        return { status: 200, data: { binding, possessionSignature, historyCapsule: toWire(capsule) } };
+      case PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH: {
+        const { queries } = ProviderAccountUsageDaySummaryBatchReadV1Schema.parse(body);
+        return { status: 200, data: queries.map((_, index) => JSON.stringify({ index, kind: 'summary', value: {
+          status: 'resolved', summaries: [], missingDays: [], maintenance: { summaries: [], missingDays: [] },
+        } })).join('\n') };
+      }
+      case '/v4/connect/qualified/provider-account-usage':
+        durableWrites.push(QualifiedProviderAccountUsageWriteV4Schema.parse(body));
+        return { status: 200, data: { success: true, source: { status: 'linked' } } };
+      default: throw new Error(`Unexpected quota write ${url}`);
+    }
+  });
+  const coordinator = new ConnectedServiceQuotasCoordinator({
+    api: await ApiClient.create(credentials),
+    credentials, now: () => now, randomBytes: tweetnacl.randomBytes, readAccountSettings: () => ({}),
+    accountUsageStore: createProviderAccountUsageStore(), qualifiedConnectedAccountRuntime: {
+      resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner, listScheduledAccounts: async () => [profile],
+      resolveAccountStatusConsent: async ref => fixture.resolveConsent(ref), readQuota: readQualifiedConnectedAccountQuotaV4,
+    },
+  });
+  onTestFinished(() => { coordinator.disposeInBandQuotaPersistence(); fetch.mockRestore(); get.mockRestore(); post.mockRestore(); resetServerFeaturesClientForTests(); });
+
+  await runWithServerHttpBaseUrl(homeUrl, () => coordinator.tickOnce());
+
+  expect(durableWrites).toHaveLength(1);
+  const write = durableWrites[0]!;
+  expect(write).toMatchObject({ payloadMode: 'sealed_account_scoped_v1', status: 'error', recordId: retained.recordId,
+    sealedPayload: { ciphertext: expect.stringMatching(/^pqc2:/) } });
+  expect(openSealedProviderAccountUsageSnapshot({ material: { type: 'contentRoot', contentRoot }, sealed: write.sealedPayload! })).toMatchObject({
+    ...retained, state: 'error_last_known_good', diagnostics: [{ kind: 'provider_http', code: 'quota_refresh_consent_required', observedAtMs: now }],
+  });
+  expect(get.mock.calls.map(([url]) => new URL(url).pathname).filter(path => path.endsWith('/currentness'))).toHaveLength(1);
+  expect(post.mock.calls.map(([url]) => new URL(url).pathname).filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(1);
+  expect(fixture.readCredential).not.toHaveBeenCalled();
+});
+
 it.each(['current', 'predecessor'] as const)('batches due quota profiles through the %s Home transport', async home => {
   const now = 1_000_000;
   const service = { pluginId: 'example.quota-batch', localId: 'account' };
@@ -284,7 +403,7 @@ it.each(['current', 'predecessor'] as const)('batches due quota profiles through
     return { status: 200, data: frames.map(frame => JSON.stringify(frame)).join('\n') };
   });
   onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
-  const coordinator = new ConnectedServiceQuotasCoordinator({
+  const coordinator = createQuotaCoordinatorFixture({
     api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null },
     credentials: fixture.credentials, now: () => now, randomBytes: length => new Uint8Array(length),
@@ -368,7 +487,7 @@ it.each(['covered-observation', 'exhausted-backoff'] as const)('bounds unchanged
       listGroups: async () => ({ groups: [] }), readGroup: async () => null,
     },
   });
-  const coordinator = new ConnectedServiceQuotasCoordinator({
+  const coordinator = createQuotaCoordinatorFixture({
     credentials: fixture.credentials,
     now: () => now, randomBytes: length => new Uint8Array(length),
     api: { getAccountEncryptionMode: async () => 'plain',
@@ -512,7 +631,7 @@ it.each([
   });
   onTestFinished(() => get.mockRestore());
   const writes = vi.fn(async () => ({ success: true as const, source: { status: 'linked' as const } }));
-  const coordinator = new ConnectedServiceQuotasCoordinator({
+  const coordinator = createQuotaCoordinatorFixture({
     credentials: fixture.credentials,
     probeIntervalMs: interval, now: () => now, randomBytes: length => new Uint8Array(length),
     api: { getAccountEncryptionMode: async () => 'plain',
@@ -601,7 +720,7 @@ describe('provider account status consent', () => {
       ...(input.settingOn ? { connectedAccountStatusEnabledByTargetKey: { 'agent:example.quota-work/agent': true } } : {}),
       ...(input.usageReads ? { connectedServicesAccountUsageReadsByServiceIdV1: input.usageReads } : {}),
     }));
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       credentials: fixture.credentials, probeIntervalMs: 60_000,
       now: () => now, randomBytes: length => new Uint8Array(length),
       ...(input.accountUsageStore ? { accountUsageStore: createProviderAccountUsageStore() } : {}),
@@ -840,7 +959,7 @@ it.each([1, 2])('reads one day index request after processing two due profiles o
     } })).join('\n') };
   });
   onTestFinished(() => batch.mockRestore());
-  const coordinator = new ConnectedServiceQuotasCoordinator({
+  const coordinator = createQuotaCoordinatorFixture({
     credentials: fixture.credentials,
     now: () => now, randomBytes: length => new Uint8Array(length),
     api: { getAccountEncryptionMode: async () => 'plain',
@@ -932,7 +1051,7 @@ it('polls actual group members through shared inventory without expanding every 
   const releaseReads = Promise.withResolvers<void>();
   let probes = 0;
   let onQuotaRead: (() => void) | undefined;
-  const quotas = new ConnectedServiceQuotasCoordinator({
+  const quotas = createQuotaCoordinatorFixture({
     api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
     credentials: fixture.credentials, accountUsageStore,
@@ -1060,7 +1179,7 @@ it.each([
     stored = write.snapshot;
     return { success: true as const };
   });
-  const coordinator = new ConnectedServiceQuotasCoordinator({
+  const coordinator = createQuotaCoordinatorFixture({
     api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
     credentials: fixture.credentials, now: () => now,
@@ -1136,7 +1255,7 @@ it.each([
     stored = write.snapshot;
     return { success: true as const };
   });
-  const coordinator = new ConnectedServiceQuotasCoordinator({
+  const coordinator = createQuotaCoordinatorFixture({
     api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
     credentials: fixture.credentials, now: () => now,
@@ -1211,7 +1330,7 @@ it.each(['usable', 'partial_usable', 'partial_active', 'partial_unknown', 'no_us
     remainingByProfileId: Object.fromEntries(profileIds.map(id => [id, (outcome === 'usable' || outcome === 'partial_usable' || outcome === 'partial_active') && id === 'member-10' ? 14 : 0])),
   });
   const accountUsageStore = createProviderAccountUsageStore();
-  const quotas = new ConnectedServiceQuotasCoordinator({
+  const quotas = createQuotaCoordinatorFixture({
     api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
     credentials: fixture.credentials, now: () => now, randomBytes: length => new Uint8Array(length), accountUsageStore,
@@ -1284,7 +1403,7 @@ it.each(['absolute', 'percentage-only', 'credit-percentage'] as const)('refreshe
   });
   onTestFinished(() => get.mockRestore());
   const admitted: ProviderAccountUsageSnapshotV1[] = [];
-  const coordinator = new ConnectedServiceQuotasCoordinator({
+  const coordinator = createQuotaCoordinatorFixture({
     api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
     credentials: fixture.credentials, now: () => now, randomBytes: length => new Uint8Array(length),
@@ -1355,7 +1474,7 @@ it('carries the qualified provider Retry-After through current-member observatio
   };
   const fixture = await createQualifiedQuotaRuntimeFixture(profile, now, { retryAfterMs: 300_000 });
   const accountUsageStore = createProviderAccountUsageStore();
-  const coordinator = new ConnectedServiceQuotasCoordinator({
+  const coordinator = createQuotaCoordinatorFixture({
     api: { getAccountEncryptionMode: async () => 'plain',
       getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
@@ -1427,7 +1546,7 @@ it('rechecks provider backoff when polling resumes after credential admission', 
       if (input.signal && !held) await hold();
       return await readCredential(input);
     });
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: { getAccountEncryptionMode: async () => 'plain',
         getConnectedServiceQuotaSnapshotSealed: async () => null,
         getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
@@ -1494,7 +1613,7 @@ it.each(['inventory', 'quotaRead', 'providerRead', 'persistence', 'preTurnProbe'
     await block(input.signal);
     throw new Error('Cancelled provider credential read unexpectedly resumed');
   });
-  const coordinator = new ConnectedServiceQuotasCoordinator({
+  const coordinator = createQuotaCoordinatorFixture({
     credentials: fixture.credentials,
     accountUsageStore: createProviderAccountUsageStore(),
     now: () => 1000, randomBytes: length => new Uint8Array(length),
@@ -1577,7 +1696,7 @@ it('cancels a quota tick blocked on provider preparation at its existing configu
     return await readCredential(input);
   });
   const timeoutEvents: string[] = [];
-  const coordinator = new ConnectedServiceQuotasCoordinator({
+  const coordinator = createQuotaCoordinatorFixture({
     credentials: fixture.credentials,
     now: () => 1000, randomBytes: length => new Uint8Array(length), fetchTimeoutMs: 10,
     recordDiagnostic: event => { if (event.reason === 'quota_fetch_timeout') timeoutEvents.push(event.reason); },
@@ -1657,7 +1776,25 @@ import {
   type QualifiedConnectedAccountQuotaRuntime,
 } from './ConnectedServiceQuotasCoordinator';
 
-type QuotaApi = ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0]['api'];
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+
+type QuotaCoordinatorOptions = ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0];
+type QuotaApi = QuotaCoordinatorOptions['api'] & Partial<Pick<ApiClient, 'getAccountEncryptionMode'>>;
+
+function createQuotaCoordinatorFixture(input: Omit<QuotaCoordinatorOptions, 'api'> & { api: QuotaApi }) {
+  const { api, credentials } = input;
+  if (!api.getAccountEncryptionMode || api.getAccountEncryptionCurrentness) return new ConnectedServiceQuotasCoordinator(input);
+  return new ConnectedServiceQuotasCoordinator({ ...input, api: {
+    ...api,
+    getAccountEncryptionCurrentness: async ({ signal } = {}) => {
+      const mode = await api.getAccountEncryptionMode?.({ refresh: true, signal });
+      if (mode !== 'plain' && mode !== 'e2ee') throw new AccountEncryptionCurrentnessUnavailableError();
+      return mode === 'e2ee'
+        ? (await createAccountEncryptionCurrentnessRequestFixture(credentials)()).data
+        : createAccountEncryptionCurrentnessFixture();
+    },
+  } });
+}
 type QualifiedProviderAccountUsageWriter = NonNullable<QualifiedConnectedAccountQuotaRuntime['writeProviderAccountUsage']>;
 type QualifiedProviderAccountUsageWriteArgs = Readonly<{
   token: string;
@@ -2185,7 +2322,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           }) };
         return group;
       };
-      const coordinator = new ConnectedServiceQuotasCoordinator({
+      const coordinator = createQuotaCoordinatorFixture({
         api: { getAccountEncryptionMode: async () => 'plain' } as unknown as QuotaApi,
         credentials: { token: 'happy-token', encryption: null },
         accountUsageStore, now: () => now, randomBytes,
@@ -2234,7 +2371,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       profiles, usageIdentity, ...(provider === 'claude' ? { organizationQuota: true } : {}),
     });
     const store = createProviderAccountUsageStore();
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: { getAccountEncryptionMode: async () => 'plain' } as unknown as QuotaApi,
       credentials: fixture.credentials, now: () => now, randomBytes,
       accountUsageStore: store, quotaPersistenceMinFreshnessMs: 60_000,
@@ -2390,7 +2527,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     expect(snapshot.planLabel).toBe('max');
     expect(snapshot.meters).toHaveLength(129);
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-    const sealed = sealProviderAccountUsageSnapshot({ material, snapshot, randomBytes });
+    const sealed = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, material, snapshot, randomBytes });
     expect(openSealedProviderAccountUsageSnapshot({ material, sealed })).toEqual(snapshot);
     expect(projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4({
       snapshot,
@@ -2428,7 +2565,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     runtimeQuotaSnapshots.recordProfileSnapshot({ serviceId: serviceKey, profileId: 'account-a', snapshot: local,
       verifiedCredentialFingerprint: computeConnectedServiceAccessTokenFingerprint(currentToken) });
     const store = createProviderAccountUsageStore();
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: { getAccountEncryptionMode: async () => 'plain' } as unknown as QuotaApi,
       credentials: fixture.credentials, now: () => now, randomBytes, accountUsageStore: store, runtimeQuotaSnapshots,
       qualifiedConnectedAccountRuntime: {
@@ -2493,7 +2630,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const source = { serviceId: `${service.pluginId}/${service.localId}`, profileId: 'account-a', bindingKind: 'profile' } as const;
     const store = createProviderAccountUsageStore();
     store.recordSnapshot(legacy, { sources: [source] });
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: { getAccountEncryptionMode: async () => 'plain' } as unknown as QuotaApi,
       credentials: fixture.credentials, now: () => now, randomBytes,
       accountUsageStore: store, quotaPersistenceMinFreshnessMs: 60_000,
@@ -2586,7 +2723,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       },
     }));
     const writeProviderAccountUsage = vi.fn<QualifiedProviderAccountUsageWriter>(async () => ({ success: true }));
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {
         getAccountEncryptionMode: async () => 'plain',
         getConnectedServiceQuotaSnapshotSealed: async () => null,
@@ -2652,7 +2789,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const accountUsageStore = createProviderAccountUsageStore();
     const onQuotaLifecycleTransition = vi.fn();
     const publishedUsage: QualifiedProviderAccountUsageWriteArgs['write'][] = [];
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {
         getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
         getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
@@ -2722,7 +2859,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const batch = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: profiles.map((_profile, index) =>
       JSON.stringify({ index, kind: 'quota', value: { status: 404, body: { error: 'connect_quotas_not_found' } } })).join('\n') });
     const fixture = await createQualifiedQuotaRuntimeFixture(profiles[0]!, now);
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
         getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
       credentials: { token: 'happy-token', encryption: null }, now: () => now,
@@ -2776,7 +2913,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         content: { t: 'plain', v: projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4({ snapshot, ref: profile.ref }) },
         metadata: { fetchedAt: now, staleAfterMs: snapshot.staleAfterMs, status: 'ok' } } };
     });
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
         getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
       credentials: { token: 'happy-token', encryption: null }, now: () => now,
@@ -2917,7 +3054,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const onQuotaLifecycleTransition = vi.fn<ConnectedServiceQuotaLifecycleListener>(async () => {});
     const acceptedUsage: import('./ConnectedServiceQuotasCoordinator').ConnectedServiceUsageSnapshotTransition[] = [];
     const switchBeforeTurn = vi.fn(async () => ({ status: 'switched' as const, activeProfileId: 'backup', generation: 2 }));
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {
         getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
       } as unknown as QuotaApi,
@@ -3052,7 +3189,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       }));
     const onQuotaLifecycleTransition = vi.fn<ConnectedServiceQuotaLifecycleListener>(async () => {});
     const switchBeforeTurn = vi.fn(async () => ({ status: 'switched' as const, activeProfileId: 'backup', generation: 2 }));
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {
         getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
       } as unknown as QuotaApi,
@@ -3170,7 +3307,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     );
     const invokeWithReceipt = vi.fn();
     const listScheduledAccounts = vi.fn(async () => []);
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {
         getAccountEncryptionMode:
           vi.fn(async () => 'plain' as const),
@@ -3232,7 +3369,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
   });
 
   it('does not schedule quota polling for an idle scalar binding without a qualified owner', async () => {
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {
         getAccountEncryptionMode: async () => 'plain',
         getConnectedServiceQuotaSnapshotSealed: async () => null,
@@ -3590,10 +3727,11 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     };
     let credentialContent: ReturnType<typeof sealQualifiedConnectedAccountContentEnvelope>;
     if (accountMode === 'plain') {
-      credentialContent = sealQualifiedConnectedAccountContentEnvelope({ ...credentialInput, accountMode });
+      credentialContent = sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ...credentialInput, accountMode });
     } else {
       if (!credentials.encryption) throw new Error('Expected E2EE quota fixture material');
       credentialContent = sealQualifiedConnectedAccountContentEnvelope({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         ...credentialInput, accountMode, material: credentials.encryption,
       });
     }
@@ -3692,7 +3830,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       previous.meters = [{ meterId: 'monthly', label: 'Monthly', used: 100, limit: 100, remaining: 0,
         utilizationPct: 100, unit: 'requests', resetsAt: now + 120_000, status: 'ok', details: {} }];
     }
-    const previousSealed = credentials.encryption ? sealProviderAccountUsageSnapshot({
+    const previousSealed = credentials.encryption ? sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy,
       material: credentials.encryption,
       snapshot: previous,
       randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -3825,7 +3963,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     });
     const quotaDiagnostics: unknown[] = [];
     const acceptedSnapshots: ProviderAccountUsageSnapshotV1[] = [];
-    const createCoordinator = (usageStore = accountUsageStore) => new ConnectedServiceQuotasCoordinator({
+    const createCoordinator = (usageStore = accountUsageStore) => createQuotaCoordinatorFixture({
       api: api as unknown as QuotaApi,
       credentials,
       now: () => now,
@@ -3886,7 +4024,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         const writes: Array<{ url: string; token: unknown; data: Record<string, unknown> }> = [];
         const pushes: string[] = [];
         const noticeFailures: string[] = [];
-        const catalogContent = sealNotificationChannelCatalogContentV1({ mode: 'plain', material: null,
+        const catalogContent = sealNotificationChannelCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null,
           record: { v: 1, channels: [ExpoPushNotificationChannelRecordV1Schema.parse({ v: 1,
             id: 'bob-push', kind: 'expo_push', topics: { connectedServiceUsage: true } })] } });
         const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
@@ -4078,7 +4216,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
             expect(acceptedSnapshots).toEqual([]);
           } else {
             expect(accountUsageStore.resolveBySource({ serviceId: serviceKey, profileId: profile.ref.accountId, bindingKind: 'profile' })).toEqual(expectedCompletionSnapshot);
-            await coordinator.initializeQualifiedAccountQuotaSource({ account: profile.ref, accountMode,
+            await coordinator.initializeQualifiedAccountQuotaSource({ account: profile.ref,
               credentialRevision: profile.credentialRevision!, configurationRevision: profile.configurationRevision, completionObservation: { snapshot: completionObservation, acquiredAtMs: now } });
             expect(writeProviderAccountUsage).toHaveBeenCalledTimes(1);
             expect(accountUsageStore.listSnapshots()).toEqual([expectedCompletionSnapshot]);
@@ -4245,7 +4383,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         }
         if (refused) {
           const publication = createProviderAccountUsagePersistenceScheduler({
-            api, credentials, now: () => now, writeQualifiedProviderAccountUsage: writeProviderAccountUsage,
+            currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(credentials),
+            credentials, now: () => now, writeQualifiedProviderAccountUsage: writeProviderAccountUsage,
             resolveDaySummaryMaintenance: () => coordinator.usageDaySummaryAdmission.maintain,
           });
           onTestFinished(() => publication.dispose());
@@ -5294,7 +5433,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const switchBeforeTurn = vi.fn(async () => ({ status: 'no_eligible_member' as const, groupExhausted: true }));
     const predictiveSwitchGuard = vi.fn(() => ({ status: 'suppress' as const, reason: 'predictive_soft_switch_restart_required' }));
     const diagnostics: unknown[] = [];
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {
         getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
         getConnectedServiceAuthGroup: vi.fn(() => {
@@ -5506,7 +5645,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       serviceId,
       profiles: [{ profileId, status: 'connected' as const }],
     }));
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {
         listConnectedServiceProfiles,
         getAccountEncryptionMode:
@@ -5566,7 +5705,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const fixture = await createQualifiedQuotaRuntimeFixture(profile, now);
     const writeProviderAccountUsage = vi.fn<QualifiedProviderAccountUsageWriter>();
     const store = createProviderAccountUsageStore();
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {
         getAccountEncryptionMode: async () => 'plain',
         getConnectedServiceQuotaSnapshotSealed: async () => null,
@@ -5601,7 +5740,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const getConnectedServiceCredentialPlain = vi.fn(async () => {
       throw new Error('request-auth backoff should suppress credential access');
     });
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {
         getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
         getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
@@ -5659,7 +5798,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
   });
 
   it('reuses the acquisition cadence after consecutive failures without a private delay ladder', () => {
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {} as QuotaApi,
       credentials: { token: 'happy-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } },
       now: () => 10_000,
@@ -5700,7 +5839,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     } satisfies QualifiedConnectedAccountProfileV4;
     const listScheduledAccounts = vi.fn(async () => [profile]);
     const fixture = await createQualifiedQuotaRuntimeFixture(profile, 10_000);
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {
         getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
       } as unknown as QuotaApi,
@@ -5782,7 +5921,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const api = {
       getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
     } as unknown as QuotaApi;
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials: {
         token: 'happy-token',
@@ -5859,7 +5998,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         });
       });
     }));
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {
         getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
       } as unknown as QuotaApi,
@@ -5955,7 +6094,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       acquired: true,
       leaseUntil: now + 30_000,
     }));
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {
         getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
         getConnectedServiceQuotaSnapshotPlain,
@@ -6008,7 +6147,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       getConnectedServiceCredentialSealed: vi.fn(async () => null),
     } as unknown as QuotaApi;
 
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials: {
         token: 'happy-token',
@@ -6047,7 +6186,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       registerProviderAccountUsageSnapshotPlain: vi.fn(async () => {}),
     } as unknown as QuotaApi;
 
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials: {
         token: 'happy-token',
@@ -6092,7 +6231,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
       getConnectedServiceCredentialSealed: vi.fn(async () => null),
     } as unknown as QuotaApi;
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials: {
         token: 'happy-token',
@@ -6162,7 +6301,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
       getConnectedServiceCredentialSealed: vi.fn(async () => null),
     } as unknown as QuotaApi;
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -6235,7 +6374,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       getConnectedServiceCredentialSealed: vi.fn(async () => null),
     } as unknown as QuotaApi;
 
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials: {
         token: 'happy-token',
@@ -6297,7 +6436,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const serverWorkScheduler = createDaemonServerWorkScheduler({
       budget: createDaemonServerWorkBudget({ maxConcurrentWrites: 1 }), now: () => now,
     });
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: { getAccountEncryptionMode: async () => 'plain',
         getConnectedServiceQuotaSnapshotSealed: async () => null,
         getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
@@ -6347,7 +6486,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
 
     await expect(resolveConnectedServiceAccountMode(api)).resolves.toBe('plain');
 
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials: {
         token: 'happy-token',
@@ -6410,7 +6549,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       getConnectedServiceCredentialSealed: vi.fn(async () => null),
     } as unknown as QuotaApi;
 
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials: {
         token: 'happy-token',
@@ -6459,7 +6598,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       getConnectedServiceCredentialSealed: vi.fn(async () => null),
     } as unknown as QuotaApi;
 
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials: {
         token: 'happy-token',
@@ -6519,7 +6658,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const { qualifiedConnectedAccountRuntime } = createLegacyScalarV4PersistenceRuntime({
       serviceId: 'openai-codex', profileIds: ['work'],
     });
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {
         getAccountEncryptionMode,
         getConnectedServiceQuotaSnapshotSealed: async () => null,
@@ -6593,7 +6732,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
       getConnectedServiceCredentialSealed: vi.fn(async () => null),
     } as unknown as QuotaApi;
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now + Date.now(),
@@ -6699,7 +6838,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         enqueue: 'accepted' as const,
       })),
     };
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {
         getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
         getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
@@ -6854,7 +6993,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const switchBeforeTurn = vi.spyOn(switcher, 'switchBeforeTurn');
     const diagnostics: unknown[] = [];
     const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {} as QuotaApi,
       credentials: { token: 'happy-token', encryption: null },
       now: () => now,
@@ -7023,7 +7162,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       if (message === '[DAEMON RUN] Connected-service quota diagnostic') diagnostics.push(event);
     });
     onTestFinished(() => diagnosticLog.mockRestore());
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {} as unknown as QuotaApi,
       credentials: { token: 'happy-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } },
       now: () => now,
@@ -7156,7 +7295,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       activeProfileId: 'backup',
       generation: 2,
     }));
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {} as unknown as QuotaApi,
       credentials: {
         token: 'happy-token',
@@ -7232,7 +7371,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         },
       },
     }));
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {} as unknown as QuotaApi,
       credentials: {
         token: 'happy-token',
@@ -7317,7 +7456,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       return { status: 'inexact' as const, reason: 'runtime_identity_probe_inexact' };
     });
     const diagnostics: unknown[] = [];
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -7483,7 +7622,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         safeToApply: true,
       };
     });
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -7568,7 +7707,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     } as unknown as QuotaApi;
     const switchBeforeTurn = vi.fn(async () => ({ status: 'switched' as const, activeProfileId: 'backup', generation: 5, mode: 'hot_apply' as const }));
     const diagnostics: unknown[] = [];
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -7676,7 +7815,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       reason: 'runtime_identity_probe_inexact',
     }));
     const diagnostics: unknown[] = [];
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -7791,7 +7930,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       groupGeneration: 4,
     }));
     const diagnostics: unknown[] = [];
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -7931,7 +8070,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       return { status: 'inexact' as const, reason: 'runtime_identity_probe_inexact' };
     });
     const diagnostics: unknown[] = [];
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -8036,7 +8175,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       safeToApply: true,
     }));
     const diagnostics: unknown[] = [];
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -8127,7 +8266,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       safeToApply: false,
     }));
     const diagnostics: unknown[] = [];
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -8221,7 +8360,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       requiresTurnBoundaryForApply: false,
     }));
     const diagnostics: unknown[] = [];
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -8311,7 +8450,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       safeToApply: false,
     }));
     const diagnostics: unknown[] = [];
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -8400,7 +8539,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       inProviderTurn: true,
     }));
     const diagnostics: unknown[] = [];
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -8497,7 +8636,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       inProviderTurn: false,
     }));
     const diagnostics: unknown[] = [];
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -8634,7 +8773,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       }),
     } as unknown as QuotaApi;
     const onQuotaLifecycleTransition = vi.fn<ConnectedServiceQuotaLifecycleListener>(async () => {});
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -8811,7 +8950,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const switchBeforeTurn = vi.fn(async () => ({ status: 'switched' as const, activeProfileId: 'backup', generation: 2 }));
     const predictiveSwitchGuard = vi.fn(() => ({ status: 'allow' as const }));
     const diagnostics: unknown[] = [];
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -9101,7 +9240,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       }),
       updateConnectedServiceAuthGroupRuntimeState,
     } as unknown as QuotaApi;
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -9160,7 +9299,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const onQuotaLifecycleTransition = vi.fn();
     const readQuota = vi.fn(async () => null);
     const writeProviderAccountUsage = vi.fn<QualifiedProviderAccountUsageWriter>();
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: {
         getAccountEncryptionMode: async () => 'plain',
         getConnectedServiceQuotaSnapshotSealed: async () => null,
@@ -9222,7 +9361,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       }
       return { status: 'inexact' as const, reason: 'runtime_identity_probe_inexact' };
     });
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -9334,7 +9473,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       inProviderTurn: false,
       safeToApply: true,
     }));
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -9437,7 +9576,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       nowMs: () => now, loadState: unexpectedDecision,
       commitSwitch: unexpectedDecision, applyGeneration: unexpectedDecision,
     });
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api: { getConnectedServiceQuotaSnapshotSealed: async () => null, getConnectedServiceCredentialSealed: async () => null },
       credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } },
       now: () => now, randomBytes,
@@ -9536,7 +9675,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       inProviderTurn: false,
       safeToApply: true,
     }));
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -9691,7 +9830,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       inProviderTurn: false,
       safeToApply: true,
     }));
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -9861,7 +10000,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       inProviderTurn: false,
       safeToApply: true,
     }));
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -9950,7 +10089,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
       getConnectedServiceCredentialSealed: vi.fn(async () => null),
     } as unknown as QuotaApi;
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -10079,7 +10218,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
 
     const accountUsageStore = createProviderAccountUsageStore();
 
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,
@@ -10200,7 +10339,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       getConnectedServiceCredentialSealed: vi.fn(async () => null),
     } as unknown as QuotaApi;
 
-    const coordinator = new ConnectedServiceQuotasCoordinator({
+    const coordinator = createQuotaCoordinatorFixture({
       api,
       credentials,
       now: () => now,

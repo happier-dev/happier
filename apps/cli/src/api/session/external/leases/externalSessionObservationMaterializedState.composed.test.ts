@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { mkdir, mkdtemp, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -179,7 +180,7 @@ it('authorizes only the external Agent state roots actually materialized for thi
             v: 1, agentId, machineId: 'machine', source, remoteSessionId: 'allowed', linkedAtMs: 1000, linkData: {},
             qualifiedIdentity: { v: 1, agent: { pluginId, localId }, source: { kind: source.kind, contractVersion: 1 } },
         } };
-        const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+        const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
             storedContentMode: 'plain', metadata, agentState: null });
         const rawSession = SessionCurrentProjectionRecordV1Schema.parse({
             ...createSessionNotificationContextFixture(sessionId), encryptionMode: 'plain',

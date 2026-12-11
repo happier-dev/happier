@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import assert from 'node:assert/strict';
 
@@ -124,7 +125,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
       return { proofSuite: 'ml-dsa-65' as const, challengeId: challenge.challengeId,
         signature: Buffer.from(signature).toString('base64') };
     };
-    const input = { ...CURRENTNESS, credentials: createLegacyCredentials(), recipientProof: { targetAccountRecipient, signContinuation },
+    const input = { ...CURRENTNESS, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: createLegacyCredentials(), recipientProof: { targetAccountRecipient, signContinuation },
       storageDirectives: EMPTY_STORAGE_DIRECTIVES,
       keyProof: { ...CONTENT_KEY_PROOF, publicKey: Buffer.from(locator).toString('base64') },
       expectedSettingsVersion: 7, settings: settingsParse({}), rawSettings: null, connectedServiceProfiles: [], automations: [],
@@ -171,6 +172,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
         { revision: 7, migrationSource: opened.migrationSource }];
     }));
     const result = await buildAccountEncryptionMigrateToE2eeRequest({
+      targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials, storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS, keyProof: CONTENT_KEY_PROOF,
       expectedSettingsVersion: 7, settings: settingsParse({}), rawSettings: {}, connectedServiceProfiles: [], automations: [],
       ...candidates,
@@ -202,6 +204,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
     const credentials = createLegacyCredentials();
     const parsedSettings = settingsParse(rawSettings);
     const request = await buildAccountEncryptionMigrateToE2eeRequest({
+      targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials, storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS, keyProof: CONTENT_KEY_PROOF,
       expectedSettingsVersion: 11, settings: parsedSettings, rawSettings,
       connectedServiceProfiles: [], automations: [],
@@ -228,6 +231,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
   it.each(['live', 'deleted'] as const)('converts D10 singleton catalogs into their E2EE purpose without resealing tombstones (%s)', async state => {
     const credentials = createLegacyCredentials();
     const request = await buildAccountEncryptionMigrateToE2eeRequest({
+      targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials, storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS, keyProof: CONTENT_KEY_PROOF,
       expectedSettingsVersion: 7, settings: settingsParse({}), rawSettings: {}, connectedServiceProfiles: [], automations: [],
       ...Object.fromEntries(D10_CATALOGS.map(({ field, record, open }) => [field,
@@ -255,6 +259,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
     const opened = open({ mode: 'plain', material: null, content: { t: 'plain', v: { ...record, [collection]: [{ malformed: true }] } } });
     expect(opened.status).toBe('partial');
     await expect(buildAccountEncryptionMigrateToE2eeRequest({
+      targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials: createLegacyCredentials(), storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS, keyProof: CONTENT_KEY_PROOF,
       expectedSettingsVersion: 7, settings: settingsParse({}), rawSettings: {}, connectedServiceProfiles: [], automations: [],
       ...{ [field]: { revision: 7, opened } },
@@ -277,6 +282,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
       inventory: records.map(({ record, revision }) => ({ kind: 'account_row' as const, id: record.id, revision })),
     };
     const request = await buildAccountEncryptionMigrateToE2eeRequest({
+      targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials, storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS, keyProof: CONTENT_KEY_PROOF,
       expectedSettingsVersion: 7, settings: settingsParse({}), rawSettings: {}, connectedServiceProfiles: [], automations: [],
       profileRows: { status: 'ready', authority: 'inactive', control: { record: control, revision: 6 }, controlRevision: 6,
@@ -343,6 +349,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
     });
 
     const request = await buildAccountEncryptionMigrateToE2eeRequest({
+      targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       storageDirectives: EMPTY_STORAGE_DIRECTIVES,
       ...CURRENTNESS,
       credentials,
@@ -395,6 +402,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
     const sign = vi.fn(() => 'request-signature');
 
     const request = await buildAccountEncryptionMigrateToE2eeRequest({
+      targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       storageDirectives: EMPTY_STORAGE_DIRECTIVES,
       ...CURRENTNESS,
       credentials,
@@ -449,6 +457,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
     assertObject(elevenLabsDefaults.config, 'ElevenLabs default config');
 
     const request = await buildAccountEncryptionMigrateToE2eeRequest({
+      targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       storageDirectives: EMPTY_STORAGE_DIRECTIVES,
       ...CURRENTNESS,
       credentials,
@@ -521,9 +530,9 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
     expect(JSON.stringify(openedSettings.value)).not.toContain('xi_migration_key');
   });
 
-  it('migrates plaintext connected service credentials and automations to encrypted envelopes', async () => {
+  it.each([null, 12])('migrates plaintext connected credentials and automations with target switch %s', async accountScopedWriteV2At => {
     const credentials = createLegacyCredentials();
-    const material = resolveAccountScopedCryptoMaterialFromCredentials(credentials);
+    const material = resolveAccountScopedCryptoMaterialFromCredentials(credentials, true);
 
     const record = buildConnectedServiceCredentialRecord({
       now: 1,
@@ -547,6 +556,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
     });
 
     const request = await buildAccountEncryptionMigrateToE2eeRequest({
+      targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At }),
       storageDirectives: EMPTY_STORAGE_DIRECTIVES,
       ...CURRENTNESS,
       credentials,
@@ -573,7 +583,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
       CREDENTIAL_REVISION,
     );
     assertObject(cred.sealed, 'sealed connected service credential');
-    expect(cred.sealed.format).toBe('account_scoped_v1');
+    expect(cred.sealed.format).toBe(accountScopedWriteV2At === null ? 'account_scoped_v1' : 'account_scoped_v2');
     assertString(cred.sealed.ciphertext, 'sealed ciphertext');
 
     const openedCred = openConnectedServiceCredentialCiphertext({
@@ -613,6 +623,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
     });
 
     await expect(buildAccountEncryptionMigrateToE2eeRequest({
+      targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       storageDirectives: EMPTY_STORAGE_DIRECTIVES,
       ...CURRENTNESS,
       credentials,

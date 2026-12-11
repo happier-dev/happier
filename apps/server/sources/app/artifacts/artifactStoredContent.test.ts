@@ -14,7 +14,6 @@ import { initEncrypt } from "@/modules/encrypt";
 import { artifactProvenanceMatchesAccountMode, artifactStoredContentMatchesAccountMode, openArtifactProvenanceBytes, openArtifactStoredContentBytes,
     openArtifactStoredContentPair, storePlainArtifactDbBytes } from "./artifactStoredContent";
 
-vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({ pqcWriterActivationEnabled: true }));
 
 const plainKey = privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER);
 const contentBytes = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));

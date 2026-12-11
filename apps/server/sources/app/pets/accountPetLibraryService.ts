@@ -300,6 +300,7 @@ export function createAccountPetLibraryServices(options: AccountPetLibraryServic
         entry: AccountPetStoredLibraryEntryV1;
         assetPath: string;
         bytes: Uint8Array;
+        spritesheetFrame?: string;
     }>): Promise<AccountPetCreateResponseV1> {
         let objectKey: string;
         try {
@@ -315,12 +316,14 @@ export function createAccountPetLibraryServices(options: AccountPetLibraryServic
                 accountId: params.accountId,
                 entry: params.entry,
                 objectKey,
+                spritesheetFrame: params.spritesheetFrame,
                 quotaLimits: quotaLimits(),
             });
             if (persisted.ok) return { ok: true, pet: params.entry };
             refusal = persisted.error === "quota-exceeded" ? quotaExceededResponse()
                 : persisted.error === "mode-mismatch" ? accountEncryptionModeMismatchResponse()
-                    : internalCreateResponse();
+                    : persisted.error === "invalid-content" ? invalidCreateResponse()
+                        : internalCreateResponse();
         } catch {
             refusal = internalCreateResponse();
         }
@@ -365,6 +368,7 @@ export function createAccountPetLibraryServices(options: AccountPetLibraryServic
         };
         return await withCreateLock(accountId, () => persistWithPrivateFile({
             accountId, entry, assetPath, bytes: admitted.spritesheetCiphertext,
+            spritesheetFrame: admitted.spritesheetFrame,
         }));
     }
 

@@ -59,6 +59,9 @@ import { log } from '@/utils/logging/log';
 import { isExternalActionManagedResourceAction, readExternalActionManagedAcquireAdmission,
     readExternalActionManagedControlAdmission, readExternalActionManagedRecoveryAdmission } from '@/app/auth/externalActionManagedAdmission';
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
+import { usesManagedControllerExternalActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { readAccountScopedWritesRejectionInTx } from '@/app/encryption/accountScopedWritePolicy';
+import { inTx } from '@/storage/inTx';
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { ExternalActionSubmittedUnknownCauseV1Schema, type ExternalActionSubmittedUnknownCauseV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
@@ -146,6 +149,7 @@ type ResolveMachine = (params: Readonly<{
     admittedDelivery?: true;
     /** Retain only the canonical admission produced by this successful resolution. */
     onAdmission?: (admission: ExternalActionDispatchMachineAdmission) => void;
+    onRunnerAdmission?: () => void;
 } & Partial<MachineOperationRequesterContext>>) => Promise<MachineResolution>;
 
 type ResolveSessionMachine = (params: Readonly<{
@@ -174,6 +178,8 @@ type DispatchPhase =
     | 'managed_finite_wake'
     | 'machine_resolution'
     | 'execution_authorization'
+    | 'account_transport_admission'
+    | 'account_transport_response_admission'
     | 'managed_refusal_settlement'
     | 'daemon_cancel'
     | 'daemon_forward';
@@ -468,7 +474,24 @@ async function resolveMachineFromServer(params: Parameters<ResolveMachine>[0]): 
         params.requiredSessionInputAdmissionProtocolVersion,
     )) return "session_input_update_required";
     if (machineAdmission) params.onAdmission?.(machineAdmission);
+    if (machine.kind === 'ephemeral_session_runner') params.onRunnerAdmission?.();
     return "available";
+}
+
+async function isAccountActionTransportCiphertextAllowed(accountId: string, ciphertext: string): Promise<boolean> {
+    return await inTx(async tx => !await readAccountScopedWritesRejectionInTx(tx, accountId, [{
+        kind: 'external_action_transport', ciphertext,
+    }]), { transactionClass: 'external-action.account-transport-admission' });
+}
+
+function readAccountActionTransportOwner(authorization: ExternalActionExecutionAuthorizationV1,
+    envelope: ExternalActionRequestEnvelope, runner: boolean): string | null {
+    if (envelope.v === 1 || runner) return null;
+    const binding = authorization.binding;
+    if ((usesManagedControllerExternalActionCodecV1(binding)
+            && authorization.requesterAccountContext?.installationId === binding.installationId)
+        || (binding.managedContinuation && envelope.managedCreationCodec?.installationId === binding.installationId)) return null;
+    return authorization.requesterAccountContext ? binding.accountId : binding.custodianAccountId;
 }
 
 function requiresSessionInputAdmissionV2(request: Readonly<{
@@ -734,6 +757,15 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 requestId: request.envelope.requestId, machineId });
         }
         let managedAdmission: Awaited<ReturnType<typeof admitManagedAcquire>> | undefined;
+        let runnerAdmission = false;
+        const isCurrentRequest = async (authorization: ExternalActionExecutionAuthorizationV1): Promise<boolean> => {
+            if (request.envelope.v !== 2) return true;
+            const ownerAccountId = readAccountActionTransportOwner(authorization, request.envelope, runnerAdmission);
+            return ownerAccountId === null || await isAccountActionTransportCiphertextAllowed(ownerAccountId, request.envelope.payload.c);
+        };
+        const invalidEncryptedRequest = (): ExternalActionDaemonDispatchResult => ({
+            kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: request.envelope.requestId,
+        });
         const mint = async (): Promise<ExternalActionExecutionAuthorizationV1> => {
             const handoffAdmission = request.envelope.handoffAdmission && isOriginalAccountHandoffAction(request.actionId)
                 ? await readCurrentExternalActionHandoffBindingInTx(db, { accountId: request.principal.accountId,
@@ -835,6 +867,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                     : await verifyCurrentExternalActionPrincipal(executionAuthorization.binding);
                 if (!principal) return createPlacementError({ code: 'target_unavailable', refusalBranch: 'principal_not_current',
                     requestId: request.envelope.requestId, machineId });
+                if (!await isCurrentRequest(executionAuthorization)) return invalidEncryptedRequest();
                 admissionStarted = true;
                 // An opaque request with unresolved public policy is inserted by
                 // the same signed native admission after the custodian opens it.
@@ -897,6 +930,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 machineId,
                 ...(capturedMachineAdmission ? { capturedMachineAdmission }
                     : { onAdmission: (admission: ExternalActionDispatchMachineAdmission) => { capturedMachineAdmission = admission; } }),
+                onRunnerAdmission: () => { runnerAdmission = true; },
                 actionId: request.actionId,
                 ...requesterContext,
                 ...(request.workflowAdmission ? { workflowAdmission: request.workflowAdmission } : {}),
@@ -962,12 +996,14 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             const wake = await runDispatchPhase('managed_finite_wake', machineId, async () => {
                 executionAuthorization ??= await mint();
                 const originalAuthorization = executionAuthorization;
+                if (!await isCurrentRequest(originalAuthorization)) return null;
                 return await prepareManagedFiniteActionWake({ io: params.io, actionOrigin: originalAuthorization,
                     signal: finiteSignal, forwardRpc,
                     isOriginalSourceCurrent: () => hasCurrentExternalActionSessionSource(originalAuthorization.binding, resolveSessionMachine) });
             }, request.envelope.requestId);
             if (wake.kind === 'failed') return createPlacementError({ code: projectDispatchPhaseFailureCode(wake),
                 refusalBranch: 'phase_exception', requestId: request.envelope.requestId, machineId, phaseFailure: wake });
+            if (!wake.value) return invalidEncryptedRequest();
             finiteWake = wake.value;
             if (finiteWake.kind === 'submitted-unknown') return { kind: 'submitted_unknown', cause: { reason: 'managed_wake_unconfirmed' } };
             if (finiteWake.kind === 'unavailable') return createPlacementError({ code: 'target_unavailable',
@@ -994,6 +1030,15 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 requestId: request.envelope.requestId, machineId, phaseFailure: authorization });
         }
         const currentAuthorization = authorization.value;
+        const accountTransportOwner = readAccountActionTransportOwner(currentAuthorization, request.envelope, runnerAdmission);
+        if (accountTransportOwner !== null && request.envelope.v === 2) {
+            const ciphertext = request.envelope.payload.c;
+            const admission = await runDispatchPhase('account_transport_admission', machineId,
+                () => isAccountActionTransportCiphertextAllowed(accountTransportOwner, ciphertext), request.envelope.requestId);
+            if (admission.kind === 'failed') emitDispatchPhaseWitness(admission, machineId, { refusalBranch: 'phase_exception',
+                requestId: request.envelope.requestId });
+            if (admission.kind === 'failed' || !admission.value) return invalidEncryptedRequest();
+        }
         const daemonPrincipal = request.admittedMachine ? request.principal
             : projectExternalActionBoundPrincipal(currentAuthorization.binding, request.principal, request.principal.authority);
         if (!daemonPrincipal) return createPlacementError({ code: 'credential_scope_denied',
@@ -1103,6 +1148,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 if (!disconnectedAfterSubmit && !await readManagedGuestActivityPublicationRowInTx(db, {
                     accountId: relay.targetUserId, machineId, installationId: relay.admittedMachineTarget.installationId,
                 })) return null;
+                if (!await isCurrentRequest(currentAuthorization)) return null;
                 // Only the replacement socket observes birth. The original effect is never resubmitted.
                 return forwardRpc({
                     ...relay,
@@ -1163,6 +1209,16 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                     admissionStage: 'daemon_rpc', errorCode: RPC_ERROR_CODES.FORBIDDEN,
                     ...(cause.success ? { failureCause: cause.data } : {}),
                 } });
+        }
+        const response = result?.kind === 'response' ? result.prepared.response : undefined;
+        if (accountTransportOwner !== null && response?.v === 2) {
+            const admission = await runDispatchPhase('account_transport_response_admission', machineId,
+                () => isAccountActionTransportCiphertextAllowed(accountTransportOwner, response.payload.c), response.requestId);
+            if (admission.kind === 'failed') emitDispatchPhaseWitness(admission, machineId, { refusalBranch: 'phase_exception',
+                requestId: response.requestId });
+            if (admission.kind === 'failed' || !admission.value) {
+                return { kind: 'submitted_unknown', cause: { reason: 'daemon_response_invalid' } };
+            }
         }
         return result
             ? result

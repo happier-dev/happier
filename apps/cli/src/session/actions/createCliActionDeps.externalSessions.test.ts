@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -78,7 +79,7 @@ describe('createCliActionDeps External Session bindings', () => {
     const sourceWorkspace = { v: 2, kind: 'managed', serverId: 'home', workspaceId: 'ssh-project',
       managedId: 'ssh-guest', rootPath: '/guest/project', controller: { machineId, installationId: 'installation' } };
     const targetWorkspace = { serverId: 'home', machineId, workspaceId: 'copy', rootPath: '/controller/copy' };
-    const fields = buildSessionMetadataEnvelopeFields({ credentials,
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials,
       accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
       metadata: { sessionCreationCorrespondenceV1: { v: 1,
         sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'ssh-copy' }),
@@ -154,7 +155,7 @@ describe('createCliActionDeps External Session bindings', () => {
     await writeFile(join(guestRoot, 'agent.txt'), 'agent change\n');
     const sourceWorkspace = { serverId: 'home', machineId: 'original', workspaceId: 'host', rootPath: hostRoot };
     const targetWorkspace = { serverId: 'home', machineId: 'sandbox', workspaceId: 'guest', rootPath: guestRoot };
-    const fields = buildSessionMetadataEnvelopeFields({ credentials,
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials,
       accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
       metadata: { sessionCreationCorrespondenceV1: { v: 1,
         sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'created' }),
@@ -285,7 +286,7 @@ describe('createCliActionDeps External Session bindings', () => {
       encryption: null,
     };
     persistedCredentials.current = credentials;
-    const fields = buildSessionMetadataEnvelopeFields({ credentials,
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials,
       accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
       metadata: { externalSessionV1: { v: 1, machineId: 'machine-1', agentId: 'codex',
         remoteSessionId: 'remote-1', source: { kind: 'codexHome', home: '/private/home' }, linkedAtMs: 1 } },

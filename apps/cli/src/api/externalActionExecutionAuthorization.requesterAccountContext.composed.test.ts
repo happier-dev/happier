@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import fastify from 'fastify';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
@@ -830,7 +831,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   const defaultActionId = options.originalOwnAction ?? (options.finiteWake || options.finiteAction ? 'projects.script.run' : 'agents.models.list');
   const stopCredentials = { token: token('terminal'), encryption: null };
   const stopFields = defaultActionId === 'session.stop' && options.existingReviewSession
-    ? buildSessionMetadataEnvelopeFields({ credentials: stopCredentials, accountEncryptionMode: 'plain',
+    ? buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: stopCredentials, accountEncryptionMode: 'plain',
       storedContentMode: 'plain', metadata: createTestMetadata({ machineId: 'alice-machine' }), agentState: null }) : null;
   const stopSession = stopFields ? { ...createSessionNotificationContextFixture('existing-session'), active: true,
     encryptionMode: 'plain' as const, metadataLayoutVersion: 1 as const, metadata: stopFields.sharedMetadata.ciphertext,

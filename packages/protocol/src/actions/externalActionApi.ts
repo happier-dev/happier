@@ -100,7 +100,7 @@ import { ActionOperationListActionInputV1Schema, ActionOperationGetActionInputV1
 import { AccountEncryptionModeSchema, type AccountEncryptionMode } from '../features/payload/capabilities/encryptionCapabilities.js';
 import { readDeferredDeclarationDescriptor } from '../plugins/contributions/deferredDeclarationFields.js';
 import { WorkflowProjectTargetV1Schema } from '../workflows/workflowWorkspaceV1.js';
-import type { ProjectAccountRowCipherV1 } from '../projects/projectAccountRowCipherV1.js';
+import type { ProjectAccountRowCipherV1, ProjectAccountRowReaderV1 } from '../projects/projectAccountRowCipherV1.js';
 import type { PromptArtifactRefV1 } from '../prompts/library/promptArtifactRefsV1.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
 import { SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
@@ -2200,9 +2200,9 @@ type ExternalActionMachineContentEncryptionContext = Readonly<
 >;
 
 type ExternalActionProjectTrustRowCipher = Readonly<{
-  open(project: QualifiedProjectTrustProjectV1, content: ProjectTrustContentV1): ProjectTrustValueV1;
+  open(project: QualifiedProjectTrustProjectV1, content: ProjectTrustContentV1): ProjectTrustValueV1 | Promise<ProjectTrustValueV1>;
   seal(value: ProjectTrustValueV1): ProjectTrustContentV1;
-  openWorkflows?(project: QualifiedProjectTrustProjectV1, content: ProjectWorkflowTrustContentV1): ProjectWorkflowTrustValueV1;
+  openWorkflows?(project: QualifiedProjectTrustProjectV1, content: ProjectWorkflowTrustContentV1): ProjectWorkflowTrustValueV1 | Promise<ProjectWorkflowTrustValueV1>;
   sealWorkflows?(value: ProjectWorkflowTrustValueV1): ProjectWorkflowTrustContentV1;
 }>;
 
@@ -2210,11 +2210,11 @@ export type ExternalActionRequesterAccountProjectionV1 = Readonly<{
   accountId: string;
   serverId: string;
   accountEncryptionMode: 'plain' | 'e2ee';
-  projectAccountRowCipher: ProjectAccountRowCipherV1;
+  projectAccountRowCipher: ProjectAccountRowReaderV1 & Partial<Pick<ProjectAccountRowCipherV1, 'seal'>>;
   resolveProjectTrustRowCipher?(): Promise<ExternalActionProjectTrustRowCipher>;
   authoringMemoryRowCipher?: Readonly<{
-    open(key: string, content: AuthoringMemoryContentV1): AuthoringMemoryValueV1;
-    seal(key: string, value: AuthoringMemoryValueV1): AuthoringMemoryContentV1;
+    openRows(rows: readonly Readonly<{ key: string; content: AuthoringMemoryContentV1 }>[]): Promise<readonly AuthoringMemoryValueV1[]>;
+    seal(key: string, value: AuthoringMemoryValueV1): Promise<AuthoringMemoryContentV1>;
   }>;
   /** Private caller owner seals genuine custody for the exact installed destination. */
   sealRequesterAccountContext?(input: Readonly<{

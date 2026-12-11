@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
+import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import {
     buildReviewCommentEventRequestBindingV1,
     buildReviewCommentMutationEventEnvelopeV1,
@@ -49,7 +50,7 @@ function mutation(mode: "plain" | "e2ee") {
         bodyVersion: 1, author: actor, state: "proposed", flags: {}, dispositions: {}, edits: [],
         transitions: [], threadId: "comment-1", createdAt: 1, updatedAt: 1, serverRevision: 1 };
     const split = splitReviewCommentV1(comment);
-    const crypto = mode === "plain" ? { mode } as const : { mode, material: {
+    const crypto = mode === "plain" ? { mode } as const : { mode, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), material: {
         type: "dataKey", machineKey: new Uint8Array(32).fill(18),
     }, randomBytes } as const;
     const currentness = deriveAccountEncryptionCurrentnessFromRow({ ...currentAccount, encryptionMode: mode });

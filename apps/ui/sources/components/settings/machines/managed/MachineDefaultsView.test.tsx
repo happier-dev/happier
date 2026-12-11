@@ -52,10 +52,6 @@ installSettingsViewCommonModuleMocks({
 });
 
 // The Protocol build activation is an external input to the Settings presentation.
-const writerActivation = vi.hoisted(() => ({ enabled: false }));
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
-  get pqcWriterActivationEnabled() { return writerActivation.enabled; },
-}));
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
@@ -83,7 +79,7 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
 
 beforeEach(async () => {
   await harness.reset();
-  writerActivation.enabled = false;
+
   state.confirm.mockReset();
   resetScopedHomeActionExecutorsForTests();
   await loadSyncSingletonForTests();
@@ -168,7 +164,7 @@ function detailOf(screen: Awaited<ReturnType<typeof render>>, testID: string): u
 
 describe('MachineDefaultsView', () => {
   it('saves Restricted inline and requires confirmation to return to Full', async () => {
-    writerActivation.enabled = true;
+
     const path = ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1;
     let stored: MachineAccessClassV1 = 'full';
     harness.answer(home, path, { select: () => ({ body: { cloudMachineDefaultAccess: stored } }) });
@@ -207,16 +203,6 @@ describe('MachineDefaultsView', () => {
       expect(stored).toBe('full');
       expect(screen.findByTestId(`${selectId}.trigger`)?.props.accessibilityLabel).toContain('Full');
     });
-  });
-
-  it('shows the Full default when Restricted enrollment is inactive', async () => {
-    const path = ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1;
-    const { t } = await import('@/text');
-    const screen = await render();
-
-    expect(detailOf(screen, 'settings.machineDefaults.cloudAccess')).toBe(t('settingsMachines.cloudAccessFullDefault'));
-    expect(screen.findByTestId('settings.machineDefaults.cloudAccess.select.trigger')).toBeNull();
-    expect(harness.requestsFor(path)).toHaveLength(0);
   });
 
   it('names declared provisioner kinds without a controller or a live catalog answer', async () => {

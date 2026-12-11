@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     decryptSecretValueV1,
     encryptSecretStringV1} from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
-import {
+import { admitAccountWritePolicy,
     sealAccountScopedBlobCiphertext,
 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
@@ -35,7 +35,7 @@ describe('handleUpdateAccountSocketUpdate account settings ciphertext', () => {
         const applySettings = vi.fn();
         const machineKey = new Uint8Array(32).fill(7);
         const ciphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey },
             payload: { analyticsOptOut: true },
@@ -104,7 +104,7 @@ describe('handleUpdateAccountSocketUpdate account settings ciphertext', () => {
         const applySettings = vi.fn();
         const machineKey = new Uint8Array(32).fill(7);
         const ciphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey },
             payload: { analyticsOptOut: true },
@@ -225,7 +225,7 @@ describe('handleUpdateAccountSocketUpdate account settings ciphertext', () => {
             (length) => new Uint8Array(length).fill(1),
         );
         const ciphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey },
             payload: {

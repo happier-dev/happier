@@ -1,3 +1,4 @@
+import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 import { QualifiedConnectedEntityRefSchema, QualifiedAcknowledgementSubjectSchema, ConnectedPresentationEntryV1Schema, ConnectedAcknowledgementEntryV1Schema, ConnectedPresentationRecordV1Schema, ConnectedAcknowledgementsRecordV1Schema, StoredConnectedPresentationContentV1Schema, StoredConnectedAcknowledgementsContentV1Schema, StoredConnectedRecordEnvelopeV1Schema, connectedEntitySubjectKeyV1, connectedAcknowledgementSubjectKeyV1 } from "./connectedAccountPresentationSchemasV1.js";
 import type { QualifiedConnectedEntityRef, QualifiedAcknowledgementSubject, ConnectedPresentationEntryV1, ConnectedAcknowledgementEntryV1, ConnectedPresentationRecordV1, ConnectedAcknowledgementsRecordV1, ConnectedPresentationContentV1, ConnectedAcknowledgementsContentV1, StoredConnectedPresentationContentV1, StoredConnectedAcknowledgementsContentV1, ConnectedMetadataDiagnosticV1, LegacyConnectedMetadataInventoryV1, LegacyConnectedMetadataResultV1 } from "./connectedAccountPresentationSchemasV1.js";
 export { QualifiedConnectedEntityRefSchema, QualifiedAcknowledgementSubjectSchema, ConnectedPresentationEntryV1Schema, ConnectedAcknowledgementEntryV1Schema, ConnectedPresentationRecordV1Schema, ConnectedAcknowledgementsRecordV1Schema, StoredConnectedPresentationRecordV1Schema, StoredConnectedAcknowledgementsRecordV1Schema, ConnectedPresentationContentV1Schema, ConnectedAcknowledgementsContentV1Schema, StoredConnectedPresentationContentV1Schema, StoredConnectedAcknowledgementsContentV1Schema, ConnectedMetadataRowFailureV1Schema, ConnectedPresentationRowReadResponseV1Schema, ConnectedAcknowledgementsRowReadResponseV1Schema, ConnectedPresentationRowMutationV1Schema, ConnectedAcknowledgementsRowMutationV1Schema, ConnectedMetadataRowMutationResponseV1Schema, ConnectedPresentationRowMutationResponseV1Schema, ConnectedAcknowledgementsRowMutationResponseV1Schema, AccountEncryptionMigrateConnectedPresentationDirectiveV1Schema, AccountEncryptionMigrateConnectedAcknowledgementsDirectiveV1Schema, AccountEncryptionMigrateConnectedPresentationResultV1Schema, AccountEncryptionMigrateConnectedAcknowledgementsResultV1Schema, connectedEntitySubjectKeyV1, connectedAcknowledgementSubjectKeyV1 } from "./connectedAccountPresentationSchemasV1.js";
@@ -13,7 +14,7 @@ import { readBuiltInLegacyConnectedServiceIdForQualifiedService } from './connec
 import { connectedServiceProfileKey } from './connectedServiceProfilePreferences.js';
 import { BackendTargetKeyV2Schema } from '../backends/targets/backendTargetRefV2.js';
 import { isAccountScopedBlobCiphertextForKind } from '../crypto/accountScopedCipherEnvelope.js';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { ProviderAccountSubscriptionMonthlyPriceV1Schema, type ProviderAccountSubscriptionMonthlyPriceV1 } from './accountSubscription.js';
 import type { QualifiedConnectedAccountRef } from './qualifiedConnectedAccountPersistence.js';
 
@@ -41,7 +42,7 @@ export function assertConnectedPresentationContentForModeV1(content: StoredConne
 export function assertConnectedAcknowledgementsContentForModeV1(content: StoredConnectedAcknowledgementsContentV1, mode: Mode): void {
     assertContentForMode(content, mode, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_CIPHER_KIND_V1);
 }
-type OpenInput = Readonly<{ mode: Mode; material: AccountScopedCryptoMaterial | null; content: unknown }>;
+type OpenInput = Readonly<{ mode: Mode; material: AccountScopedContentCryptoMaterial | null; predecessorHistory?: RecoverySelectedResealHistory | null; content: unknown }>;
 type OpenResult<Record> = Readonly<{ status: 'opened'; record: Record }>
     | Readonly<{ status: 'partial'; record: Record; diagnostics: readonly ConnectedMetadataDiagnosticV1[] }>
     | Readonly<{ status: 'unavailable'; reason: 'account-mode-mismatch' | 'encryption-material-unavailable' | 'invalid-stored-content' }>;
@@ -55,7 +56,7 @@ function openContent<Entry>(input: OpenInput, kind: CipherKind, contentSchema: z
     if (content.data.t === 'plain') value = content.data.v;
     else {
         if (!input.material) return { status: 'unavailable', reason: 'encryption-material-unavailable' };
-        value = openAccountScopedBlobCiphertext({ kind, material: input.material, ciphertext: content.data.c })?.value;
+        value = openAccountScopedBlobCiphertext({ kind, material: input.material, predecessorHistory: input.predecessorHistory, ciphertext: content.data.c })?.value;
     }
     const record = StoredConnectedRecordEnvelopeV1Schema.safeParse(value);
     if (!record.success) return { status: 'unavailable', reason: 'invalid-stored-content' };
@@ -81,7 +82,7 @@ export function openConnectedAcknowledgementsContentV1(input: OpenInput): OpenRe
     return openContent(input, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_CIPHER_KIND_V1, StoredConnectedAcknowledgementsContentV1Schema, storedAcknowledgementEntry,
         entry => connectedAcknowledgementSubjectKeyV1(entry.subject), CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1);
 }
-type SealInput<Record> = Readonly<{ record: Record; mode: Mode; material: AccountScopedCryptoMaterial | null; randomBytes?: (length: number) => Uint8Array }>;
+type SealInput<Record> = Readonly<{ record: Record; mode: Mode; material: AccountScopedContentCryptoMaterial | null; writePolicy: AdmittedAccountWritePolicy; randomBytes?: (length: number) => Uint8Array }>;
 function sealContent<Record>(input: SealInput<Record>, kind: CipherKind, recordSchema: z.ZodMiniType<Record>) {
     const record = recordSchema.parse(input.record);
     if (input.mode === 'plain') {
@@ -89,7 +90,7 @@ function sealContent<Record>(input: SealInput<Record>, kind: CipherKind, recordS
         return { t: 'plain' as const, v: record };
     }
     if (!input.material) throw new Error('encryption-material-unavailable');
-    return { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material: input.material, payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
+    return { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: input.writePolicy, kind, material: input.material, payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }
 export function sealConnectedPresentationContentV1(input: SealInput<ConnectedPresentationRecordV1>): ConnectedPresentationContentV1 {
     return sealContent(input, CONNECTED_PRESENTATION_ACCOUNT_CIPHER_KIND_V1, ConnectedPresentationRecordV1Schema);

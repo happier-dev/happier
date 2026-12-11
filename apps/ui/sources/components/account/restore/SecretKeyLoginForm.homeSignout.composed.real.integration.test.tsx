@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
@@ -16,7 +17,6 @@ import { createAuthenticatedTestApp } from '../../../../../server/sources/app/ap
 import type { Fastify as HomeApp } from '../../../../../server/sources/app/api/types';
 import { auth as serverAuth } from '../../../../../server/sources/app/auth/auth';
 
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ pqcWriterActivationEnabled: true }));
 
 const navigation = vi.hoisted(() => ({ dismissTo: vi.fn(), push: vi.fn(), params: {} as Record<string, string> }));
 installTokenStorageWebPlatformMocks();
@@ -230,7 +230,7 @@ it.each([
             sessionSourceCredentials: active, sessionTargetCredentials: prepared.credentials,
             readArtifactRecipients: createArtifactAccessApi(active, { request }).readRecipients,
         });
-        const migration = await buildAccountEncryptionMigrateToE2eeRequest({ credentials: prepared.credentials,
+        const migration = await buildAccountEncryptionMigrateToE2eeRequest({ targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: prepared.credentials,
             accountId: originalAccount!.userId, keyProof: prepared.keyProof,
             expectedAccountVersion: currentness.version, expectedSettingsVersion: currentness.settingsVersion,
             expectedSigningKeyFingerprint: currentness.signingKeyFingerprint,

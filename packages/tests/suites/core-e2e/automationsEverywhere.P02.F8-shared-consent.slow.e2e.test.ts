@@ -19,7 +19,7 @@ import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGran
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1, AutomationActionAdmitRequestV1Schema,
   AutomationActionAdmitResultV1Schema } from '@happier-dev/protocol/automations/automationActionOccurrenceV1';
-import { AutomationDefinitionDetailSchema, AutomationDefinitionListResponseSchema,
+import { admitAccountWritePolicy, AutomationDefinitionDetailSchema, AutomationDefinitionListResponseSchema,
   buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowMutationResponseV1Schema,
@@ -88,7 +88,7 @@ describe('AE.P02.F8-shared-consent', () => {
       const trigger = { kind: 'action' as const, phase: 'after' as const, actionIds: ['machines.command.run'],
         ...(scoped ? { subject } : {}) };
       const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee',
-        writeRule: 'predecessor', material: { type: 'dataKey', machineKey: author.auth.accountMachineKey }, randomBytes: tweetnacl.randomBytes,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: author.auth.accountMachineKey }, randomBytes: tweetnacl.randomBytes,
         binding: { v: 1, automationId: saved.set.automationId, triggerId, triggerRevision: 0, triggerKind: 'action' },
         definition: trigger });
       const forged = await fetchJson<unknown>(`${fixture.server.baseUrl}/v3/automations/${saved.set.automationId}/triggers`, {
@@ -274,7 +274,7 @@ describe('AE.P02.F8-shared-consent', () => {
     const purposes = await fetchJson<unknown>(`${fixture.server.baseUrl}${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, {
       method: 'POST', headers: purposeHeaders, body: JSON.stringify({
         expectedRevision: 'absent', sourceSettingsVersion: version,
-        content: sealConnectedAccountCatalogContentV1({ mode: 'e2ee', material,
+        content: sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material,
           record: emptyConnectedAccountCatalogRecordV1('purposes') }),
       }),
     });

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import { type Dirent, readdirSync, statSync } from 'node:fs';
@@ -154,7 +155,7 @@ export async function startConnectedServicesCodexDaemon(params: Readonly<{
     },
   });
   const ciphertext = sealAccountScopedBlobCiphertext({
-    writeRule: 'predecessor',
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
     kind: 'connected_service_credential',
     material: machineKey ? { type: 'dataKey', machineKey } : { type: 'legacy', secret },
     payload: record,

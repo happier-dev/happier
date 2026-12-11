@@ -19,7 +19,7 @@ import {
 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import type { StoredCredentials } from '@/persistence';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
-import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -84,7 +84,7 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
   };
   const readStorageContext = async (usage: 'identity' | 'fresh-authority' = 'fresh-authority') => {
     await assertCurrent();
-    const context = await resolveCliAccountStorageContext({ credentials, serverBaseUrl: base, usage, signal: input.signal,
+    const context = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: base, usage, signal: input.signal,
       authorizationHeaders: headersFor({ method: 'GET', path: '/v1/account/encryption/currentness' }),
       shouldContinue: () => readSnapshot()?.scopeKey === scopeKey });
     await assertCurrent();
@@ -102,7 +102,7 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
   const readSourceSnapshot = async () => {
     const context = await readStorageContext('identity');
     const source = await readAccountSettingsV2Raw({ credentials, signal: input.signal, deps: {
-      resolveAccountEncryptionMode: async () => context.mode,
+      resolveAccountSettingsWriteAuthority: async () => ({ mode: context.mode, writePolicy: context.admittedWritePolicy }),
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
     } });
     await assertCurrent();
@@ -116,7 +116,10 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
     }
     const response = await replaceAccountSettingsV2RawForOwnerCutover({ credentials, signal: input.signal,
       raw: value.raw, expectedVersion: value.expectedVersion, envelopeKind: current.mode === 'plain' ? 'plain' : 'encrypted', deps: {
-        resolveAccountEncryptionMode: async () => current.mode,
+        resolveAccountSettingsWriteAuthority: async () => ({
+          mode: current.mode,
+          writePolicy: current.admittedWritePolicy,
+        }),
         updateSettings: async mutation => AccountSettingsV2UpdateResponseSchema.parse(await request('/v2/account/settings', mutation)),
       } });
     if (response.success) await publishObservedSource(value.raw, response.version);
@@ -142,7 +145,7 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
   const writePresentation = async (value: WriteInput<ConnectedPresentationRecordV1>) => {
     const context = await readStorageContext();
     const mutation = ConnectedPresentationRowMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
-      content: sealConnectedPresentationContentV1({ ...context, record: value.record }),
+      content: sealConnectedPresentationContentV1({ ...context, writePolicy: context.admittedWritePolicy, record: value.record }),
       ...(value.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: value.sourceSettingsVersion }) });
     const result = ConnectedMetadataRowMutationResponseV1Schema.safeParse(await request(presentationPath, mutation));
     if (!result.success) throw Object.assign(new Error('Connected metadata mutation outcome is unknown'), { code: 'outcome_unknown' });
@@ -151,7 +154,7 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
   const writeAcknowledgements = async (value: WriteInput<ConnectedAcknowledgementsRecordV1>) => {
     const context = await readStorageContext();
     const mutation = ConnectedAcknowledgementsRowMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
-      content: sealConnectedAcknowledgementsContentV1({ ...context, record: value.record }),
+      content: sealConnectedAcknowledgementsContentV1({ ...context, writePolicy: context.admittedWritePolicy, record: value.record }),
       ...(value.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: value.sourceSettingsVersion }) });
     const result = ConnectedMetadataRowMutationResponseV1Schema.safeParse(await request(acknowledgementsPath, mutation));
     if (!result.success) throw Object.assign(new Error('Connected metadata mutation outcome is unknown'), { code: 'outcome_unknown' });

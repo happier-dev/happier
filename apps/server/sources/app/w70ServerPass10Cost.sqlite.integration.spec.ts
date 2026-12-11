@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -530,7 +531,7 @@ describe("W70-SERVER-P10 Scale-to-500k SQL N+1, Set-Wise CASE/INSERT, P2029 Clif
                 t: "encrypted" as const,
                 k: "collection" as const,
                 c: sealPluginCollectionPrivatePayloadV1({
-                    writeRule: "predecessor",
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     material: { type: "dataKey", machineKey: rowKey },
                     payload: {},
                     randomBytes,

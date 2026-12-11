@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { encodeSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -107,6 +108,7 @@ describe('owner open-attestation metadata tuple (SQLite)', () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const credentials = { token: 'fixture', encryption: null };
         const fields = buildSessionMetadataEnvelopeFields({
+            writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
             credentials,
             accountEncryptionMode: 'plain',
             storedContentMode: 'plain',

@@ -1,3 +1,6 @@
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
+import type { StoredCredentials } from '@/persistence';
 import { EventEmitter } from 'node:events';
 import { configuration } from '@/configuration';
 import { registerPluginCatalogSignal } from '@/api/session/client/registerPluginCatalogSignal';
@@ -437,6 +440,17 @@ export function createAccountEncryptionCurrentnessFixture(
             : { status: 'available' },
         ...overrides,
     };
+}
+
+/** Currentness transport response for an unrotated test Account and its actual held credential. */
+export function createAccountEncryptionCurrentnessRequestFixture(credentials: StoredCredentials) {
+    const snapshot = createCliAccountScopedCryptoMaterialSnapshot(credentials);
+    if (!snapshot && credentials.encryption) throw new Error('Use an exact currentness fixture for rotated Accounts');
+    const data = createAccountEncryptionCurrentnessFixture(snapshot ? {
+        mode: 'e2ee',
+        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint),
+    } : {});
+    return async () => ({ status: 200, data });
 }
 
 export function createSessionListResponseFixture(

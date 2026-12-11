@@ -13,7 +13,7 @@ import {
   sealAccountScopedBlobCiphertext,
   type AccountScopedContentCryptoMaterial,
   type AccountScopedCryptoMaterial,
-  type AccountScopedWriteRule,
+  type AdmittedAccountWritePolicy,
 } from '../crypto/accountScopedCipher.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
@@ -231,7 +231,7 @@ export async function openAutomationRunTriggerEvidenceForInstallationV1(input: T
  */
 export function sealAutomationOccurrenceTriggerEvidenceEnvelopeV1(params: Readonly<{
   material: AccountScopedContentCryptoMaterial;
-  writeRule: AccountScopedWriteRule;
+  writePolicy: AdmittedAccountWritePolicy;
   evidence: AutomationOccurrenceEvidenceV1;
   randomBytes: (length: number) => Uint8Array;
 }>): AutomationTriggerEvidenceEnvelopeV1 {
@@ -239,7 +239,7 @@ export function sealAutomationOccurrenceTriggerEvidenceEnvelopeV1(params: Readon
   return {
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
-      writeRule: params.writeRule,
+      writePolicy: params.writePolicy,
       kind: AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material: params.material,
       payload: evidence,
@@ -256,7 +256,7 @@ export function sealAutomationOccurrenceTriggerEvidenceEnvelopeV1(params: Readon
  */
 type RunEvidenceSealInput = Readonly<{
   material: AccountScopedContentCryptoMaterial;
-  writeRule: AccountScopedWriteRule;
+  writePolicy: AdmittedAccountWritePolicy;
   evidence: AutomationRunTriggerEvidenceV1;
   randomBytes: (length: number) => Uint8Array;
 }>;
@@ -271,7 +271,7 @@ export function sealAutomationRunTriggerEvidenceEnvelopeV1(
   const envelope: AutomationTriggerEvidenceEnvelopeV1 = params.installationRecipient?.accountEnvelope ?? {
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
-      writeRule: params.writeRule,
+      writePolicy: params.writePolicy,
       kind: AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material: params.material,
       payload: evidence,

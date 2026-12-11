@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it } from 'vitest';
 import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
@@ -141,7 +142,7 @@ describe('portable Account-purpose materialization through the established runti
         const payload = { v: 1 as const, values: {}, secretRefs: { token: reference } };
         const content = mode === 'plain'
             ? sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', payload, randomBytes })
-            : sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', material, payload, randomBytes });
+            : sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee', material, payload, randomBytes });
         const snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: account, authenticationModeId: 'token',
             revisionSemantics: 'revisioned', credentialRevision: revision, configurationRevision: null, metadata: { scopes: [] }, content });
         // A contributed external provider implements formatting. The host must execute this implementation,
@@ -179,7 +180,7 @@ describe('portable Account-purpose materialization through the established runti
                 : openQualifiedConnectedAccountContentEnvelope({ ...input, accountMode: 'e2ee', material }),
             sealCredentialContent: (accountMode, replacement) => accountMode === 'plain'
                 ? sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', payload: replacement, randomBytes })
-                : sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', material, payload: replacement, randomBytes }),
+                : sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee', material, payload: replacement, randomBytes }),
         });
         const port = createConnectedAccountPurposePort({ available: true,
             resolveService: async () => ({ service, authentication: descriptor.authentication }), listAccounts: async () => [profile],

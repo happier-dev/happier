@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -138,7 +137,7 @@ describe('account directory client', () => {
         expect(sent).toEqual({ v: 1, connectionDescriptor, label: plainLabel });
     });
 
-    it.runIf(pqcWriterActivationEnabled)('seals and opens a Home label using its captured Directory Account', async () => {
+    it('seals and opens a Home label using its captured Directory Account', async () => {
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { createAccountDirectoryClient } = await import('./accountDirectoryClient');
         const target = { endpoint: 'https://directory.test', serverIdentityId: 'srv_dir_1' };

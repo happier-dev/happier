@@ -1,8 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { startConnectedServiceQuotasLoop } from './startConnectedServiceQuotasLoop';
-import { ConnectedServiceQuotasCoordinator } from './ConnectedServiceQuotasCoordinator';
+import { ConnectedServiceQuotasCoordinator, type QualifiedConnectedAccountQuotaRuntime } from './ConnectedServiceQuotasCoordinator';
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
+
+const idleQuotaRuntime = {
+  resolvePeerClass: () => 'advertised_v4',
+  listScheduledAccounts: async () => [],
+} as unknown as QualifiedConnectedAccountQuotaRuntime;
 
 describe('startConnectedServiceQuotasLoop', () => {
   it('aborts awaited account HTTP before stop finishes and does not publish another tick', async () => {
@@ -14,16 +20,17 @@ describe('startConnectedServiceQuotasLoop', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       credentials: { token: 'quota-cancellation-account', encryption: null },
       now: () => 500, randomBytes: length => new Uint8Array(length),
+      qualifiedConnectedAccountRuntime: idleQuotaRuntime,
       // Account HTTP is the boundary; the coordinator and loop remain real.
       api: {
-        getAccountEncryptionMode: async options => {
+        getAccountEncryptionCurrentness: async options => {
           requestSignal = options?.signal;
           requestStarted = true;
           await new Promise<void>((resolve, reject) => {
             release = resolve;
             requestSignal?.addEventListener('abort', () => reject(requestSignal!.reason), { once: true });
           });
-          return 'plain';
+          return createAccountEncryptionCurrentnessFixture();
         },
         getConnectedServiceQuotaSnapshotSealed: async () => null,
         getConnectedServiceCredentialSealed: async () => null,
@@ -58,7 +65,7 @@ describe('startConnectedServiceQuotasLoop', () => {
       runtimeRegistry: registry,
       now: () => { ticks += 1; return Date.now(); },
       randomBytes: length => new Uint8Array(length),
-      api: { getAccountEncryptionMode: async () => 'plain',
+      api: {
         getConnectedServiceQuotaSnapshotSealed: async () => null,
         getConnectedServiceCredentialSealed: async () => null },
     });
@@ -87,7 +94,6 @@ describe('startConnectedServiceQuotasLoop', () => {
       now: () => { ticks += 1; return Date.now(); },
       randomBytes: length => new Uint8Array(length),
       api: {
-        getAccountEncryptionMode: async () => 'plain',
         getConnectedServiceQuotaSnapshotSealed: async () => null,
         getConnectedServiceCredentialSealed: async () => null,
       },
@@ -119,13 +125,14 @@ describe('startConnectedServiceQuotasLoop', () => {
       credentials: { token: 'quota-loop-account', encryption: null },
       now: () => { ticks += 1; return 500; },
       randomBytes: length => new Uint8Array(length),
+      qualifiedConnectedAccountRuntime: idleQuotaRuntime,
       api: {
-        getAccountEncryptionMode: async () => {
+        getAccountEncryptionCurrentness: async () => {
           if (firstRead) {
             firstRead = false;
             await new Promise<void>(resolve => { release = resolve; });
           }
-          return 'plain';
+          return createAccountEncryptionCurrentnessFixture();
         },
         getConnectedServiceQuotaSnapshotSealed: async () => null,
         getConnectedServiceCredentialSealed: async () => null,
@@ -164,10 +171,11 @@ describe('startConnectedServiceQuotasLoop', () => {
       credentials: { token: 'quota-loop-account', encryption: null },
       now: () => { if (fail) throw new Error('clock unavailable'); return 500; },
       randomBytes: length => new Uint8Array(length),
+      qualifiedConnectedAccountRuntime: idleQuotaRuntime,
       api: {
-        getAccountEncryptionMode: async () => {
+        getAccountEncryptionCurrentness: async () => {
           await new Promise<void>(resolve => { complete = resolve; });
-          return 'plain';
+          return createAccountEncryptionCurrentnessFixture();
         },
         getConnectedServiceQuotaSnapshotSealed: async () => null,
         getConnectedServiceCredentialSealed: async () => null,

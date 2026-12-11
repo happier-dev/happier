@@ -1,5 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
-import type { AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
+import { createAccountScopedStoredContentHistoryReader, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '../../crypto/accountScopedCipher.js';
 import type { AccountSettingsHistoryLegacyRoleArtifactTransferV1 } from '../../account/settings/accountSettingsApiV2.js';
 import { LEGACY_ROLE_GUIDANCE_SETTINGS_ROOTS_V1 } from '../../account/settings/rolesV1Migration.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
@@ -8,7 +8,7 @@ import type { ArtifactFolderActionPortV1 } from './promptFolderActionsV1.js';
 import type { RegistrySourcesMutationV1, RegistrySourcesMutationResultV1 } from '../../registries/registrySourcesMutationV1.js';
 import { readStackSkillIdsV1, convertStackSkillEntriesV1, migrateStackSkillRulesV1, unconsumedStackSkillEntriesV1 } from './skills/convertStackSkillEntriesV1.js';
 import { isPromptStackSystemAppendPlacementV1 } from './promptPlacementV1.js';
-import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRecordV1Schema, StoredPromptLibraryRecordV1Schema, openPromptLibraryContentV1,
+import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRecordV1Schema, StoredPromptLibraryRecordV1Schema, openPromptLibraryContentV1, PROMPT_LIBRARY_ACCOUNT_CIPHER_KIND_V1,
   type PromptLibraryCatalogKeyV1, type PromptLibraryRecordV1, type PromptLibraryRowsListResponseV1Schema,
   type PromptLibraryRowMutationResponseV1Schema, type PromptLibraryRowsInitializationResponseV1 } from './promptLibraryRowsV1.js';
 
@@ -45,7 +45,7 @@ export type PromptLibrarySourceTransferV1 = Readonly<{
 }>;
 
 type PromptLibraryLoadInputV1 = Readonly<{
-  mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; signal?: AbortSignal;
+  mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; readPredecessorHistory?: ReadAccountScopedPredecessorHistory; signal?: AbortSignal;
   readRows(): Promise<ReturnType<typeof PromptLibraryRowsListResponseV1Schema.parse>>;
   transfer?: PromptLibrarySourceTransferV1;
   nowMs?: () => number;
@@ -72,20 +72,27 @@ async function readCatalog(input: PromptLibraryLoadInputV1): Promise<PromptLibra
   const response = await input.readRows();
   if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
   if (response.status !== 'listed') return { status: 'unavailable', reason: response.status };
-  const rows: PromptLibraryCatalogRowV1[] = [];
-  const tombstones: Array<{ key: PromptLibraryCatalogKeyV1; revision: number }> = [];
-  const diagnostics: PromptLibraryCatalogDiagnosticV1[] = [];
-  const seen = new Set<PromptLibraryCatalogKeyV1>();
-  for (const row of response.rows) {
-    if (seen.has(row.key)) return { status: 'unavailable', reason: 'invalid-stored-content' };
-    seen.add(row.key);
-    if (row.content === null) { tombstones.push({ key: row.key, revision: row.revision }); continue; }
-    const opened = openPromptLibraryContentV1({ ...input, key: row.key, content: row.content });
-    if (opened.status === 'opened') rows.push({ record: opened.record, revision: row.revision });
-    else if (opened.reason === 'invalid-stored-content') diagnostics.push({ key: row.key, revision: row.revision, reason: opened.reason });
-    else return opened;
+  const history = createAccountScopedStoredContentHistoryReader(input.readPredecessorHistory);
+  try {
+    const rows: PromptLibraryCatalogRowV1[] = [];
+    const tombstones: Array<{ key: PromptLibraryCatalogKeyV1; revision: number }> = [];
+    const diagnostics: PromptLibraryCatalogDiagnosticV1[] = [];
+    const seen = new Set<PromptLibraryCatalogKeyV1>();
+    for (const row of response.rows) {
+      if (seen.has(row.key)) return { status: 'unavailable', reason: 'invalid-stored-content' };
+      seen.add(row.key);
+      if (row.content === null) { tombstones.push({ key: row.key, revision: row.revision }); continue; }
+      const opened = await history.open({ ...input, kind: PROMPT_LIBRARY_ACCOUNT_CIPHER_KIND_V1, content: row.content },
+        predecessorHistory => openPromptLibraryContentV1({ ...input, key: row.key, content: row.content, predecessorHistory }));
+      if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
+      if (opened.status === 'opened') rows.push({ record: opened.record, revision: row.revision });
+      else if (opened.reason === 'invalid-stored-content') diagnostics.push({ key: row.key, revision: row.revision, reason: opened.reason });
+      else return opened;
+    }
+    return { status: diagnostics.length ? 'partial' : 'ready', rows, tombstones, diagnostics };
+  } finally {
+    history.dispose();
   }
-  return { status: diagnostics.length ? 'partial' : 'ready', rows, tombstones, diagnostics };
 }
 
 /** Fixed small domains activate in their sole-row CAS; presence or deletion can never reseed. */

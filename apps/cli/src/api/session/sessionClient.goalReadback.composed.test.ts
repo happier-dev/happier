@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -50,7 +51,7 @@ describe('native Goal canonical Session readback', () => {
     const token = 'goal-fixture-token';
     const credentials = { token, encryption: null };
     const metadata = createTestMetadata({ path: '/goal-fixture', flavor: 'claude' });
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
       metadata, agentState: null, storedContentMode: 'plain' });
     let raw = createSessionRecordFixture({ id: 'goal-readback', encryptionMode: 'plain', metadataLayoutVersion: layoutVersion,
       metadata: layoutVersion === 0 ? JSON.stringify(metadata) : fields.sharedMetadata.ciphertext,
@@ -94,7 +95,7 @@ describe('native Goal canonical Session readback', () => {
     return { session: client, commitExternalStop() {
       const stop = { v: 1, cause: 'explicit_stop', requestId: 'external-stop', requestedAtMs: 1 } as const;
       const stopped = writeSessionExplicitStopV1ToMetadata(metadata, stop);
-      const next = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+      const next = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
         metadata: stopped, agentState: null, storedContentMode: 'plain' });
       raw = { ...raw, metadata: next.sharedMetadata.ciphertext, ownerMetadata: next.ownerMetadata,
         metadataVersion: raw.metadataVersion + 1 };

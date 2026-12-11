@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
@@ -108,7 +109,7 @@ describe('foreground requester Account admission through protected custody', () 
       app.get('/v1/account/entity-rows/profiles/reference-guard', async () => ({ status: 'ready', revision: 1 }));
       app.get('/v1/account/entity-rows/profiles/transfer', async () => ({ status: 'absent' }));
       app.get('/v1/account/entity-rows/profiles', async () => ({ status: 'listed', rows: [{ id: profile.id, revision: 1,
-        content: sealProfileRecordContentV1({ mode: 'plain', material: null, record: profile }) }], nextCursor: null,
+        content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record: profile }) }], nextCursor: null,
         complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } }));
       app.get('/v1/machines/machine-1', async (_request, reply) => granted
         ? { machine: MachinePublishedRowV1Schema.parse({ id: 'machine-1', installationId: 'install-1',

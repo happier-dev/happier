@@ -5,7 +5,6 @@ import * as privacyKit from "privacy-kit";
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
-import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import {
     createAccountPqEnrollmentSigningInput,
@@ -120,11 +119,10 @@ describe("W84 L12 — Canonical per-task recipient census in batch migration & o
         };
     }
 
-    it("gates OTHER-tag currentRecipient projection per task (not across the whole batch) in both migration inventory and owed census", async () => {
-        expect(pqcWriterActivationEnabled).toBe(false);
-
+    it("keeps batch recipients scoped to each Task and marks predecessor wraps for current preparation", async () => {
         const owner = await createE2eeAccount({ seedByte: 41 });
         const peer = await createE2eeAccount({ enrollPq: true, seedByte: 42 });
+        const otherViewer = await createE2eeAccount({ enrollPq: true, seedByte: 43 });
         const kem = await loadXWingDraft11();
 
         const task1Id = `t1-other-${randomUUID()}`;
@@ -175,7 +173,7 @@ describe("W84 L12 — Canonical per-task recipient census in batch migration & o
                 {
                     taskId: row3.id,
                     principalKind: "account",
-                    accountId: peer.id,
+                    accountId: otherViewer.id,
                     accessLevel: "view",
                     createdByAccountId: owner.id,
                 },
@@ -271,16 +269,25 @@ describe("W84 L12 — Canonical per-task recipient census in batch migration & o
         const { taskId: _t2, ...expectedResource2 } = canonical2.value;
         const { taskId: _t3, ...expectedResource3 } = canonical3.value;
 
-        // Sanity: canonical T1 projects peer's PQ recipient, while canonical T2 keeps peer's classical LEGACY envelope.
+        // The current request can prepare T2 even though only T1 has a current envelope.
         const canonicalPeer1 = expectedResource1.recipients.find((r) => r.recipientAccountId === peer.id)!;
         expect(canonicalPeer1.contentPublicKeyFingerprint).toBe(peer.pqBindingFingerprint);
         expect(canonicalPeer1.signedXWingRecipient).toBeDefined();
         expect(canonicalPeer1.encryptedDataKey).toBe(privacyKit.encodeBase64(peerOtherEnv1));
 
         const canonicalPeer2 = expectedResource2.recipients.find((r) => r.recipientAccountId === peer.id)!;
-        expect(canonicalPeer2.contentPublicKeyFingerprint).toBe(peer.classicalFingerprint);
-        expect(canonicalPeer2.signedXWingRecipient).toBeUndefined();
-        expect(canonicalPeer2.encryptedDataKey).toBe(privacyKit.encodeBase64(peerLegacyEnv2));
+        expect(canonicalPeer2.contentPublicKeyFingerprint).toBe(peer.pqBindingFingerprint);
+        expect(canonicalPeer2.signedXWingRecipient).toBeDefined();
+        expect(canonicalPeer2.encryptedDataKey).toBeNull();
+        expect(expectedResource3.recipients.map(recipient => recipient.recipientAccountId).sort())
+            .toEqual([owner.id, otherViewer.id].sort());
+
+        const historical = await inReadSnapshot(tx => readTaskRecipientCensusInTx(tx, {
+            actorAccountId: peer.id, ownerAccountId: owner.id, taskId: task2Id,
+        }));
+        expect(historical).toMatchObject({ ok: true, value: {
+            callerDataEncryptionKey: privacyKit.encodeBase64(peerLegacyEnv2),
+        } });
 
         // 2. Batch migration inventory must match canonical single-task census field-for-field on every task
         //    while remaining O(1) in query count (no N+1).
@@ -303,9 +310,10 @@ describe("W84 L12 — Canonical per-task recipient census in batch migration & o
         expect(item2?.resource).toEqual(expectedResource2);
         expect(item3?.resource).toEqual(expectedResource3);
 
-        // 3. Batch owed census in taskAccessService must also gate OTHER-tag per task:
-        //    T1 (valid OTHER envelope) and T2 (valid LEGACY envelope) owe nothing; T3 is unpromoted (dataEncryptionKey=null).
+        // Only the promoted Task with a predecessor wrap owes the peer a new envelope.
         const owed = await inReadSnapshot((tx) => listOwedTaskRecipientCensusesInTx(tx, owner.id));
-        expect(owed.items.map((item) => item.taskId)).toEqual([]);
+        expect(owed.items.map(item => ({
+            taskId: item.taskId, recipientIds: item.recipients.map(recipient => recipient.recipientAccountId),
+        }))).toEqual([{ taskId: task2Id, recipientIds: [peer.id] }]);
     });
 });

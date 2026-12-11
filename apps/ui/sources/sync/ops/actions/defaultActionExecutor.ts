@@ -364,8 +364,6 @@ import { createUiManagedMachineReferenceReader, createUiMachineDeploymentReferen
 import { resolveActionOriginationPreferenceFailureV1 } from '@happier-dev/protocol/actions/executor/actionOriginationPreferences';
 import { unwrapManagedMachineReadV1, isManagedPresetAcquireInputV1, ManagedMachineActionIdV1Schema, ManagedMachineActionInputSchemasV1, type ManagedMachineActionIdV1, type ManagedMachineActionOutputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createUiEphemeralRunnerAction } from './ephemeralRunnerAction';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import { writeUiSessionStateField } from '@/sync/state/engine';
 import { admitDeclaredSessionVoicePreferenceV1, readBuiltInSessionVoiceDeclarationV1 } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
@@ -502,7 +500,7 @@ import { listServersForVoiceTool } from '@/voice/tools/actionImpl/serversList';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { listReviewEnginesForVoiceTool } from '@/voice/tools/actionImpl/reviewEnginesList';
 import { listAgentBackendsForVoiceTool, listAgentModelsForVoiceTool } from '@/voice/tools/actionImpl/agentCatalogList';
-import { createReviewCommentsHttpActionExecutor } from '@/sync/domains/reviews/comments/api';
+import { createReviewCommentsHttpActionExecutor, resolveReviewCommentEventStorageContext } from '@/sync/domains/reviews/comments/api';
 import { createReviewHumanHttpActionExecutor } from '@/sync/domains/reviews/humanApi';
 import { isReviewHumanActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1 } from '@happier-dev/protocol/reviews/comments/content';
@@ -510,7 +508,6 @@ import { createPluginPermissionGrantHttpActionExecutor } from '@/sync/domains/pl
 import { createPluginWebhookEndpointHttpActionExecutor } from '@/sync/api/plugins/webhooks/endpointActions';
 import { sessionFollowAction } from '@/sync/api/session/sessionFollowApi';
 import { readSessionFollowRuleInputs, type SessionFollowReadInputs } from '@/sync/api/session/sessionFollowRulesApi';
-import { resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
 import { prepareSessionFollowSourceKey } from '@/components/sessions/follow/prepareSessionFollowSourceKey';
 import { sessionReadStateAction } from '@/sync/api/session/sessionReadStateAction';
 import { executeSessionAttentionSetAction, setSessionAttentionStandings } from '@/sync/ops/sessionOrganization/setSessionAttentionStanding';
@@ -1645,13 +1642,15 @@ function deferActionPort<T>(create: () => T): () => T {
       } };
     },
     resolveEventStorageContext: async (usage, signal) => {
-      const { mode } = await fetchAccountEncryptionMode(accountContext.credentials, {
-        request: accountContext.request, readTransport: accountContext.readTransport, signal, usage,
+      const captured = usage === 'identity' ? await accountContext.resolveAccountEncryption(signal) : undefined;
+      const identity = captured?.identity;
+      const context = await resolveReviewCommentEventStorageContext(accountContext.accountId, accountContext.credentials, {
+        request: accountContext.request, readTransport: accountContext.readTransport,
+        serverId: accountContext.serverId, encryption: captured?.encryption, signal, usage,
+        ...(identity ? { readIdentity: async () => identity } : {}),
       });
       accountContext.assertCurrent();
-      return mode === 'plain'
-        ? { accountId: accountContext.accountId, mode }
-        : { accountId: accountContext.accountId, mode, material: resolveAccountScopedCryptoMaterialFromCredentials(accountContext.credentials) };
+      return context;
     },
   } : undefined);
   const executePluginPermissionGrantAction = createPluginPermissionGrantHttpActionExecutor(accountContext ? { request: accountContext.request } : undefined);

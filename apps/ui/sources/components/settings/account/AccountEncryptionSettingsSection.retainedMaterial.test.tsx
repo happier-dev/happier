@@ -13,7 +13,7 @@ import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/pr
 import { DiscussionAccountEncryptionInventoryV1Schema } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
 import { SESSION_FOLLOW_RULES_ROUTE_V1, ListSessionFollowRulesResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createEmptyAccountBootstrapHttpResponse, createEmptyAccountMigrationCensusHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -60,7 +60,7 @@ import { PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/project
 import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
     openProviderConnectionsContentV1, sealProviderConnectionsContentV1,
     ProviderConnectionsCatalogV1Schema, ProviderConnectionsRowMutationV1Schema, ProviderConnectionsRowMutationResponseV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -193,7 +193,7 @@ async function mount(params: Readonly<{
     const contentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(decodeBase64(contentBinding.contentPublicKey));
     let settingsContent = params.rawSettings === undefined ? null : mode === 'plain'
         ? { t: 'plain' as const, v: params.rawSettings }
-        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
             material: resolveAccountScopedCryptoMaterialFromCredentials(initialCredentials), payload: params.rawSettings,
             randomBytes: length => new Uint8Array(length).fill(8) }) };
     const restored = await restoreServerAccountForTest({ serverUrl: `https://retained-${crypto.randomUUID()}.test`,
@@ -484,7 +484,7 @@ describe('Account encryption historical material custody', () => {
     it('pages retained Settings history once per cursor through the real Settings Action before submitting exact restore content', async () => {
         const raw = { schemaVersion: 1, unknownRetainedRoot: { items: [false, null, 3] }, executionRunsGuidanceEnabled: 'historical' };
         const material = resolveAccountScopedCryptoMaterialFromCredentials({ token: 'fixture', secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') });
-        const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material,
+        const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material,
             payload: raw, randomBytes: length => new Uint8Array(length).fill(15) }) };
         const createdAt = '2026-10-01T01:02:03.000Z';
         const h = await mount({ initialMode: 'e2ee', settingsHistoryPages: [
@@ -546,7 +546,7 @@ describe('Account encryption historical material custody', () => {
         const d10CatalogRows = Object.fromEntries(D10_CATALOGS.map(({ field, kind, record }) => [field,
             state === 'deleted' ? { status: 'deleted', revision: 7 } : { status: 'present', revision: 7,
                 content: initialMode === 'plain' ? { t: 'plain', v: record }
-                    : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload: record,
+                    : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind, material, payload: record,
                         randomBytes: length => new Uint8Array(length).fill(36) }) } }]));
         const h = await mount({ initialMode, d10CatalogRows });
         try {
@@ -577,7 +577,7 @@ describe('Account encryption historical material custody', () => {
         const material = resolveAccountScopedCryptoMaterialFromCredentials({ token: 'fixture-token', secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') });
         const entries: readonly unknown[] = 'hosts' in record ? record.hosts : 'channels' in record ? record.channels : record.entries;
         const h = await mount({ initialMode: 'e2ee', d10CatalogRows: {
-            [field]: { status: 'present', revision: 7, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material,
+            [field]: { status: 'present', revision: 7, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind, material,
                 payload: { ...record, [collection]: [...entries, { malformed: true }] }, randomBytes: length => new Uint8Array(length).fill(36),
             }) } },
         } });
@@ -616,7 +616,7 @@ describe('Account encryption historical material custody', () => {
                 byMachineId: { machine_a: { apiKey: formatSharedSavedSecretRefV1('secret-b') } } } },
         });
         const credentials: AuthCredentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature', secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
-        const content = sealProviderConnectionsContentV1({ catalog, mode: initialMode,
+        const content = sealProviderConnectionsContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, catalog, mode: initialMode,
             material: initialMode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(credentials) });
         const h = await mount({ initialMode, providerConnectionsRow: { revision: 7, content } });
         try {
@@ -636,7 +636,7 @@ describe('Account encryption historical material custody', () => {
             folders: [{ id: 'catalog-folder', name: 'Private catalog folder', parentId: null }] } };
         const credentials: AuthCredentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature',
             secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
-        const content = sealPromptLibraryContentV1({ record, mode: initialMode,
+        const content = sealPromptLibraryContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, record, mode: initialMode,
             material: initialMode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(credentials) });
         const h = await mount({ initialMode, settingsVersion: 11, rawSettings: { preferredLanguage: 'fr' },
             promptLibraryRows: [{ key: 'folders', revision: 4, content }] });
@@ -673,7 +673,7 @@ describe('Account encryption historical material custody', () => {
         const record: PromptLibraryRecordV1 = { key: 'folders', value: { v: 1, folders: [] } };
         const credentials: AuthCredentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature',
             secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
-        const content = sealPromptLibraryContentV1({ record, mode: 'e2ee',
+        const content = sealPromptLibraryContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, record, mode: 'e2ee',
             material: resolveAccountScopedCryptoMaterialFromCredentials(credentials) });
         const h = await mount({ initialMode: 'e2ee', promptLibraryRows: [
             { key: 'folders', revision: 4, content },

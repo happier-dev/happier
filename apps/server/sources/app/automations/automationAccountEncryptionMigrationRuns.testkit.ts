@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountEncryptionMigrateAutomationsDirectiveSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -649,7 +650,7 @@ function migrationItem(params: Readonly<{
                     runId: params.runId,
                 },
                 detail: "private Event provider failure detail",
-                writeRule: 'predecessor', material: triggerDefinitionMaterial,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: triggerDefinitionMaterial,
                 randomBytes: (length) => new Uint8Array(length).fill(7),
             })),
     };
@@ -691,7 +692,7 @@ function buildDirective(seeded: Awaited<ReturnType<typeof seedAllCauseRuns>>) {
                             filter: null,
                             maximumObservationAgeMs: null,
                         },
-                        writeRule: 'predecessor', material: triggerDefinitionMaterial,
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: triggerDefinitionMaterial,
                         randomBytes: (length) => new Uint8Array(length).fill(6),
                     }),
                     ),
@@ -702,7 +703,7 @@ function buildDirective(seeded: Awaited<ReturnType<typeof seedAllCauseRuns>>) {
                         mode: "e2ee",
                         binding: seeded.lifecycleBinding,
                         definition: seeded.lifecycleDefinition,
-                        writeRule: 'predecessor', material: triggerDefinitionMaterial,
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: triggerDefinitionMaterial,
                         randomBytes: (length) => new Uint8Array(length).fill(8),
                     })),
                 }],

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
@@ -74,6 +75,7 @@ async function recordPersonally(input: Scenario) {
     mode === 'plain'
       ? createPlainSessionOwnerMetadataEnvelopeV1({ v: 1, workspace: metadata })
       : sealSessionOwnerMetadataEnvelopeV1({
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
           material: { type: 'legacy', secret },
           ownerMetadata: { v: 1, workspace: metadata },
           randomBytes: (length) => new Uint8Array(length).fill(5),

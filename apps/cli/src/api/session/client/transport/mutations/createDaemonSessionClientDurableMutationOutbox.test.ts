@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -181,7 +182,7 @@ describe('daemon session client durable mutation outbox', () => {
         const credentials: StoredCredentials = { token: 'token', encryption: mode === 'plain' ? null : { type: 'legacy', secret } };
         const context = mode === 'plain' ? { mode, ctx: null } as const
             : { mode, ctx: { encryptionKey: secret, encryptionVariant: 'legacy' as const } };
-        const tuple = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: mode,
+        const tuple = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode,
             metadata: {}, agentState: null,
             ...(mode === 'plain' ? { storedContentMode: mode } : { storedContentMode: mode, encryptionKey: secret, encryptionVariant: 'legacy' }) });
         const row = createSessionRecordFixture({ id: 'caaaaaaaaaaaaaaaaaaaaaaaa', encryptionMode: mode,

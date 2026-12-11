@@ -3,6 +3,8 @@ import type { SessionOrganizationContentEnvelope } from '@happier-dev/protocol/s
 import type { SessionOrganizationLabel } from '@happier-dev/protocol/sessions/organization/ordering';
 import { SessionOrganizationAccountEncryptionMigrationInventorySchema } from '@happier-dev/protocol/sessions/organization/accountEncryptionMigrationInventory';
 
+import type { ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
+import { readAccountScopedTargetWritesRejectionInTx } from "@/app/encryption/accountScopedWritePolicy";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
@@ -10,6 +12,7 @@ import { storageSql } from "@/storage/storageSql";
 import { markSessionOrganizationDisplayMigrationChanged } from "./changes";
 import {
     parseSessionOrganizationDisplayEnvelope,
+    readSessionOrganizationDisplayCiphertextWrites,
     serializeSessionOrganizationDisplayEnvelope,
 } from "./contentEnvelope";
 
@@ -403,6 +406,7 @@ export async function migrateSessionOrganizationAccountEncryptionInTx(
         toMode: "plain" | "e2ee";
         directive:
         SessionOrganizationAccountEncryptionMigrationDirective;
+        fence?: ReadyAccountEncryptionTransitionFence;
     }>,
 ): Promise<SessionOrganizationAccountEncryptionMigrationResult> {
     const inventory = await loadDisplayInventory(
@@ -433,6 +437,16 @@ export async function migrateSessionOrganizationAccountEncryptionInTx(
         })
     ) {
         return { status: "migration_incomplete" };
+    }
+
+    const writes = readSessionOrganizationDisplayCiphertextWrites([
+        ...params.directive.folders,
+        ...params.directive.tags,
+        ...params.directive.labels,
+        ...(params.directive.sessionAppearances ?? []),
+    ].map(item => item.display));
+    if (await readAccountScopedTargetWritesRejectionInTx(params.tx, params.accountId, params.toMode, writes, params.fence)) {
+        return { status: "invalid_content" };
     }
 
     const checkpoint = await params.tx.sessionOrganizationCheckpoint.updateMany({

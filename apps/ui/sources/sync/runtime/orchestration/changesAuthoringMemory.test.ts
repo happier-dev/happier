@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import { log } from '@/log';
 import { planSyncActionsFromChanges } from './changesPlanner';
@@ -27,7 +28,7 @@ describe('authoring memory durable changes', () => {
                 },
                 mutate: async () => { throw new Error('Second client only observes server rows'); },
             },
-            cipher: createAuthoringMemoryCipher({ mode: 'plain', material: null, randomBytes: () => { throw new Error('keyless'); } }),
+            resolveCipher: async () => createAuthoringMemoryCipher({ mode: 'plain', writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), material: null, randomBytes: () => { throw new Error('keyless'); } }),
             isCurrent: () => true,
             apply: (delta) => secondClient.getState().applyAuthoringMemory(delta),
         });

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { test, expect } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, realpath } from 'node:fs/promises';
@@ -123,7 +124,7 @@ test.describe('UI e2e: qualified Account armed composer alignment', () => {
       const workToken = `fixture-qualified-claude-work-${run.runId}`;
       const scopes = CLAUDE_CODE_E2E_OAUTH_SCOPE.split(' ');
       const content = sealQualifiedConnectedAccountContentEnvelope({
-        kind: 'credential', accountMode: 'e2ee',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
         material: 'secret' in access
           ? { type: 'legacy', secret: Buffer.from(access.secret, 'base64') }
           : { type: 'dataKey', machineKey: Buffer.from(access.encryption.machineKey, 'base64') },

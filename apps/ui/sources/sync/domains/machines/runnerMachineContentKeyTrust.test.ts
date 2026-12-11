@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
@@ -51,6 +52,7 @@ function sealVerifierFact(input: Readonly<{
     machineKey?: Uint8Array;
 }>): string {
     return sealRunnerMachineContentKeyVerifierFactV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         payload: {
             v: 1,
             activationId: input.activationId ?? ACTIVATION_ID,

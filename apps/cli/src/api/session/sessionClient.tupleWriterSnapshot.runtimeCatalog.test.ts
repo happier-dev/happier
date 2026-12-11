@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema,
@@ -38,6 +39,7 @@ function createOwnerSession(id: string, accountMode: 'plain' | 'e2ee' = 'plain')
   });
   const session = createPlainSessionFixture({ id });
   const tuple = buildSessionMetadataEnvelopeFields({
+    writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: null }),
     credentials, accountEncryptionMode: accountMode,
     metadata: session.metadata, agentState: session.agentState, storedContentMode: 'plain',
   });
@@ -265,6 +267,7 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
     await client.updateAgentState(state => ({ ...state, controlledByUser: true }));
     // A foreign writer moves the Home tuple; its socket update has not arrived.
     const foreign = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
       credentials: { token: 'tok', encryption: null }, accountEncryptionMode: 'plain',
       metadata: { ...client.getMetadataSnapshot()!, path: '/foreign' },
       agentState: client.getAgentStateSnapshot()!, storedContentMode: 'plain',

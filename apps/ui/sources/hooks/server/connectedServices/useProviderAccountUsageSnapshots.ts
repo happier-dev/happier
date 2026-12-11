@@ -4,12 +4,14 @@ import { followSignal, useLayoutPresentationSignal } from '@/components/ui/prese
 import { useShallow } from 'zustand/react/shallow';
 
 import { getCurrentAuth, useAuth } from '@/auth/context/AuthContext';
+import { isTokenOnlyAuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import {
     getAddressedProviderAccountUsageRecord,
     openAddressedProviderAccountUsageRecord,
+    resolveActiveProviderAccountUsageStorage,
 } from '@/sync/api/account/apiProviderAccountUsage';
 import {
     getProviderAccountUsageCacheState,
@@ -118,10 +120,12 @@ function createUsageRowObserver(input: Readonly<{
                         const readRecord = () => getAddressedProviderAccountUsageRecord(input.credentials, recordId, {
                             signal: requestController.signal, expectedActiveServer: input.serverBasis,
                         });
-                        // Acquire the raw record and Account mode together. Only open it after both settle.
-                        const [record, mode] = await Promise.all([readRecord(), input.resolveAccountMode()]);
+                        // Acquire the raw record and its Account admission together.
+                        const [record, storage] = await Promise.all([readRecord(), isTokenOnlyAuthCredentials(input.credentials)
+                            ? input.resolveAccountMode()
+                            : resolveActiveProviderAccountUsageStorage(input.credentials, input.serverBasis, requestController.signal)]);
                         if (!current()) return;
-                        const opened = record ? openAddressedProviderAccountUsageRecord(input.credentials, recordId, mode, record) : null;
+                        const opened = record ? await openAddressedProviderAccountUsageRecord(recordId, record, storage) : null;
                         entry = { snapshot: opened, sources: record?.sources, nextFetchAtMs: Number.POSITIVE_INFINITY,
                             loading: false, hadError: false, emptyRead: opened ? undefined : 'missing' };
                     } catch (error) {

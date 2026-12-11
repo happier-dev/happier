@@ -4,6 +4,7 @@ import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { executeReviewCommentTransportV1 } from '@happier-dev/protocol/reviews/comments/transport';
 import { buildReviewCommentPublicationTransportRequestV1, openReviewCommentPublicationTransportResponseV1 } from '@happier-dev/protocol/reviews/comments/publicationTransport';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ReviewCommentPublicationPlanV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { computeCanonicalDomainSeparatedKeyedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { ReviewCommentResourceCryptoV1 } from '@happier-dev/protocol/reviews/comments/content';
@@ -71,7 +72,8 @@ describe('Review comment audience through authenticated HTTP', () => {
                 entries: [{ happierCommentId: comment.id, expectedServerRevision: 1,
                     anchor: { kind: 'file', filePath: 'a.ts' }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Owner finding' }],
             };
-            const publicationContext = { accountId: reader.id, mode: 'plain' as const, material: null };
+            const publicationContext = { accountId: reader.id, mode: 'plain' as const, material: null,
+                writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }) };
             const buildPublication = (input: Parameters<typeof buildReviewCommentPublicationTransportRequestV1>[0]['input']) =>
                 buildReviewCommentPublicationTransportRequestV1({ input, context: publicationContext, randomBytes });
             const publicationWire = buildPublication(publication);

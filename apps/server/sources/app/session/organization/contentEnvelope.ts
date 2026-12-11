@@ -1,3 +1,4 @@
+import { areAccountScopedWritesAllowedForFencedRow, type AccountScopedWrite } from '@/app/encryption/accountScopedWritePolicy';
 import { SessionOrganizationContentEnvelopeSchema, SessionOrganizationContentEnvelopeStoredSchema, type SessionOrganizationContentEnvelope } from '@happier-dev/protocol/sessions/organization/content';
 
 import {
@@ -43,6 +44,7 @@ export async function areSessionOrganizationDisplayEnvelopesAllowedForAccount(pa
             encryptionMode: true,
             contentPublicKey: true,
             contentPublicKeySig: true,
+            accountScopedWriteV2At: true,
         },
     });
     if (!account) return false;
@@ -55,7 +57,15 @@ export async function areSessionOrganizationDisplayEnvelopesAllowedForAccount(pa
             : "encrypted";
     return params.displays.every((display) => (
         display === null || display.t === expectedEnvelopeType
-    ));
+    )) && areAccountScopedWritesAllowedForFencedRow(account, readSessionOrganizationDisplayCiphertextWrites(params.displays));
+}
+
+export function readSessionOrganizationDisplayCiphertextWrites(
+    displays: readonly (SessionOrganizationContentEnvelope | null)[],
+): AccountScopedWrite[] {
+    return displays.flatMap(display => display?.t === 'encrypted'
+        ? [{ kind: 'session_organization_display', ciphertext: display.c }]
+        : []);
 }
 
 export function serializeSessionOrganizationDisplayEnvelope(

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
@@ -7,6 +8,8 @@ import { buildProviderAccountUsagePageProjectionV1 } from '@happier-dev/protocol
 import { sealProviderAccountUsagePageProjectionV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjectionCrypto';
 import { createDeferred } from '@/testkit/async/deferred';
 import { readProviderAccountUsageQuotaV4 } from './readQuota';
+
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 function fixture() {
   const source = { ref: { service: { pluginId: 'example.usage', localId: 'quota' }, accountId: 'account' }, bindingKind: 'account' as const };
@@ -57,7 +60,7 @@ describe('qualified quota read', () => {
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
     const randomBytes = (size: number) => new Uint8Array(size).fill(3);
     const record = (value: typeof snapshot) => {
-      const sealed = accountMode === 'e2ee' ? sealProviderAccountUsageSnapshot({ material, snapshot: value, randomBytes }) : null;
+      const sealed = accountMode === 'e2ee' ? sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, material, snapshot: value, randomBytes }) : null;
       return { content: sealed ? { t: 'encrypted', c: sealed.ciphertext, subscription: sealed.subscription,
         recoveryCreditDetails: sealed.recoveryCreditDetails } : { t: 'plain', v: value },
         metadata: { fetchedAt: value.fetchedAtMs, staleAfterMs: value.staleAfterMs, status: 'ok' }, sources: [source] };
@@ -73,7 +76,9 @@ describe('qualified quota read', () => {
     ] } });
     const published = { recordId: snapshot.recordId, demand: { range: publishedRange, resolution: 'accepted_observations' },
       frontier: later, observationCount: projection.history.entries.length,
-      content: sealProviderAccountUsagePageProjectionV1({ projection, accountMode, material, randomBytes }) };
+      content: sealProviderAccountUsagePageProjectionV1({ projection, ...((accountMode) === 'plain'
+                        ? { accountMode: 'plain' as const }
+                        : { accountMode: 'e2ee' as const, material, writePolicy: predecessorUsageWritePolicy, randomBytes }) }) };
     let projectionAvailable = false;
     let projectionComplete = true;
     let projectionContent = published.content;
@@ -86,7 +91,7 @@ describe('qualified quota read', () => {
       } };
       if (pathname.endsWith('/day-summaries')) return { status: 200, data: { summaries: [{ dayStartAtMs: 0, payload: {
         v: 1, coverage: { observationCount: 0, frontier: null }, content: accountMode === 'plain' ? { t: 'plain', v: summary }
-          : sealProviderAccountUsageDaySummaryV1({ summary, material, randomBytes }),
+          : sealProviderAccountUsageDaySummaryV1({ writePolicy: predecessorUsageWritePolicy, summary, material, randomBytes }),
       } }], missingDays: [] } };
       if (pathname.endsWith('/history')) {
         const { history, projection } = JSON.parse(searchParams.get('query')!);
@@ -104,7 +109,8 @@ describe('qualified quota read', () => {
     });
     try {
       const request = { source, projection: { range, resolution: 'accepted_observations' as const } };
-      const options = { credentials: { token: 'token', encryption: accountMode === 'plain' ? null : material }, accountMode, nowMs: 500, includePendingWork: false };
+      const options = { credentials: { token: 'token', encryption: accountMode === 'plain' ? null : material },
+        accountMode, material, nowMs: 500, includePendingWork: false };
       const result = await readProviderAccountUsageQuotaV4(request, options);
       expect(result.history).toBeUndefined();
       expect(result.pageFacts).toMatchObject({ historyStatus: 'complete', resetWitness: { id: 'accepted' } });
@@ -112,6 +118,7 @@ describe('qualified quota read', () => {
       if (accountMode === 'e2ee') {
         await expect(readProviderAccountUsageQuotaV4(request, {
           ...options,
+          material: undefined,
           credentials: { token: 'token', encryption: {
             type: 'rotatedContent', contentRoot: new Uint8Array(32).fill(5), recoveryLocator: new Uint8Array(32).fill(6),
           } },
@@ -125,7 +132,7 @@ describe('qualified quota read', () => {
       await expect(readProviderAccountUsageQuotaV4(request, options)).resolves.toEqual(result);
       expect(exactPageRequests).toBe(0);
       if (accountMode === 'e2ee') {
-        projectionContent = sealProviderAccountUsagePageProjectionV1({ projection, accountMode,
+        projectionContent = sealProviderAccountUsagePageProjectionV1({ writePolicy: predecessorUsageWritePolicy, projection, accountMode,
           material: { ...material, secret: new Uint8Array(32).fill(8) }, randomBytes });
         projectionComplete = false;
         tailAvailable = true;

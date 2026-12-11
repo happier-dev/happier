@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
     decryptSecretValueForAccount, encryptSecretStringV1, resealAccountSettingsSecrets,
 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
@@ -39,11 +39,11 @@ it('admits only the current rotated root for ordinary encrypted Settings writes'
             credentials, encryption, request: async () => Response.json(currentness),
         });
         expect(material).toMatchObject({
-            writePolicy: { accountScopedWriteV2At: 12 },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 12 }),
             material: { type: 'contentRoot', contentRoot: expectedRoot },
         });
         if (!material.material) throw new Error('Expected Account content material');
-        const sealing = { ...material.writePolicy, material: material.material,
+        const sealing = { material: material.material, writePolicy: material.writePolicy,
             randomBytes: (length: number) => new Uint8Array(length).fill(7) };
         const localReadKey = new Uint8Array(32).fill(9);
         const localValue = { _isSecretValue: true as const, encryptedValue: encryptSecretStringV1('selected', localReadKey, sealing.randomBytes) };
@@ -51,7 +51,7 @@ it('admits only the current rotated root for ordinary encrypted Settings writes'
         expect(prepared).toMatchObject({ complete: true, changed: true });
         const payload = prepared.value;
         expect(payload.selectedSecret.encryptedValue.t).toBe('enc-v2');
-        const ciphertext = sealAccountScopedBlobCiphertext({ ...sealing, writeRule: resolveAccountScopedWriteRule(sealing), kind: 'account_settings', payload });
+        const ciphertext = sealAccountScopedBlobCiphertext({ ...sealing, kind: 'account_settings', payload });
         expect(encryption.openStoredAccountSettings(ciphertext)).toMatchObject({ format: 'account_scoped_v2', value: payload });
         expect(decryptSecretValueForAccount(payload.selectedSecret, material.material)).toBe('selected');
         const unadmitted = await createEncryptionFromAuthCredentials(credentials);

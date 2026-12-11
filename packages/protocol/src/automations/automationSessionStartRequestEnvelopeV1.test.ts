@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  admitAccountWritePolicy,
   createAccountScopedCryptoMaterialSnapshotV1,
   getAccountScopedBlobCiphertextLengthV2,
   sealAccountScopedBlobCiphertext,
@@ -50,7 +51,7 @@ describe('Automation Session-start request envelope V1', () => {
     const encrypted = sealAutomationSessionStartRequestEnvelopeV1({
       mode: 'e2ee',
       input,
-      writeRule: 'predecessor', material: material.material,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: material.material,
       randomBytes: (length) => new Uint8Array(length).fill(12),
     });
     expect(encrypted.t).toBe('encrypted');
@@ -67,7 +68,7 @@ describe('Automation Session-start request envelope V1', () => {
     const envelope = {
       t: 'encrypted' as const,
       c: sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'automation_session_start_request',
         material: material.material,
         payload: { opaqueToServer: true },
@@ -93,7 +94,7 @@ describe('Automation Session-start request envelope V1', () => {
     const envelope = {
       t: 'encrypted' as const,
       c: sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind,
         material: material.material,
         payload: input,
@@ -123,7 +124,7 @@ describe('Automation Session-start request envelope V1', () => {
     const encrypted = sealAutomationSessionStartRequestEnvelopeV1({
       mode: 'e2ee',
       input,
-      writeRule: 'predecessor', material: material.material,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: material.material,
       randomBytes: (length) => new Uint8Array(length).fill(15),
     });
     expect(validateAutomationSessionStartRequestEnvelopeOuterForModeV1({

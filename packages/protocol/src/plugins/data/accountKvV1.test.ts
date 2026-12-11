@@ -23,16 +23,26 @@ import {
   sealPluginAccountStoragePrivatePayloadV1,
   type PluginAccountStorageRowV1,
 } from './accountKvV1.js';
-import { sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '../../crypto/accountScopedCipherEnvelope.js';
 
 describe('Plugin Account KV v1', () => {
+  it('seals private rows using the admitted Account root', () => {
+    const root = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(8) };
+    const payload = createEmptyPluginAccountKvRowV1();
+    const ciphertext = sealPluginAccountStoragePrivatePayloadV1({
+      payload, material: root, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      randomBytes: length => new Uint8Array(length).fill(3),
+    });
+    expect(openPluginAccountStoragePrivatePayloadV1({ material: root, ciphertext })).toEqual(payload);
+  });
   it('opens retained encrypted row annotations and preserves arbitrary logical JSON data', () => {
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(2) };
     const payload = { v: 1, retired: true, values: {
       theme: { version: 3, retired: true, value: { arbitrary: { retained: true } } },
       removed: { version: 4, deleted: true, retired: true },
     } };
-    const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'plugin_account_kv_private_payload', material,
+    const ciphertext = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'plugin_account_kv_private_payload', material,
       payload, randomBytes: length => new Uint8Array(length).fill(3) });
     expect(openPluginAccountStoragePrivatePayloadV1({ material, ciphertext })).toEqual({ v: 1, values: {
       theme: { version: 3, value: { arbitrary: { retained: true } } }, removed: { version: 4, deleted: true },
@@ -104,6 +114,7 @@ describe('Plugin Account KV v1', () => {
 
   it('keeps explicit envelopes mode-safe instead of interpreting one representation as the other', () => {
     const ciphertext = sealPluginAccountStoragePrivatePayloadV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(2) },
       payload: { v: 1, values: {} },
       randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -124,24 +135,25 @@ describe('Plugin Account KV v1', () => {
   });
 
   it('bounds encrypted Account-KV ciphertext to the maximum row plus its exact cipher encoding overhead', () => {
-    const maximumCiphertextUtf8Bytes = 4 * Math.ceil(
+    const maximumCiphertextBodyBytes = 4 * Math.ceil(
       (
         PLUGIN_ACCOUNT_STORAGE_LIMITS_V1.maximumRowEncodedBytes
-        // account-scoped v1 magic + kind, secretbox nonce, and authentication tag
+        // Account frame magic and kind, secretbox nonce, and authentication tag.
         + 2 + 24 + 16
       ) / 3,
     );
 
-    expect(maximumCiphertextUtf8Bytes).toBe(699_108);
+    const maximumCiphertext = ACCOUNT_SCOPED_BLOB_V2_PREFIX + 'A'.repeat(maximumCiphertextBodyBytes);
+    expect(maximumCiphertext.length).toBe(699_113);
     expect(PLUGIN_ACCOUNT_STORAGE_LIMITS_V1.maximumEncryptedCiphertextUtf8Bytes)
-      .toBe(maximumCiphertextUtf8Bytes);
+      .toBe(maximumCiphertext.length);
     expect(PluginAccountStorageEnvelopeV1Schema.safeParse({
       t: 'encrypted',
-      c: 'A'.repeat(maximumCiphertextUtf8Bytes),
+      c: maximumCiphertext,
     }).success).toBe(true);
     expect(PluginAccountStorageEnvelopeV1Schema.safeParse({
       t: 'encrypted',
-      c: 'A'.repeat(maximumCiphertextUtf8Bytes + 1),
+      c: maximumCiphertext + 'A',
     }).success).toBe(false);
   });
 
@@ -155,6 +167,7 @@ describe('Plugin Account KV v1', () => {
     };
     const randomBytes = (length: number) => new Uint8Array(length).fill(5);
     const ciphertext = sealPluginAccountStoragePrivatePayloadV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material,
       payload,
       randomBytes,
@@ -167,7 +180,7 @@ describe('Plugin Account KV v1', () => {
     }, 'e2ee')).toEqual({ t: 'encrypted', c: ciphertext });
 
     const collectionCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'plugin_collection_private_payload',
       material,
       payload,

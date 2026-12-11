@@ -5291,7 +5291,7 @@ describe('installed deployment storage and target composition', () => {
             // boundary above; neither seed nor candidate bypasses its decoder.
             const seededKey = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
             const settingsContent = mode === 'plain' ? { t: 'plain' as const, v: {} }
-                : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+                : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
                     material: { type: 'dataKey', machineKey }, payload: {},
                     randomBytes: length => new Uint8Array(randomBytes(length)) }) };
             const encode = (value: unknown) => seededKey.mode === 'plain' ? encodePlainArtifactStoredContent(value)
@@ -5304,7 +5304,7 @@ describe('installed deployment storage and target composition', () => {
             const workspaceRow = createPlainProjectAccountRefRow({ id: 'checkout', serverId: homeServerIdentityId, machineId: 'machine-a',
                 rootPath: repository, source: { sourceId: 'source-app', revision: 1 }, createdAtMs: 1 });
             if (mode === 'e2ee' && workspaceRow.content?.t === 'plain') workspaceRow.content = createProjectAccountRowCipherV1({
-                mode, material: { type: 'dataKey', machineKey }, randomBytes: length => new Uint8Array(randomBytes(length)),
+                mode, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey }, randomBytes: length => new Uint8Array(randomBytes(length)),
             }).seal(workspaceRow.content.v);
             mockProjectAccountRowsHttpBoundary([workspaceRow]);
             const documents = new Map<string, Record<string, unknown>>();

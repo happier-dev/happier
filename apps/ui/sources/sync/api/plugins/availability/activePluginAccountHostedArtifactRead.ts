@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { decodeBase64 } from '@/encryption/base64';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -9,7 +8,6 @@ import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEnc
 import { randomUUID } from '@/platform/randomUUID';
 import { fetchAccountEncryptionCurrentness, fetchAccountEncryptionIdentity } from '@/sync/api/account/apiAccountEncryptionMode';
 import { apiSocket } from '@/sync/api/session/apiSocket';
-import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
@@ -322,24 +320,17 @@ async function resolveCurrentE2eeArtifactEnvelopeKeySealer(input: Readonly<{
     }
     try {
         const credentials = input.authority.credentials;
-        if (pqcWriterActivationEnabled) {
-            const homeId = resolvePortableServerIdentityForRoutingId(input.serverId);
-            if (!homeId) return null;
-            const xWingPublicKey = await (await createEncryptionFromAuthCredentials(credentials)).readOwnAccountXWingPublicKey();
-            const recipient = await requireOwnAccountSealRecipientV1({ signedXWingRecipient: input.currentness.signedXWingRecipient,
-                homeId, own: xWingPublicKey ? { accountId: input.accountId, xWingPublicKey } : null });
-            input.signal.throwIfAborted();
-            return {
-                encryptDataEncryptionKey: async dataKey => decodeBase64((await sealAccountRecipientDataKey({ dataKey, purpose: 'artifact',
-                    randomBytes: getRandomBytes, recipient })).encryptedDataKey, 'base64'),
-                expectedOwnerContentPublicKeyFingerprint: recipient.recipient.bindingFingerprint,
-            };
-        }
-        if (!resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials, accountCurrentness: input.currentness, serverId: input.serverId })) {
-            return null;
-        }
-        const encryption = await createEncryptionFromAuthCredentials(credentials);
-        return { encryptDataEncryptionKey: dataKey => encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }) };
+        const homeId = resolvePortableServerIdentityForRoutingId(input.serverId);
+        if (!homeId) return null;
+        const xWingPublicKey = await (await createEncryptionFromAuthCredentials(credentials)).readOwnAccountXWingPublicKey();
+        const recipient = await requireOwnAccountSealRecipientV1({ signedXWingRecipient: input.currentness.signedXWingRecipient,
+            homeId, own: xWingPublicKey ? { accountId: input.accountId, xWingPublicKey } : null });
+        input.signal.throwIfAborted();
+        return {
+            encryptDataEncryptionKey: async dataKey => decodeBase64((await sealAccountRecipientDataKey({ dataKey, purpose: 'artifact',
+                randomBytes: getRandomBytes, recipient })).encryptedDataKey, 'base64'),
+            expectedOwnerContentPublicKeyFingerprint: recipient.recipient.bindingFingerprint,
+        };
     } catch {
         return null;
     }

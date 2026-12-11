@@ -1,5 +1,5 @@
 import { createTaskResourceClientV1, TaskResourceClientErrorV1, type TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
-import { usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createUiTaskResourceCrypto, type TaskResourceEncryption } from '@/sync/encryption/taskResourceCrypto';
 import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
@@ -42,7 +42,8 @@ export function createUiTaskResourceOptions(args: Readonly<{
       },
       sealAccount: async value => {
         const context = await accountCipher('fresh-authority');
-        if (!usesAccountScopedV2Writes(context)) {
+        const writePolicy = admitAccountWritePolicy({ mode: context.mode, accountScopedWriteV2At: context.accountScopedWriteV2At ?? null });
+        if (writePolicy.writeRule === 'predecessor') {
           if (context.rotatedAccountMaterial) throw new TaskResourceClientErrorV1('resource_encryption_material_unavailable');
           return await crypto.sealAccount(value);
         }

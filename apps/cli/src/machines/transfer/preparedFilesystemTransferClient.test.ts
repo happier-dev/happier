@@ -18,8 +18,6 @@ import { prepareWorkspaceEntryExport } from './prepareWorkspaceFileExport';
 import { observeWorkspaceSyncEntryAtRoot } from '@/workspaces/sync/workspaceSyncFileRead';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 
-const writerSeam = vi.hoisted(() => ({ enabled: false }));
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ get pqcWriterActivationEnabled() { return writerSeam.enabled; } }));
 
 const sourceReadBoundary = vi.hoisted(() => ({ stream: vi.fn() }));
 vi.mock('node:fs', async importOriginal => {
@@ -92,7 +90,6 @@ describe('headless prepared filesystem client', () => {
         openMachineTunnel: async () => ({ localPort: 48123, observedPath: 'direct', close }),
         executeAction,
       });
-      writerSeam.enabled = true;
       try {
         await writeFile(sourcePath, bytes);
         await expect(client.upload({ targetMachineId: 'machine', rootPath, sourcePath, path: 'target.bin', overwrite: false }))
@@ -101,7 +98,6 @@ describe('headless prepared filesystem client', () => {
         expect(executeAction).not.toHaveBeenCalled();
         expect(close).toHaveBeenCalledOnce();
       } finally {
-        writerSeam.enabled = false;
         await rm(rootPath, { recursive: true, force: true });
       }
     },
@@ -116,7 +112,6 @@ describe('headless prepared filesystem client', () => {
       if (String(request).endsWith('/complete')) return Response.json({ success: true });
       return Response.json({ error: 'Unexpected byte request' }, { status: 403 });
     });
-    writerSeam.enabled = true;
     try {
       const client = createPreparedFilesystemTransferClient({
         openMachineTunnel: async () => ({ localPort: 48123, observedPath: 'direct', close: closeTunnel }),
@@ -135,7 +130,6 @@ describe('headless prepared filesystem client', () => {
       expect(closeTunnel).toHaveBeenCalledOnce();
       await expect(readFile(destinationPath)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
-      writerSeam.enabled = false;
       fetchBoundary.mockRestore();
       await rm(rootPath, { recursive: true, force: true });
     }
@@ -330,12 +324,7 @@ describe('headless prepared filesystem client', () => {
       .resolves.toMatchObject({ success: false, status: 'failed', errorCode: 'filesystem_transfer_custody_required' });
     expect(executeAction).not.toHaveBeenCalled(); expect(openMachineTunnel).not.toHaveBeenCalled();
   });
-  it.each([
-    { kind: 'file', format: 'predecessor' },
-    { kind: 'entry_tree', format: 'predecessor' },
-    { kind: 'file', format: 'finite' },
-    { kind: 'entry_tree', format: 'finite' },
-  ] as const)('copies actual $kind custody between qualified Machines using the $format format', async ({ kind, format }) => {
+  it.each(['file', 'entry_tree'] as const)('copies actual %s custody between qualified Machines using finite manifests', async kind => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-cross-copy-'));
     const sourceRoot = join(directory, 'source');
     const destinationRoot = join(directory, 'destination');
@@ -356,7 +345,6 @@ describe('headless prepared filesystem client', () => {
         progress: 'reported', presentation: { onStart: 'activity' } } }) });
     const client = createPreparedFilesystemTransferClient({
       openMachineTunnel: async ({ targetMachineId }) => {
-        if (format === 'predecessor') return { localPort: await lifecycle.ensureListening(), observedPath: 'direct' as const, close: async () => {} };
         const admission = { homeId: 'home-one', accountId: 'account-one', grantId: `${targetMachineId}-copy` };
         const proxy = await startAdmittedTransferTcpProxy(() => lifecycle.resolveFiniteTransferApplicationTarget(admission.grantId, new AbortController().signal, admission));
         return { ...proxy, finiteAdmission: admission };
@@ -376,7 +364,6 @@ describe('headless prepared filesystem client', () => {
       if (response.ok && String(args[0]).endsWith('/open')) downloadManifests.push(await response.clone().json());
       return response;
     });
-    writerSeam.enabled = format === 'finite';
     try {
       const bytes = Buffer.from([0, 255, 128, 42]);
       await writeFile(join(sourceRoot, 'source.dat'), bytes);
@@ -394,8 +381,7 @@ describe('headless prepared filesystem client', () => {
         : { success: true, status: 'completed', expectation: { kind: 'directory' } });
       expect(downloadManifests.length).toBeGreaterThan(0);
       for (const manifest of downloadManifests) {
-        if (format === 'finite') expect(manifest).toHaveProperty('encryptedDataKeyEnvelopeBase64', expect.any(String));
-        else expect(manifest).not.toHaveProperty('encryptedDataKeyEnvelopeBase64');
+        expect(manifest).toHaveProperty('encryptedDataKeyEnvelopeBase64', expect.any(String));
       }
       if (kind === 'file') expect(await readFile(join(destinationRoot, 'copied.dat'))).toEqual(bytes);
       else {
@@ -405,7 +391,7 @@ describe('headless prepared filesystem client', () => {
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(store.get({ accountId: 'account-one', machineId: 'machine-destination' }, 'copy-operation-2')).toMatchObject({
         state: 'succeeded', actionId: 'daemon.filesystem.copy' });
-    } finally { writerSeam.enabled = false; fetchBoundary.mockRestore(); await lifecycle.stop(); await rm(directory, { recursive: true, force: true }); }
+    } finally { fetchBoundary.mockRestore(); await lifecycle.stop(); await rm(directory, { recursive: true, force: true }); }
   });
   it('preserves deferred approval without opening a byte carrier', async () => {
     const rootPath = await mkdtemp(join(tmpdir(), 'happier-file-approval-'));
@@ -423,11 +409,7 @@ describe('headless prepared filesystem client', () => {
       expect(openMachineTunnel).not.toHaveBeenCalled();
     } finally { await rm(rootPath, { recursive: true, force: true }); }
   });
-  it.each([
-    { format: 'predecessor', lostFinalizeResponse: false },
-    { format: 'predecessor', lostFinalizeResponse: true },
-    { format: 'finite', lostFinalizeResponse: false },
-  ])('moves binary files through $format prepared imports and exports (lost finalize: $lostFinalizeResponse)', async ({ format, lostFinalizeResponse }) => {
+  it.each([false, true])('moves binary files through finite prepared imports and exports (lost finalize: %s)', async lostFinalizeResponse => {
     const rootPath = await mkdtemp(join(tmpdir(), 'happier-headless-files-'));
     const reservation = createServer();
     await new Promise<void>((resolve, reject) => { reservation.once('error', reject); reservation.listen(0, '127.0.0.1', resolve); });
@@ -449,7 +431,6 @@ describe('headless prepared filesystem client', () => {
     // actual loopback HTTP listener; the production opener verifies machine/1.
     const client = createPreparedFilesystemTransferClient({
       openMachineTunnel: async () => {
-        if (format === 'predecessor') return { localPort: await lifecycle.ensureListening(), observedPath: 'direct' as const, close: async () => {} };
         const proxy = await startAdmittedTransferTcpProxy(() => lifecycle.resolveFiniteTransferApplicationTarget(admission.grantId, new AbortController().signal, admission));
         return { ...proxy, finiteAdmission: admission };
       },
@@ -474,7 +455,6 @@ describe('headless prepared filesystem client', () => {
       }
       return response;
     });
-    writerSeam.enabled = format === 'finite';
     try {
       await writeFile(join(rootPath, sourceName), payload);
       const upload = await client.upload({ targetMachineId: scope.machineId, rootPath, path: remoteName,
@@ -488,12 +468,11 @@ describe('headless prepared filesystem client', () => {
       const download = await client.download({ targetMachineId: scope.machineId, rootPath, path: remoteName,
         destinationPath: join(rootPath, destinationName), destinationId: 'actual-cli-destination', asZip: false });
       expect(download).toMatchObject({ success: true, status: 'completed', destinationId: 'actual-cli-destination', sizeBytes: payload.length });
-      if (format === 'finite') expect(downloadManifest).toHaveProperty('encryptedDataKeyEnvelopeBase64', expect.any(String));
-      else expect(downloadManifest).not.toHaveProperty('encryptedDataKeyEnvelopeBase64');
+      expect(downloadManifest).toHaveProperty('encryptedDataKeyEnvelopeBase64', expect.any(String));
       expect(await readFile(join(rootPath, destinationName))).toEqual(payload);
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(store.get(scope, 'operation-1')).toMatchObject({ state: 'succeeded' });
       expect(store.get(scope, 'operation-2')).toMatchObject({ state: 'succeeded' });
-    } finally { writerSeam.enabled = false; fetchBoundary.mockRestore(); await lifecycle.stop(); await rm(rootPath, { recursive: true, force: true }); }
+    } finally { fetchBoundary.mockRestore(); await lifecycle.stop(); await rm(rootPath, { recursive: true, force: true }); }
   });
 });

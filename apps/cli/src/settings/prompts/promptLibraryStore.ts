@@ -6,7 +6,7 @@ import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema, Pr
   PromptLibraryRowsInitializationV1Schema, PromptLibraryRowsInitializationResponseV1Schema,
   PromptLibraryRowMutationResponseV1Schema, PromptLibraryRowReadResponseV1Schema, sealPromptLibraryContentV1,
   type PromptLibraryCatalogKeyV1, type PromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
-import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { StoredCredentials } from '@/persistence';
@@ -93,7 +93,7 @@ export function createCliPromptLibraryStore(input: Readonly<{
   const request = async (path: string, body?: unknown): Promise<unknown> => (await requestResponse(path, body)).data;
   const readStorageContext = async (usage: 'identity' | 'fresh-authority' = 'fresh-authority') => {
     await assertCredentialCurrent();
-    const context = await resolveCliAccountStorageContext({ credentials: input.credentials, serverBaseUrl: base, usage,
+    const context = await resolveCliAccountContentStorageContext({ credentials: input.credentials, serverBaseUrl: base, usage,
       signal: input.signal, shouldContinue: () => { assertCurrent(); return true; }, authorizationHeaders: headers }).catch(error => {
       recordPromptPreparationFailure('prompt-library.storage', error);
       throw error;
@@ -140,7 +140,10 @@ export function createCliPromptLibraryStore(input: Readonly<{
           const response = await replaceAccountSettingsV2RawForOwnerCutover({ credentials: input.credentials,
             signal: input.signal, raw: value.raw, expectedVersion: value.expectedVersion,
             envelopeKind: context.mode === 'plain' ? 'plain' : 'encrypted', deps: {
-              resolveAccountEncryptionMode: async () => current.mode,
+              resolveAccountSettingsWriteAuthority: async () => ({
+                mode: current.mode,
+                writePolicy: current.admittedWritePolicy,
+              }),
               updateSettings: async mutation => AccountSettingsV2UpdateResponseSchema.parse(await request('/v2/account/settings', mutation)),
             } });
           if (response.success) await publishObservedSource(value.raw, response.version);
@@ -194,7 +197,7 @@ export function createCliPromptLibraryStore(input: Readonly<{
   const readSourceSnapshot = async () => {
     const context = await readStorageContext('identity');
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
-      resolveAccountEncryptionMode: async () => context.mode,
+      resolveAccountSettingsWriteAuthority: async () => ({ mode: context.mode, writePolicy: context.admittedWritePolicy }),
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
     } });
     assertCurrent();
@@ -205,7 +208,7 @@ export function createCliPromptLibraryStore(input: Readonly<{
       const references=record.key==='registry-sources'?listSavedSecretReferenceCatalogRefsV1({profileRecords:[],registrySources:record.value}).map(ref=>ref.secretId):[];
       const proofs=references.length?await runWithServerHttpBaseUrl(base,()=>captureSavedSecretReferencesForOperation({expectedScopeKey:scopeKey,
         references:references.filter(ref=>parseSavedSecretRefV1(ref).kind==='shared_resource'),operationContext:operation,signal:input.signal})):null;
-      return { content: sealPromptLibraryContentV1({ ...context, record }),
+      return { content: sealPromptLibraryContentV1({ ...context, writePolicy: context.admittedWritePolicy, record }),
         ...(proofs?{referencedSavedSecretIds:references,savedSecretRevisions:proofs.savedSecretRevisions}:{}) };
   };
   const writeRecord = async (value: Readonly<{ record: PromptLibraryRecordV1; expectedRevision: number | 'absent'; sourceSettingsVersion?: number }>) => {

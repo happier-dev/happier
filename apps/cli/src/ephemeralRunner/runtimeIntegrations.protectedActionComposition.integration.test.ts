@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -187,6 +188,7 @@ function buildRunnerBootstrapRow(contentKey: Uint8Array = RUNNER_MACHINE_CONTENT
     runnerContentKeyBinding: {
       ...binding,
       creatorVerifierFactCiphertext: sealRunnerMachineContentKeyVerifierFactV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         payload: {
           v: 1,
           activationId: ACTIVATION_ID,

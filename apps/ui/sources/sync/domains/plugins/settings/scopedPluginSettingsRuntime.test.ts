@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -24,7 +25,7 @@ vi.mock('@/sync/http/client', async (importOriginal) => {
     return {
         ...original,
         serverFetch: (path: string, ...args: Parameters<typeof original.serverFetch> extends [unknown, ...infer Rest] ? Rest : never) => (
-            path === '/v1/account/encryption' || path.startsWith('/v1/account/plugin-settings/')
+            path === '/v1/account/encryption/currentness' || path.startsWith('/v1/account/plugin-settings/')
                 ? runtime.serverFetch(path, ...args)
                 : original.serverFetch(path, ...args)
         ),
@@ -78,7 +79,7 @@ function jsonResponse(body: () => Promise<unknown>, status = 200) {
 
 beforeEach(async () => {
     runtime.token = tokenA;
-    runtime.serverFetch.mockResolvedValue(Response.json({ mode: 'plain', updatedAt: 1 }));
+    runtime.serverFetch.mockResolvedValue(Response.json(createPlainAccountEncryptionCurrentnessFixture()));
     connection = await restoreServerAccountForTest({
         serverUrl: 'https://server-a.example.test',
         serverIdentityId: ACCOUNT_TARGET.serverIdentityId,
@@ -134,7 +135,7 @@ describe('scopedPluginSettingsAdapter Account currentness', () => {
         let values: Readonly<Record<string, unknown>> = { endpoint: 'before' };
         const reads: string[] = [];
         runtime.serverFetch.mockImplementation(async (path: string, init?: RequestInit) => {
-            if (path === '/v1/account/encryption') return jsonResponse(async () => ({ mode: 'plain', updatedAt: 1 }));
+            if (path === '/v1/account/encryption/currentness') return jsonResponse(async () => createPlainAccountEncryptionCurrentnessFixture());
             if (init?.method === 'GET') {
                 reads.push(path);
                 return jsonResponse(async () => ({ status: 'present', revision,
@@ -179,20 +180,20 @@ describe('scopedPluginSettingsAdapter Account currentness', () => {
 
     it('rechecks the captured Settings intent after the final encryption-mode read before issuing a write', async () => {
         let intentCurrent = true;
-        let encryptionReads = 0;
+        let recordRead = false;
         const entered = deferred<void>();
         const released = deferred<void>();
         const writes: unknown[] = [];
         runtime.serverFetch.mockImplementation(async (path: string, init?: RequestInit) => {
-            if (path === '/v1/account/encryption') {
-                encryptionReads += 1;
-                if (encryptionReads === 2) { entered.resolve(); await released.promise; }
-                return jsonResponse(async () => ({ mode: 'plain', updatedAt: 1 }));
+            if (path === '/v1/account/encryption/currentness') {
+                if (recordRead) { entered.resolve(); await released.promise; }
+                return jsonResponse(async () => createPlainAccountEncryptionCurrentnessFixture());
             }
             if (init?.method === 'POST') {
                 writes.push(init.body);
                 return jsonResponse(async () => ({ status: 'updated', revision: 5 }));
             }
+            recordRead = true;
             return jsonResponse(async () => ({ status: 'present', revision: 4,
                 content: { t: 'plain', v: { v: 1, values: { endpoint: 'old' } } } }));
         });
@@ -208,7 +209,7 @@ describe('scopedPluginSettingsAdapter Account currentness', () => {
     it('never retargets an Account A read-modify-write to Account B', async () => {
         const writes: string[] = [];
         runtime.serverFetch.mockImplementation(async (path: string, init?: RequestInit) => {
-            if (path === '/v1/account/encryption') return jsonResponse(async () => ({ mode: 'plain', updatedAt: 1 }));
+            if (path === '/v1/account/encryption/currentness') return jsonResponse(async () => createPlainAccountEncryptionCurrentnessFixture());
             if (init?.method === 'POST') {
                 writes.push(String((init.headers as Record<string, string>).Authorization));
                 return jsonResponse(async () => ({ status: 'updated', revision: 5 }));
@@ -236,7 +237,7 @@ describe('scopedPluginSettingsAdapter Account currentness', () => {
     it.each(['conflict', 'lost'] as const)('preserves %s settlement after Account retirement without another Account readback', async (settlement) => {
         const readTokens: string[] = [];
         runtime.serverFetch.mockImplementation(async (path: string, init?: RequestInit) => {
-            if (path === '/v1/account/encryption') return jsonResponse(async () => ({ mode: 'plain', updatedAt: 1 }));
+            if (path === '/v1/account/encryption/currentness') return jsonResponse(async () => createPlainAccountEncryptionCurrentnessFixture());
             if (init?.method === 'POST') {
                 runtime.token = tokenB;
                 if (settlement === 'lost') throw new Error('Response lost after dispatch');
@@ -286,8 +287,8 @@ describe('scopedPluginSettingsAdapter Account currentness', () => {
             content: { t: 'plain', v: { v: 1, values: { endpoint: 'https://before.example.test' } } },
         };
         runtime.serverFetch.mockImplementation(async (path: string, init?: RequestInit) => {
-            if (path === '/v1/account/encryption') {
-                return jsonResponse(async () => ({ mode: 'plain', updatedAt: 1 }));
+            if (path === '/v1/account/encryption/currentness') {
+                return jsonResponse(async () => createPlainAccountEncryptionCurrentnessFixture());
             }
             if (path === '/v1/account/plugin-settings/acme.settings' && init?.method === 'GET') {
                 return jsonResponse(async () => record);
@@ -333,9 +334,9 @@ describe('scopedPluginSettingsAdapter Account currentness', () => {
 
     it('fails closed when an Account record becomes stale while its JSON body is decoding', async () => {
         const delayedRecord = deferred<unknown>();
-        runtime.serverFetch
-            .mockResolvedValueOnce(jsonResponse(async () => ({ mode: 'plain', updatedAt: 1 })))
-            .mockResolvedValueOnce(jsonResponse(() => delayedRecord.promise));
+        runtime.serverFetch.mockImplementation(async (path: string) => path === '/v1/account/encryption/currentness'
+            ? jsonResponse(async () => createPlainAccountEncryptionCurrentnessFixture())
+            : jsonResponse(() => delayedRecord.promise));
 
         const read = scopedPluginSettingsAdapter.read({
             pluginId: 'acme.settings',
@@ -343,7 +344,9 @@ describe('scopedPluginSettingsAdapter Account currentness', () => {
             target: ACCOUNT_TARGET,
             fields: ACCOUNT_FIELDS,
         });
-        await vi.waitFor(() => expect(runtime.serverFetch).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => expect(runtime.serverFetch).toHaveBeenCalledWith(
+            '/v1/account/plugin-settings/acme.settings', expect.objectContaining({ method: 'GET' }), expect.anything(),
+        ));
 
         retireActiveServerAccountScopeLifetime();
         delayedRecord.resolve({
@@ -357,11 +360,14 @@ describe('scopedPluginSettingsAdapter Account currentness', () => {
 
     it('preserves content-free settlement after the Account lifetime becomes stale during mutation JSON decoding', async () => {
         const delayedMutation = deferred<unknown>();
-        runtime.serverFetch
-            .mockResolvedValueOnce(jsonResponse(async () => ({ mode: 'plain', updatedAt: 1 })))
-            .mockResolvedValueOnce(jsonResponse(async () => ({ status: 'absent' })))
-            .mockResolvedValueOnce(jsonResponse(async () => ({ mode: 'plain', updatedAt: 1 })))
-            .mockResolvedValueOnce(jsonResponse(() => delayedMutation.promise));
+        runtime.serverFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+            if (path === '/v1/account/encryption/currentness') {
+                return jsonResponse(async () => createPlainAccountEncryptionCurrentnessFixture());
+            }
+            return init?.method === 'POST'
+                ? jsonResponse(() => delayedMutation.promise)
+                : jsonResponse(async () => ({ status: 'absent' }));
+        });
 
         const write = scopedPluginSettingsAdapter.write({
             pluginId: 'acme.settings',
@@ -372,7 +378,9 @@ describe('scopedPluginSettingsAdapter Account currentness', () => {
             mutation: { kind: 'set', value: 'account-a-value' },
             expectedRevision: { kind: 'account', value: 'absent' },
         });
-        await vi.waitFor(() => expect(runtime.serverFetch).toHaveBeenCalledTimes(4));
+        await vi.waitFor(() => expect(runtime.serverFetch).toHaveBeenCalledWith(
+            '/v1/account/plugin-settings/acme.settings', expect.objectContaining({ method: 'POST' }), expect.anything(),
+        ));
 
         retireActiveServerAccountScopeLifetime();
         const replacementLifetime = captureActiveServerAccountScopeLifetime();
@@ -389,8 +397,8 @@ describe('scopedPluginSettingsAdapter Account currentness', () => {
 
     it('does not accept a success-shaped mutation body from a non-success HTTP response', async () => {
         runtime.serverFetch.mockImplementation(async (path: string, init?: RequestInit) => {
-            if (path === '/v1/account/encryption') {
-                return jsonResponse(async () => ({ mode: 'plain', updatedAt: 1 }));
+            if (path === '/v1/account/encryption/currentness') {
+                return jsonResponse(async () => createPlainAccountEncryptionCurrentnessFixture());
             }
             if (path === '/v1/account/plugin-settings/acme.settings' && init?.method === 'GET') {
                 return jsonResponse(async () => ({ status: 'absent' }));

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import axios from 'axios';
@@ -330,6 +331,7 @@ describe('daemon approval execution-origin currentness', () => {
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`,
       encryption: { type: 'legacy' as const, secret } };
     const ownerEnvelope = (permissionMode: string) => sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: credentials.encryption, randomBytes: (length) => new Uint8Array(length).fill(3),
       ownerMetadata: { v: 1, workspace: { path: '/owner/repo', machineId: 'machine-1' }, runtime: { permissionMode } },
     });

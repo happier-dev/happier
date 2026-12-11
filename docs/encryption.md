@@ -1211,9 +1211,13 @@ read. The same full response supplies its Settings floor; the retained encryptio
 identity still excludes Account and Settings versions. Settings reconnect recovery
 also takes its floor from that observation's one fresh response. Machine Action
 snapshots and Automation preflight borrow their connection's own Account
-observation, independently of requester custody. A predecessor Home's true
-currentness-route 404 may fall back to its mode route for descriptive mode only;
-that fallback never grants a currentness identity.
+observation, independently of requester custody. A claimed Action or Workflow
+opens its frozen Account template and trigger content with current custody first.
+If the content predates recovery rotation, a purpose-checked read can borrow
+verified recovery history for that claim and clears it before creating Run state
+or calling an Action. Accepted snapshots and invocation content use the Run key.
+A predecessor Home's true currentness-route 404 may fall back to its mode route
+for descriptive mode only. That fallback never grants a currentness identity.
 Artifact owner reads compare stored mode with this admitted mode. Signed Artifact
 transport carries that requester mode in a private host-local facet, omitted from
 HTTP headers and JSON; it never borrows the Machine custodian's mode. Requester
@@ -1439,12 +1443,14 @@ An E2EE Account's writing client runs the same protocol validator, which checks
 atlas header dimensions before invoking the platform decoder (canvas on web,
 Skia on native, sharp in the daemon). The writing client seals with
 `sealAccountPetPackageV1` (`packages/protocol/src/pets/accountPetEncryptionV1.ts`).
-It uses two Account-scoped domains. `account_pet_metadata` (kind byte 53) holds the
+The captured Home's admitted Account policy selects the format for both
+Account-scoped domains. `account_pet_metadata` (kind byte 53) holds the
 manifest, origin, spritesheet media type, plaintext digests, opaque bounds and the
 neutral look cell. `account_pet_spritesheet` (kind byte 54) holds the sheet's padded
 base64. The create body is `{ content: { t: 'encrypted', c }, spritesheet }`, where
-the spritesheet carries the sealed bytes, their size and their SHA-256. The Home
-admits that structure and both kind bytes, applies ciphertext bounds derived from
+the spritesheet carries the packed ciphertext frame in padded base64, its byte
+length and its SHA-256. The Home admits both Account envelope versions for these
+two purposes, applies ciphertext bounds derived from
 the configured pet manifest and spritesheet limits, and measures count and byte
 quotas on ciphertext. Route admission uses the same configured limits. It stores `contentMode: 'encrypted'` on the
 package and asset rows, the envelope in the manifest column, an empty origin and an
@@ -1454,11 +1460,12 @@ the opened library for registry-origin reuse and for package-digest reuse when
 copying a bundled pet. A match returns the existing pet without spending quota
 or offering a delete Undo.
 
-`openAccountPetStoredEntryForModeV1` is the client read boundary: a Plain Account
-reads only plaintext entries and an E2EE Account only sealed ones. Opening the
-spritesheet binds the decrypted bytes to the opened entry's digest and media type.
-A mismatch, a failed open or unavailable material omits that entry, so faces keep
-their seeded fallback; it never becomes plaintext. A plaintext create for an E2EE
+`createAccountPetLibraryReaderV1` is the client read boundary. A Plain Account
+reads only plaintext entries and an E2EE Account only sealed ones. Retained
+ciphertext of the expected purpose can open with the Home's authenticated
+predecessor history. Opening the spritesheet binds the decrypted bytes to the
+opened entry's digest and media type. A mismatch, a failed open or unavailable
+material omits that entry, so faces keep their seeded fallback. A plaintext create for an E2EE
 Account, a sealed create for a Plain Account and an inconsistent E2EE binding are
 refused with `account_encryption_mode_mismatch` before any bytes are written, and
 the persistence transaction re-decides mode against the persisted Account. The
@@ -1696,6 +1703,13 @@ the server-queryable accounting above. Their accepted history keeps B's existing
 plain/sealed Account-mode representation; an authorized client opens sealed
 content, and mode/content disagreement fails closed. Retention metadata does
 not make the quota or capacity numbers SQL-queryable for E2EE Accounts.
+
+Writers seal new Usage snapshots, compacted day summaries and exact page
+projections using the captured Home's admitted Account write policy. A rotated
+client seals with the admitted content root once the Account's scoped write
+policy activates. Readers try the current material first. For a retained frame
+of the expected purpose, ordinary authenticated clients can consult the Home's
+selected recovery history and open it with an authorized predecessor key.
 
 An entitled Team recipient may read the shared source's comparable quota windows.
 Home reads accepted Plain custodian observations from the existing usage owner.
@@ -2958,6 +2972,9 @@ Account encryption material. E2EE uses `{t:'encrypted',c}` with the
 `workspace_execution_config` Account blob purpose (kind byte 35). The opened private
 payload binds `{rowId,value}` to the requested row. The server validates the
 representation and persisted Account mode while leaving E2EE content opaque.
+The captured Home's Account encryption currentness admits the format of new
+encrypted writes. A retained row can use authenticated predecessor history when
+ordinary Account credentials authorize that read.
 
 The shared reserved-row owner enforces the Account transition fence, row CAS and
 versioned tombstones. Account-side semantic edits preserve the finite/service
@@ -3085,6 +3102,9 @@ E2EE content uses `project_account_row` (kind byte 34), with an opened
 `{key,value}` payload bound to the exact requested row. The server validates
 the envelope purpose and persisted Account mode without opening ciphertext.
 Stored readers drop unknown fields recursively; mutation inputs remain strict.
+Writers use the captured Home's admitted Account write format. The same row
+binding applies when an ordinary authenticated Account read opens retained
+content through its predecessor history.
 
 The accepted checkout row may also hold `authoringSession: {serverId, sessionId}`
 beside its private content envelope in the existing reserved KV value. This is
@@ -3325,8 +3345,12 @@ Account migration/recovery path remains available; ordinary plaintext legacy
 reads remain supported. Retained sources are not new writers or a generic
 untagged-ciphertext fallback. Plaintext mutations keep their
 HTTP surface but use the same structural derivation and canonical record storage.
-The separate publication transport remains unchanged. This is 0.3 development
-source behavior, not a released availability or loaded-runtime certification claim.
+Account-scoped Review records, events, and publication outcomes use the write
+format admitted by the Home. An Account with rotated custody keeps Review
+publication identities and retry correlation stable by opening the predecessor
+content key through authenticated recovery history. Review comments and events
+attached to an Artifact use its resource key. This describes 0.3 development
+source behavior.
 
 Review snapshot capture preserves complete selected lines and their surrounding
 context, without a separate file-size or line-byte cutoff. Protocol owns the
@@ -3367,16 +3391,22 @@ comes from the source commit tagged `cli-v0.2.26` and `server-v0.2.27`. Those
 exact readers open nine of the 52 current domain vectors. The other domains
 require current readers.
 
-The `accountScopedWriteV2At` Account currentness fact selects the E2EE writer.
-A current Home returns an explicit null until the Account switches. An absent
-field denotes a Home without this write-policy fact. The currentness observation
-retains that distinction. The existing compatibility writers can still use the
-predecessor format while the fact is absent or null. The Settings, raw Account JSON KV, and sealed
-connected-service mutation owners enforce the policy under the Account admission
-fence. They report `account_scoped_write_policy_changed` with currentness when the
-submitted format differs from the active policy. Account admission must take the
-exclusive fence when it advances the policy, since ordinary content writes hold
-the content fence through their mutation. On a policy conflict the ordinary
+The Account write policy uses the `accountScopedWriteV2At` currentness fact to
+select the E2EE format. A current Home returns an explicit null until the Account
+switches. An absent field denotes a Home without this write-policy fact. The
+currentness observation retains that distinction, and the admitted compatibility
+path for an older Home uses the predecessor format.
+
+The Home applies the same write rule to all 53 Account ciphertext domains,
+including raw Account JSON KV. After rotation the writer must submit the current
+canonical `pqc2:` frame with the expected domain byte. Existing ciphertext stays
+readable through the Account's retained custody. Writers that use a resource or
+invocation key seal under that key's own format. The Home rejects an Account
+frame that differs from its current policy while holding the Account admission
+fence. The conflict includes currentness at mutation boundaries that return
+`account_scoped_write_policy_changed`. Account admission takes the exclusive
+fence when it advances the policy, since ordinary content writes hold the
+content fence through their mutation. On a policy conflict the ordinary
 Settings writer refreshes its current baseline and reapplies pending edits through
 the same bounded version check. An explicitly version-pinned mutation that
 does not allow rebasing returns a conflict. The selected Settings and connected-service
@@ -4181,7 +4211,13 @@ switches. Already-issued bearers follow the existing expiry and revocation polic
 
 The CLI Account KV writer selects the ciphertext format from admitted Home
 Account currentness. When that policy switches, it writes the current Account
-envelope. The same reader can open retained predecessor Account KV rows.
+envelope. A re-paired terminal can read retained predecessor Account KV rows
+with its current content root and the Home's authenticated, signed recovery
+history. The reader checks the Account, Home, recovery locator, and current
+recipient binding before borrowing those keys for the read.
+Native recovery-key sign-in stores the original content key and the current
+root. When that credential has no locator, the reader verifies the signed
+history's locator against authenticated Account currentness.
 Retained predecessor custody cannot seal a new raw KV row or a nested
 Account ciphertext. Both entry points use the admitted Account write policy.
 
@@ -4313,11 +4349,10 @@ from the public SDK's browser surface does not pull the seal/open codec's
 Node-reachable dependency graph in behind it. The codecs consume and re-export the same
 constants, so a producer and a validator cannot disagree about a released size.
 
-### Encrypted push content (unreleased 0.3, ships with PQC activation)
+### Encrypted push content (unreleased 0.3)
 
 Owner: `packages/protocol/src/push/encryptedPushContentV1.ts`, applied by the CLI push
-sender at `apps/cli/src/api/pushContentProtection.ts`. Before PQC writer activation the
-sender keeps today's payloads byte for byte.
+sender at `apps/cli/src/api/pushContentProtection.ts`.
 
 - **Shape.** A push keeps routing ids (`serverId`, `accountId`, `sessionId`, `requestId`,
   `turnId`, `runId`, `kind`, `type`, `topic`), navigation-only facts (`url`, `page`,
@@ -5068,8 +5103,10 @@ server persistence layer.
   `{ t:'plain', v:<strict owner metadata> }` for a genuinely keyless/plain Account or
   `{ t:'encrypted', c:<account-scoped ciphertext> }` for E2EE ownership. The plain
   branch requires no Account key; the encrypted branch requires real compatible
-  material. In the staged 0.3 PQ path, the Account's scoped write policy selects
-  the current-root cipher for both private metadata and owner display. Their
+  material. The Session writer takes the scoped write policy admitted from
+  its Account Home currentness. The Home adapter treats an omitted stamp on
+  a released pre-stamp response as the predecessor phase. An active stamp
+  selects the current-root cipher for both private metadata and owner display. Their
   readers dispatch on the stored kind and format. Pre-switch Account-scoped
   ciphertext remains readable with its admitted predecessor material. A terminal
   paired after rotation can read and write current private leaves with C2 alone.
@@ -7192,7 +7229,7 @@ conversion requires a separately approved fragment-acquisition flow; it is not
 supported by this development transition. An older inventory without the audience
 projection is unavailable, rather than evidence that no links exist.
 
-With the PQC writer switch on, the owner-scoped Artifact conversion
+The owner-scoped Artifact conversion
 inventory includes a data-key purpose derived from the stored Artifact kind.
 The client opens a Home Account Notice with the `account-notice` purpose,
 checks the opened header's kind and uses that purpose for the replacement key.
@@ -7947,7 +7984,9 @@ version CAS for both the optimistic UI queue and UI/CLI Actions.
 Session drafts reserve a typed `UserKVStore` key prefix instead of exposing their rows through the
 generic KV API. The draft routes carry an explicit content envelope and enforce its owner:
 
-- a new-Session draft follows the Account encryption mode and uses Account-scoped key material;
+- a new-Session draft follows the Home's Account encryption mode and admitted
+  write format. The app reads retained predecessor drafts through authenticated
+  recovery history;
 - an existing-Session draft follows that Session's fixed encryption mode and, in E2EE mode, uses
   the Session data-encryption key;
 - raw attachment bytes, local file handles and URIs, credentials, secret values, and local
@@ -8515,6 +8554,12 @@ snapshot. Birth with initial
 grants or a primary Team follows the existing predecessor recipient delivery.
 Home refuses a protected envelope combined with those initial-audience inputs
 before it inserts a Session.
+
+After Account recovery rotation, a signed-in CLI requester uses the current
+Account content root from its own persisted credential to seal an own-Machine
+Session DEK as SELF. The requester verifies the current Account write rule and
+credential binding before sealing. Home uses the same Machine installation
+admission to decide readiness for both the app and CLI requester.
 
 For browser-prepared onboarding, the existing private Pending admission has an
 `own_content_root_v1` descriptor carrying only the installation id. The admitted
@@ -10059,13 +10104,13 @@ The terminal-v3 provisioning union has one semantic owner and admits these mater
   explicit recovery-history operation. Ordinary CLI Settings use current Account custody for
   both the outer Settings envelope and nested Saved Secrets. Warm reuse requires the exact
   custody and Account revision; refreshed bearers for the same custody can continue to share it.
-  Older Settings remain subject to the selected recovery/re-seal operation. Requester Action
-  admission on such a daemon proves custody by matching the current root to
+  Historical Settings normalization can open retained snapshots through authenticated recovery
+  history. Requester Action admission on such a daemon proves custody by matching the current root to
   `rotatedContentKeyFingerprint` through the canonical Account storage owner
   (`resolveCliAccountContentStorageForIdentity`). The stable predecessor `contentKeyFingerprint`
-  plays no part, and the requester's Project rows open with the admitted root. Codecs that still
-  seal under the predecessor rule, such as profile migration and registry items, refuse with
-  `requires predecessor material` until they adopt the Home-admitted write rule.
+  plays no part, and the requester's Project rows open with the admitted root. Profile migrations,
+  Account catalog writes, and Connected Account credential updates seal under the Home-admitted
+  write rule.
 
 The approver's persisted credential shape is the material authority: a keyed credential — data-key or
 legacy recovery secret — yields `dataKey`, and a token-only credential yields `tokenOnly`. A requester

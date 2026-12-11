@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
 import { createHash } from "node:crypto";
@@ -1306,7 +1307,7 @@ describe("stored-content public share owner (real SQLite)", () => {
                     agentStateCiphertext: null, value: { metadata, agentState: null } },
                 mutation: { kind: "ownerMigration" },
                 ownerMigrationCurrentness: { expectedAccountEncryptionMode: "e2ee", expectedAccountContentPublicKeyFingerprint: material.contentPublicKeyFingerprint },
-                crypto: { encryptPayload, encodeOwnerMetadata: ownerMetadata => sealSessionOwnerMetadataEnvelopeV1({ material: material.material, ownerMetadata, randomBytes: length => new Uint8Array(length).fill(7) }) },
+                crypto: { encryptPayload, encodeOwnerMetadata: ownerMetadata => sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: material.material, ownerMetadata, randomBytes: length => new Uint8Array(length).fill(7) }) },
                 commit: async patch => {
                     const result = await app.inject({ method: "PATCH", url: `/v2/sessions/${session.id}`, headers: { ...headers, "x-test-user-id": owner.id }, payload: patch });
                     expect(result.statusCode, result.body).toBe(200);

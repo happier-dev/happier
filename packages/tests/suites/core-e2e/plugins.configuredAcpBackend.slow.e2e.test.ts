@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, describe, expect, it } from 'vitest';
 import { join } from 'node:path';
 
@@ -79,7 +80,7 @@ describe('core e2e: Account-configured Custom ACP Agent', () => {
       expectedRevision: 'absent',
       source: 'fresh',
       sourceSettingsVersion: settings.data.version,
-      content: sealAcpCatalogContentV1({ record, mode: 'e2ee', material: { type: 'dataKey', machineKey: auth.accountMachineKey } }),
+      content: sealAcpCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), record, mode: 'e2ee', material: { type: 'dataKey', machineKey: auth.accountMachineKey } }),
     });
     const saved = await fetchJson<unknown>(catalogUrl, { method: 'POST', headers, body: JSON.stringify(mutation) });
     expect(saved.status).toBe(200);

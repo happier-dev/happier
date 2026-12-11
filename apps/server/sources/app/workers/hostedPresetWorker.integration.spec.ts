@@ -39,11 +39,6 @@ import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 
 const homeId = `srv_${'b'.repeat(32)}`;
 const initialEnv = snapshotEnv();
-const writerSelection = vi.hoisted(() => ({ enabled: false }));
-vi.mock(import('@happier-dev/protocol/crypto/pqcWriterActivation'), async importOriginal => ({
-    ...await importOriginal(),
-    get pqcWriterActivationEnabled() { return writerSelection.enabled; },
-}));
 const execFileAsync = promisify(execFile);
 const workspaceRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
 let harness: LightSqliteHarness | undefined;
@@ -587,7 +582,7 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
         });
         const onError = vi.fn();
         const provision = createHostedPresetSandboxProvisioner({ env: {}, fetch: fakeE2bFetch });
-        writerSelection.enabled = scenario === 'interrupted';
+
         const previousCanonicalUrl = process.env.HAPPIER_CANONICAL_SERVER_URL;
         if (checkHostedTerms) process.env.HAPPIER_CANONICAL_SERVER_URL = termsEnv.HAPPIER_CANONICAL_SERVER_URL;
         const worker = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError, provisionSandbox: async input => {
@@ -851,7 +846,7 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
             if (guestHome) await rm(guestHome, { recursive: true, force: true });
             if (previousCanonicalUrl === undefined) delete process.env.HAPPIER_CANONICAL_SERVER_URL;
             else process.env.HAPPIER_CANONICAL_SERVER_URL = previousCanonicalUrl;
-            writerSelection.enabled = false;
+
         }
     },
 );

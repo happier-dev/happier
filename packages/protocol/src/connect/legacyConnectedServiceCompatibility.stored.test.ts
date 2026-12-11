@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { expect, it } from 'vitest';
 import {
   parseBuiltInLegacyConnectedServiceQuotaSnapshotV1,
@@ -53,7 +54,7 @@ it.each([
   const ref = { service: { pluginId, localId: serviceId }, accountId: 'work' };
   const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
   for (const accountMode of ['plain', 'e2ee'] as const) {
-    const envelope = sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode,
+    const envelope = sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode,
       material, payload: record, randomBytes: length => new Uint8Array(length).fill(2) });
     const plaintext = openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode,
       material, envelope });

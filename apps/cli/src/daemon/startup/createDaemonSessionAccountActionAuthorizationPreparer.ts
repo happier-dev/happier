@@ -16,7 +16,6 @@ import { readManagedMachine } from '@/machines/managed/readManagedMachine';
 import { resolveRequesterDeploymentMachine } from '@/deployments/resolveRequesterDeploymentMachine';
 import { isDeploymentEnvironmentPlacementActionV1, readDeploymentExecutionMachineOperandV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ExternalActionActionIdV1Schema, type ExternalActionExecutionAuthorizationV1, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { MANAGED_MACHINE_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -104,7 +103,7 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(params: Re
       return refused('preparation', 'token_epoch_hint');
     const actionCrypto = encryption.mode === 'e2ee' ? {
       material: projectExternalActionAccountMaterialV2(encryption.material),
-      writePolicy: admitAccountWritePolicy({ mode: encryption.mode, ...encryption.writePolicy }),
+      writePolicy: encryption.admittedWritePolicy,
     } : undefined;
     const { loadActionSpecAsync, resolveActionExecutionPlacementForInput } = await import('@happier-dev/protocol/actions/actionSpecsAsync');
     const actionSpec = await loadActionSpecAsync(operation.actionId)

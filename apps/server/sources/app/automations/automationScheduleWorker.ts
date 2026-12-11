@@ -196,6 +196,7 @@ export async function runAutomationScheduleWorkerPass(params: Readonly<{
             return await admitDueAutomationScheduleTriggersTx({
                 tx,
                 accountId,
+                accountFence,
                 candidates: candidates.map((candidate) => ({
                     triggerId: candidate.id,
                     expectedRevision: candidate.revision,

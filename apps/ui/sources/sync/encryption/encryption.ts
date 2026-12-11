@@ -1,4 +1,5 @@
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
+import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { AccountEncryptionMaterialUnavailableError } from './accountEncryptionMaterialUnavailable';
 import type { ScopedRecoveryHistoryReader } from './readScopedRecoveryHistory';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveDataKeySelfWrappingKeyV1, type EncryptedDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -31,7 +32,7 @@ import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCR
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { decryptSecretValueForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import type { SecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
-import { openAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, openAccountScopedStoragePredecessor, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodePlainMachineStoredContent, isMachineDataEncryptionKeyTransferableV1, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { admitMachineRowPlainMode, type AccountE2eeCustody } from '@happier-dev/sync-client';
 import { MachineContentKeyPreparationErrorV1, prepareMachineContentKeyV1, type MachinePublishedRowV1, type MachineContentKeyTransitionInputV1, type MachineContentKeyTransitionResultV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -315,8 +316,12 @@ export class Encryption {
         this.accountScopedCryptoMaterial = !masterSecret ? null : useDataKeyFallback
             ? { type: 'dataKey', machineKey: masterSecret }
             : { type: 'legacy', secret: masterSecret };
+        // This legacy compatibility adapter is also used for device-local state.
+        // Home mutations resolve a current Account storage context before choosing their writer.
         this.rawAccountCipher = this.accountScopedCryptoMaterial
-            ? createUiAccountKvCipher('e2ee', this.accountScopedCryptoMaterial) : null;
+            ? createUiAccountKvCipher('e2ee', this.accountScopedCryptoMaterial,
+                { writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) })
+            : null;
         this.fallbackEncryption = !masterSecret ? null : useDataKeyFallback
             ? new AES256Encryption(masterSecret, {
                 nativeCryptoWorker: this.createNativeJsonDecryptWorkerBinding(),
@@ -453,14 +458,24 @@ export class Encryption {
         return settingsMaterial ? open(settingsMaterial) : null;
     }
 
-    openActionOperationSnapshotRaw(ciphertext: string): unknown | null {
-        if (!this.accountScopedCryptoMaterial) return null;
-        return openAccountScopedBlobCiphertext({
+    async openActionOperationSnapshotRaw(ciphertext: string): Promise<unknown | null> {
+        if (!this.isAccountMaterialCurrent()) return null;
+        const opening = {
             kind: 'action_operation_snapshot',
             source: 'trusted_stored_field',
-            material: this.accountScopedCryptoMaterial,
             ciphertext,
-        })?.value ?? null;
+        } as const;
+        const open = (material: AccountScopedContentCryptoMaterial) => openAccountScopedBlobCiphertext({ ...opening, material });
+        const rotatedFingerprint = this.rotatedContentKeyFingerprint;
+        const opened = ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
+            ? this.deriveFromContentRoot(contentRoot => open({ type: 'contentRoot', contentRoot }), await this.readRotatedContentRoot())
+            : this.accountScopedCryptoMaterial && open(this.accountScopedCryptoMaterial);
+        if (!this.isAccountMaterialCurrent()) return null;
+        if (opened) return opened.value;
+        if (!rotatedFingerprint) return null;
+        const predecessor = await openAccountScopedStoragePredecessor(opening,
+            () => this.readAdmittedAccountResealHistory(rotatedFingerprint));
+        return this.isAccountMaterialCurrent() ? predecessor?.value ?? null : null;
     }
 
     private resolveEncryptionScope(scope: EncryptionScopeInput = {}): ResolvedEncryptionScope {
@@ -1142,8 +1157,9 @@ export class Encryption {
         }
     }
 
-    async readAdmittedAccountResealHistory(fingerprint: string, signal?: AbortSignal) {
-        const readSelected = this.readRecoveryHistory?.readSelected;
+    async readAdmittedAccountResealHistory(fingerprint: string, signal?: AbortSignal): Promise<RecoverySelectedResealHistory | null> {
+        // Paired custody can open the same authenticated capsule with the current root.
+        const readSelected = this.readRecoveryHistory?.readSelected ?? this.readRecoveryHistory?.readContent;
         if (!readSelected) return null;
         const cancellation = mergeAbortSignals([signal, this.accountMaterialLifetime.signal]);
         try {
@@ -1152,9 +1168,7 @@ export class Encryption {
             if (!root || cancellation.signal.aborted) return null;
             const history = await readSelected(root, cancellation.signal);
             if (this.isAccountMaterialCurrent() && !cancellation.signal.aborted) return history;
-            history?.legacyContentKey.fill(0);
-            history?.legacySecretboxKey?.fill(0);
-            for (const predecessor of history?.predecessorContentRoots ?? []) predecessor.fill(0);
+            clearRecoverySelectedResealHistory(history);
             return null;
         } finally {
             cancellation.dispose();

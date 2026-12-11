@@ -1,4 +1,4 @@
-import { sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createSessionDraftPrivatePayloadV2, isSessionDraftContentV1, type AccountOwnedDraftAddressV2, type SessionDraftDocumentV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { AccountEncryptionMigrateSessionDraftsDirectiveSchema, type AccountEncryptionMigrateSessionDraftsDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 
@@ -15,6 +15,7 @@ type BuildParams = Readonly<{
     | Readonly<{
       mode: 'e2ee';
       material: AccountScopedCryptoMaterial;
+      writePolicy: AdmittedAccountWritePolicy;
       randomBytes(length: number): Uint8Array;
     }>;
 }>;
@@ -37,7 +38,7 @@ export function buildAccountEncryptionSessionDraftsDirective(
           t: 'encrypted' as const,
           ...(payload.v === 2 ? { v: 2 as const } : {}),
           c: sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: params.target.writePolicy,
             kind: 'account_session_draft_private_payload',
             material: params.target.material,
             payload,

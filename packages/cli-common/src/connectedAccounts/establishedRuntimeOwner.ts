@@ -437,7 +437,8 @@ export function createConnectedAccountEstablishedRuntimeOwner<
     status: 'enriched' | 'unchanged' | 'unavailable';
     diagnostic?: Readonly<{ code: string; message?: string }>;
   }>>;
-  openContent(input: Readonly<{ kind: 'credential' | 'configuration'; accountMode: 'plain' | 'e2ee'; envelope: QualifiedConnectedAccountCredentialSnapshotV4['content'] }>): unknown;
+  /** Opens selected content, awaiting recovery history when needed. */
+  openContent(input: Readonly<{ kind: 'credential' | 'configuration'; accountMode: 'plain' | 'e2ee'; envelope: QualifiedConnectedAccountCredentialSnapshotV4['content']; signal?: AbortSignal }>): unknown;
   sealCredentialContent(accountMode: 'plain' | 'e2ee', plaintext: unknown, signal?: AbortSignal):
     QualifiedConnectedAccountCredentialSnapshotV4['content'] | Promise<QualifiedConnectedAccountCredentialSnapshotV4['content']>;
   observePhase?: ConnectedAccountEstablishedPhaseObserver;
@@ -586,17 +587,18 @@ export function createConnectedAccountEstablishedRuntimeOwner<
     let snapshots = await readExactSnapshots(input.account, input.signal);
     requireCredentialAuthenticationMode(snapshots.credential);
     const authenticationModeId = snapshots.credential.authenticationModeId;
-    const openCredential = (snapshot: typeof snapshots.credential) => parseQualifiedConnectedAccountCredentialPlaintextV1({
+    const openCredential = async (snapshot: typeof snapshots.credential) => parseQualifiedConnectedAccountCredentialPlaintextV1({
       ref: input.account,
       authenticationModeId,
       metadata: snapshot.metadata,
-      plaintext: params.openContent({
+      plaintext: await params.openContent({
         kind: 'credential',
         accountMode,
         envelope: snapshot.content,
+        signal: input.signal,
       }),
     });
-    let storedCredential = openCredential(snapshots.credential);
+    let storedCredential = await openCredential(snapshots.credential);
     let resolvedCredential = await resolveCredentialSecrets(storedCredential, params.configuration.secrets, input.signal);
     let credential = resolvedCredential.credential;
     const registryLease = await params.reloadController.acquireRuntimeRegistry();
@@ -640,7 +642,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
           throw new Error('Connected-account authentication mode changed during context enrichment');
         }
         snapshots = enrichedSnapshots;
-        storedCredential = openCredential(enrichedSnapshots.credential);
+        storedCredential = await openCredential(enrichedSnapshots.credential);
         resolvedCredential = await resolveCredentialSecrets(storedCredential, params.configuration.secrets, input.signal);
         credential = resolvedCredential.credential;
       }
@@ -668,9 +670,10 @@ export function createConnectedAccountEstablishedRuntimeOwner<
       return target.kind === 'service'
         ? descriptorConfiguration ? await params.configuration.read(target) : null
         : current.configuration === null ? null
-          : parseConnectedAccountConfigurationRecordContent(params.openContent({
+          : parseConnectedAccountConfigurationRecordContent(await params.openContent({
               kind: 'configuration', accountMode: resolvedAccountMode,
               envelope: current.configuration.configurationContent,
+              signal: input.signal,
             }), current.configuration.configurationRevision);
     }
     const configurationOwner = params.configurationOwner ?? createConnectedAccountConfigurationOwner({
@@ -884,10 +887,11 @@ export function createConnectedAccountEstablishedRuntimeOwner<
           exactConfigurationTarget.kind === 'account'
             ? initial.configuration
             ? parseConnectedAccountConfigurationRecordContent(
-                params.openContent({
+                await params.openContent({
                   kind: 'configuration',
                   accountMode,
                   envelope: initial.configuration.configurationContent,
+                  signal: input.signal,
                 }),
                 initial.configuration.configurationRevision,
               )
@@ -906,10 +910,11 @@ export function createConnectedAccountEstablishedRuntimeOwner<
           ref: input.account,
           authenticationModeId,
           metadata: initial.credential.metadata,
-          plaintext: params.openContent({
+          plaintext: await params.openContent({
             kind: 'credential',
             accountMode,
             envelope: initial.credential.content,
+            signal: input.signal,
           }),
         });
         const exportProjection = declarationExportProjection(initial.credential,
@@ -1255,10 +1260,11 @@ export function createConnectedAccountEstablishedRuntimeOwner<
         exactConfigurationTarget.kind === 'account'
           ? initial.configuration
             ? parseConnectedAccountConfigurationRecordContent(
-                params.openContent({
+                await params.openContent({
                   kind: 'configuration',
                   accountMode,
                   envelope: initial.configuration.configurationContent,
+                  signal: input.signal,
                 }),
                 initial.configuration.configurationRevision,
               )
@@ -1337,9 +1343,10 @@ export function createConnectedAccountEstablishedRuntimeOwner<
         || !contribution.isCurrent() || !params.reloadController.isRuntimeRegistryCurrent(lease.registry)) return { status: 'stale_context' };
       const target = configurationTarget(input.account, mode);
       if (target.kind !== 'account') return { status: 'denied' };
-      const record = parseConnectedAccountConfigurationRecordContent(params.openContent({
+      const record = parseConnectedAccountConfigurationRecordContent(await params.openContent({
         kind: 'configuration', accountMode,
         envelope: snapshots.configuration.configurationContent,
+        signal: input.signal,
       }), snapshots.configuration.configurationRevision);
       const previous = record.values.stepUpScopes;
       if (previous !== undefined && (!Array.isArray(previous) || previous.some(scope => typeof scope !== 'string'))) return { status: 'denied' };

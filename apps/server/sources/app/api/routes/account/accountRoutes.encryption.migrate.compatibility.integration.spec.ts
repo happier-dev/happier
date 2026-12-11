@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import Fastify from "fastify";
 import {
     afterAll,
@@ -105,7 +106,7 @@ async function createLiveCollectionBlocker(accountId: string) {
             contentEnvelope: {
                 t: "encrypted",
                 c: sealPluginCollectionPrivatePayloadV1({
-                    writeRule: 'predecessor',
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     material: {
                         type: "legacy",
                         secret: new Uint8Array(32).fill(19),
@@ -178,7 +179,7 @@ async function createLiveIdentityCollectionBlocker(accountId: string) {
             contentEnvelope: {
                 t: "encrypted",
                 c: sealPluginCollectionPrivatePayloadV1({
-                    writeRule: 'predecessor',
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     material: {
                         type: "legacy",
                         secret: new Uint8Array(32).fill(37),

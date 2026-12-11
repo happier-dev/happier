@@ -4,7 +4,7 @@ import tweetnacl from 'tweetnacl';
 
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
-import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { Encryption } from '@/sync/encryption/encryption';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { createDefaultCollectionSpaceV1, reduceCollectionSpacesV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
@@ -12,7 +12,7 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 import { HAPPIER_REPLAY_MIN_SEED_CHARS } from '@happier-dev/protocol/sessions/replaySeedBudget';
 import {
     ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION} from '@happier-dev/protocol/account/settings/accountSettings';
-import {
+import { admitAccountWritePolicy,
     openAccountScopedBlobCiphertext,
     sealAccountScopedBlobCiphertext,
 } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -411,7 +411,7 @@ describe('classification-aware account settings history restore', () => {
             v: 1, phase: 'active', sourceSettingsVersion: 6, migratedLogicalRevision: 1, inventory: [],
         } } };
         const material = { type: 'dataKey' as const, machineKey: TEST_MACHINE_KEY };
-        const recorded = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material,
+        const recorded = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material,
             payload: { profiles: [{ id: 'old' }], futureSetting: { keep: true } }, randomBytes: mocks.getRandomBytes }) };
         mocks.serverFetch.mockImplementation(async (path: string) => {
             if (path === '/v1/account/encryption/currentness') return jsonResponse({ mode: 'plain', version: 2, settingsVersion: 7,
@@ -447,11 +447,12 @@ describe('classification-aware account settings history restore', () => {
         };
         const historicalMaterial = { type: 'dataKey' as const, machineKey: TEST_MACHINE_KEY };
         mocks.transferControl = { status: 'present', revision: 2, content: sealProfileTransferContentV1({
+            writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE,
             mode: 'e2ee', material: historicalMaterial,
             record: { v: 1, phase: 'active', sourceSettingsVersion: 6, migratedLogicalRevision: 1, inventory: [] },
         }) };
         const retained = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings', material: historicalMaterial,
             payload: { profiles: [{ id: 'old' }], futureSetting: { keep: true } }, randomBytes: mocks.getRandomBytes,
         }) };
@@ -567,7 +568,7 @@ describe('classification-aware account settings history restore', () => {
             encryption: { publicKey: 'public', machineKey: encodeBase64(TEST_MACHINE_KEY) } };
         await TokenStorage.setCredentialsForServerUrl('http://127.0.0.1:3009', { serverId: 'server-a' }, encryptedCredentials);
         mocks.transferControl = { status: 'present', revision: 2, content: { t: 'encrypted',
-            c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_profile_transfer', material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
+            c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_profile_transfer', material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
                 payload: { v: 1, phase: 'active', sourceSettingsVersion: 6, migratedLogicalRevision: 1,
                     inventory: [{ kind: 'account_row', id: inheritedProfileId, revision: 1 }] }, randomBytes: mocks.getRandomBytes }) } };
         const recorded = { t: 'plain', v: { profiles: [{ id: inheritedProfileId }], profileEnabledById: { [inheritedProfileId]: false, anthropic: true },
@@ -910,7 +911,7 @@ describe('classification-aware account settings history restore', () => {
         const encryption = await createEncryptionFromAuthCredentials(credentials);
         const currentness = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
         const latestCiphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
             payload: LATEST_BASELINE,

@@ -169,24 +169,17 @@ async function materializeAutomationListDisplays(
   credentials: StoredCredentials,
 ): Promise<AutomationDefinitionListResponse> {
   const [
-    { hasPrivateAutomationDefinitionDisplayCarrierV1, readAutomationDefinitionDisplayV1 },
-    { sameAutomationAccountContentIdentityV1 },
+    { hasPrivateAutomationDefinitionDisplayCarrierV1, materializeAutomationDefinitionDisplaysV1 },
+    { sameAvailableAutomationAccountContentIdentityV1 },
   ] = await Promise.all([
     import('@happier-dev/protocol/automations/automationDefinitionDisplayReaderV1'),
     import('@happier-dev/protocol/automations/automationAccountCurrentnessV1'),
   ]);
   if (!result.automations.some(hasPrivateAutomationDefinitionDisplayCarrierV1)) return result;
   const opened = await resolveEncryption(credentials);
-  const automations = result.automations.map(automation => {
-    if (!hasPrivateAutomationDefinitionDisplayCarrierV1(automation)) return automation;
-    const display = readAutomationDefinitionDisplayV1({ definition: automation, encryption: opened });
-    if (display.kind !== 'available') {
-      throw Object.assign(new Error('automation_stored_content_unavailable'), { code: 'automation_stored_content_unavailable' });
-    }
-    return { ...automation, name: display.display.name, description: display.display.description };
-  });
+  const automations = await materializeAutomationDefinitionDisplaysV1(result.automations, opened);
   const current = await resolveEncryption(credentials);
-  if (!sameAutomationAccountContentIdentityV1(opened.witness, current.witness)) {
+  if (!sameAvailableAutomationAccountContentIdentityV1(opened, current)) {
     throw Object.assign(new Error('automation_stored_content_unavailable'), { code: 'automation_stored_content_unavailable' });
   }
   return { ...result, automations };

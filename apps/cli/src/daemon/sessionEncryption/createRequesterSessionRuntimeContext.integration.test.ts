@@ -1,3 +1,5 @@
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { normalizeAcquiredProviderAccountUsageSnapshot } from '@/daemon/connectedServices/accountUsage/acquiredSnapshot';
 import axios from 'axios';
 import fastify from 'fastify';
@@ -125,7 +127,7 @@ it('returns installed Account personal ready policy through startup and refuses 
     if (path.endsWith('/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     if (path === '/v2/account/session-follow-rules') return { status: 200, data: { rules: [{
       ruleId: 'installed-private-rule', version: 1, receiver,
-      content: sealSessionFollowRuleContentV1({ ruleId: 'installed-private-rule', receiver, definition, mode: 'plain', material: null }),
+      content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), ruleId: 'installed-private-rule', receiver, definition, mode: 'plain', material: null }),
     }] } };
     if (path === '/v2/account/session-follow-preferences') return { status: 200, data: { assigned: true, direct: false, team: false, group: false } };
     if (path === DELIVERY_MUTE_HTTP_PATHS_V1.account || path.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
@@ -369,14 +371,14 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
       return { status: 200, data: { rules: [{ ruleId, version: freshFollowRule ? 0 : followRuleVersion, receiver,
         ...(freshFollowRule ? { inception: { createdAt: 20, accountChangeCursor: 0 } } : surface === 'follow-pending' ? { sources: [{ sourceSessionId: 'bob-follow-source',
           delivered: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, transcriptSeq: 1 } }] } : {}),
-        content: sealSessionFollowRuleContentV1({ ruleId, receiver, definition, mode: 'plain', material: null }) },
+        content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), ruleId, receiver, definition, mode: 'plain', material: null }) },
         ...(surface === 'follow-source' ? [{ ruleId: 'bob-personal-rule', version: 1, receiver: { kind: 'account' as const },
-          content: sealSessionFollowRuleContentV1({ ruleId: 'bob-personal-rule', receiver: { kind: 'account' },
+          content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), ruleId: 'bob-personal-rule', receiver: { kind: 'account' },
             definition: { ...definition, policy: { preset: 'custom', events: { finished: { delivery: 'quiet' } } } },
             mode: 'plain', material: null }) }] : []),
         ...(surface === 'follow-idle-source' ? [{ ruleId: 'other-receiver-rule', version: 1,
           receiver: { kind: 'session' as const, sessionId: 'other-receiver' },
-          content: sealSessionFollowRuleContentV1({ ruleId: 'other-receiver-rule',
+          content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), ruleId: 'other-receiver-rule',
             receiver: { kind: 'session', sessionId: 'other-receiver' }, definition: { ...definition, enabled: true },
             mode: 'plain', material: null }) }] : []),
       ], ...(freshFollowRule && new URL(url).searchParams.has('destinationSessionId') ? { sourceRanges: { status: 'available', sources: [{
@@ -2149,7 +2151,7 @@ it.each(['generation', 'usage', 'reconnect', 'run_custody'] as const)('keeps req
     return { status: 200, data: { success: true, source: { status: 'linked' } } };
   });
   const alice = createProviderAccountUsagePersistenceScheduler({ credentials: { token: aliceToken, encryption: null },
-    api: { getAccountEncryptionMode: async () => 'plain' }, now: () => Date.now() });
+    currentnessRequest: createAccountEncryptionCurrentnessRequestFixture({ token: aliceToken, encryption: null }), now: () => Date.now() });
   let runtime: Awaited<ReturnType<typeof createRequesterSessionRuntimeContext>> = null;
   let host: Awaited<ReturnType<typeof createRequesterSessionControlRuntimeFixture>> | null = null;
   let admitted: Awaited<ReturnType<typeof admitRequesterSessionBootstrap>> = null;

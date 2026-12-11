@@ -13,7 +13,7 @@ import {
     deletePluginAccountKvEntryV1,
     listPluginAccountKvEntriesV1,
     normalizePluginAccountKvLogicalKeyV1,
-    openPluginAccountStoragePrivatePayloadV1,
+    openPluginAccountStoragePrivatePayloadWithHistoryV1,
     projectPluginAccountKvEntryV1,
     readPluginAccountKvEntryV1,
     sealPluginAccountStoragePrivatePayloadV1,
@@ -149,8 +149,9 @@ async function prepare(
     accountLifetime: ActiveServerAccountScopeLifetime,
     options?: ActivePluginCollectionOperationOptionsV1,
     invocationSignal?: AbortSignal,
+    usage?: Parameters<typeof prepareCollectionOperation>[3],
 ): Promise<PreparedCollectionOperation> {
-    const outcome = await prepareCollectionOperation(options, accountLifetime, invocationSignal);
+    const outcome = await prepareCollectionOperation(options, accountLifetime, invocationSignal, usage);
     if (outcome.status !== 'ready') throw unavailableError(outcome.reason);
     return outcome.operation;
 }
@@ -219,12 +220,14 @@ async function readSnapshot(input: Readonly<{
             parsed.data.content,
             input.operation.encryptionMode,
         );
+        const readPredecessorHistory = input.operation.readPredecessorHistory;
         row = envelope.t === 'plain'
             ? envelope.v
             : input.operation.material
-                ? openPluginAccountStoragePrivatePayloadV1({
+                ? await openPluginAccountStoragePrivatePayloadWithHistoryV1({
                     material: input.operation.material,
                     ciphertext: envelope.c,
+                    readPredecessorHistory: readPredecessorHistory && (() => readPredecessorHistory(input.physicalSignal)),
                 })
                 : null;
     } catch {
@@ -261,6 +264,7 @@ async function writeSnapshot(input: Readonly<{
                                 'Account encryption material is unavailable',
                             );
                         })(),
+                        writePolicy: input.operation.writePolicy,
                         payload: PluginAccountStorageRowV1Schema.parse(input.row),
                         randomBytes: getRandomBytes,
                     }),
@@ -467,13 +471,20 @@ export function createActivePluginAccountKvClient(input: Readonly<{
                                 assertStillCurrent(prepared);
                                 assertAccountKvAdmitted();
                             },
-                            write: async (currentSnapshot, currentRow) => await writeSnapshot({
-                                pluginId: input.pluginId,
-                                operation: prepared,
-                                snapshot: currentSnapshot,
-                                row: currentRow,
-                                ...(commitOptions ? { options: commitOptions } : {}),
-                            }),
+                            write: async (currentSnapshot, currentRow) => {
+                                const writer = await prepare(input.accountLifetime, commitOptions, input.signal, 'fresh-authority');
+                                try {
+                                    return await writeSnapshot({
+                                        pluginId: input.pluginId,
+                                        operation: writer,
+                                        snapshot: currentSnapshot,
+                                        row: currentRow,
+                                        ...(commitOptions ? { options: commitOptions } : {}),
+                                    });
+                                } finally {
+                                    await writer.release();
+                                }
+                            },
                         }));
                     }
                     return result;

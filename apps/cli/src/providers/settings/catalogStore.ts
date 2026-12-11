@@ -11,7 +11,7 @@ import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV
   sealProviderConnectionsContentV1, listProviderConnectionsCatalogSavedSecretRefsV1, readRetainedProviderConnectionsCatalogV1,
   rewriteProviderConnectionsCatalogSavedSecretRefsV1,
   type ProviderConnectionsCatalogSnapshotV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -133,7 +133,7 @@ function createCapturedStore(input: Readonly<{
   const readCatalogRow = () => readRow().catch(error => projectProviderCatalogReadFailure(error, input.signal));
   const readStorageContext = async (usage: 'identity' | 'fresh-authority' = 'fresh-authority') => {
     await verifyCurrent();
-    const context = await observePhase('storage_currentness', () => resolveCliAccountStorageContext({ credentials: input.credentials, serverBaseUrl: base, usage,
+    const context = await observePhase('storage_currentness', () => resolveCliAccountContentStorageContext({ credentials: input.credentials, serverBaseUrl: base, usage,
       authorizationHeaders: headers, signal: input.signal, shouldContinue: () => { input.assertCurrent(); return true; } }));
     await verifyCurrent();
     return context;
@@ -141,7 +141,7 @@ function createCapturedStore(input: Readonly<{
   const readSourceSnapshot = (admitted?: Awaited<ReturnType<typeof readStorageContext>>) => observePhase('source', async () => {
     const context = admitted ?? await readStorageContext();
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
-      resolveAccountEncryptionMode: async () => context.mode,
+      resolveAccountSettingsWriteAuthority: async () => ({ mode: context.mode, writePolicy: context.admittedWritePolicy }),
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
     } });
     await verifyCurrent();
@@ -170,7 +170,7 @@ function createCapturedStore(input: Readonly<{
     const result = ProviderConnectionsRowMutationResponseV1Schema.safeParse(await request(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
       ProviderConnectionsRowMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
         ...(value.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: value.sourceSettingsVersion }),
-        content: sealProviderConnectionsContentV1({ ...admitted, catalog }), ...proof })));
+        content: sealProviderConnectionsContentV1({ ...admitted, writePolicy: admitted.admittedWritePolicy, catalog }), ...proof })));
     if (!result.success) throw Object.assign(new Error('Provider mutation acknowledgement is invalid'), { code: 'outcome_unknown' });
     return result.data;
   })();
@@ -179,7 +179,10 @@ function createCapturedStore(input: Readonly<{
     let response: ReturnType<typeof AccountSettingsV2UpdateResponseSchema.parse>;
     try { response = await replaceAccountSettingsV2RawForOwnerCutover({ credentials: input.credentials, ...value,
       envelopeKind: context.mode === 'plain' ? 'plain' : 'encrypted', signal: input.signal, deps: {
-        resolveAccountEncryptionMode: async () => context.mode,
+        resolveAccountSettingsWriteAuthority: async () => ({
+          mode: context.mode,
+          writePolicy: context.admittedWritePolicy,
+        }),
         updateSettings: async mutation => AccountSettingsV2UpdateResponseSchema.parse(await request('/v2/account/settings', mutation)),
       } }); }
     catch (error) {

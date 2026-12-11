@@ -43,9 +43,10 @@ import {
   isAccountScopedBlobCiphertextForKind,
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
+  sealCollectionResourceKeyCiphertext,
   type AccountScopedContentCryptoMaterial,
   type AccountScopedCryptoMaterial,
-  type AccountScopedWriteRule,
+  type AdmittedAccountWritePolicy,
 } from '../../crypto/accountScopedCipher.js';
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
 import { PluginIdSchema } from '../pluginId.js';
@@ -344,16 +345,23 @@ export const PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1 =
 
 /** The exact generic Account cipher domain allocated to Collection private row payloads. */
 export function sealPluginCollectionPrivatePayloadV1(params: Readonly<{
-  writeRule: AccountScopedWriteRule;
-  material: AccountScopedContentCryptoMaterial;
   payload: PluginCollectionPrivatePayloadV1;
   randomBytes: (length: number) => Uint8Array;
-}>): string {
+}> & (
+  | Readonly<{ writePolicy: AdmittedAccountWritePolicy; material: AccountScopedContentCryptoMaterial }>
+  | Readonly<{ resourceDataKey: Uint8Array }>
+)): string {
+  const payload = PluginCollectionPrivatePayloadV1Schema.parse(params.payload);
+  if ('resourceDataKey' in params) {
+    return sealCollectionResourceKeyCiphertext({
+      dataKey: params.resourceDataKey, payload, randomBytes: params.randomBytes,
+    });
+  }
   return sealAccountScopedBlobCiphertext({
-    writeRule: params.writeRule,
+    writePolicy: params.writePolicy,
     kind: PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1,
     material: params.material,
-    payload: PluginCollectionPrivatePayloadV1Schema.parse(params.payload),
+    payload,
     randomBytes: params.randomBytes,
   });
 }

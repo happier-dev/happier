@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it, onTestFailed, vi } from 'vitest';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -256,7 +257,7 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
   let materialReads = 0;
   let ownerSnapshot: ActiveAccountSettingsSnapshot | undefined;
   const rawSettings = { mcpServersStrictMode: true };
-  const settingsContent = prepareAccountSettingsV2Content({ credentials, raw: rawSettings,
+  const settingsContent = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: rawSettings,
     envelopeKind: mode === 'e2ee' ? 'encrypted' : 'plain' });
   const openedSettings = await parseSettingsFromContent({ credentials, content: settingsContent,
     emptyEnvelopeKind: mode === 'e2ee' ? 'encrypted' : 'plain' });
@@ -325,9 +326,9 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
         : path === '/v2/account/settings' ? { version: 1, content: settingsContent }
         : path === '/v1/account/entity-rows/mcp' ? { status: 'present', revision: 1,
           content: ownerSnapshot?.mcpServerCatalog?.status === 'ready'
-            ? sealMcpServerCatalogContentV1({ mode, material: credentials.encryption, catalog: ownerSnapshot.mcpServerCatalog.catalog }) : null }
+            ? sealMcpServerCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode, material: credentials.encryption, catalog: ownerSnapshot.mcpServerCatalog.catalog }) : null }
         : path === '/v1/account/entity-rows/prompt-library' ? { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key,
-          revision: 1, content: sealPromptLibraryContentV1({ mode, material: credentials.encryption, record: emptyPromptLibraryRecordV1(key) }) })) }
+          revision: 1, content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode, material: credentials.encryption, record: emptyPromptLibraryRecordV1(key) }) })) }
         : path === '/v1/account/profile' ? { id: kind.includes('child-member') || nativeCase ? 'pi-member' : 'pi-owner' }
         : path === '/v1/artifacts' ? []
         : path === '/v1/account/encryption' ? { mode, updatedAt: 1 }

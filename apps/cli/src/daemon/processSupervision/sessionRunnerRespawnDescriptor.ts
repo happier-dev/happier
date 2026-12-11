@@ -14,7 +14,10 @@ import { BackendTargetRefV2Schema, readBackendTargetRefV2, writePersistedBackend
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { ConnectedServiceMaterializationIdentityV1Schema } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import {
+  openAccountScopedBlobCiphertext, openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext,
+  type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy,
+} from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { RuntimeDescriptorV1Schema, writeRuntimeDescriptorV1ForPersistence } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { readCapabilitySelectionCarrierV1, SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
@@ -22,7 +25,7 @@ import { SessionManagedTargetPlacementV1Schema } from '@happier-dev/protocol/ses
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
 import { SessionModelSelectionSchema, readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
-import type { AccountScopedCryptoMaterial, BackendTargetRefV1, BackendTargetRefV2, BackendTargetRefV2Input, AgentExecutionTargetV1 } from '@happier-dev/protocol';
+import type { BackendTargetRefV1, BackendTargetRefV2, BackendTargetRefV2Input, AgentExecutionTargetV1 } from '@happier-dev/protocol';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import * as z from 'zod/mini';
 import {
@@ -31,6 +34,10 @@ import {
   type ResolvedConcreteBackendTargetRefs,
 } from '@/session/backendTargets/resolveConcreteBackendTargetRefs';
 import { HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY } from '@/agent/runtime/sessionConnectedServiceMaterializationIdentityEnv';
+import type { StoredCredentials } from '@/persistence';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { logger } from '@/ui/logger';
+import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 
 const SAFE_RESPAWN_ENVIRONMENT_VARIABLE_KEYS = [
@@ -41,7 +48,10 @@ const SAFE_RESPAWN_ENVIRONMENT_VARIABLE_KEYS = [
 ] as const;
 const MAX_SEALED_RESPAWN_ENVIRONMENT_CIPHERTEXT_CHARS = 65_536;
 
-type RespawnDescriptorEncryptionMaterial = AccountScopedCryptoMaterial;
+type RespawnAccountContent = Readonly<{
+  material: AccountScopedContentCryptoMaterial;
+  writePolicy: AdmittedAccountWritePolicy;
+}>;
 
 const SealedRespawnEnvironmentVariablesSchema = lazyZodSchema(() => z.discriminatedUnion('format', [
   z.strictObject({
@@ -125,7 +135,7 @@ export function buildTrackedSessionRespawnEnvironmentVariables(params: Readonly<
 function sealRespawnEnvironmentVariables(params: Readonly<{
   environmentVariables: Record<string, string> | undefined;
   deviceLocalSecretStorage?: DeviceLocalSecretStorage;
-  encryptionMaterial?: RespawnDescriptorEncryptionMaterial;
+  accountContent?: RespawnAccountContent;
   randomBytes?: (length: number) => Uint8Array;
 }>): z.infer<typeof SealedRespawnEnvironmentVariablesSchema> | undefined {
   if (!params.environmentVariables) return undefined;
@@ -139,13 +149,13 @@ function sealRespawnEnvironmentVariables(params: Readonly<{
       }),
     };
   }
-  if (!params.encryptionMaterial) return undefined;
+  if (!params.accountContent) return undefined;
   return {
     format: 'account_scoped_v1',
     ciphertext: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: params.accountContent.writePolicy,
       kind: 'session_respawn_environment',
-      material: params.encryptionMaterial,
+      material: params.accountContent.material,
       payload: params.environmentVariables,
       randomBytes: params.randomBytes ?? nodeRandomBytes,
     }),
@@ -155,7 +165,7 @@ function sealRespawnEnvironmentVariables(params: Readonly<{
 function openRespawnEnvironmentVariables(params: Readonly<{
   sealedEnvironmentVariables: z.infer<typeof SealedRespawnEnvironmentVariablesSchema>;
   deviceLocalSecretStorage?: DeviceLocalSecretStorage;
-  encryptionMaterial?: RespawnDescriptorEncryptionMaterial;
+  encryptionMaterial?: AccountScopedContentCryptoMaterial;
 }>): Record<string, string> | null {
   if (params.sealedEnvironmentVariables.format === 'device_local_v1') {
     if (!params.deviceLocalSecretStorage) return null;
@@ -177,6 +187,22 @@ function openRespawnEnvironmentVariables(params: Readonly<{
 
   const parsed = z.record(z.string(), z.string()).safeParse(opened.value);
   return parsed.success ? parsed.data : null;
+}
+
+/** Device-local markers work independently of Account transport and remain usable after re-pairing. */
+export async function resolveSessionRunnerRespawnAccountContent(
+  spawnOptions: SpawnSessionOptions,
+  credentials: StoredCredentials | null | undefined,
+  deviceLocalSecretStorage: DeviceLocalSecretStorage | undefined,
+): Promise<RespawnAccountContent | undefined> {
+  if (deviceLocalSecretStorage || !credentials?.encryption || !pickPersistedEnvironmentVariables(spawnOptions.environmentVariables)) return undefined;
+  try {
+    const { resolveCliAccountContentStorageContext } = await import('@/api/client/accountKvJsonTransport');
+    const storage = await resolveCliAccountContentStorageContext({ credentials });
+    if (storage.mode === 'e2ee') return { material: storage.material, writePolicy: storage.admittedWritePolicy };
+  } catch (error) {
+    logger.warn('Account custody could not seal the Session respawn environment', { error: serializeAxiosErrorForLog(error) });
+  }
 }
 
 function areBackendTargetRefV1Equal(left: BackendTargetRefV1, right: BackendTargetRefV1): boolean {
@@ -528,7 +554,7 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
   spawnOptions: SpawnSessionOptions,
   options?: Readonly<{
     deviceLocalSecretStorage?: DeviceLocalSecretStorage;
-    encryptionMaterial?: RespawnDescriptorEncryptionMaterial;
+    accountContent?: RespawnAccountContent;
     randomBytes?: (length: number) => Uint8Array;
     vendorResumeId?: string;
   }>,
@@ -572,7 +598,7 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
   const sealedEnvironmentVariables = sealRespawnEnvironmentVariables({
     environmentVariables: persistedEnvironmentVariables,
     deviceLocalSecretStorage: options?.deviceLocalSecretStorage,
-    encryptionMaterial: options?.encryptionMaterial,
+    accountContent: options?.accountContent,
     randomBytes: options?.randomBytes,
   });
 
@@ -631,7 +657,7 @@ export function buildSpawnSessionOptionsFromRespawnDescriptorV1(
   descriptor: SessionRunnerRespawnDescriptorV1,
   options?: Readonly<{
     deviceLocalSecretStorage?: DeviceLocalSecretStorage;
-    encryptionMaterial?: RespawnDescriptorEncryptionMaterial;
+    encryptionMaterial?: AccountScopedContentCryptoMaterial;
   }>,
 ): SpawnSessionOptions {
   const openedEnvironmentVariables = descriptor.sealedEnvironmentVariables
@@ -641,6 +667,43 @@ export function buildSpawnSessionOptionsFromRespawnDescriptorV1(
         encryptionMaterial: options?.encryptionMaterial,
       })
     : null;
+  return buildSpawnSessionOptions(descriptor, openedEnvironmentVariables);
+}
+
+/** Machine takeover tries its local custody before reading a selected marker with Account history. */
+export async function restoreSpawnSessionOptionsFromRespawnDescriptor(
+  descriptor: SessionRunnerRespawnDescriptorV1,
+  options: Readonly<{
+    credentials?: StoredCredentials | null;
+    deviceLocalSecretStorage?: DeviceLocalSecretStorage;
+  }>,
+): Promise<SpawnSessionOptions> {
+  const sealed = descriptor.sealedEnvironmentVariables;
+  const { credentials } = options;
+  if (sealed?.format !== 'account_scoped_v1' || !credentials?.encryption) {
+    return buildSpawnSessionOptionsFromRespawnDescriptorV1(descriptor, options);
+  }
+  try {
+    const opened = await openAccountScopedBlobCiphertextWithHistory({
+      kind: 'session_respawn_environment', material: resolveCliAccountScopedCryptoMaterial(credentials), ciphertext: sealed.ciphertext,
+      readPredecessorHistory: async () => {
+        const { resolveCliAccountContentStorageContext } = await import('@/api/client/accountKvJsonTransport');
+        const storage = await resolveCliAccountContentStorageContext({ credentials, usage: 'identity' });
+        return storage.mode === 'e2ee' ? await storage.readPredecessorHistory?.() ?? null : null;
+      },
+    });
+    const parsed = z.record(z.string(), z.string()).safeParse(opened?.value);
+    return buildSpawnSessionOptions(descriptor, parsed.success ? parsed.data : null);
+  } catch (error) {
+    logger.warn('Account custody could not restore the Session respawn environment', { error: serializeAxiosErrorForLog(error) });
+    return buildSpawnSessionOptions(descriptor, null);
+  }
+}
+
+function buildSpawnSessionOptions(
+  descriptor: SessionRunnerRespawnDescriptorV1,
+  openedEnvironmentVariables: Record<string, string> | null,
+): SpawnSessionOptions {
   const environmentVariables = openedEnvironmentVariables ?? descriptor.environmentVariables;
   const persistedBackendTarget = descriptor.version === 1 && descriptor.backendTargetV2
     ? descriptor.backendTargetV2

@@ -7,13 +7,15 @@ import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/dom
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeCredentialChange, type HomeCredentialMutationEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { parseToken } from '@/utils/auth/parseToken';
 import { canPublishCatalogReceipt, retainCatalogRevision } from './wholeCatalogReceiptOrdering';
 import { ProviderCatalogReferences } from './providerCatalogReferences';
 import { reconcileProviderCatalog } from './providerCatalogReconciliation';
 
-/** Public key evidence from a read admitted under persisted E2EE mode; never retained key bytes. */
-export type ProviderCatalogCryptoAdmission = Readonly<{ contentPublicKeyFingerprint: string }>;
+/** Withdrawal evidence for a projection opened under persisted E2EE mode. */
+export type ProviderCatalogCryptoAdmission = Readonly<{ contentPublicKeyFingerprint: string }>
+    | Readonly<{ credentialScopeKey: string }>;
 
 export type ProviderCatalogSnapshot = Readonly<{
     scope: ServerAccountScope; status: ProviderConnectionsCatalogSnapshotV1['status'];
@@ -58,7 +60,11 @@ function onCredentialChange(event: HomeCredentialMutationEvent): void {
             try {
                 if (parseToken(event.credentials.token) !== snapshot.scope.accountId) reason = 'unauthorized';
             } catch { reason = 'unauthorized'; }
-            if (!reason) {
+            if (!reason && 'credentialScopeKey' in snapshot.cryptoAdmission) {
+                if (resolveAuthCredentialsScopeKey(event.credentials) !== snapshot.cryptoAdmission.credentialScopeKey) {
+                    reason = 'encryption-material-unavailable';
+                }
+            } else if (!reason && 'contentPublicKeyFingerprint' in snapshot.cryptoAdmission) {
                 try {
                     const material = resolveAccountScopedCryptoMaterialFromCredentials(event.credentials);
                     const admitted = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material });

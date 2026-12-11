@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { projectAutomationSessionLifecycleStructuralTrigger, type AutomationSessionLifecycleTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
@@ -17,7 +18,7 @@ describe('Session lifecycle matching-header persistence', () => {
             triggerRevision: 1, triggerKind: 'sessionLifecycle' as const };
         const material = { type: 'dataKey' as const, machineKey: randomBytes(32) };
         const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ binding, definition,
-            ...(mode === 'plain' ? { mode } : { mode, writeRule: 'predecessor' as const, material, randomBytes }) });
+            ...(mode === 'plain' ? { mode } : { mode, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, randomBytes }) });
         const projected = projectAutomationSessionLifecycleStructuralTrigger(definition);
         const row = encodeAutomationSessionLifecycleConfiguration(projected);
         const stored = decodeAutomationSessionLifecycleConfiguration(row);

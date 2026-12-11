@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -3601,7 +3602,7 @@ describe('multi-Home Session creation composition', () => {
                     ownerMetadata: born.ownerMetadata });
                 if (!display.owner) throw new Error('Expected daemon birth owner display');
                 const shared = await sealSessionSharedDisplayEnvelopeV1({ sessionMode: 'plain', display: display.shared });
-                const owner = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', display: display.owner });
+                const owner = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), accountMode: 'plain', display: display.owner });
                 if (!shared.ok || !owner.ok) throw new Error('Expected daemon birth display envelopes');
                 record = SessionCurrentProjectionRecordV1Schema.parse({ ...record, displayProjectionV1: {
                     v: 1, sourceMetadataVersion: record.metadataVersion, metadataLayoutVersion: 1,

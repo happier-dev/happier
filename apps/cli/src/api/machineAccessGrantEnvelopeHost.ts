@@ -1,5 +1,4 @@
 import axios from '@/api/client/credentialAxios';
-import { setImmediate } from 'node:timers/promises';
 import { MachineAccessRecipientCensusResponseV1Schema, MachineAccessRefusalV1Schema, MachineRecipientKeyEnvelopeCommitInputV1Schema, MachineRecipientKeyEnvelopeCommitResponseV1Schema, type MachineAccessRecipientCensusResponseV1, type MachineKeyPreparationResultV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachineDataKeyPreparationErrorV1, prepareMachineDataKeyEnvelopesV1 } from '@happier-dev/protocol/machines/prepareMachineDataKeyEnvelopesV1';
 import type { StoredCredentials } from '@/persistence';
@@ -145,15 +144,5 @@ export async function prepareMachineAccessKeyEnvelopes(
     decodeStoredContent: async (key, content) => createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: key, encryptionVariant: 'dataKey' }).decodeStored(content),
     isScopeCurrent: () => current && !params.signal?.aborted,
     randomBytes: getRandomBytes,
-    mapRecipients: async (items, prepare) => {
-      await assertCurrent();
-      const prepared = [];
-      for (const item of items) {
-        if (params.signal?.aborted || !current) throw new MachineDataKeyPreparationErrorV1('machine_key_changed');
-        prepared.push(prepare(item));
-        await setImmediate();
-      }
-      return prepared;
-    },
   });
 }

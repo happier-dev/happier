@@ -20,7 +20,8 @@ import { computeCanonicalDomainSeparatedDigest, encodeCanonicalLengthDelimited }
 import { createCanonicalJsonSigningInput } from './canonicalJson.js';
 import { deriveAccountScopedCipherKeyV2, deriveKey, type AccountScopedCipherKindV2 } from './keyDerivation.js';
 import { parseSerializedJsonValue } from './serializedJsonValue.js';
-import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
+import { createRecoverySelectedResealHistoryReader,
+  type RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 
 export {
@@ -85,10 +86,14 @@ export type AdmittedAccountWritePolicy = Readonly<{
  * Admits the write rule from the Account's currentness: the parsed Home read on clients, the fenced Account row on
  * the Home. A plain Account seals nothing, so it admits only the predecessor rule.
  */
-export function admitAccountWritePolicy(currentness: Readonly<{
-  mode: 'plain' | 'e2ee';
-  accountScopedWriteV2At?: number | null;
-}>): AdmittedAccountWritePolicy {
+export function admitAccountWritePolicy(currentness:
+  | (Readonly<{ mode: 'plain' }> & AccountScopedWritePolicy)
+  | Readonly<{ mode: 'plain' | 'e2ee'; accountScopedWriteV2At: number | null }>,
+): AdmittedAccountWritePolicy {
+  if (currentness.mode === 'e2ee'
+    && (!Object.hasOwn(currentness, 'accountScopedWriteV2At') || currentness.accountScopedWriteV2At === undefined)) {
+    throw new TypeError('Account-scoped write policy is required');
+  }
   const writeRule = currentness.mode === 'e2ee' ? resolveAccountScopedWriteRule(currentness) : 'predecessor';
   // The brand exists only in the type; this is its one producer.
   return Object.freeze({ writeRule }) as AdmittedAccountWritePolicy;
@@ -275,11 +280,22 @@ function deriveAccountScopedSecretboxKey(params: { machineKey: Uint8Array; kind:
   return hmacSha512(params.machineKey, info).slice(0, 32);
 }
 
+/** Review identity keeps the stable predecessor binding across Account content-root rotations. */
+function resolveReviewCommentIdentityKey(
+  material: AccountScopedContentCryptoMaterial,
+  predecessorHistory?: RecoverySelectedResealHistory | null,
+): Uint8Array {
+  if (material.type !== 'contentRoot') return resolveSharedAccountContentSecretKey(material);
+  if (!predecessorHistory) throw new Error('review_comment_encryption_material_unavailable');
+  return predecessorHistory.legacyContentKey;
+}
+
 /** Closed host-owned Reviews identity operation, separate from ciphertext keys. */
 export function deriveReviewCommentPublicationIdentityV1(params: Readonly<{
   accountId: string;
   mode: 'plain' | 'e2ee';
-  material: AccountScopedCryptoMaterial | null;
+  material: AccountScopedContentCryptoMaterial | null;
+  predecessorHistory?: RecoverySelectedResealHistory | null;
   purpose: 'target' | 'plan' | 'entry' | 'verdict' | 'externalRef';
   components: readonly string[];
 }>): string {
@@ -291,20 +307,25 @@ export function deriveReviewCommentPublicationIdentityV1(params: Readonly<{
   }
   if (!params.material) throw new Error('review_comment_encryption_material_unavailable');
   return encodeBase64(hmacSha512(
-    resolveSharedAccountContentSecretKey(params.material),
+    resolveReviewCommentIdentityKey(params.material, params.predecessorHistory),
     encodeCanonicalLengthDelimited([domain, ...parts]),
   ).slice(0, 32), 'base64url');
 }
 
-export function reviewCommentPublicationContentKeyFingerprintV1(material: AccountScopedCryptoMaterial): string {
-  return computeContentPublicKeyFingerprint(tweetnacl.box.keyPair.fromSecretKey(resolveSharedAccountContentSecretKey(material)).publicKey);
+export function reviewCommentPublicationContentKeyFingerprintV1(
+  material: AccountScopedContentCryptoMaterial,
+  predecessorHistory?: RecoverySelectedResealHistory | null,
+): string {
+  const identityKey = resolveReviewCommentIdentityKey(material, predecessorHistory);
+  return computeContentPublicKeyFingerprint(tweetnacl.box.keyPair.fromSecretKey(identityKey).publicKey);
 }
 
 /** Closed host-owned CRUD commitment; plaintext equality never leaves an E2EE Account unkeyed. */
 export function deriveReviewCommentMutationCommitmentV1(params: Readonly<{
   accountId: string;
   mode: 'plain' | 'e2ee';
-  material: AccountScopedCryptoMaterial | null;
+  material: AccountScopedContentCryptoMaterial | null;
+  predecessorHistory?: RecoverySelectedResealHistory | null;
   purpose: 'effect' | 'create-equivalence' | 'list-filters';
   components: readonly string[];
 }>): string {
@@ -315,7 +336,7 @@ export function deriveReviewCommentMutationCommitmentV1(params: Readonly<{
     return computeCanonicalDomainSeparatedDigest(domain, parts);
   }
   if (!params.material) throw new Error('review_comment_encryption_material_unavailable');
-  return encodeBase64(hmacSha512(resolveSharedAccountContentSecretKey(params.material),
+  return encodeBase64(hmacSha512(resolveReviewCommentIdentityKey(params.material, params.predecessorHistory),
     encodeCanonicalLengthDelimited([domain, ...parts])).slice(0, 32), 'base64url');
 }
 
@@ -514,17 +535,54 @@ function sealAccountScopedV1(params: {
   });
 }
 
-export function sealAccountScopedBlobCiphertext(params: {
+type AccountScopedBlobSealInput = Readonly<{
   kind: AccountScopedBlobKind;
   material: AccountScopedContentCryptoMaterial;
   payload: unknown;
   randomBytes: (length: number) => Uint8Array;
-  writeRule: AccountScopedWriteRule;
-}): string {
+}>;
+
+export function sealAccountScopedBlobCiphertext(
+  params: AccountScopedBlobSealInput & Readonly<{ writePolicy: AdmittedAccountWritePolicy }>,
+): string {
+  if (!params.writePolicy) throw new TypeError('An admitted Account-scoped write policy is required');
+  return sealAccountScopedBlobFrame(params, params.writePolicy.writeRule);
+}
+
+/** The invocation key has its own frame. A response uses the frame of the authenticated request. */
+export function sealExternalActionTransportCiphertext(
+  params: Omit<AccountScopedBlobSealInput, 'kind'> & Readonly<{
+    framing: AdmittedAccountWritePolicy | 'invocation' | Readonly<{ requestCiphertext: string }>;
+  }>,
+): string {
+  const { framing } = params;
+  const writeRule = framing === 'invocation'
+    ? 'predecessor'
+    : 'requestCiphertext' in framing
+      ? framing.requestCiphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX) ? 'current' : 'predecessor'
+      : framing.writeRule;
+  return sealAccountScopedBlobFrame({ ...params, kind: 'external_action_transport' }, writeRule);
+}
+
+/** A Collection row's independent data key has a fixed format across Account rotations. */
+export function sealCollectionResourceKeyCiphertext(params: Readonly<{
+  dataKey: Uint8Array;
+  payload: unknown;
+  randomBytes: AccountScopedBlobSealInput['randomBytes'];
+}>): string {
+  return sealAccountScopedBlobFrame({
+    kind: 'plugin_collection_private_payload',
+    material: { type: 'dataKey', machineKey: params.dataKey },
+    payload: params.payload,
+    randomBytes: params.randomBytes,
+  }, 'predecessor');
+}
+
+function sealAccountScopedBlobFrame(params: AccountScopedBlobSealInput, writeRule: AccountScopedWriteRule): string {
   if (LEGACY_READ_ONLY_ACCOUNT_SCOPED_BLOB_KINDS.has(params.kind)) {
     throw new Error(`Account-scoped blob kind ${params.kind} is legacy read-only and cannot be sealed`);
   }
-  if (params.writeRule === 'current') {
+  if (writeRule === 'current') {
     return sealAccountScopedJsonFrameV2({
       kind: params.kind,
       key: resolveAccountScopedCipherKeyV2(params.material, params.kind),
@@ -532,7 +590,7 @@ export function sealAccountScopedBlobCiphertext(params: {
       randomBytes: params.randomBytes,
     });
   }
-  if (params.writeRule !== 'predecessor') throw new TypeError('An Account-scoped write rule is required');
+  if (writeRule !== 'predecessor') throw new TypeError('An Account-scoped write rule is required');
   return sealAccountScopedV1(params);
 }
 
@@ -559,13 +617,14 @@ export function openAccountScopedBlobCiphertext(params: {
   material: AccountScopedContentCryptoMaterial;
   ciphertext: string;
   source?: 'trusted_stored_field';
+  predecessorHistory?: RecoverySelectedResealHistory | null;
 }): AccountScopedOpenResult {
   return createAccountScopedBlobOpener(params)(params.ciphertext);
 }
 
 /** Retry an exact selected row with recovery custody after its current key failed. */
 export function openAccountScopedPredecessorCiphertext(
-  params: Omit<Parameters<typeof openAccountScopedBlobCiphertext>[0], 'material'>,
+  params: AccountScopedStoredCiphertext,
   history: RecoverySelectedResealHistory,
 ): AccountScopedOpenResult {
   if (!params.ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)) {
@@ -577,6 +636,126 @@ export function openAccountScopedPredecessorCiphertext(
     if (opened) return opened;
   }
   return null;
+}
+
+type AccountScopedStoredCiphertext = Omit<Parameters<typeof openAccountScopedBlobCiphertext>[0], 'material' | 'predecessorHistory'>;
+
+function hasAccountScopedPredecessorPurpose(params: AccountScopedStoredCiphertext): boolean {
+  const isV2 = params.ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX);
+  const kindByte = readAccountScopedCiphertextKindByte(params.ciphertext, isV2 ? 'canonical' : 'permissive');
+  if (kindByte === null) return false;
+  return isV2 ? kindByte === getAccountScopedBlobKindByte(params.kind)
+    : matchesAccountScopedBlobV1KindByte(params.kind, kindByte, params.source === 'trusted_stored_field');
+}
+
+/** Use one selected, authenticated predecessor lease after the current key failed. */
+export async function openAccountScopedStoragePredecessor(
+  params: AccountScopedStoredCiphertext,
+  readPredecessorHistory?: ReadAccountScopedPredecessorHistory,
+): Promise<AccountScopedOpenResult> {
+  const reader = createAccountScopedBlobHistoryReader(readPredecessorHistory);
+  try {
+    return await reader.openPredecessor(params);
+  } finally {
+    reader.dispose();
+  }
+}
+
+/** Ordinary typed reads try the current key before borrowing authenticated recovery custody. */
+export async function openAccountScopedBlobCiphertextWithHistory(params: Parameters<typeof openAccountScopedBlobCiphertext>[0] & {
+  readPredecessorHistory?: () => Promise<RecoverySelectedResealHistory | null>;
+}): Promise<AccountScopedOpenResult> {
+  const reader = createAccountScopedBlobHistoryReader(params.readPredecessorHistory);
+  try {
+    return await reader.open(params);
+  } finally {
+    reader.dispose();
+  }
+}
+
+/** Open a finite selection at current custody, sharing one history lease for exact older ciphertexts. */
+export function createAccountScopedBlobHistoryReader(
+  readPredecessorHistory?: () => Promise<RecoverySelectedResealHistory | null>,
+) {
+  const history = createRecoverySelectedResealHistoryReader(readPredecessorHistory);
+  const openPredecessor = async (params: AccountScopedStoredCiphertext): Promise<AccountScopedOpenResult> => {
+    if (!hasAccountScopedPredecessorPurpose(params)) return null;
+    const selected = await history.read();
+    return selected && openAccountScopedPredecessorCiphertext(params, selected);
+  };
+  return {
+    async open(params: Parameters<typeof openAccountScopedBlobCiphertext>[0]): Promise<AccountScopedOpenResult> {
+      try {
+        const opened = openAccountScopedBlobCiphertext(params);
+        if (opened) return opened;
+      } catch (error) {
+        if (!(error instanceof AccountScopedContentRootRequiredError) || !readPredecessorHistory) throw error;
+        const opened = await openPredecessor(params);
+        if (!opened) throw error;
+        return opened;
+      }
+      return readPredecessorHistory ? await openPredecessor(params) : null;
+    },
+    openPredecessor,
+    dispose: history.dispose,
+  };
+}
+
+export type ReadAccountScopedPredecessorHistory = () => Promise<RecoverySelectedResealHistory | null>;
+
+type AccountScopedStoredContent = Readonly<{
+  kind: AccountScopedBlobKind;
+  mode: 'plain' | 'e2ee';
+  content: unknown;
+  source?: 'trusted_stored_field';
+}>;
+
+type OpenStoredContent<T> = (predecessorHistory?: RecoverySelectedResealHistory) => T;
+
+/** A finite typed catalog read shares authenticated recovery custody across retained rows. */
+export function createAccountScopedStoredContentHistoryReader(readPredecessorHistory?: ReadAccountScopedPredecessorHistory) {
+  const history = createRecoverySelectedResealHistoryReader(readPredecessorHistory);
+  return {
+    async open<T extends Readonly<{ status: string }>>(
+      input: AccountScopedStoredContent,
+      decode: OpenStoredContent<T>,
+    ): Promise<T> {
+      const { kind, mode, content, source } = input;
+      if (mode === 'plain' || !readPredecessorHistory || !content || typeof content !== 'object'
+        || !('t' in content) || content.t !== 'encrypted' || !('c' in content) || typeof content.c !== 'string') return decode();
+      const stored = { kind, ciphertext: content.c, source };
+      const decodePredecessor = async () => {
+        if (!hasAccountScopedPredecessorPurpose(stored)) return null;
+        const selected = await history.read();
+        return selected && decode(selected);
+      };
+      let opened: T;
+      try {
+        opened = decode();
+      } catch (error) {
+        if (!(error instanceof AccountScopedContentRootRequiredError)) throw error;
+        const recovered = await decodePredecessor();
+        if (!recovered) throw error;
+        return recovered;
+      }
+      if (opened.status !== 'unavailable') return opened;
+      return await decodePredecessor() ?? opened;
+    },
+    dispose: history.dispose,
+  };
+}
+
+/** Retry one typed catalog decoder for a retained, purpose-bound encrypted row. */
+export async function openAccountScopedStoredContentWithHistory<T extends Readonly<{ status: string }>>(
+  input: AccountScopedStoredContent & Readonly<{ readPredecessorHistory?: ReadAccountScopedPredecessorHistory }>,
+  decode: OpenStoredContent<T>,
+): Promise<T> {
+  const reader = createAccountScopedStoredContentHistoryReader(input.readPredecessorHistory);
+  try {
+    return await reader.open(input, decode);
+  } finally {
+    reader.dispose();
+  }
 }
 
 /**
@@ -593,12 +772,13 @@ export function createAccountScopedBlobOpener(params: {
   material: AccountScopedContentCryptoMaterial;
   source?: 'trusted_stored_field';
   legacySecretboxKey?: Uint8Array;
+  predecessorHistory?: RecoverySelectedResealHistory | null;
 }): (ciphertext: string) => AccountScopedOpenResult {
   const kind = params.kind;
   const material = params.material;
   let v1Key: Uint8Array | undefined;
   let v2Key: Uint8Array | undefined;
-  return (ciphertext) => {
+  const openCurrent = (ciphertext: string): AccountScopedOpenResult => {
     if (typeof ciphertext !== 'string') return null;
     if (ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)) {
       const parsed = openAccountScopedJsonFrameV2(kind, ciphertext,
@@ -610,6 +790,21 @@ export function createAccountScopedBlobOpener(params: {
       machineKey: resolveSharedAccountContentSecretKey(material),
       kind,
     }), params.source === 'trusted_stored_field' ? material : undefined, params.legacySecretboxKey);
+  };
+  const { predecessorHistory } = params;
+  if (!predecessorHistory) return openCurrent;
+  return (ciphertext) => {
+    const stored = { kind, ciphertext, source: params.source };
+    try {
+      const opened = openCurrent(ciphertext);
+      if (opened || !hasAccountScopedPredecessorPurpose(stored)) return opened;
+    } catch (error) {
+      if (!(error instanceof AccountScopedContentRootRequiredError) || !hasAccountScopedPredecessorPurpose(stored)) throw error;
+      const opened = openAccountScopedPredecessorCiphertext(stored, predecessorHistory);
+      if (!opened) throw error;
+      return opened;
+    }
+    return openAccountScopedPredecessorCiphertext(stored, predecessorHistory);
   };
 }
 

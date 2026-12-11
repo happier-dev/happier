@@ -51,7 +51,9 @@ export function createUiPetChooseAction(account: LazyActionAccountContext | null
             if (resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'pets.sync', settings, snapshot })?.state !== 'enabled') {
                 return { ok: false, errorCode: 'feature_disabled', error: 'feature_disabled' };
             }
-            const library = await listAccountPets(account.credentials, { request: account.request });
+            const library = await listAccountPets(account.credentials, {
+                request: account.request, serverId: account.serverId, serverUrl: account.endpointUrl, signal: context.signal,
+            });
             account.assertCurrent();
             throwIfAborted(context.signal);
             if (!library.ok) return { ok: false, errorCode: library.errorCode, error: library.errorCode };

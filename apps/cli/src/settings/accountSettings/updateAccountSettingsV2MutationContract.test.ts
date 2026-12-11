@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -102,7 +103,7 @@ describe('updateAccountSettingsV2WithRetry canonical mutation contract', () => {
   it('fails closed before decrypt or POST when persisted plain mode disagrees with encrypted content', async () => {
     const credentials = createCredentials();
     const ciphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'account_settings',
       material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
       payload: { sessionPendingQueueDeliveryTiming: 'after_foreground_ready' },
@@ -403,7 +404,7 @@ describe('updateAccountSettingsV2WithRetry canonical mutation contract', () => {
     expect(plainUpdate).not.toHaveBeenCalled();
 
     const ciphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'account_settings',
       material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
       payload: { sessionPendingQueueDeliveryTiming: 'after_foreground_ready' },

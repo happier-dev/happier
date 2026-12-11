@@ -1,3 +1,4 @@
+import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { isHomeMonitorEventSourceV1 } from '../deployments/healthCheckSourceV1.js';
 
@@ -77,10 +78,13 @@ function isHomeMonitorTrigger(trigger: AutomationDisplayEventTriggerV1): boolean
 export function readAutomationDefinitionDisplayV1(params: Readonly<{
   definition: AutomationDefinitionDisplayCarrierV1;
   encryption: AvailableAutomationAccountEncryptionV1;
+  predecessorHistory?: RecoverySelectedResealHistory;
 }>): AutomationDefinitionDisplayReadResultV1 {
   const recipe = params.definition.executionRecipe;
   if (recipe !== null && typeof recipe === 'object' && 'v' in recipe && recipe.v === 2 && 'workflow' in recipe) {
-    const opened = openAutomationStoredWorkflowDefinitionV2({ workflow: recipe.workflow, encryption: params.encryption });
+    const opened = openAutomationStoredWorkflowDefinitionV2({
+      workflow: recipe.workflow, encryption: params.encryption, predecessorHistory: params.predecessorHistory,
+    });
     if (opened.kind !== 'available') return opened;
     return opened.definition.display === undefined
       ? legacyDisplay(params.definition)
@@ -88,7 +92,9 @@ export function readAutomationDefinitionDisplayV1(params: Readonly<{
   }
 
   if (recipe !== null && typeof recipe === 'object' && 'v' in recipe && recipe.v === 1 && 'template' in recipe) {
-    const opened = openAutomationStoredActionDefinitionTemplateV1({ template: recipe.template, encryption: params.encryption });
+    const opened = openAutomationStoredActionDefinitionTemplateV1({
+      template: recipe.template, encryption: params.encryption, predecessorHistory: params.predecessorHistory,
+    });
     if (opened.kind !== 'available') return opened;
     return opened.template.display === undefined
       ? legacyDisplay(params.definition)
@@ -125,7 +131,8 @@ export function readAutomationDefinitionDisplayV1(params: Readonly<{
       binding: binding.data,
       envelope,
       ...(isAvailableE2eeAutomationAccountEncryptionV1(params.encryption)
-        ? { mode: 'e2ee' as const, material: params.encryption.material.material }
+        ? { mode: 'e2ee' as const, material: params.encryption.material.material,
+          predecessorHistory: params.predecessorHistory }
         : { mode: 'plain' as const }),
     });
     if (opened.kind === 'materialUnavailable') return { kind: 'contentInvalid' };
@@ -154,4 +161,34 @@ export function hasPrivateAutomationDefinitionDisplayCarrierV1(
   return definition.observationOnly !== undefined && definition.triggers.some(trigger =>
     trigger.kind === 'pluginEvent' && !isHomeMonitorTrigger(trigger)
       && typeof trigger.triggerDefinitionEnvelope === 'string');
+}
+
+/** Share authenticated, read-only predecessor material for one definition page. */
+export async function materializeAutomationDefinitionDisplaysV1<T extends AutomationDefinitionDisplayCarrierV1>(
+  definitions: readonly T[],
+  encryption: AvailableAutomationAccountEncryptionV1,
+): Promise<T[]> {
+  const history = createRecoverySelectedResealHistoryReader(encryption.readPredecessorHistory);
+  try {
+    const displays: T[] = [];
+    for (const definition of definitions) {
+      if (!hasPrivateAutomationDefinitionDisplayCarrierV1(definition)) {
+        displays.push(definition);
+        continue;
+      }
+      const input = { definition, encryption };
+      let opened = readAutomationDefinitionDisplayV1(input);
+      if (opened.kind === 'contentInvalid' && isAvailableE2eeAutomationAccountEncryptionV1(encryption)) {
+        const predecessorHistory = await history.read();
+        if (predecessorHistory) opened = readAutomationDefinitionDisplayV1({ ...input, predecessorHistory });
+      }
+      if (opened.kind !== 'available') {
+        throw Object.assign(new Error('automation_stored_content_unavailable'), { code: 'automation_stored_content_unavailable' });
+      }
+      displays.push({ ...definition, name: opened.display.name, description: opened.display.description });
+    }
+    return displays;
+  } finally {
+    history.dispose();
+  }
 }

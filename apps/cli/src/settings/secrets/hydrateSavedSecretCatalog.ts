@@ -1,5 +1,4 @@
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { sealSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { requestCliPrivateLabelRecipientCensus } from '@/api/privateLabels';
@@ -53,7 +52,7 @@ import { SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfile
 import type { SavedSecret } from '@happier-dev/protocol';
 import { sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { resolveAccountContentSecretKey, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { resolveAccountContentSecretKey, type AdmittedAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import tweetnacl from 'tweetnacl';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
@@ -266,7 +265,11 @@ type ConnectedAccountCatalogPromotionResultV1 =
   }>);
 
 type PreparedSavedSecretV1 = Readonly<{ id: string; record: SavedSecret }>;
-type CatalogStorageCaptureV1 = Readonly<{ mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null }>;
+type CatalogStorageCaptureV1 = Readonly<{
+  mode: 'plain' | 'e2ee';
+  material: AccountScopedCryptoMaterial | null;
+  admittedWritePolicy: AdmittedAccountWritePolicy;
+}>;
 type SavedSecretReferenceProofCaptureV1 = Awaited<ReturnType<typeof captureSavedSecretReferencesForOperation>>;
 
 /** Select new material in an existing Provider authority in the same transaction. */
@@ -298,7 +301,7 @@ export async function promoteSavedSecretWithProviderConnectionsCatalog(input: Re
     sealCatalog: (catalogs, storage, capture, expectedRevision) => {
       if (!catalogs.providerConnections) throw new Error('saved_secret_reference_catalog_unavailable');
       return { providerConnections: { expectedRevision, ...capture,
-        content: sealProviderConnectionsContentV1({ ...storage, catalog: catalogs.providerConnections }) } };
+        content: sealProviderConnectionsContentV1({ ...storage, writePolicy: storage.admittedWritePolicy, catalog: catalogs.providerConnections }) } };
     },
     census: expectedRevision => ({ providerConnections: expectedRevision }),
   });
@@ -340,11 +343,11 @@ export async function promoteSavedSecretsWithConnectedAccountCatalog(input: Read
     sealCatalog: (catalogs, storage, capture, expectedRevision) => {
       if (record.key === 'configurations') {
         if (!catalogs.connectedConfigurations) throw new Error('saved_secret_reference_catalog_unavailable');
-        return { connectedConfigurations: { expectedRevision, ...capture, content: sealConnectedAccountCatalogContentV1({ ...storage,
+        return { connectedConfigurations: { expectedRevision, ...capture, content: sealConnectedAccountCatalogContentV1({ ...storage, writePolicy: storage.admittedWritePolicy,
           record: { key: record.key, value: catalogs.connectedConfigurations } }) } };
       }
       if (!catalogs.connectedPurposes) throw new Error('saved_secret_reference_catalog_unavailable');
-      return { connectedPurposes: { expectedRevision, ...capture, content: sealConnectedAccountCatalogContentV1({ ...storage,
+      return { connectedPurposes: { expectedRevision, ...capture, content: sealConnectedAccountCatalogContentV1({ ...storage, writePolicy: storage.admittedWritePolicy,
         record: { key: record.key, value: catalogs.connectedPurposes } }) } };
     },
     census: expectedRevision => record.key === 'configurations'
@@ -448,6 +451,8 @@ type SavedSecretPromotionPreparationV1 = Readonly<{
   signal?: AbortSignal;
   accountId: string;
   accountMode: 'plain' | 'e2ee';
+  writePolicy: AdmittedAccountWritePolicy;
+  material: AccountScopedContentCryptoMaterial | null;
   rawSettings: Readonly<Record<string, unknown>>;
   expectedSettingsVersion: number;
   referenceCensus: SavedSecretReferenceCensusV1;
@@ -545,6 +550,7 @@ export async function captureSavedSecretSourcePreparationForOperation(input: Rea
     listSavedSecretReferenceCatalogRefsV1(referenceCatalogs);
     return {
       credentials, accountId, accountMode: source.mode, rawSettings: source.raw, expectedSettingsVersion: source.version,
+      writePolicy: source.writePolicy, material: source.material,
       source, resources, profileCatalog, artifactsById,
       referenceCatalogs,
       referenceCensus: { accountMode: source.mode, profileTransferRevision: profileCatalog.controlRevision,
@@ -604,7 +610,7 @@ export async function prepareSavedSecretResourceCreateForOperation(input: Readon
       resourceId: input.resourceId, mode: 'e2ee', content, resourceDataKey, randomBytes,
     });
     let keyEnvelopes;
-    if (pqcWriterActivationEnabled) {
+    {
       const endpoint = input.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
       const [census, features] = await Promise.all([
         requestCliPrivateLabelRecipientCensus({
@@ -622,17 +628,6 @@ export async function prepareSavedSecretResourceCreateForOperation(input: Readon
         homeId: readAuthenticatedServerIdentityIdFromFeaturesSnapshot(features), freshKey: true,
         actor: { accountId: input.accountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(input.credentials) },
       });
-    } else {
-      const recipientMachineKey = encryption.type === 'legacy' ? resolveAccountContentSecretKey(encryption) : null;
-      try {
-        const publicKey = encryption.type === 'dataKey' ? encryption.publicKey
-          : recipientMachineKey ? tweetnacl.box.keyPair.fromSecretKey(recipientMachineKey).publicKey : null;
-        if (!publicKey) throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
-        keyEnvelopes = [{ recipientAccountId: input.accountId,
-          encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy',
-            dataKey: resourceDataKey, recipientPublicKey: publicKey, randomBytes })),
-          recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) }];
-      } finally { recipientMachineKey?.fill(0); }
     }
     input.signal?.throwIfAborted();
     return SharedSavedSecretCreateInputV1Schema.parse({
@@ -665,15 +660,15 @@ async function prepareSavedSecretPromotion(input: SavedSecretPromotionPreparatio
   }
   const randomBytes = input.randomBytes ?? getRandomBytes;
   const nextSettings = prepareAccountSettingsV2Content({ credentials: input.credentials,
-    raw: promoted.settings, envelopeKind: input.accountMode === 'plain' ? 'plain' : 'encrypted', randomBytes });
-  let profileMaterial: AccountScopedCryptoMaterial | null = null;
+    raw: promoted.settings, envelopeKind: input.accountMode === 'plain' ? 'plain' : 'encrypted', randomBytes,
+    writePolicy: input.writePolicy });
+  const storage = { mode: input.accountMode, material: input.material, writePolicy: input.writePolicy, randomBytes };
   const preparedResource = await prepareSavedSecretResourceCreateForOperation({
     serverHttpBaseUrl: input.serverHttpBaseUrl, signal: input.signal,
     credentials: input.credentials, accountId: input.accountId, accountMode: input.accountMode,
     displayName: input.displayName, kind: input.kind, randomBytes,
     resourceId, value: promoted.value,
   });
-  if (input.accountMode === 'e2ee') profileMaterial = input.credentials.encryption;
   const artifactsById = input.artifactsById ?? new Map();
   const profileMutations = (promoted.profileRows ?? []).flatMap((row, index) => {
       if (row.record === catalog.records[index]?.record) return [];
@@ -693,7 +688,7 @@ async function prepareSavedSecretPromotion(input: SavedSecretPromotionPreparatio
       });
       return [{ id: row.record.id, operation: catalog.source === 'legacy' && catalog.control?.record.phase !== 'active'
         ? 'import' as const : 'update' as const, expectedRevision: row.revision,
-        content: sealProfileRecordContentV1({ mode: input.accountMode, material: profileMaterial, record: row.record, randomBytes }),
+        content: sealProfileRecordContentV1({ ...storage, record: row.record }),
         referencedSavedSecretIds: references, savedSecretRevisions, artifactRevision }];
     });
   const catalogMutations: SavedSecretCatalogMutationsV1 = {};
@@ -715,7 +710,6 @@ async function prepareSavedSecretPromotion(input: SavedSecretPromotionPreparatio
     return { expectedRevision, referencedSavedSecretIds: references, savedSecretRevisions };
   };
   const changed = (key: keyof SavedSecretDomainReferenceCatalogsV1) => !isDeepStrictEqual(input.referenceCatalogs?.[key], promoted[key]);
-  const storage = { mode: input.accountMode, material: profileMaterial, randomBytes };
   if (promoted.mcp && changed('mcp')) catalogMutations.mcp = { ...capture('mcp'), content: sealMcpServerCatalogContentV1({ ...storage, catalog: promoted.mcp }) };
   if (promoted.acp && changed('acp')) catalogMutations.acp = { ...capture('acp'), content: sealAcpCatalogContentV1({ ...storage, record: promoted.acp }) };
   if (promoted.providerConnections && changed('providerConnections')) catalogMutations.providerConnections = { ...capture('providerConnections'),

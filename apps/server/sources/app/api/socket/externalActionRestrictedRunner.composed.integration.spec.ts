@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import Fastify, { type FastifyInstance } from "fastify";
 import { randomUUID } from "node:crypto";
 
@@ -267,6 +268,7 @@ describe("protected SDK Session-targeted transport dispatch to a restricted Runn
             activationSigningSecretKey: activationSigning.secretKey,
         });
         const runnerVerifierFact = sealRunnerMachineContentKeyVerifierFactV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             payload: {
                 v: 1,
                 activationId,

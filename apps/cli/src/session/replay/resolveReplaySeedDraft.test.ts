@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import nacl from 'tweetnacl';
@@ -44,6 +45,7 @@ describe('replay seed recipe budget through real source hydration', () => {
     const secret = new Uint8Array(32).fill(9);
     const dataKey = new Uint8Array(32).fill(21);
     const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: { type: 'legacy', secret },
       ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1 }),
       randomBytes: length => new Uint8Array(length).fill(5),

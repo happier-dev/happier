@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -240,7 +241,7 @@ describe("accountRoutes pets.sync routes", () => {
             // The writing client validates with the protocol owner, then seals under the Account envelope.
             const validated = await validateAccountPetCreateRequestV1(plainPackage, { inspectAtlas: inspectPetAtlasWithSharp });
             if (!validated.ok) throw new Error(validated.reason);
-            const sealed = sealAccountPetPackageV1({ validated, material, randomBytes: (length) => new Uint8Array(randomBytes(length)) });
+            const sealed = sealAccountPetPackageV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), validated, material, randomBytes: (length) => new Uint8Array(randomBytes(length)) });
             if (!sealed.ok) throw new Error(sealed.reason);
             const createResponse = await app.inject({
                 method: "POST", url: "/v1/account/pets",

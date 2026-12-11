@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -75,6 +76,7 @@ async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee'; 
     const currentSession = createPlainSessionCurrentProjectionRecordFixture({ metadata: null });
     if (currentSession.ownerMetadata?.t !== 'plain') throw new Error('Expected the canonical owner fixture');
     const ownerMetadata = options?.accountEncryption === 'e2ee' ? sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: { type: 'dataKey', machineKey: MANAGER_CONTENT_KEYS.secretKey },
         ownerMetadata: currentSession.ownerMetadata.v, randomBytes: tweetnacl.randomBytes,
     }) : currentSession.ownerMetadata;

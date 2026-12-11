@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { AccountScopedContentRootRequiredError, deriveAccountMachineKeyFromRecoverySecret, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, AccountScopedContentRootRequiredError, deriveAccountMachineKeyFromRecoverySecret, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { resolveConnectedAccountCryptoMaterial } from './accountScopedCryptoMaterial';
 
@@ -13,7 +13,7 @@ it('keeps existing Account identities on the original content key after recovery
     expect(resolveAccountContentSecretKey(material)).toEqual(original);
     expect(material.contentRoot).toEqual(deriveAccountContentRootV2(rotatedSecret));
     expect(() => sealAccountScopedBlobCiphertext({
-        kind: 'connected_service_credential', material, payload: {}, writeRule: 'predecessor',
+        kind: 'connected_service_credential', material, payload: {}, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         randomBytes: size => new Uint8Array(size),
     })).toThrow(AccountScopedContentRootRequiredError);
 });

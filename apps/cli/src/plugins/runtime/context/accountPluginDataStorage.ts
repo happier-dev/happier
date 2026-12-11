@@ -1,3 +1,4 @@
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
@@ -15,7 +16,7 @@ import {
     type PluginAvailabilityCollectionWritersClaimActionInputV1,
 } from '@happier-dev/protocol/plugins/availability/actions';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { PluginAccountKvRowError, assertPluginAccountKvExpectedVersionV1, clonePluginAccountKvRowV1, commitPluginAccountKvMutationV1, createEmptyPluginAccountKvRowV1, deletePluginAccountKvEntryV1, listPluginAccountKvEntriesV1, normalizePluginAccountKvLogicalKeyV1, projectPluginAccountKvEntryV1, readPluginAccountKvEntryV1, setPluginAccountKvEntryV1, PluginAccountStorageMutationRequestV1Schema, PluginAccountStorageMutationResponseV1Schema, PluginAccountStorageReadResponseV1Schema, PluginAccountStorageRowV1Schema, PluginAccountStorageUnavailableV1Schema, assertPluginAccountStorageEnvelopeForModeV1, openPluginAccountStoragePrivatePayloadV1, sealPluginAccountStoragePrivatePayloadV1 } from '@happier-dev/protocol/plugins/data/accountKvV1';
+import { PluginAccountKvRowError, assertPluginAccountKvExpectedVersionV1, clonePluginAccountKvRowV1, commitPluginAccountKvMutationV1, createEmptyPluginAccountKvRowV1, deletePluginAccountKvEntryV1, listPluginAccountKvEntriesV1, normalizePluginAccountKvLogicalKeyV1, projectPluginAccountKvEntryV1, readPluginAccountKvEntryV1, setPluginAccountKvEntryV1, PluginAccountStorageMutationRequestV1Schema, PluginAccountStorageMutationResponseV1Schema, PluginAccountStorageReadResponseV1Schema, PluginAccountStorageRowV1Schema, PluginAccountStorageUnavailableV1Schema, assertPluginAccountStorageEnvelopeForModeV1, openPluginAccountStoragePrivatePayloadWithHistoryV1, sealPluginAccountStoragePrivatePayloadV1 } from '@happier-dev/protocol/plugins/data/accountKvV1';
 import type { PluginAccountStorageEntryV1, AccountEncryptionCurrentnessResponse, AccountScopedCryptoMaterial, NormalizedPluginAccountCollectionContractV1, PluginCollectionLogicalDecodeFailureReasonV1, PluginAccountCollectionContributionV1, PluginCollectionCandidatePreparationBindingV1, PluginCollectionContractRefV1, PluginDataCollectionsCapabilities, PluginCollectionMutationOperationV1, PluginCollectionMutationRequestMeasurementV1, PluginCollectionMutationRequestV1, PluginCollectionMutationResultV1, PluginCollectionRowV1, PluginCollectionLogicalValueV1, PluginAccountStorageRowV1 } from '@happier-dev/protocol';
 import { PLUGIN_COLLECTION_CANDIDATE_PREPARATION_RETIRE_HTTP_PATH_V1, PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1, PLUGIN_COLLECTION_CANDIDATE_PREPARATION_STAGE_HTTP_PATH_V1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1, PluginCollectionCandidatePreparationBindingV1Schema, PluginCollectionCandidatePreparationErrorV1Schema, PluginCollectionCandidatePreparationRetireRequestV1Schema, PluginCollectionCandidatePreparationRetireResultV1Schema, PluginCollectionCandidatePreparationSourcePageRequestV1Schema, PluginCollectionCandidatePreparationSourcePageResultV1Schema, PluginCollectionCandidatePreparationStageRequestV1Schema, PluginCollectionCandidatePreparationStageResultV1Schema, PluginCollectionGetRequestV1Schema, PluginCollectionGetResultV1Schema, PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1, PluginCollectionForgetRequestV1Schema, PluginCollectionForgetResultV1Schema, PluginCollectionMutationErrorV1Schema, PluginCollectionMutationResultV1Schema, PluginCollectionQueryRequestV1Schema, PluginCollectionQueryResultV1Schema, PluginCollectionReadErrorV1Schema, normalizePluginAccountCollectionContractV1, resolveEffectivePluginCollectionLimitsV1, resolvePluginCollectionIdentityTagV1, splitPluginCollectionCandidatePreparationStageRequestsForKnownLimitsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PLUGIN_COLLECTION_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
@@ -955,12 +956,12 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             current: StoredCredentials,
             operationSignal?: AbortSignal,
             freshness: 'observed' | 'fresh' = 'fresh',
-            consumer: 'collection' | 'account-kv' = 'collection',
         ): Promise<Readonly<{
             mode: 'plain' | 'e2ee';
             material: AccountScopedContentCryptoMaterial | null;
             writePolicy: AdmittedAccountWritePolicy;
             revision: number;
+            readPredecessorHistory?: (signal?: AbortSignal) => Promise<RecoverySelectedResealHistory | null>;
         }>> => {
             const signal = signalFor(operationSignal);
             try {
@@ -985,15 +986,16 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     return await waitForObservation(read, signal);
                 });
                 await assertCurrentAccount(current, operationSignal);
-                const writePolicy = admitAccountWritePolicy(currentness);
+                const writePolicy = admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null });
                 if (currentness.mode === 'plain') {
                     return Object.freeze({ mode: 'plain', material: null, writePolicy, revision: currentness.version });
                 }
-                if (consumer === 'collection' && currentness.rotatedContentKeyFingerprint) {
+                if (currentness.rotatedContentKeyFingerprint) {
                     // API-token admission currently carries only the predecessor key.
                     if (tokenCustody) throw requesterMaterialUnavailable();
                     const admitted = await resolveCliAccountContentStorageForIdentity({
                         currentness, credentials: current, predecessor: 'read', signal,
+                        predecessorHistoryHome: { serverBaseUrl: accountBaseUrl() },
                     }).catch(error => {
                         if (error instanceof Error && 'code' in error && error.code === 'account_storage_currentness_unavailable') {
                             throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Current Account content root is unavailable');
@@ -1001,7 +1003,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         throw error;
                     });
                     await assertCurrentAccount(current, operationSignal);
-                    return Object.freeze({ mode: admitted.mode, material: admitted.material, writePolicy, revision: currentness.version });
+                    return Object.freeze({ mode: admitted.mode, material: admitted.material, writePolicy,
+                        revision: currentness.version, readPredecessorHistory: admitted.readPredecessorHistory });
                 }
                 let material: AccountScopedCryptoMaterial;
                 let contentPublicKeyFingerprint: string;
@@ -1032,15 +1035,6 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 if (isPluginError(error)) throw error;
                 throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account encryption currentness request failed', true);
             }
-        };
-        const currentKvEncryption = async (current: StoredCredentials, operationSignal?: AbortSignal,
-            freshness?: 'observed' | 'fresh') => {
-            const encryption = await currentEncryption(current, operationSignal, freshness, 'account-kv');
-            const { material } = encryption;
-            if (material?.type === 'contentRoot') {
-                throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account KV requires predecessor custody');
-            }
-            return { ...encryption, material };
         };
         const post = async (input: Readonly<{
             path: string;
@@ -1366,7 +1360,6 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             signalFor,
             currentCredentials,
             currentEncryption,
-            currentKvEncryption,
             ensureWriterClaim,
             post,
             request,
@@ -2089,8 +2082,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 signalFor,
                 currentCredentials,
                 currentEncryption,
-                currentKvEncryption,
-                ensureWriterClaim,
+                    ensureWriterClaim,
                 post,
                 request,
             } = createBoundRequestContext(lifecycle, binding.requester);
@@ -2102,17 +2094,18 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 expectedRevision: number | 'absent';
                 credentials: StoredCredentials;
                 mode: 'plain' | 'e2ee';
-                material: AccountScopedCryptoMaterial | null;
+                material: AccountScopedContentCryptoMaterial | null;
             }>;
 
             const accountKvPath = `/v1/account/plugin-storage/${encodeURIComponent(lifecycle.pluginId)}`;
             const accountKvUrl = (): string => `${accountBaseUrl()}${accountKvPath}`;
 
             type KvHttpResponse = Awaited<ReturnType<AccountPluginDataHttpClient['get']>>;
-            const openKvResponse = (
+            const openKvResponse = async (
                 response: KvHttpResponse,
-                encryption: Pick<AccountKvSnapshot, 'mode' | 'material'>,
-            ): AccountKvObservedRow => {
+                encryption: Awaited<ReturnType<typeof currentEncryption>>,
+                signal: AbortSignal,
+            ): Promise<AccountKvObservedRow> => {
                 if (response.status < 200 || response.status >= 300) {
                     const unavailable = PluginAccountStorageUnavailableV1Schema.safeParse(response.data);
                     throw unavailable.success
@@ -2138,10 +2131,14 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 let row: PluginAccountStorageRowV1 | null = null;
                 try {
                     const envelope = assertPluginAccountStorageEnvelopeForModeV1(parsed.data.content, encryption.mode);
+                    const readPredecessorHistory = encryption.readPredecessorHistory;
                     row = envelope.t === 'plain'
                         ? envelope.v
                         : encryption.material
-                            ? openPluginAccountStoragePrivatePayloadV1({ material: encryption.material, ciphertext: envelope.c })
+                            ? await openPluginAccountStoragePrivatePayloadWithHistoryV1({
+                                material: encryption.material, ciphertext: envelope.c,
+                                readPredecessorHistory: readPredecessorHistory && (() => readPredecessorHistory(signal)),
+                            })
                             : null;
                 } catch {
                     row = null;
@@ -2154,7 +2151,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
 
             const readAccountKvSnapshot = async (operationSignal?: AbortSignal, fresh = false): Promise<AccountKvSnapshot> => {
                 const credentials = await currentCredentials(operationSignal);
-                const encryption = await currentKvEncryption(credentials, operationSignal, 'observed');
+                const encryption = await currentEncryption(credentials, operationSignal, 'observed');
                 const signal = signalFor(operationSignal);
                 const url = accountKvUrl();
                 const accountScopeKey = resolveBoundScopeKey();
@@ -2163,8 +2160,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 try {
                     signal.throwIfAborted();
                     if (!transport || accountScopeKey === null) {
-                        snapshot = openKvResponse(await http.get(url,
-                            await accountRequestConfig(credentials, signal, { method: 'GET', path: accountKvPath })), encryption);
+                        snapshot = await openKvResponse(await http.get(url,
+                            await accountRequestConfig(credentials, signal, { method: 'GET', path: accountKvPath })), encryption, signal);
                     } else {
                         let states = kvReadStatesByTransport.get(transport);
                         if (!states) {
@@ -2189,7 +2186,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                                 // Each borrower retains its own invocation cancellation.
                                 const result = accountRequestConfig(credentials, controller.signal, { method: 'GET', path: accountKvPath })
                                     .then(config => http.get(url, config))
-                                    .then(response => openKvResponse(response, encryption));
+                                    .then(response => openKvResponse(response, encryption, controller.signal));
                                 const observed = state;
                                 const created = { result, controller, borrowers: 0 };
                                 state.pending = created;
@@ -2230,7 +2227,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             }>): Promise<'updated' | 'conflict'> => {
                 // Final sealing keeps a fresh Home witness even when opening
                 // the row borrowed the incumbent subscription's identity.
-                const encryption = await currentKvEncryption(input.snapshot.credentials, input.operationSignal);
+                const encryption = await currentEncryption(input.snapshot.credentials, input.operationSignal);
                 await assertCurrentAccount(input.snapshot.credentials, input.operationSignal);
                 let content: unknown;
                 try {
@@ -2244,6 +2241,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                                     material: encryption.material ?? (() => {
                                         throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account encryption material is unavailable');
                                     })(),
+                                    writePolicy: encryption.writePolicy,
                                     payload: PluginAccountStorageRowV1Schema.parse(input.row),
                                     randomBytes,
                                 }),

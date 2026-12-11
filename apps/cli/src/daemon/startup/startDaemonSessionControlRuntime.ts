@@ -2208,9 +2208,6 @@ export async function startDaemonSessionControlRuntime(
   if (!params.externalActionAccountId) subscribeRuntimeAuthQuota(providerAccountUsageStore);
   const providerAccountUsagePersistence =
     createProviderAccountUsagePersistenceScheduler({
-      api: {
-        getAccountEncryptionMode: options => params.api.getAccountEncryptionMode(options),
-      },
       credentials: params.credentials,
       randomBytes,
       serverScope: configuration.activeServerDir,

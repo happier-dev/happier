@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { ACCOUNT_EMAIL_CHANGE_PATH_V1, ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1, ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_SECURITY_PATH_V1, ACCOUNT_SECURITY_RECOVERY_ROTATION_ACCEPT_V1, NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1, AccountEmailChangeCompleteRequestV1Schema, AccountEmailChangeRequestV1Schema, AccountEmailChangeRequestResponseV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordEnrollEmailRequestV1Schema, AccountPasswordRemoveRequestV1Schema, AccountSecurityGetRequestV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema, AccountPasswordMutationResponseV1Schema, PasswordMutationPreparationRequestV1Schema, PasswordMutationPreparationResponseV1Schema, PlainPasswordResetSubmitRequestV1Schema, PlainPasswordResetSubmitResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { createPasswordCredentialTargetDigestV1, createPasswordCredentialMutationDigestV1, type PasswordCredentialMutationV1 } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
@@ -229,7 +228,7 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
         if (request.validationError) return reply.code(400).send({ error: "invalid_request" });
         const row = await db.account.findUnique({
             where: { id: request.userId },
-            select: { encryptionMode: true, publicKey: true, ...(pqcWriterActivationEnabled ? { pqSigningPublicKey: true, xWingContentPublicKey: true } : {}), AccountIdentity: { where: { provider: "email" }, select: { providerUserId: true } }, AccountPasswordCredential: { select: { revision: true, credential: true } } },
+            select: { encryptionMode: true, publicKey: true, ...({ pqSigningPublicKey: true, xWingContentPublicKey: true }), AccountIdentity: { where: { provider: "email" }, select: { providerUserId: true } }, AccountPasswordCredential: { select: { revision: true, credential: true } } },
         });
         if (!row) return reply.code(404).send({ error: "not_found" });
         if (row.encryptionMode !== "plain" && row.encryptionMode !== "e2ee") {
@@ -242,8 +241,7 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
                 return reply.code(409).send({ error: "credential_inconsistent" });
             }
         }
-        const recoveryKeyRotation = pqcWriterActivationEnabled
-            && request.headers.accept === ACCOUNT_SECURITY_RECOVERY_ROTATION_ACCEPT_V1
+        const recoveryKeyRotation = request.headers.accept === ACCOUNT_SECURITY_RECOVERY_ROTATION_ACCEPT_V1
             && row.encryptionMode === 'e2ee' && row.pqSigningPublicKey
             && row.xWingContentPublicKey && request.authAuthority === 'present_user' && request.authSignInId
             ? { recoveryKeyRotation: 'available' as const } : {};

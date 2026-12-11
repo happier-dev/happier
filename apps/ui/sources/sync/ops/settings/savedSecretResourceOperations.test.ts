@@ -6,7 +6,6 @@ import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import tweetnacl from 'tweetnacl';
 import React from 'react';
 import { act } from 'react-test-renderer';
@@ -27,7 +26,7 @@ import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '
 import { SavedSecretResourceMaterialsResponseV1Schema, formatSavedSecretCatalogFingerprintV1, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, sealProfileRecordContentV1, type ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
-import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -42,7 +41,7 @@ import { socketRpcCodec } from '@happier-dev/sync-client';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -235,7 +234,7 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { ask?: bo
         if (persistedMode === 'plain') return { t: 'plain', v: raw };
         const material = resolveAccountScopedCryptoMaterialFromCredentials(serverCredentials);
         if (!material) throw new Error('Expected genuine E2EE Settings material');
-        return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: raw, randomBytes: tweetnacl.randomBytes }) };
+        return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material, payload: raw, randomBytes: tweetnacl.randomBytes }) };
     };
     connection = await restoreServerAccountForTest({ serverUrl: `https://saved-secret-operations-${mode}${home}.test`,
         serverIdentityId: `srv_secret_operations_${mode}${home}`, accountId, credentials,
@@ -533,7 +532,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         let repaired = 0;
         let repairEnvelope: string | undefined;
         let ownerEnvelope: string | undefined;
-        const protectedWrite = pqcWriterActivationEnabled && mode === 'e2ee';
+        const protectedWrite = mode === 'e2ee';
         const teamRecovery = new Uint8Array(32).fill(19);
         const ownerProof = protectedWrite ? await enrollFixtureRecipient(account.homeId, account.scope.accountId, new Uint8Array(32).fill(24)) : null;
         const teamProof = protectedWrite ? await enrollFixtureRecipient(account.homeId, recipient.recipient.account.accountId, teamRecovery) : null;
@@ -584,7 +583,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         expect(account.writes.filter(write => write.path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'])).toHaveLength(1);
         expect(account.resources.get(resourceId)).toBe(original);
         expect(repaired).toBe(mode === 'e2ee' ? 1 : 0);
-        if (pqcWriterActivationEnabled && mode === 'e2ee') {
+        if (mode === 'e2ee') {
             expect({
                 owner: readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(ownerEnvelope ?? '')),
                 repair: readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(repairEnvelope ?? '')),
@@ -1760,7 +1759,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             v: 1, id: 'notification-webhook', kind: 'webhook', url: 'https://notifications.example.test/hook',
             topics: {}, signingSecretRef: null,
         }] });
-        const content = sealNotificationChannelCatalogContentV1({ record, mode: 'plain', material: null });
+        const content = sealNotificationChannelCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, record, mode: 'plain', material: null });
         account.catalogRows.set(NOTIFICATION_CHANNELS_ROUTE_V1, { status: 'present', revision: 12, content });
         const draft = { id: 'unprepared-notification-draft', name: 'Signing key', kind: 'token' as const,
             encryptedValue: { _isSecretValue: true as const, value: 'new-signing-key' }, createdAt: 10, updatedAt: 10 };
@@ -1800,7 +1799,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             v: 1, id: 'notification-webhook', kind: 'webhook', url: 'https://notifications.example.test/hook',
             topics: {}, signingSecretRef: null,
         }] });
-        const content = sealNotificationChannelCatalogContentV1({ record, mode: capturedCrypto.accountMode, material: capturedCrypto.material });
+        const content = sealNotificationChannelCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, record, mode: capturedCrypto.accountMode, material: capturedCrypto.material });
         account.catalogRows.set(NOTIFICATION_CHANNELS_ROUTE_V1, { status: 'present', revision: 12, content });
         const originalSettings = account.raw;
         const draft = { id: 'notification-signing-draft', name: 'Signing key', kind: 'token' as const,
@@ -2196,7 +2195,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             id: 'atomic-ssh-host', name: 'SSH host', createdAt: 1, updatedAt: 2, lastUsedAt: null,
             ssh: { target: 'user@host.example.test', authMode: 'password', passwordSecretRef: null },
         }] });
-        const content = sealRemoteHostCatalogContentV1({ record, mode: capturedCrypto.accountMode, material: capturedCrypto.material });
+        const content = sealRemoteHostCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, record, mode: capturedCrypto.accountMode, material: capturedCrypto.material });
         account.catalogRows.set(REMOTE_HOST_ROWS_ROUTE_V1, { status: 'present', revision: 14, content });
         const originalSettings = account.raw;
         const draft = { id: 'atomic-ssh-password', name: 'SSH password', kind: 'password' as const,
@@ -2261,7 +2260,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             id: 'unclassified-ssh-host', name: 'SSH host', createdAt: 1, updatedAt: 2, lastUsedAt: null,
             ssh: { target: 'user@host.example.test', authMode: 'agent' },
         }] });
-        const content = sealRemoteHostCatalogContentV1({ record, mode: 'plain', material: null });
+        const content = sealRemoteHostCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, record, mode: 'plain', material: null });
         account.catalogRows.set(REMOTE_HOST_ROWS_ROUTE_V1, { status: 'present', revision: 14, content });
         const draft = { id: 'unclassified-ssh-password', name: 'SSH password', kind: 'password' as const,
             encryptedValue: { _isSecretValue: true as const, value: 'new-ssh-password' }, createdAt: 10, updatedAt: 10 };
@@ -2385,14 +2384,14 @@ describe('Saved Secret operations through their real Account and Action owners',
         const record = ProfileRecordV1Schema.parse({ v: 1, id: 'full-unknown-profile', enabled: true, promptStack: [],
             definition: { kind: 'legacy', profile: { id: 'full-unknown-profile', name: 'Profile', environmentVariables: [], createdAt: 1, updatedAt: 1 } },
             secretBindings: {} });
-        const profileContent = sealProfileRecordContentV1({ record, mode, material: crypto.material, randomBytes: tweetnacl.randomBytes });
+        const profileContent = sealProfileRecordContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, record, mode, material: crypto.material, randomBytes: tweetnacl.randomBytes });
         account.rows.push({ id: record.id, revision: 2, content: profileContent });
         const notification = NotificationChannelCatalogRecordV1Schema.parse({ v: 1, channels: [{ v: 1,
             id: 'unknown-signing-channel', kind: 'webhook', url: 'https://notifications.example.test/unknown', topics: {}, signingSecretRef: null }] });
         const hosts = RemoteHostCatalogRecordV1Schema.parse({ v: 1, hosts: [{ id: 'unknown-ssh-host', name: 'SSH',
             createdAt: 1, updatedAt: 1, lastUsedAt: null, ssh: { target: 'user@host.example.test', authMode: 'password', passwordSecretRef: null } }] });
-        const notificationContent = sealNotificationChannelCatalogContentV1({ record: notification, mode, material: crypto.material });
-        const hostContent = sealRemoteHostCatalogContentV1({ record: hosts, mode, material: crypto.material });
+        const notificationContent = sealNotificationChannelCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, record: notification, mode, material: crypto.material });
+        const hostContent = sealRemoteHostCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, record: hosts, mode, material: crypto.material });
         account.catalogRows.set(NOTIFICATION_CHANNELS_ROUTE_V1, { status: 'present', revision: 12, content: notificationContent });
         account.catalogRows.set(REMOTE_HOST_ROWS_ROUTE_V1, { status: 'present', revision: 14, content: hostContent });
         const original = account.raw;
@@ -2463,6 +2462,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         const path = '/v1/account/entity-rows/mcp';
         await withProfileAccount(account.scope, undefined, async (_context, accountMode, material) => {
             account.catalogRows.set(path, { status: 'present', revision: 4, content: sealMcpServerCatalogContentV1({
+                writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE,
                 mode: accountMode, material, catalog: McpServerCatalogV1Schema.parse({ v: 1, servers: [], bindings: [] }), randomBytes: tweetnacl.randomBytes,
             }) });
         });
@@ -3213,7 +3213,7 @@ describe('Saved Secret operations through their real Account and Action owners',
                 API_KEY: { t: 'savedSecret', secretId: legacy.id },
             }, createdAt: 1, updatedAt: 1 }], bindings: [] });
         if (activeMcp) account.catalogRows.set('/v1/account/entity-rows/mcp', { status: 'present', revision: 7,
-            content: sealMcpServerCatalogContentV1({ mode: 'plain', material: null, catalog: mcp, randomBytes: tweetnacl.randomBytes }) });
+            content: sealMcpServerCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'plain', material: null, catalog: mcp, randomBytes: tweetnacl.randomBytes }) });
         expect(readSavedSecretTransferSourceV1(account.raw).secrets).toEqual([legacy]);
         expect(await withProfileAccount(account.scope, undefined, (context, mode) =>
             captureSavedSecretReferenceStateInContext(context, mode))).toMatchObject({ ok: true });
@@ -3609,7 +3609,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             topics: {}, signingSecretRef: ref,
         }] });
         const content = await withProfileAccount(account.scope, undefined, async (_context, accountMode, material) =>
-            sealNotificationChannelCatalogContentV1({ record, mode: accountMode, material }));
+            sealNotificationChannelCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, record, mode: accountMode, material }));
         account.catalogRows.set(NOTIFICATION_CHANNELS_ROUTE_V1, status === 'present'
             ? { status, revision: 12, content }
             : status === 'deleted' ? { status, revision: 12 } : { status });
@@ -3636,7 +3636,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             id: 'registry:private', title: 'Private', format: 'git', kinds: ['skill'], url: 'https://github.com/acme/private',
             enabled: false, addedAt: 1, token: { secretRef: ref } }] });
         const content = await withProfileAccount(account.scope, undefined, async (_context, accountMode, material) =>
-            sealPromptLibraryContentV1({ record: { key: 'registry-sources', value: record }, mode: accountMode, material }));
+            sealPromptLibraryContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, record: { key: 'registry-sources', value: record }, mode: accountMode, material }));
         account.catalogRows.set('/v1/account/entity-rows/prompt-library/registry-sources', { status: 'present', revision: 12, content });
         const captured = await withProfileAccount(account.scope, undefined, (context, accountMode) =>
             captureSavedSecretReferenceStateInContext(context, accountMode));
@@ -3716,7 +3716,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             ssh: { target: 'user@host.example.test', authMode: 'password', passwordSecretRef: ref },
         }] });
         const content = await withProfileAccount(account.scope, undefined, async (_context, accountMode, material) =>
-            sealRemoteHostCatalogContentV1({ record, mode: accountMode, material }));
+            sealRemoteHostCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, record, mode: accountMode, material }));
         account.catalogRows.set(REMOTE_HOST_ROWS_ROUTE_V1, status === 'present'
             ? { status, revision: 14, content }
             : status === 'deleted' ? { status, revision: 14 } : { status });

@@ -4,7 +4,7 @@ import React from 'react';
 import { act } from 'react-test-renderer';
 import {
     ActionsSettingsV1Schema} from '@happier-dev/protocol/actions/actionSettings';
-import {
+import { admitAccountWritePolicy,
     openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext} from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/sync-client';
 import {
@@ -252,7 +252,7 @@ describe('default Account Security Action transport', () => {
             if (!authorityCredentialWrite) throw new Error('Device storage refused historical material fixture');
         }
         const content = (encrypted: boolean, payload: Record<string, unknown>) => encrypted
-            ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload,
+            ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material, payload,
                 randomBytes: length => new Uint8Array(length).fill(4) }) }
             : { t: 'plain', v: payload };
         const currentness = custody === 'active' ? createAccountEncryptionCurrentnessFixtureForCredentials(credentials)

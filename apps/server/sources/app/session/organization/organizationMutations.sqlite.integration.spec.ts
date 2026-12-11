@@ -1,4 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -27,7 +29,7 @@ import { createPresentUserSessionAccessAuthentication } from "@/app/session/acce
 import { observePrismaReads } from "@/testkit/observePrismaReads";
 import type { Tx } from "@/storage/inTx";
 
-import { setSessionTagAssignments } from "./organizationMutations";
+import { setSessionTagAssignments, upsertSessionOrganizationTag } from "./organizationMutations";
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchResponseV1Schema } from "@happier-dev/protocol/sessions/organization/batch";
 import { hashSessionOrganizationKey } from "./hashKeys";
 
@@ -60,6 +62,25 @@ describe("session organization mutations on SQLite", () => {
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it('preserves historical tag display while refusing new predecessor display after rotation', async () => {
+        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
+        const oldDisplay = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'session_organization_display',
+            material: { type: 'dataKey', machineKey: randomBytes(32) }, payload: { label: 'historical' }, randomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }) };
+        const stamp = new Date();
+        const newDisplay = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'session_organization_display',
+            material: { type: 'contentRoot', contentRoot: randomBytes(32) }, payload: { label: 'current' }, randomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: stamp.getTime() }) }) };
+        const upsert = (display: typeof oldDisplay) => upsertSessionOrganizationTag({ accountId: account.id,
+            request: { tagKey: 'private-tag', sortKey: 'a', display } });
+        expect(await upsert(oldDisplay)).toMatchObject({ tag: { display: oldDisplay } });
+        await db.account.update({ where: { id: account.id }, data: { accountScopedWriteV2At: stamp } });
+        expect(await upsert(oldDisplay)).toEqual({ error: 'invalid-display-envelope' });
+        expect(await db.sessionOrganizationTag.findFirstOrThrow({ where: { accountId: account.id } }))
+            .toMatchObject({ displayDbValue: JSON.stringify(oldDisplay) });
+        expect(await upsert(newDisplay)).toMatchObject({ tag: { display: newDisplay } });
     });
 
     it('replaces a 50-entry organization order with bounded SQL writes', async () => {

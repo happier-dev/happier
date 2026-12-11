@@ -2,7 +2,6 @@ import { encodeBase64 } from 'privacy-kit';
 import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1 } from '@happier-dev/protocol/changes';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import type { MachineAccessRecipientCensusResponseV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { TeamRoleV1 } from '@happier-dev/protocol/teams';
 import { iterateResourceGrantPrincipalAccountIdsFromFacts, type ResourceGrantPrincipalFacts } from '@/app/teams/resourceGrantAccess';
@@ -171,7 +170,7 @@ function projectMachineRecipientWork(account: RecipientReadinessRow, envelope: R
     ownerFingerprint: string | null, readiness: AccountRecipientEnvelopeReadiness,
     currentRecipient: CurrentAccountResourceRecipient | undefined): Recipient {
     const publicFingerprint = readiness.status === 'available' ? readiness.binding.contentPublicKeyFingerprint : null;
-    const currentKey = readMachineRecipientEnvelope(envelope, ownerFingerprint, () => readiness, currentRecipient, !pqcWriterActivationEnabled);
+    const currentKey = readMachineRecipientEnvelope(envelope, ownerFingerprint, () => readiness, currentRecipient, false);
     const current = currentKey !== null;
     return { recipientAccountId: account.id, contentKey: projectRecipientContentKey(account, readiness),
         contentPublicKeyFingerprint: publicFingerprint, current,
@@ -226,7 +225,7 @@ export async function readMachineRecipientWorkSummariesInTx(tx: Tx, input: Recip
             const current = currentByMachine.get(row.machineId) ?? new Set<string>();
             if (current.has(row.id)) continue;
             summary.pending = readMachineRecipientEnvelope(row, input.ownerFingerprints.get(row.machineId) ?? null,
-                () => readinessFor(row), otherRecipients.get(row.id), !pqcWriterActivationEnabled) === null;
+                () => readinessFor(row), otherRecipients.get(row.id), false) === null;
             if (!summary.pending) {
                 current.add(row.id);
                 currentByMachine.set(row.machineId, current);

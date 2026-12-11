@@ -9,7 +9,7 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExec
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
-import { deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { mutateMachineAdminAccessV1, readMachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
@@ -180,7 +180,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
     if (path.endsWith('/v2/account/settings')) {
       return { status: 200, data: { version: 1,
         content: mode === 'plain' ? { t: 'plain', v: {} } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-          writeRule: 'predecessor',
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
           kind: 'account_settings', material: { type: 'legacy', secret }, payload: {}, randomBytes: nacl.randomBytes }) } } };
     }
     if (path.endsWith(`/v2/sessions/${sourceSession.id}`)) return { status: 200, data: { session: sourceSession } };

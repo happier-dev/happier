@@ -8,13 +8,13 @@ import {
     getQualifiedConnectedAccountQuotaV4,
     getQualifiedConnectedAccountCredentialV4,
 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { createServerFetchForActiveServer, type ExpectedActiveServerFetchBasis } from '@/sync/http/client';
 import type { ProviderAccountUsageOrganizationContext } from '@happier-dev/protocol/connect/accountUsage';
 import { openQualifiedConnectedAccountQuotaResponseV4, type QualifiedConnectedAccountQuotaSnapshotV4, type QualifiedConnectedAccountQuotaResponseV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { ProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
+import { createProviderAccountUsageRecoveryReader } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -24,7 +24,7 @@ import { doesMachineAdministrationTargetMatchActiveAccount, resolveFreshMachineA
 import { storage } from '@/sync/domains/state/storageStore';
 import { parseToken } from '@/utils/auth/parseToken';
 import { fetchAccountEncryptionMode } from './apiAccountEncryptionMode';
-import { createProviderAccountDaySummaryBatch, getAddressedProviderAccountUsageRecord, openAddressedProviderAccountUsageRecord } from './apiProviderAccountUsage';
+import { createProviderAccountDaySummaryBatch, getAddressedProviderAccountUsageRecord, openAddressedProviderAccountUsageRecord, resolveActiveProviderAccountUsageStorage } from './apiProviderAccountUsage';
 import { projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { resolveConnectedServicePlanLabel } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 
@@ -95,20 +95,22 @@ export async function readQualifiedConnectedAccountQuota(
     diagnostics?: QualifiedConnectedAccountQuotaSnapshotV4['diagnostics'];
     refreshRequestedAt?: number;
 }> | null> {
+    const hasContentCredential = !isTokenOnlyAuthCredentials(context.credentials);
+    const readStorage = () => resolveActiveProviderAccountUsageStorage(context.credentials, context.serverBasis);
+    let accountStorageRead: ReturnType<typeof readStorage> | undefined;
     if (recordId) {
-        const modePromise = fetchAccountEncryptionMode(context.credentials, {
+        const storagePromise = hasContentCredential ? (accountStorageRead = readStorage()) : fetchAccountEncryptionMode(context.credentials, {
             usage: 'identity', request: createServerFetchForActiveServer(context.serverBasis, { credentials: context.credentials }),
-        });
+        }).then(({ mode }) => mode);
         // Prevent an unhandled rejection if the addressed record falls through to the qualified route.
-        void modePromise.catch(() => undefined);
+        void storagePromise.catch(() => undefined);
         const record = await getAddressedProviderAccountUsageRecord(context.credentials, recordId, {
             expectedActiveServer: context.serverBasis,
         });
         // Source withdrawal and storage recovery still require the original
         // qualified read, which carries the server's typed refusal.
         if (record?.sources.some(source => sameQualifiedConnectedAccountRef(source.ref, context.ref))) {
-            const { mode } = await modePromise;
-            const opened = openAddressedProviderAccountUsageRecord(context.credentials, recordId, mode, record);
+            const opened = await openAddressedProviderAccountUsageRecord(recordId, record, await storagePromise);
             const snapshot = projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4({ snapshot: opened, ref: context.ref });
             return presentQualifiedQuota(snapshot, recordId, record.metadata);
         }
@@ -140,16 +142,13 @@ export async function readQualifiedConnectedAccountQuota(
             status: 'unavailable',
         };
     }
-    const material = isTokenOnlyAuthCredentials(context.credentials)
-        ? null
-        : resolveAccountScopedCryptoMaterialFromCredentials(
-            context.credentials,
-        );
-    const opened = openQualifiedConnectedAccountQuotaResponseV4({
-        response,
-        expectedRef: context.ref,
-        material,
-    });
+    const accountStorage = response.content.t === 'encrypted' && hasContentCredential
+        ? await (accountStorageRead ?? readStorage()) : undefined;
+    const recovery = createProviderAccountUsageRecoveryReader(accountStorage?.readPredecessorHistory);
+    const opened = await recovery.open(predecessorHistory => openQualifiedConnectedAccountQuotaResponseV4({
+        response, expectedRef: context.ref, material: accountStorage?.material, predecessorHistory,
+        ...(accountStorage?.mode === 'e2ee' ? { requireDecryptable: true } : {}),
+    })).finally(recovery.dispose);
     if (!opened) {
         throw Object.assign(
             new Error('qualified_connected_account_quota_invalid'),

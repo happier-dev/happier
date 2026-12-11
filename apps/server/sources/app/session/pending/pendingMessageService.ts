@@ -1,5 +1,4 @@
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { readOwnSessionContentRootTargetInTx } from '@/app/session/create/readOwnSessionContentRootTargetInTx';
 import { hasProtectedSessionOwnerEnvelopeInTx } from '@/app/session/encryption/sessionDataKeyEnvelopePersistence';
 import { decodeStoredSessionMessage } from "@/storage/sessionMessageContent";
@@ -1298,7 +1297,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             }
             if (requesterBootstrap) {
                 const usesOwnRoot = requesterBootstrap.kind === 'own_content_root_v1';
-                const hasProtectedOwner = pqcWriterActivationEnabled && session.encryptionMode === 'e2ee' && await hasProtectedSessionOwnerEnvelopeInTx(tx, {
+                const hasProtectedOwner = session.encryptionMode === 'e2ee' && await hasProtectedSessionOwnerEnvelopeInTx(tx, {
                     sessionId, ownerAccountId: session.accountId,
                 });
                 if (usesOwnRoot !== hasProtectedOwner || (usesOwnRoot && (!transactionAdmittedTarget || await readOwnSessionContentRootTargetInTx(tx, transactionAdmittedTarget) !== 'ready'))) {

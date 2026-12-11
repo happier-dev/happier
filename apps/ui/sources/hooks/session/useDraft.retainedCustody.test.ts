@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { act } from 'react-test-renderer';
@@ -176,7 +177,7 @@ describe('useDraft retained custody', () => {
                     runtime: {
                         transport: createApiSessionDraftsTransport({ request: async (path) => path === SESSION_DRAFT_V2_ROUTE_READ
                             ? Response.json({ status: 'present', record: remoteRecord }) : new Response('{}', { status: 404 }) }),
-                        cipher: createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+                        cipher: createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
                             getSessionContext: (id) => sessions.get(id)?.encryptionMode === 'plain' ? { mode: 'plain' } : null,
                             randomBytes: (length) => crypto.getRandomValues(new Uint8Array(length)) }),
                     },

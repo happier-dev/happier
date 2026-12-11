@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -229,6 +230,7 @@ describe('qualified first-party spawn credential authority', () => {
     const serviceId = `${service.pluginId}/${service.localId}`;
     const rejected = state === 'rejected' || state === 'stored_rejected' || state === 'stored_rejected_refresh_window';
     const content = sealQualifiedConnectedAccountContentEnvelope({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'credential', accountMode: 'e2ee', material: credentials.encryption,
       payload: { v: 1, values: { accessToken: 'fixture-access', refreshToken: 'fixture-refresh',
         idToken: 'fixture-id', providerAccountId: 'fixture-account',
@@ -428,6 +430,7 @@ fi
         bindingKind: 'group_member', groupId: group.ref.groupId, groupGeneration: group.generation }] });
     }
     const content = sealQualifiedConnectedAccountContentEnvelope({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'credential', accountMode: 'e2ee', material: credentials.encryption,
       payload: { v: 1, values: { accessToken: 'fixture-access', refreshToken: 'fixture-refresh',
         idToken: 'fixture-id', providerAccountId: 'fixture-account', expiresAtMs: String(now + 3_600_000) } },
@@ -568,6 +571,7 @@ fi
     const expiresAt = Date.now() + 3_600_000;
     const account = { service: selectedService, accountId: sessionId };
     const content = sealQualifiedConnectedAccountContentEnvelope({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'credential', accountMode: 'e2ee', material: credentials.encryption,
       payload: { v: 1, values: { accessToken: 'fixture-access', refreshToken: 'fixture-refresh', idToken: 'fixture-id', providerAccountId: 'fixture-account', expiresAtMs: String(Date.now() + 3_600_000) } },
       randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -1018,6 +1022,7 @@ fi
     const backup = { service, accountId: `${account.accountId}-backup` };
     groupActiveAccount = groupRecovery ? account : null;
     const content = sealQualifiedConnectedAccountContentEnvelope({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'credential', accountMode: 'e2ee', material: credentials.encryption,
       payload: { v: 1, values: { accessToken: 'fixture-access', refreshToken: 'fixture-refresh', idToken: 'fixture-id', providerAccountId: 'fixture-account', expiresAtMs: String(Date.now() + 3_600_000) } },
       randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -1158,7 +1163,7 @@ fi
 
   it('materializes retained released 0.2 credential data through the qualified reader', async () => {
     const record = buildConnectedServiceCredentialRecord({ now: 10, serviceId: 'openai-codex', profileId: 'legacy', kind: 'oauth', expiresAt: null, oauth: { accessToken: 'legacy-access', refreshToken: 'legacy-refresh', idToken: 'legacy-id', scope: null, tokenType: null, providerAccountId: 'legacy-account', providerEmail: null } });
-    const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'connected_service_credential', material: credentials.encryption, payload: record, randomBytes: (length) => new Uint8Array(length).fill(4) });
+    const ciphertext = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'connected_service_credential', material: credentials.encryption, payload: record, randomBytes: (length) => new Uint8Array(length).fill(4) });
     const legacyRead = vi.fn(async () => { throw new Error('Unexpected legacy credential projection'); });
     const account = { service, accountId: 'legacy' };
     const http = vi.spyOn(axios, 'get').mockImplementation(async (url) => {

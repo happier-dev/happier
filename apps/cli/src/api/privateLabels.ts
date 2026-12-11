@@ -2,7 +2,6 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import tweetnacl from 'tweetnacl';
 
 import { sealSavedSecretResourceRecipientEnvelopesV1, type AccountResourceSealActorV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { fetchServerFeaturesSnapshot, readAuthenticatedServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
@@ -141,7 +140,7 @@ export async function prepareCliPrivateLabels(input: Omit<PrepareCliPrivateLabel
   });
   try {
     if (census.contentEncryptionMode !== input.accountMode) throw new CliPrivateLabelError();
-    const homeId = pqcWriterActivationEnabled && input.accountMode === 'e2ee'
+    const homeId = input.accountMode === 'e2ee'
       ? input.homeId ?? (input.recipientCensusPath === PRIVATE_LABEL_RECIPIENT_CENSUS_PATH
         ? readAuthenticatedServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
           serverUrl: input.endpoint, token: input.token, signal: input.signal,
@@ -154,7 +153,7 @@ export async function prepareCliPrivateLabels(input: Omit<PrepareCliPrivateLabel
         labels.push(sealPrivateLabelV1({ mode: 'plain', binding: label.binding, value: label.value }));
         continue;
       }
-      if (pqcWriterActivationEnabled && !input.accountId) throw new CliPrivateLabelError();
+      if (!input.accountId) throw new CliPrivateLabelError();
       const dataKey = tweetnacl.randomBytes(tweetnacl.secretbox.keyLength);
       try {
         const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({

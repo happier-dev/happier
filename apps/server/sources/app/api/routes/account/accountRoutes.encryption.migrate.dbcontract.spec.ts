@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
@@ -102,6 +103,7 @@ const SESSION_OWNER_MATERIAL = {
 } as const;
 const SOURCE_SESSION_OWNER_METADATA =
     sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: SESSION_OWNER_MATERIAL,
         ownerMetadata: { v: 1 },
         randomBytes: (length) =>

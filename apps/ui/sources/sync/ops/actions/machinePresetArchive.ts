@@ -1,6 +1,5 @@
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { ManagedMachinePresetGetResultV1Schema, type ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { projectManagedMachinePresetForRecipientV1, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { MachinePresetActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
@@ -160,11 +159,6 @@ async function withPresetCustody<TResult>(account: LazyActionAccountContext, pre
     const custody = await requirePresetCustody(account, preset, signal);
     try {
         if (custody.mode === 'plain') return await run({ mode: 'plain' });
-        if (pqcWriterActivationEnabled) {
-            return await run({ mode: 'e2ee', accountId: custody.accountId, openDataKey: custody.openCurrentDataKey, randomBytes: getRandomBytes });
-        }
-        const result = custody.withAccountKey(key => run({ mode: 'e2ee', ...key, randomBytes: getRandomBytes }));
-        if (!result) throw new ManagedMachineControllerError('credential_unavailable');
-        return await result;
+        return await run({ mode: 'e2ee', accountId: custody.accountId, openDataKey: custody.openCurrentDataKey, randomBytes: getRandomBytes });
     } finally { custody.dispose(); }
 }

@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createHash } from 'node:crypto';
 import type { ArtifactSignedInLink } from '@prisma/client';
@@ -105,7 +104,7 @@ export async function prepareArtifactSignedInLinkJoin(input: Readonly<{ actorAcc
         const recipient = await tx.account.findUnique({ where: { id: input.actorAccountId }, select: RECIPIENT_READINESS_SELECT });
         if (!recipient) return null;
         const { link, opened, mode } = current;
-        const currentRecipient = pqcWriterActivationEnabled && mode === 'e2ee'
+        const currentRecipient = mode === 'e2ee'
             ? (await readCurrentAccountResourceRecipientsInTx(tx, [recipient.id])).get(recipient.id) : undefined;
         const value: ArtifactSignedInLinkJoinReadV1 = { artifactId: link.artifactId, authorAccountId: link.artifact.accountId,
             recipientAccountId: input.actorAccountId, recipientContentKey: projectRecipientContentKey(recipient, deriveAccountRecipientEnvelopeReadinessFromRow(recipient)),

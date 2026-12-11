@@ -48,7 +48,7 @@ it.each(['plain', 'e2ee'] as const)('writes and re-saves a retained Workflow fil
     resolveEncryption: async () => mode === 'plain'
       ? { kind: 'available' as const, witness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null } }
       : { kind: 'available' as const, witness: { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'current' },
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(44) } }) },
     randomBytes: (length: number) => new Uint8Array(length).fill(45), newId: () => `writer-${++nextId}`,
     resolveWorkflow: async () => ({ definition }),
@@ -86,7 +86,7 @@ it.each(['plain', 'e2ee'] as const)('writes and re-saves a retained Workflow fil
   const encryption = await params.resolveEncryption();
   const oldEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
     ...(isAvailableE2eeAutomationAccountEncryptionV1(encryption)
-      ? { mode: 'e2ee' as const, writeRule: 'predecessor' as const, material: encryption.material.material, randomBytes: params.randomBytes }
+      ? { mode: 'e2ee' as const, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: encryption.material.material, randomBytes: params.randomBytes }
       : { mode: 'plain' as const }),
     definition: authoredTrigger,
     binding: { v: 1, automationId, triggerId, triggerRevision: 0, triggerKind: 'action' },

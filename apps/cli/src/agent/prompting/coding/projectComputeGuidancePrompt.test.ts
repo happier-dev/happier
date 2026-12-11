@@ -9,6 +9,7 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/pr
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createPlainProjectAccountRefRow } from '@/workspaces/projectAccountRows.testkit';
 import { resolveEffectiveCodingPromptPlan } from './resolveEffectiveCodingPrompt';
@@ -184,9 +185,9 @@ describe('project compute guidance coding prompt injection', () => {
     try {
       // 1. Successful Home read
       await withStubHttpServer((req, res) => {
-        if (req.url === '/v1/account/encryption') {
+        if (req.url === '/v1/account/encryption/currentness') {
           res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ mode: 'plain', updatedAt: 0 }));
+          res.end(JSON.stringify(createAccountEncryptionCurrentnessFixture()));
           return;
         }
         if (req.url === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) {

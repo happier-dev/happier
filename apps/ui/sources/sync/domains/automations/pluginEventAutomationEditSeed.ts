@@ -3,8 +3,9 @@ import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automa
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema, type AutomationTriggerId, type AutomationTriggerRevision } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { PluginEventAutomationSetupResultV1Schema, type PluginEventAutomationSetupResultV1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { PluginWebhookEndpointIdV1Schema, type PluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
-import { openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { AUTOMATION_TRIGGER_DEFINITION_ACCOUNT_SCOPED_BLOB_KIND_V1, openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { createAccountScopedStoredContentHistoryReader, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { HomeMonitorStoredAutomationDefinitionV1Schema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import { AutomationPluginEventDefinitionTriggerSchema, type AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
@@ -76,7 +77,8 @@ export type HealthCheckMonitorPlacementEditSeed = Readonly<{
 
 export type PluginEventAutomationStoredContentAccess =
     | Readonly<{ mode: 'plain' }>
-    | Readonly<{ mode: 'e2ee'; material?: AccountScopedCryptoMaterial }>;
+    | Readonly<{ mode: 'e2ee'; material?: AccountScopedContentCryptoMaterial;
+        readPredecessorHistory?: ReadAccountScopedPredecessorHistory; predecessorHistory?: RecoverySelectedResealHistory }>;
 
 export type PluginEventAutomationPrivateDetail = Readonly<{
     trigger: PluginEventTriggerDetail;
@@ -126,14 +128,14 @@ function openPluginEventAutomationPrivateDetail(
     automationId: string,
     trigger: PluginEventTriggerDetail,
     access: PluginEventAutomationStoredContentAccess,
-): PluginEventAutomationPrivateDetail | null {
+    envelope: unknown,
+) {
     const revision = AutomationTriggerRevisionSchema.safeParse(trigger.revision);
     const sourceSelectorId = AutomationSourceSelectorIdV1Schema.safeParse(trigger.sourceSelectorId);
-    const envelope = parseStoredEnvelope(trigger.triggerDefinitionEnvelope);
-    if (!revision.success || !sourceSelectorId.success || envelope === null) return null;
+    if (!revision.success || !sourceSelectorId.success || envelope === null) return { status: 'invalid' as const, detail: null };
     const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({
         mode: access.mode,
-        ...(access.mode === 'e2ee' && access.material ? { material: access.material } : {}),
+        ...(access.mode === 'e2ee' ? { material: access.material, predecessorHistory: access.predecessorHistory } : {}),
         binding: {
             v: 1,
             automationId,
@@ -145,10 +147,10 @@ function openPluginEventAutomationPrivateDetail(
         },
         envelope,
     });
-    if (opened.kind !== 'available') return null;
+    if (opened.kind !== 'available') return { status: opened.kind === 'contentInvalid' ? 'unavailable' : 'invalid', detail: null } as const;
     const storedDefinition = createStoredReadSchema(AutomationEventTriggerDefinitionStoredPayloadV1Schema).safeParse(opened.definition);
-    if (!storedDefinition.success) return null;
-    return Object.freeze({ trigger, storedDefinition: storedDefinition.data });
+    if (!storedDefinition.success) return { status: 'invalid' as const, detail: null };
+    return { status: 'available' as const, detail: Object.freeze({ trigger, storedDefinition: storedDefinition.data }) };
 }
 
 /** Opens one exact trigger-scoped private definition; no representative row exists. */
@@ -158,7 +160,29 @@ export function readPluginEventAutomationPrivateDetail(
     access: PluginEventAutomationStoredContentAccess,
 ): PluginEventAutomationPrivateDetail | null {
     const trigger = readCurrentPluginEventTrigger(definition, triggerId);
-    return definition && trigger ? openPluginEventAutomationPrivateDetail(definition.id, trigger, access) : null;
+    return definition && trigger ? openPluginEventAutomationPrivateDetail(definition.id, trigger, access,
+        parseStoredEnvelope(trigger.triggerDefinitionEnvelope)).detail : null;
+}
+
+/** One editor or Saved Check projection shares a finite Account recovery lease. */
+export function createPluginEventAutomationPrivateDetailReader(access: PluginEventAutomationStoredContentAccess | null) {
+    const history = createAccountScopedStoredContentHistoryReader(access?.mode === 'e2ee' ? access.readPredecessorHistory : undefined);
+    const read = async (definition: AutomationDefinition, triggerId: string): Promise<PluginEventAutomationPrivateDetail | null> => {
+        const trigger = readCurrentPluginEventTrigger(definition, triggerId);
+        if (!trigger || !access) return null;
+        const content = parseStoredEnvelope(trigger.triggerDefinitionEnvelope);
+        const opened = await history.open({ kind: AUTOMATION_TRIGGER_DEFINITION_ACCOUNT_SCOPED_BLOB_KIND_V1, mode: access.mode, content },
+            predecessorHistory => openPluginEventAutomationPrivateDetail(definition.id, trigger,
+                access.mode === 'e2ee' && predecessorHistory ? { ...access, predecessorHistory } : access, content));
+        return opened.detail;
+    };
+    return {
+        read,
+        async readEditSeed(definition: AutomationDefinition, triggerId: string) {
+            return projectPluginEventAutomationEditSeed(definition, await read(definition, triggerId));
+        },
+        dispose: history.dispose,
+    };
 }
 
 const storedHealthCheckSource = createStoredReadSchema(HealthCheckSourceConfigV1Schema);
@@ -186,7 +210,8 @@ export function readHealthCheckMonitorPlacementEditSeed(
     if (access.mode !== 'plain' || eventRef.pluginId !== status.pluginId || eventRef.localId !== status.localId
         || observation.kind === 'durablePush' || !observation.watcher) return null;
 
-    const privateDetail = openPluginEventAutomationPrivateDetail(definition.id, trigger, access);
+    const privateDetail = openPluginEventAutomationPrivateDetail(definition.id, trigger, access,
+        parseStoredEnvelope(trigger.triggerDefinitionEnvelope)).detail;
     if (!privateDetail) return null;
     const { v: _version, webhookRoutingSourceInstanceId: _routing, ...source } = privateDetail.storedDefinition;
     const parsedSource = storedHealthCheckSource.safeParse(source.sourceConfig);
@@ -234,7 +259,13 @@ export function readPluginEventAutomationEditSeed(
     triggerId: string,
     access: PluginEventAutomationStoredContentAccess,
 ): PluginEventAutomationEditSeed | null {
-    const privateDetail = readPluginEventAutomationPrivateDetail(definition, triggerId, access);
+    return projectPluginEventAutomationEditSeed(definition, readPluginEventAutomationPrivateDetail(definition, triggerId, access));
+}
+
+function projectPluginEventAutomationEditSeed(
+    definition: AutomationDefinition | null,
+    privateDetail: PluginEventAutomationPrivateDetail | null,
+): PluginEventAutomationEditSeed | null {
     if (!privateDetail || definition?.detail.kind !== 'available') return null;
     const detail = definition.detail.value;
     const { trigger, storedDefinition } = privateDetail;

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
@@ -76,7 +77,7 @@ describe('continueSessionWithReplay canonical creation delegation', () => {
     mocks.fetchSessionOrganizationPlacement.mockResolvedValue({ folderId: null, tagIds: [] });
     mocks.validateStoredAuthTokenAgainstActiveServer.mockResolvedValue({ state: 'valid' });
     mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1 });
-    const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: { token: 'token', encryption: null },
+    const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token: 'token', encryption: null },
       accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata: { path: '/tmp/project', host: 'fixture-host', flavor: 'codex' }, agentState: null });
     mocks.fetchSessionByIdCompat.mockResolvedValue(createCurrentSessionProjectionRecordFixture({
       ...createSessionNotificationContextFixture('parent-session'), encryptionMode: 'plain',

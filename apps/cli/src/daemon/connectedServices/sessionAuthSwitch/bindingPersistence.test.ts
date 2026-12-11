@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { openSessionOwnerMetadataEnvelopeV1, projectSessionOwnerCompatibilityViewV1,
@@ -19,7 +20,7 @@ const credentials = { token: 'account-projection-test', encryption: null };
 const plainCurrentness = { mode: 'plain', version: 1, signingKeyFingerprint: null,
   contentKeyFingerprint: null, updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } };
 function fixture() {
-  const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+  const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
     metadata: { path: '/repo', host: 'host', connectedServices: bindings }, agentState: null });
   return { id: 'sess_applied_account', encryptionMode: 'plain', metadataLayoutVersion: 1,
     metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, displayProjectionV1: fields.displayProjectionV1,

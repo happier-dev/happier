@@ -1,3 +1,5 @@
+import type { ReadyAccountEncryptionTransitionFence } from '@/app/encryption/accountEncryptionTransition';
+import { readAccountScopedTargetWritesRejectionInTx, readAccountScopedWritesRejectionInTx, type AccountScopedWritePolicyChanged } from '@/app/encryption/accountScopedWritePolicy';
 import { SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1, SESSION_DRAFT_SOCKET_EVENT, canonicalSessionDraftAddressV1, type SessionDraftExpectedRevisionV1 } from '@happier-dev/protocol/drafts/sessionDrafts';
 import { SESSION_DRAFT_V2_SOCKET_EVENT, SessionDraftStoredContentEnvelopeV2StoredSchema, buildSessionDraftAccountChangeEntityIdV2, canonicalSessionDraftAddressV2, isSessionDraftAddressV1, isSessionDraftContentV1, isAccountOwnedDraftAddressV2, type SessionDraftAddressKindV2, type SessionDraftAddressV2, type SessionDraftListResponseV2, type SessionDraftMutateResponseV2, type SessionDraftReadResponseV2, type SessionDraftRecordV2, type SessionDraftStoredContentEnvelopeV2, type AccountOwnedDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
@@ -26,6 +28,7 @@ import {
 export type SessionDraftAddressEpoch = "v1" | "v2";
 
 export type SessionDraftMutationServiceResult = SessionDraftMutateResponseV2
+    | AccountScopedWritePolicyChanged
     | Readonly<{ status: "epochUnavailable" }>
     | Readonly<{ status: "sessionUnavailable" }>
     | Readonly<{ status: "invalidContentMode" }>
@@ -432,6 +435,7 @@ export async function migrateNewSessionDraftsForAccountModeInTx(
         accountId: string;
         toMode: "plain" | "e2ee";
         directive?: AccountEncryptionMigrateSessionDraftsDirective;
+        fence?: ReadyAccountEncryptionTransitionFence;
     }>,
 ): Promise<SessionDraftAccountMigrationResult> {
     const rows = await readAccountOwnedDraftRowsInTx(tx, params.accountId);
@@ -469,6 +473,12 @@ export async function migrateNewSessionDraftsForAccountModeInTx(
         };
     }
     if (rows.length === 0) return { status: "applied", records: [] };
+    const writes = params.directive.items.flatMap(item => item.content?.t === 'encrypted'
+        ? [{ kind: 'account_session_draft_private_payload' as const, ciphertext: item.content.c }]
+        : []);
+    if (await readAccountScopedTargetWritesRejectionInTx(tx, params.accountId, params.toMode, writes, params.fence)) {
+        return { status: "migration_incomplete" };
+    }
 
     const application = await applyUserKvMutationsInTx(
         tx,
@@ -791,6 +801,12 @@ export async function mutateSessionDraft(params: Readonly<{
                     return { status: "epochUnavailable" };
                 }
             }
+        }
+        if (accountOwned && params.content?.t === 'encrypted') {
+            const rejection = await readAccountScopedWritesRejectionInTx(tx, params.accountId, [{
+                kind: 'account_session_draft_private_payload', ciphertext: params.content.c,
+            }]);
+            if (rejection) return rejection;
         }
         const application = await applyUserKvMutationsInTx(
             tx,

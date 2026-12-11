@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -122,7 +123,7 @@ async function createBoundFilesystemMachineClient(...args: ConstructorParameters
 
 async function retainFilesystemSessionFixture(sessionId: string, rootPath: string, token: string) {
   await persistence.writeStoredCredentialsForServerId(configuration.activeServerId, { token, encryption: null });
-  const fields = buildSessionMetadataEnvelopeFields({ credentials: { token, encryption: null }, accountEncryptionMode: 'plain',
+  const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token, encryption: null }, accountEncryptionMode: 'plain',
     storedContentMode: 'plain', metadata: { machineId: 'machine-test', path: rootPath }, agentState: null });
   const originalRead = axios.get.bind(axios);
   vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {

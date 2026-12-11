@@ -1,6 +1,6 @@
 import { AccountEncryptionMigrateAuthoringMemoryDirectiveSchema, type AccountEncryptionMigrateAuthoringMemoryDirective } from '@happier-dev/protocol/account/encryptionMigrate';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import type { AuthoringMemoryValueV1 } from '@happier-dev/protocol/account/authoringMemory';
+import type { AccountScopedCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { assertAuthoringMemoryValueForKeyV1, type AuthoringMemoryValueV1 } from '@happier-dev/protocol/account/authoringMemory';
 import { createAuthoringMemoryCipher } from '@/sync/encryption/authoringMemoryEncryption';
 
 export type AccountEncryptionAuthoringMemoryMigrationCandidate = Readonly<{
@@ -12,20 +12,14 @@ export type AccountEncryptionAuthoringMemoryMigrationCandidate = Readonly<{
 export function buildAccountEncryptionAuthoringMemoryDirective(params: Readonly<{
   candidates: readonly AccountEncryptionAuthoringMemoryMigrationCandidate[];
   target: Readonly<{ mode: 'plain' }> | Readonly<{
-    mode: 'e2ee'; material: AccountScopedCryptoMaterial; randomBytes(length: number): Uint8Array;
+    mode: 'e2ee'; material: AccountScopedCryptoMaterial; writePolicy: AdmittedAccountWritePolicy; randomBytes(length: number): Uint8Array;
   }>;
 }>): AccountEncryptionMigrateAuthoringMemoryDirective | undefined {
   if (params.candidates.length === 0) return undefined;
-  const cipher = createAuthoringMemoryCipher({
-    mode: params.target.mode,
-    material: params.target.mode === 'plain' ? null : params.target.material,
-    randomBytes: params.target.mode === 'plain'
-      ? () => { throw new Error('Plain authoring memory does not require randomness'); }
-      : params.target.randomBytes,
-  });
+  const cipher = params.target.mode === 'plain' ? null : createAuthoringMemoryCipher(params.target);
   return AccountEncryptionMigrateAuthoringMemoryDirectiveSchema.parse({
     items: params.candidates.map((row) => ({
-      key: row.key, expectedRevision: row.revision, content: cipher.seal(row.key, row.value),
+      key: row.key, expectedRevision: row.revision, content: cipher ? cipher.seal(row.key, row.value) : { t: 'plain', v: assertAuthoringMemoryValueForKeyV1(row.key, row.value) },
     })),
   });
 }

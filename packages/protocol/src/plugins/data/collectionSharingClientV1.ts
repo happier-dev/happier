@@ -3,7 +3,6 @@ export { PluginCollectionSharingClientErrorV1 } from './collectionSharingClientE
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import type { PrincipalRefV1 } from '../../teams/principal.js';
-import { pqcWriterActivationEnabled } from '../../crypto/pqcWriterActivation.js';
 import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1,
   type PluginCollectionLogicalValueV1 } from './collectionLogicalCodecV1.js';
@@ -121,7 +120,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
   };
   const prepareRecipientKeys = async (input: Pick<Parameters<typeof sealResourceRecipientKeyEnvelopesV1>[0],
     'dataKey' | 'recipients' | 'replaceExisting'>) => {
-    const homeId = pqcWriterActivationEnabled ? await options.readHomeId?.() : undefined;
+    const homeId = await options.readHomeId?.();
     try {
       return await sealResourceRecipientKeyEnvelopesV1({ ...input, homeId: homeId ?? undefined,
         purpose: 'collection', randomBytes: options.crypto.randomBytes });
@@ -151,7 +150,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
       });
     } catch (cause) {
       // The next keyholder can retry. Report a declined write without withholding the authorized row.
-      if (pqcWriterActivationEnabled && cause && typeof cause === 'object'
+      if (cause && typeof cause === 'object'
         && 'code' in cause && cause.code === 'recipient_key_unavailable') {
         console.warn('Collection recipient key repair refused', cause.code);
       }
@@ -234,7 +233,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
           if (current.dataKey) body.recipientKeyEnvelopes = prepared;
           else {
             const ownerKeyEnvelope = prepared.find(item => item.recipientAccountId === options.accountId);
-            if (!ownerKeyEnvelope) throw error(pqcWriterActivationEnabled ? 'recipient_key_unavailable' : 'collection_content_unavailable');
+            if (!ownerKeyEnvelope) throw error('recipient_key_unavailable');
             const encoded = await encode(current.logical.value, { resource: current.resource, dataKey });
             body.promotion = { expectedRevision: input.expectedRevision, content: encoded.content, ownerKeyEnvelope,
               recipientKeyEnvelopes: prepared.filter(item => item.recipientAccountId !== options.accountId) };

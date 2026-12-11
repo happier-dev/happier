@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
@@ -168,11 +169,12 @@ describe('credentialed CLI relation source-key preparation composition', () => {
     app.get('/v1/account/profile', async () => ({ id: accountId }));
     app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
     app.get('/v2/account/settings', async () => ({ version: 1, content: sealAccountSettingsV2RawContent({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials, raw: { actionsSettingsV1: actionsSettings }, envelopeKind: 'encrypted', randomBytes,
     }) }));
     app.get(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, async () =>
       ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
-        content: sealConnectedAccountCatalogContentV1({ mode: 'e2ee', material: credentials.encryption,
+        content: sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material: credentials.encryption,
           record: { key: 'purposes', value: { v: 1, bindings: [] } }, randomBytes }),
       }));
     const senderSigning = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
@@ -217,7 +219,7 @@ describe('credentialed CLI relation source-key preparation composition', () => {
         ...(layoutOne && id === destinationSessionId ? {
           metadataLayoutVersion: 1,
           share: null,
-          ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: credentials.encryption,
+          ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: credentials.encryption,
             ownerMetadata: { v: 1, workspace: { machineId } }, randomBytes }),
         } : {}),
         encryptionMode: plain && id === sourceSessionId ? 'plain' : 'e2ee',
@@ -255,6 +257,7 @@ describe('credentialed CLI relation source-key preparation composition', () => {
         runnerContentKeyBinding: {
           ...signRunnerMachineContentKeyBindingV1({ payload: bindingPayload, activationSigningSecretKey: signing.secretKey }),
           creatorVerifierFactCiphertext: sealRunnerMachineContentKeyVerifierFactV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             payload: { v: 1, activationId: bindingPayload.activationId, machineId,
               activationSigningPublicKey: encodeBase64(signing.publicKey, 'base64url') },
             material: credentials.encryption,

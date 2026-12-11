@@ -121,6 +121,7 @@ describe('original external Session Action currentness composition', () => {
             metadata: sessionMode === 'plain' ? JSON.stringify(shared) : encodeBase64(encrypt(sessionKey, 'dataKey', shared)),
             ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(accountMode === 'plain'
                 ? { t: 'plain', v: owner.ownerMetadata } : sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material, ownerMetadata: owner.ownerMetadata, randomBytes: length => new Uint8Array(length).fill(20),
             })), active: true, lastActiveAt: new Date(),
         } });
@@ -514,7 +515,7 @@ describe('original external Session Action currentness composition', () => {
                 const definition = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'wait', id: 'wait',
                     document: { text: 'Wait for QA', references: [], attachments: [] } }] });
                 const recipe = AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: 1,
-                    workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload', material,
+                    workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'automation_template_payload', material,
                         randomBytes: nacl.randomBytes,
                         payload: { workspace: { directory: '/workspace' }, executionTarget: { kind: 'session' }, inlineDefinition: definition } }) },
                     triggerEvidence: null });

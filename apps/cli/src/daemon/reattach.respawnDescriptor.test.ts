@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -30,7 +31,7 @@ function adoptSessionsFromMarkers(params: Omit<AdoptionInput, 'processIdentityBy
 }
 
 describe('adoptSessionsFromMarkers respawn descriptor', () => {
-  it('recovers requester attribution only with the exact adopted process, keeping old markers unattributed', () => {
+  it('recovers requester attribution only with the exact adopted process, keeping old markers unattributed', async () => {
     const pid = 116;
     const command = 'happier codex --started-by daemon --existing-session requester-session';
     const attribution = { serverId: 'home', accountId: 'alice', machineId: 'machine', installationId: 'installation' };
@@ -40,16 +41,16 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     const sessions = new Map<SessionTrackingKey, TrackedSession>();
     const input = { markers: [marker], happyProcesses: [{ pid, command, type: 'daemon-spawned-session' }],
       processIdentityByPid: new Map([[pid, { pid, command, processStartTimeMs: 1001 }]]), trackedSessionsByKey: sessions };
-    expect(adoptSessionsFromMarkers(input).adopted).toBe(0);
+    expect((await adoptSessionsFromMarkers(input)).adopted).toBe(0);
     input.processIdentityByPid.set(pid, { pid, command, processStartTimeMs: 1000 });
-    expect(adoptSessionsFromMarkers(input).adopted).toBe(1);
+    expect((await adoptSessionsFromMarkers(input)).adopted).toBe(1);
     expect(sessions.get(legacyPidSessionTrackingKey(pid))).toMatchObject({ requesterWorkAttributionV1: attribution });
     sessions.clear();
     const { requesterWorkAttributionV1: _attribution, ...oldMarker } = marker;
-    expect(adoptSessionsFromMarkers({ ...input, markers: [oldMarker] }).adopted).toBe(1);
+    expect((await adoptSessionsFromMarkers({ ...input, markers: [oldMarker] })).adopted).toBe(1);
     expect(sessions.get(legacyPidSessionTrackingKey(pid))).not.toHaveProperty('requesterWorkAttributionV1');
   });
-  it('retains canonical reader hashes when discovery has a longer command', () => {
+  it('retains canonical reader hashes when discovery has a longer command', async () => {
     const pid = 116;
     const command = 'happier codex --started-by daemon ' + 'x'.repeat(1100);
     const observedCommand = command.slice(0, 1000);
@@ -57,12 +58,12 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
       createdAt: 1, updatedAt: 1, startedBy: 'daemon' as const,
       processStartTimeMs: 1000, processCommandHash: hashProcessCommand(observedCommand), processCommand: observedCommand };
     const sessions = new Map<SessionTrackingKey, TrackedSession>();
-    expect(adoptSessionsFromMarkers({ markers: [marker], happyProcesses: [{ pid, command, type: 'daemon-spawned-session' }],
+    expect((await adoptSessionsFromMarkers({ markers: [marker], happyProcesses: [{ pid, command, type: 'daemon-spawned-session' }],
       processIdentityByPid: new Map([[pid, { pid, command: observedCommand, processStartTimeMs: 1000 }]]),
-      trackedSessionsByKey: sessions }).adopted).toBe(1);
+      trackedSessionsByKey: sessions })).adopted).toBe(1);
     expect(sessions.get(legacyPidSessionTrackingKey(pid))?.processCommandHash).toBe(hashProcessCommand(observedCommand));
   });
-  it('adopts the proven authority marker before a stripped marker for the same session', () => {
+  it('adopts the proven authority marker before a stripped marker for the same session', async () => {
     const sessionId = 'sess-full-authority';
     const command = `happier codex --happy-starting-mode remote --started-by daemon --existing-session ${sessionId}`;
     const thin = {
@@ -91,7 +92,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
       agentRuntimeDaemonServiceAuthorityFilePath: '/tmp/runner-authority.json',
     };
     const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>();
-    const result = adoptSessionsFromMarkers({
+    const result = await adoptSessionsFromMarkers({
       markers: [thin, full],
       happyProcesses: [thin, full].map((marker) => ({
         pid: marker.pid,
@@ -114,7 +115,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     });
   });
 
-  it('checks a predecessor Linux marker fingerprint before adopting the same PID and command', () => {
+  it('checks a predecessor Linux marker fingerprint before adopting the same PID and command', async () => {
     const command = 'happier claude --started-by daemon --existing-session predecessor-session';
     const marker = {
       trackingKey: legacyPidSessionTrackingKey(119), pid: 119,
@@ -135,14 +136,14 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
       trackedSessionsByKey,
     };
 
-    const mismatch = adoptSessionsFromMarkers({
+    const mismatch = await adoptSessionsFromMarkers({
       ...input,
       readProcessInstanceFingerprintFn: () => 'linux-proc:20',
     });
     expect(mismatch.adopted).toBe(0);
     expect(trackedSessionsByKey.size).toBe(0);
 
-    const match = adoptSessionsFromMarkers({
+    const match = await adoptSessionsFromMarkers({
       ...input,
       readProcessInstanceFingerprintFn: () => 'linux-proc:19',
     });
@@ -162,7 +163,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     expect(descriptor).not.toHaveProperty('primaryTeamId');
   });
 
-  it('adopts the same process generation when the observed command drifts', () => {
+  it('adopts the same process generation when the observed command drifts', async () => {
     const markerCommand = 'happier plugins list --json';
     const runningCommand = 'happier claude --resume sess-existing';
     const marker = {
@@ -178,7 +179,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     };
     const map = new Map<SessionTrackingKey, TrackedSession>();
 
-    const { adopted } = adoptSessionsFromMarkers({
+    const { adopted } = await adoptSessionsFromMarkers({
       markers: [marker],
       happyProcesses: [{ pid: marker.pid, command: runningCommand, type: 'user-session' } as never],
       processIdentityByPid: new Map([[
@@ -195,11 +196,11 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     });
   });
 
-  it('adopts a start-witness marker even when its command hash is absent', () => {
+  it('adopts a start-witness marker even when its command hash is absent', async () => {
     const pid = 120;
     const command = 'happier claude --resume sess-start-witness';
     const map = new Map<SessionTrackingKey, TrackedSession>();
-    const { adopted } = adoptSessionsFromMarkers({
+    const { adopted } = await adoptSessionsFromMarkers({
       markers: [{
         trackingKey: legacyPidSessionTrackingKey(pid), pid,
         happySessionId: 'sess-start-witness',
@@ -217,7 +218,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     expect(map.get(legacyPidSessionTrackingKey(pid))?.processStartTimeMs).toBe(1_000);
   });
 
-  it('does not represent a surviving Agent-runtime marker as usable or its interrupted turn as active', () => {
+  it('does not represent a surviving Agent-runtime marker as usable or its interrupted turn as active', async () => {
     const command = 'happier grok --happy-starting-mode remote --started-by daemon';
     const marker = {
       trackingKey: legacyPidSessionTrackingKey(119), pid: 119,
@@ -238,7 +239,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     };
     const map = new Map<SessionTrackingKey, TrackedSession>();
 
-    const { adopted } = adoptSessionsFromMarkers({
+    const { adopted } = await adoptSessionsFromMarkers({
       markers: [marker as never],
       happyProcesses: [{
         pid: marker.pid,
@@ -257,7 +258,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     expect(map.get(legacyPidSessionTrackingKey(marker.pid))).not.toHaveProperty('activeTurnId');
   });
 
-  it('does not treat an invalid respawn descriptor as cli-update hash-drift ownership proof', () => {
+  it('does not treat an invalid respawn descriptor as cli-update hash-drift ownership proof', async () => {
     const markerCommand = 'happier codex --happy-starting-mode remote --started-by daemon';
     const marker = {
       trackingKey: legacyPidSessionTrackingKey(120), pid: 120,
@@ -276,7 +277,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     };
     const map = new Map<SessionTrackingKey, TrackedSession>();
 
-    const { adopted } = adoptSessionsFromMarkers({
+    const { adopted } = await adoptSessionsFromMarkers({
       markers: [marker as never],
       happyProcesses: [{ pid: marker.pid, command: 'node', type: 'daemon-spawned-session' } as never],
       trackedSessionsByKey: map,
@@ -286,7 +287,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     expect(map.has(legacyPidSessionTrackingKey(marker.pid))).toBe(false);
   });
 
-  it('restores exact Provider continuity from the current descriptor during cli-update takeover', () => {
+  it('restores exact Provider continuity from the current descriptor during cli-update takeover', async () => {
     const markerCommand = 'happier codex --happy-starting-mode remote --started-by daemon';
     const providerBindingMetadataV1 = {
       v: 1 as const,
@@ -335,7 +336,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     };
     const map = new Map<SessionTrackingKey, TrackedSession>();
 
-    const { adopted } = adoptSessionsFromMarkers({
+    const { adopted } = await adoptSessionsFromMarkers({
       markers: [marker as never],
       happyProcesses: [{ pid: marker.pid, command: 'node', type: 'daemon-spawned-session' } as never],
       trackedSessionsByKey: map,
@@ -348,7 +349,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     });
   });
 
-  it('hydrates spawnOptions when marker includes respawn descriptor with sealed env continuity', () => {
+  it('hydrates spawnOptions when marker includes respawn descriptor with sealed env continuity', async () => {
     const credentials: Credentials = {
       token: 't',
       encryption: {
@@ -382,7 +383,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
         sealedEnvironmentVariables: {
           format: 'account_scoped_v1',
           ciphertext: sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'session_respawn_environment',
             material: credentials.encryption,
             payload: {
@@ -399,9 +400,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     };
 
     const map = new Map<SessionTrackingKey, TrackedSession>();
-    const { adopted } = (adoptSessionsFromMarkers as unknown as (
-      params: Parameters<typeof adoptSessionsFromMarkers>[0] & { credentials?: Credentials | null },
-    ) => ReturnType<typeof adoptSessionsFromMarkers>)({
+    const { adopted } = await adoptSessionsFromMarkers({
       markers: [marker],
       happyProcesses: [{ pid: 123, command, type: 'daemon-spawned-session' } as any],
       trackedSessionsByKey: map,
@@ -464,7 +463,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
       };
       const map = new Map<SessionTrackingKey, TrackedSession>();
 
-      const { adopted } = adoptSessionsFromMarkers({
+      const { adopted } = await adoptSessionsFromMarkers({
         markers: [marker as never],
         happyProcesses: [{
           pid: marker.pid,
@@ -502,7 +501,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     }],
   ] as const)(
     'adopts the retained Provider process without applying a newer %s next-launch intent',
-    (_caseName, pendingSelection) => {
+    async (_caseName, pendingSelection) => {
     const markerCommand = 'happier codex --happy-starting-mode remote --started-by daemon';
     const providerBindingMetadataV1 = {
       v: 1 as const,
@@ -558,7 +557,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     };
     const map = new Map<SessionTrackingKey, TrackedSession>();
 
-    const { adopted } = adoptSessionsFromMarkers({
+    const { adopted } = await adoptSessionsFromMarkers({
       markers: [marker as never],
       happyProcesses: [{ pid: marker.pid, command: markerCommand, type: 'daemon-spawned-session' } as never],
       trackedSessionsByKey: map,
@@ -576,7 +575,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
       .toBe('provider/model');
   });
 
-  it('refuses complete-marker adoption when persisted Provider binding metadata is malformed', () => {
+  it('refuses complete-marker adoption when persisted Provider binding metadata is malformed', async () => {
     const markerCommand = 'happier codex --happy-starting-mode remote --started-by daemon';
     const marker = {
       trackingKey: legacyPidSessionTrackingKey(124), pid: 124,
@@ -608,7 +607,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     };
     const map = new Map<SessionTrackingKey, TrackedSession>();
 
-    const { adopted } = adoptSessionsFromMarkers({
+    const { adopted } = await adoptSessionsFromMarkers({
       markers: [marker as never],
       happyProcesses: [{ pid: marker.pid, command: markerCommand, type: 'daemon-spawned-session' } as never],
       trackedSessionsByKey: map,
@@ -618,7 +617,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     expect(map.has(legacyPidSessionTrackingKey(marker.pid))).toBe(false);
   });
 
-  it('keeps reattach non-fatal when respawn restore fails', () => {
+  it('keeps reattach non-fatal when respawn restore fails', async () => {
     const command = `${process.execPath} -e "setInterval(()=>{}, 1000)"`;
     const marker = {
       trackingKey: legacyPidSessionTrackingKey(222), pid: 222,
@@ -643,15 +642,11 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     };
 
     const map = new Map<SessionTrackingKey, TrackedSession>();
-    expect(() => {
-      (adoptSessionsFromMarkers as unknown as (
-        params: Parameters<typeof adoptSessionsFromMarkers>[0] & { credentials?: Credentials | null },
-      ) => ReturnType<typeof adoptSessionsFromMarkers>)({
-        markers: [marker],
-        happyProcesses: [{ pid: 222, command, type: 'daemon-spawned-session' } as any],
-        trackedSessionsByKey: map,
-      });
-    }).not.toThrow();
+    await expect(adoptSessionsFromMarkers({
+      markers: [marker],
+      happyProcesses: [{ pid: 222, command, type: 'daemon-spawned-session' } as any],
+      trackedSessionsByKey: map,
+    })).resolves.toMatchObject({ adopted: 1 });
 
     expect(map.get(legacyPidSessionTrackingKey(222))).toMatchObject({
       reattachedFromDiskMarker: true,
@@ -665,7 +660,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     expect(map.get(legacyPidSessionTrackingKey(222))?.spawnOptions).not.toHaveProperty('environmentVariables');
   });
 
-  it('does not set spawnOptions when marker does not include respawn descriptor', () => {
+  it('does not set spawnOptions when marker does not include respawn descriptor', async () => {
     const command = `${process.execPath} -e "setInterval(()=>{}, 1000)"`;
     const marker = {
       trackingKey: legacyPidSessionTrackingKey(234), pid: 234,
@@ -681,7 +676,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     };
 
     const map = new Map<SessionTrackingKey, TrackedSession>();
-    const { adopted } = adoptSessionsFromMarkers({
+    const { adopted } = await adoptSessionsFromMarkers({
       markers: [marker],
       happyProcesses: [{ pid: 234, command, type: 'daemon-spawned-session' } as any],
       trackedSessionsByKey: map,
@@ -691,7 +686,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     expect(map.get(legacyPidSessionTrackingKey(234))?.spawnOptions).toBeUndefined();
   });
 
-  it('rehydrates legacy respawn descriptors onto runtimeDescriptorV1 for daemon restarts', () => {
+  it('rehydrates legacy respawn descriptors onto runtimeDescriptorV1 for daemon restarts', async () => {
     const command = `${process.execPath} -e "setInterval(()=>{}, 1000)"`;
     const marker = {
       trackingKey: legacyPidSessionTrackingKey(345), pid: 345,
@@ -713,7 +708,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     };
 
     const map = new Map<SessionTrackingKey, TrackedSession>();
-    const { adopted } = adoptSessionsFromMarkers({
+    const { adopted } = await adoptSessionsFromMarkers({
       markers: [marker],
       happyProcesses: [{ pid: 345, command, type: 'daemon-spawned-session' } as any],
       trackedSessionsByKey: map,
@@ -733,7 +728,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     expect(map.get(legacyPidSessionTrackingKey(345))?.spawnOptions).not.toHaveProperty('experimentalCodexAcp');
   });
 
-  it('adopts daemon-started markers when command hash drifts but both commands are owned live daemon session commands', () => {
+  it('adopts daemon-started markers when command hash drifts but both commands are owned live daemon session commands', async () => {
     const runtimeEntrypoint = resolve(process.cwd(), 'dist', 'index.mjs');
     const markerCommand = `${process.execPath} ${runtimeEntrypoint} claude --happy-starting-mode remote --started-by daemon`;
     const runningCommand = `${process.execPath} ${runtimeEntrypoint} claude --happy-starting-mode remote --started-by daemon --existing-session sess-567`;
@@ -751,7 +746,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     };
 
     const map = new Map<SessionTrackingKey, TrackedSession>();
-    const { adopted } = adoptSessionsFromMarkers({
+    const { adopted } = await adoptSessionsFromMarkers({
       markers: [marker],
       happyProcesses: [{ pid: 567, command: runningCommand, type: 'daemon-spawned-session' } as any],
       trackedSessionsByKey: map,
@@ -762,7 +757,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     expect(map.get(legacyPidSessionTrackingKey(567))?.reattachedFromDiskMarker).toBe(true);
   });
 
-  it('adopts daemon-started markers with respawn descriptors when the live command hash drifts and runtime command identity is degraded', () => {
+  it('adopts daemon-started markers with respawn descriptors when the live command hash drifts and runtime command identity is degraded', async () => {
     const runtimeEntrypoint = resolve(process.cwd(), '.project', 'tmp', 'cli-dist-snapshot', 'src', 'index.ts');
     const markerCommand = `${process.execPath} ${runtimeEntrypoint} claude --happy-starting-mode remote --started-by daemon`;
     const marker = {
@@ -784,7 +779,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     };
 
     const map = new Map<SessionTrackingKey, TrackedSession>();
-    const { adopted } = adoptSessionsFromMarkers({
+    const { adopted } = await adoptSessionsFromMarkers({
       markers: [marker],
       happyProcesses: [{ pid: 678, command: 'node', type: 'daemon-spawned-session' } as any],
       trackedSessionsByKey: map,
@@ -795,7 +790,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     expect(map.get(legacyPidSessionTrackingKey(678))?.reattachedFromDiskMarker).toBe(true);
   });
 
-  it('adopts daemon-started respawn markers during cli-update takeover when marker command is non-owned and live command identity is degraded', () => {
+  it('adopts daemon-started respawn markers during cli-update takeover when marker command is non-owned and live command identity is degraded', async () => {
     const markerCommand = 'happier claude --happy-starting-mode remote --started-by daemon';
     const marker = {
       trackingKey: legacyPidSessionTrackingKey(679), pid: 679,
@@ -816,7 +811,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     };
 
     const map = new Map<SessionTrackingKey, TrackedSession>();
-    const { adopted } = adoptSessionsFromMarkers({
+    const { adopted } = await adoptSessionsFromMarkers({
       markers: [marker],
       happyProcesses: [{ pid: 679, command: 'node', type: 'daemon-spawned-session' } as any],
       trackedSessionsByKey: map,
@@ -827,7 +822,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     expect(map.get(legacyPidSessionTrackingKey(679))?.reattachedFromDiskMarker).toBe(true);
   });
 
-  it('backfills vendor resume identity from live argv when a legacy descriptor lacks it', () => {
+  it('backfills vendor resume identity from live argv when a legacy descriptor lacks it', async () => {
     const command = `${process.execPath} -e "setInterval(()=>{}, 1000)" --resume vendor-argv-782 --happy-starting-mode remote --started-by daemon`;
     const marker = {
       trackingKey: legacyPidSessionTrackingKey(782), pid: 782,
@@ -848,7 +843,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     };
 
     const map = new Map<SessionTrackingKey, TrackedSession>();
-    const { adopted } = adoptSessionsFromMarkers({
+    const { adopted } = await adoptSessionsFromMarkers({
       markers: [marker],
       happyProcesses: [{ pid: 782, command, type: 'daemon-spawned-session' } as any],
       trackedSessionsByKey: map,
@@ -858,7 +853,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     expect(map.get(legacyPidSessionTrackingKey(782))?.vendorResumeId).toBe('vendor-argv-782');
   });
 
-  it('restores vendor identity from the predecessor V1 descriptor when spawn argv has no resume', () => {
+  it('restores vendor identity from the predecessor V1 descriptor when spawn argv has no resume', async () => {
     // Provenance: current dirty ../remote-dev descriptor/reattach contract at
     // HEAD 490a27a7435b414f9c70e82b1774f416d180f6bd, inspected 2026-07-13.
     const command = `${process.execPath} -e "setInterval(()=>{}, 1000)" --happy-starting-mode remote --started-by daemon`;
@@ -882,7 +877,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
     };
 
     const map = new Map<SessionTrackingKey, TrackedSession>();
-    const { adopted } = adoptSessionsFromMarkers({
+    const { adopted } = await adoptSessionsFromMarkers({
       markers: [marker as never],
       happyProcesses: [{ pid: 783, command, type: 'daemon-spawned-session' } as never],
       trackedSessionsByKey: map,

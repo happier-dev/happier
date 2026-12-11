@@ -1,39 +1,34 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({
-    createEncryptionFromAuthCredentials: vi.fn(),
-    fetchAccountEncryptionMode: vi.fn(),
-}));
+import {
+    createLegacyAccountEncryptionCurrentnessFixture,
+    createPlainAccountEncryptionCurrentnessFixture,
+} from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
-vi.mock('@/auth/encryption/createEncryptionFromAuthCredentials', () => ({
-    createEncryptionFromAuthCredentials: mocks.createEncryptionFromAuthCredentials,
-}));
+const secret = new Uint8Array(32).fill(7);
+const credentials = { token: 'token-a', secret: encodeBase64(secret, 'base64url') };
 
-vi.mock('@/sync/api/account/apiAccountEncryptionMode', () => ({
-    fetchAccountEncryptionMode: mocks.fetchAccountEncryptionMode,
-}));
-
-const credentials = { token: 'token-a', secret: 'secret-a' };
-const machineKey = new Uint8Array(32).fill(7);
+function currentnessRequest(mode: 'plain' | 'e2ee' = 'e2ee') {
+    const currentness = mode === 'plain' ? createPlainAccountEncryptionCurrentnessFixture()
+        : createLegacyAccountEncryptionCurrentnessFixture({ secret });
+    return vi.fn(async (path: string) => {
+        expect(path).toBe('/v1/account/encryption/currentness');
+        return Response.json(currentness);
+    });
+}
 
 describe('session organization display envelopes', () => {
-    beforeEach(() => {
-        mocks.createEncryptionFromAuthCredentials.mockReset();
-        mocks.createEncryptionFromAuthCredentials.mockResolvedValue({
-            getContentPrivateKey: () => machineKey,
-        });
-        mocks.fetchAccountEncryptionMode.mockReset();
-    });
-
     it('keeps display payloads plain for plain-storage accounts', async () => {
-        mocks.fetchAccountEncryptionMode.mockResolvedValueOnce({ mode: 'plain', updatedAt: 0 });
+        const request = currentnessRequest('plain');
         const { prepareSessionOrganizationDisplayEnvelope } = await import('./sessionOrganizationDisplayEnvelope');
 
         await expect(prepareSessionOrganizationDisplayEnvelope({
             credentials,
+            request,
             value: { label: 'Project A' },
         })).resolves.toEqual({ t: 'plain', v: { label: 'Project A' } });
-        expect(mocks.createEncryptionFromAuthCredentials).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -44,14 +39,14 @@ describe('session organization display envelopes', () => {
         ['Infinity', Number.POSITIVE_INFINITY],
         ['BigInt', 1n],
     ])('rejects a non-JSON plain %s value before returning a write envelope', async (_label, value) => {
-        mocks.fetchAccountEncryptionMode.mockResolvedValueOnce({ mode: 'plain', updatedAt: 0 });
+        const request = currentnessRequest('plain');
         const { prepareSessionOrganizationDisplayEnvelope } = await import('./sessionOrganizationDisplayEnvelope');
 
         await expect(prepareSessionOrganizationDisplayEnvelope({
             credentials,
+            request,
             value,
         })).rejects.toThrow();
-        expect(mocks.createEncryptionFromAuthCredentials).not.toHaveBeenCalled();
     });
 
     it('preserves retained encrypted display payloads when token-only credentials have no account key', async () => {
@@ -60,10 +55,12 @@ describe('session organization display envelopes', () => {
             openSessionOrganizationSnapshotDisplayEnvelopes,
         } = await import('./sessionOrganizationDisplayEnvelope');
         const tokenOnlyCredentials = { token: 'token-only' };
+        const request = currentnessRequest();
         const encryptedDisplay = { t: 'encrypted' as const, c: 'retained-ciphertext' };
 
         await expect(openSessionOrganizationDisplayEnvelope({
             credentials: tokenOnlyCredentials,
+            request,
             envelope: encryptedDisplay,
         })).resolves.toEqual({
             envelope: encryptedDisplay,
@@ -74,6 +71,7 @@ describe('session organization display envelopes', () => {
         });
         await expect(openSessionOrganizationSnapshotDisplayEnvelopes({
             credentials: tokenOnlyCredentials,
+            request,
             snapshot: {
                 schemaVersion: 1,
                 version: 1,
@@ -168,7 +166,6 @@ describe('session organization display envelopes', () => {
                 },
             }],
         });
-        expect(mocks.createEncryptionFromAuthCredentials).not.toHaveBeenCalled();
     });
 
     it('retains a wrong-key or malformed encrypted display as explicitly unreadable', async () => {
@@ -182,6 +179,7 @@ describe('session organization display envelopes', () => {
 
         await expect(openSessionOrganizationDisplayEnvelope({
             credentials,
+            request: currentnessRequest(),
             envelope: encryptedDisplay,
         })).resolves.toEqual({
             envelope: encryptedDisplay,
@@ -246,10 +244,9 @@ describe('session organization display envelopes', () => {
                 },
             }],
         });
-        expect(mocks.createEncryptionFromAuthCredentials).not.toHaveBeenCalled();
     });
 
-    it('builds an exact future-mode migration directive without consulting the current server mode', async () => {
+    it('builds an exact future-mode migration directive for the admitted target', async () => {
         const {
             buildSessionOrganizationAccountEncryptionMigrationDirective,
             openSessionOrganizationDisplayEnvelope,
@@ -271,11 +268,13 @@ describe('session organization display envelopes', () => {
             }],
         };
 
+        const request = currentnessRequest();
         const directive = await buildSessionOrganizationAccountEncryptionMigrationDirective({
             inventory,
             sourceCredentials: credentials,
             targetCredentials: credentials,
             toMode: 'e2ee',
+            targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         });
 
         expect(directive).toMatchObject({
@@ -298,10 +297,10 @@ describe('session organization display envelopes', () => {
                 display: { t: 'encrypted' },
             }],
         });
-        expect(mocks.fetchAccountEncryptionMode).not.toHaveBeenCalled();
         if (directive.action !== 'migrate') throw new Error('Expected migration directive');
         await expect(openSessionOrganizationDisplayEnvelope({
             credentials,
+            request,
             envelope: directive.folders[0]!.display,
         })).resolves.toMatchObject({
             displayState: {
@@ -330,11 +329,10 @@ describe('session organization display envelopes', () => {
             targetCredentials: null,
             toMode: 'plain',
         })).rejects.toThrow('source mode');
-        expect(mocks.fetchAccountEncryptionMode).not.toHaveBeenCalled();
     });
 
-    it('seals display payloads for e2ee accounts and opens them back to plain envelopes', async () => {
-        mocks.fetchAccountEncryptionMode.mockResolvedValueOnce({ mode: 'e2ee', updatedAt: 0 });
+    it('seals display payloads for e2ee accounts and opens them with their preserved ciphertext envelope', async () => {
+        const request = currentnessRequest();
         const {
             openSessionOrganizationDisplayEnvelope,
             prepareSessionOrganizationDisplayEnvelope,
@@ -342,6 +340,7 @@ describe('session organization display envelopes', () => {
 
         const sealed = await prepareSessionOrganizationDisplayEnvelope({
             credentials,
+            request,
             value: { label: 'Secret Project' },
         });
 
@@ -349,6 +348,7 @@ describe('session organization display envelopes', () => {
         expect(sealed).not.toHaveProperty('v');
         await expect(openSessionOrganizationDisplayEnvelope({
             credentials,
+            request,
             envelope: sealed,
         })).resolves.toEqual({
             envelope: sealed,

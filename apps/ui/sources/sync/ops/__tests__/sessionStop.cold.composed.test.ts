@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
@@ -66,7 +67,7 @@ describe('cold Workflow Session Stop composition', () => {
             const encrypted = SessionCurrentProjectionRecordV1Schema.parse({ ...record, encryptionMode: mode,
                 metadata: await author.getSessionEncryption(sessionId)!.encryptRaw(projectSessionSharedMetadataV1({ metadata: sourceMetadata, agentState })),
                 agentState: await author.getSessionEncryption(sessionId)!.encryptRaw(agentState),
-                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material,
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material,
                     ownerMetadata: owner.ownerMetadata, randomBytes: length => new Uint8Array(length).fill(3) }),
                 dataEncryptionKey: encodeBase64(await author.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64'),
             });

@@ -836,7 +836,7 @@ describe('executeExternalAction', () => {
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'browser-home-root', binding: { ...binding,
       custodianAccountId: accountId, machineId: target.machineId, installationId: 'browser-installation',
       accountEncryptionMode: 'e2ee', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
-    const settings = prepareAccountSettingsV2Content({ credentials, raw: {}, envelopeKind: 'encrypted' });
+    const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {}, envelopeKind: 'encrypted' });
     const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/profile') return profileFailure === 'upgrade'
@@ -942,7 +942,7 @@ describe('executeExternalAction', () => {
     } }, credentials: encodeRequesterCredentials(credentials), purpose: { kind: 'external_action' },
       invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
       installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
-    const settings = prepareAccountSettingsV2Content({ credentials, raw: {}, envelopeKind: 'encrypted' });
+    const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {}, envelopeKind: 'encrypted' });
     const service = { pluginId: 'example.accounts', localId: 'service' };
     const output = getActionSpec('connectedServices.authentication.beginConnect').outputSchema!.parse({
       status: 'configurationRequired', attemptId: 'attempt',
@@ -1060,7 +1060,7 @@ describe('executeExternalAction', () => {
       installationId: 'alice-installation', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
     } }, credentials: encodeRequesterCredentials(credentials), purpose: { kind: 'external_action' },
       installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
-    const settings = prepareAccountSettingsV2Content({ credentials, raw: {}, envelopeKind: 'encrypted' });
+    const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {}, envelopeKind: 'encrypted' });
     let effects = 0;
     let servedContext: ActionExecutorContext | undefined;
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -1159,7 +1159,7 @@ describe('executeExternalAction', () => {
     const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: 'e2ee' });
     if (resource.mode !== 'e2ee') throw new Error('Expected encrypted Account Artifact fixture');
     const encode = (value: unknown) => encodeBase64(encryptWithDataKey(value, resource.dataKey));
-    const settings = prepareAccountSettingsV2Content({ credentials, raw: { actionsSettingsV1: { v: 1,
+    const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: { actionsSettingsV1: { v: 1,
       actions: { [actionId]: { approvalRequiredSurfaces: ['ui', 'agent'] } } } }, envelopeKind: 'encrypted' });
     const documents = new Map<string, Readonly<{ id: string }> & Readonly<Record<string, unknown>>>();
     documents.set(detail.environment.contentArtifactId, { id: detail.environment.contentArtifactId, ownerAccountId: accountId,
@@ -1969,7 +1969,7 @@ describe('executeExternalAction', () => {
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountPrincipal.accountId })).toString('base64url')}.signature`;
     const credentials = { token, encryption: mode === 'e2ee' ? { ...material,
       publicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey } : null };
-    const settingsContent = prepareAccountSettingsV2Content({ credentials,
+    const settingsContent = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials,
       raw: { actionsSettingsV1: settings }, envelopeKind: mode === 'plain' ? 'plain' : 'encrypted' });
     const installation = vi.spyOn(installationIdentity, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
       installationId: 'installation', publicKey: encodeBase64(keyPair.publicKey, 'base64url'),
@@ -2325,7 +2325,7 @@ describe('executeExternalAction', () => {
     const envelope = { v: 1 as const, requestId: 'requester-ports', target, input: { message: 'Finished' } };
     const secret = new Uint8Array(32).fill(7);
     const key = { kind: 'project-organization', serverId: 'home-profile', projectKey: 'bob-project' } as const;
-    const row = createProjectAccountRowCipherV1({ mode: 'e2ee', material: { type: 'legacy', secret },
+    const row = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret },
       randomBytes: length => new Uint8Array(length).fill(12) }).seal({ key, value: { pinned: true } });
     const read = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: {
       mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content', updatedAt: 1,

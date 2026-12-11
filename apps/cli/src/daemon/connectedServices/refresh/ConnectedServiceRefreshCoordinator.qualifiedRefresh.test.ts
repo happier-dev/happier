@@ -24,6 +24,7 @@ import {
 } from '@happier-dev/protocol';
 
 import type { ApiClient } from '@/api/api';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import type { Credentials } from '@/persistence';
 import { logger } from '@/ui/logger';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
@@ -370,7 +371,7 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
         kind: 'oauth', expiresAt: null, displayName: 'work', scopes: [],
       };
       const quotas = new ConnectedServiceQuotasCoordinator({
-        api: { getAccountEncryptionMode: async () => 'plain' } as unknown as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0]['api'],
+        api: harness.api,
         credentials: harness.credentials, now: () => harness.now,
         randomBytes: length => new Uint8Array(length),
         qualifiedHealth: harness.coordinator,
@@ -438,7 +439,7 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
       kind: 'oauth', expiresAt: null, displayName: 'work', scopes: [],
     };
     const quotas = new ConnectedServiceQuotasCoordinator({
-      api: { getAccountEncryptionMode: async () => 'plain' } as unknown as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0]['api'],
+      api: harness.api,
       credentials: harness.credentials, now: () => harness.now,
       randomBytes: length => new Uint8Array(length),
       qualifiedHealth: harness.coordinator,
@@ -1730,7 +1731,7 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     });
     const quotaCoordinator = new ConnectedServiceQuotasCoordinator({
       api: {
-        getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
+        getAccountEncryptionCurrentness: async () => createAccountEncryptionCurrentnessFixture(),
       } as unknown as ConstructorParameters<
         typeof ConnectedServiceQuotasCoordinator
       >[0]['api'],

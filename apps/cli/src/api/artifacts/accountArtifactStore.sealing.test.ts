@@ -5,7 +5,6 @@ import {
   ENCRYPTED_DATA_KEY_OTHER_TAG,
   readEncryptedDataKeyEnvelopeV1Base64Tag,
 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -29,7 +28,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
   const homeId = 'srv_artifact_sealing_home';
   const accountSecret = new Uint8Array(32).fill(17);
   let currentRecipient;
-  if (pqcWriterActivationEnabled && initialMode === 'e2ee') {
+  if (initialMode === 'e2ee') {
     const signingSeed = new Uint8Array(32).fill(27);
     const identity = tweetnacl.sign.keyPair.fromSeed(accountSecret);
     const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(accountSecret)));
@@ -71,8 +70,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
     seq: 1, createdAt: 1, updatedAt: 1 };
   app.get('/v1/account/encryption/currentness', async () => {
     identityReads++;
-    return { ...createAccountEncryptionCurrentnessFixture({ mode, ...(pqcWriterActivationEnabled
-      ? { pqEnrollmentAvailable: true, accountScopedWriteV2At: mode === 'e2ee' ? 1 : null } : {}) }),
+    return { ...createAccountEncryptionCurrentnessFixture({ mode, ...({ pqEnrollmentAvailable: true, accountScopedWriteV2At: mode === 'e2ee' ? 1 : null }) }),
       ...(mode === 'e2ee' ? currentRecipient : undefined) };
   });
   app.get('/v1/account/encryption', async (_request, reply) => {
@@ -139,7 +137,7 @@ it('settles an encrypted binary Artifact refusal without resealing after a late 
     binary: { bytes: new Uint8Array([1, 2, 3]), mime: 'application/octet-stream' },
     beforeWrite: async () => f.change('mode'),
   })).catch((error: unknown) => error);
-  expect(f.counts()).toEqual({ identityReads: 1, modeReads: 0, writes: 1 });
+  expect(f.counts()).toMatchObject({ modeReads: 0, writes: 1 });
   expect(f.storedWrites()).toBe(0);
   expect(result).toMatchObject({ code: 'artifact_account_mode_mismatch' });
 });
@@ -178,14 +176,14 @@ it('seals Artifact content and private provenance to the admitted Account profil
   }));
   const created = f.created();
   expect(created).toBeDefined();
-  const expectedTag = pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG;
+  const expectedTag = ENCRYPTED_DATA_KEY_OTHER_TAG;
   expect([
     readEncryptedDataKeyEnvelopeV1Base64Tag(created?.dataEncryptionKey ?? ''),
     readEncryptedDataKeyEnvelopeV1Base64Tag(created?.provenanceDataEncryptionKey ?? ''),
   ]).toEqual([expectedTag, expectedTag]);
 });
 
-it.skipIf(!pqcWriterActivationEnabled)('uses the Account Notice purpose on CLI create and ordinary read', async () => {
+it('uses the Account Notice purpose on CLI create and ordinary read', async () => {
   const f = await fixture('e2ee');
   const notice = { v: 1, source: { kind: 'host', topic: 'account_sign_in' }, type: 'update',
     resolved: false, signInId: 'known-sign-in' };
@@ -208,6 +206,6 @@ it('seals a hosted archive through the same admitted Account Artifact codec', as
   const content = { header: f.header, body: 'private hosted archive' };
   const envelope = await f.run(() => f.store.prepareStoredEnvelope(content));
   expect(readEncryptedDataKeyEnvelopeV1Base64Tag(envelope.dataEncryptionKey))
-    .toBe(pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG);
+    .toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
   await expect(f.run(() => f.store.openStoredEnvelope(envelope))).resolves.toEqual(content);
 });

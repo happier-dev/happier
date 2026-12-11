@@ -2,7 +2,6 @@ import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
-import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
 import { createAccountScopedCryptoMaterialSnapshotV1, resolveAccountContentSecretKey } from '../crypto/accountScopedCipher.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { readEncryptedDataKeyEnvelopeV1Tag, sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
@@ -65,7 +64,7 @@ describe('Workflow run key lifecycle', () => {
       .toEqual({ kind: 'unavailable', reason: 'waiting_for_keys' });
   });
 
-  it.runIf(pqcWriterActivationEnabled)('does not write a classical key to a Workflow teammate when activated', async () => {
+  it('does not write a classical key to a Workflow teammate when activated', async () => {
     const contentRoot = randomBytes(32);
     const publicKey = await deriveAccountXWingDraft11PublicKey(contentRoot);
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',

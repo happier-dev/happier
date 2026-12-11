@@ -1,4 +1,6 @@
-import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, resolveAccountContentSecretKey } from '../../crypto/accountScopedCipher.js';
+import { deriveAccountContentRootV2 } from '../../crypto/keyDerivation.js';
+import { openAccountRecoveryHistoryV1, sealAccountRecoveryHistoryV1 } from '../../auth/recoveryHistoryV1.js';
 import crypto from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { createAccountWorkflowTriggerActions, type WorkflowTriggerAccountHostParams } from './workflowTriggerAccountHost.js';
@@ -16,7 +18,7 @@ const definition = WorkflowDefinitionV1Schema.parse({
 const e2eeEncryption: AdmittedAutomationAccountEncryptionV1 = {
   kind: 'available',
   witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-  writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({
+  writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({
     accountEncryptionMode: 'e2ee',
     material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
   }),
@@ -174,6 +176,57 @@ function createInMemoryHost(initialRows: AutomationDefinitionDetail[] = []) {
 }
 
 describe('workflowTriggerAccountHost perf contracts (W2-06)', () => {
+  it('discloses retained Workflow and Event definitions after Account rotation and checks their source configuration when authoring', async () => {
+    const { actions, createActionsWithOverrides, spies } = createInMemoryHost();
+    const trigger = createPluginEventTrigger();
+    const input = {
+      target: { kind: 'inline' as const, definition },
+      project: { machineId: 'machine-one', directory: '/workspace' },
+      trigger,
+    };
+    const saved = await actions.add(input);
+    const secret = new Uint8Array(32).fill(7);
+    const recoverySecret = new Uint8Array(32).fill(8);
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    const scope = { homeId: 'home', accountId: 'account', locator: new Uint8Array(32).fill(9) };
+    const capsule = sealAccountRecoveryHistoryV1({
+      scope, recoverySecret, legacyContentKey: resolveAccountContentSecretKey({ type: 'legacy', secret }),
+      legacySecretboxKey: secret, predecessorContentRoots: [deriveAccountContentRootV2(secret)],
+      randomBytes: length => new Uint8Array(length).fill(4),
+    });
+    const readPredecessorHistory = vi.fn(async () => openAccountRecoveryHistoryV1({ scope, capsule, contentRoot }));
+    const resolveEncryption = async () => ({
+      kind: 'available' as const,
+      witness: { mode: 'e2ee' as const, version: 2, contentKeyFingerprint: 'rotated' },
+      rotatedContentKeyFingerprint: 'first-rotated-root',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      material: createAccountScopedCryptoMaterialSnapshotV1({
+        accountEncryptionMode: 'e2ee', material: { type: 'contentRoot', contentRoot },
+      }),
+      readPredecessorHistory,
+    });
+    const rotated = createActionsWithOverrides({ resolveEncryption, resolveReadEncryption: resolveEncryption });
+
+    const listed = await rotated.list({ automationId: saved.set.automationId, triggerId: saved.triggerId! });
+    expect(listed.sets).toEqual([expect.objectContaining({ automationId: saved.set.automationId, health: 'available' })]);
+    expect(listed.triggerDefinition).toMatchObject({ triggerId: saved.triggerId,
+      definition: { sourceConfig: trigger.sourceConfig } });
+    expect(readPredecessorHistory).toHaveBeenCalledTimes(1);
+
+    vi.clearAllMocks();
+    await expect(rotated.add({ ...input, trigger: { ...trigger, sourceConfig: { url: 'https://conflict.test' } } }))
+      .rejects.toMatchObject({ code: 'invalid_input', details: { issues: [expect.objectContaining({ path: '/trigger/sourceConfig' })] } });
+    expect(spies.create).not.toHaveBeenCalled();
+    expect(readPredecessorHistory).toHaveBeenCalledTimes(1);
+
+    const retiredBeforeDisclosure = createActionsWithOverrides({
+      resolveReadEncryption: resolveEncryption,
+      resolveEncryption: async () => ({ ...await resolveEncryption(), rotatedContentKeyFingerprint: 'next-rotated-root' }),
+    });
+    await expect(retiredBeforeDisclosure.list({ automationId: saved.set.automationId, triggerId: saved.triggerId! }))
+      .rejects.toMatchObject({ code: 'content_unavailable' });
+  });
+
   it('memoizes resolveEncryption to 1 call and skips Account-wide source census on simple enabled toggles', async () => {
     const { actions, spies } = createInMemoryHost();
     // Seed 3 pluginEvent automations

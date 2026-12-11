@@ -4,7 +4,6 @@ import { z } from "zod/mini";
 import * as privacyKit from "privacy-kit";
 import { createHash } from "node:crypto";
 import { AccountPqCurrentBindingProofSchema } from "@happier-dev/protocol/crypto/accountPqCurrentBinding";
-import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import { MachineAccessClassV1Schema } from "@happier-dev/protocol/machines/machineAccessV1";
 import { readCurrentAccountPqBindingInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
@@ -420,7 +419,7 @@ export function registerTerminalAuthRequestRoutes(
             const provisioningKind = inspectProvisioningResponseKind(response, true, true);
             const restricted = provisioningKind === "restricted";
             const restrictedCustody = restricted ? await (async () => {
-                if (!pqcWriterActivationEnabled || authRequest.approvalTokenEpoch === null) return null;
+                if (authRequest.approvalTokenEpoch === null) return null;
                 await acquireAccountSessionOwnerMetadataFenceInTx(tx, responseAccountId, 'content');
                 const current = await readCurrentAccountPqBindingInTx(tx, responseAccountId);
                 if (!current) return null;

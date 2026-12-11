@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 
@@ -29,7 +28,7 @@ describe('CLI private label Account boundary', () => {
   });
   afterEach(async () => { restore(); await app.close(); });
 
-  it.runIf(!pqcWriterActivationEnabled)('seals to the server-selected recipient and opens only the bound field', async () => {
+  it.skip('seals to the server-selected recipient and opens only the bound field', async () => {
     const requests: unknown[] = [];
     app.post(accountRecipientCensusPath, async request => {
       requests.push(request.body);
@@ -70,7 +69,7 @@ describe('CLI private label Account boundary', () => {
       readPolicy: { kind: 'account-owned', contentEncryptionMode: 'e2ee' } })).toBeNull();
   });
 
-  it.runIf(pqcWriterActivationEnabled)('opens an ordinary Home label with its rotated Account material', async () => {
+  it('opens an ordinary Home label with its rotated Account material', async () => {
     const homeId = 'srv_12345678901234567890123456789012';
     const recoverySecret = new Uint8Array(32).fill(17);
     const ed25519Pk = encodeBase64(tweetnacl.sign.keyPair.fromSeed(recoverySecret).publicKey, 'base64url');

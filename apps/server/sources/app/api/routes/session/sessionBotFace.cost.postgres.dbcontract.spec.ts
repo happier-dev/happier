@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -66,7 +67,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('L
         const owner = createSessionOwnerMetadataV1({ metadata });
         if (!owner.ok) throw new Error('Invalid owner fixture');
         const ownerEnvelope = mode === 'plain' ? createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata)
-            : sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret }, ownerMetadata: owner.ownerMetadata,
+            : sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret }, ownerMetadata: owner.ownerMetadata,
                 randomBytes: length => tweetnacl.randomBytes(length) });
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: mode } });
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });

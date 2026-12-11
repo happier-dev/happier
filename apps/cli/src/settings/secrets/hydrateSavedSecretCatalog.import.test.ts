@@ -1,18 +1,21 @@
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, FeaturesResponseSchema, type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol';
-import { createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import {
   ManagedMachinePresetContentV1Schema,
-  openManagedMachinePresetContentV1,
-  openManagedMachinePresetRecipientProjectionV1,
+  openManagedMachinePresetRecipientProjectionWithDataKeyV1,
   projectManagedMachinePresetForRecipientV1,
   sealManagedMachinePresetContentV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { ManagedOpaquePresetReadV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -24,7 +27,8 @@ import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happie
 import { ProfileRecordV1Schema, sealProfileRecordContentV1, type ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
-import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1, sealConnectedAccountCatalogContentV1, openConnectedAccountCatalogContentV1,
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1,
+  sealConnectedAccountCatalogContentV1, openConnectedAccountCatalogContentV1,
   type ConnectedAccountCatalogRecordV1, type ConnectedAccountCatalogRowReadResponseV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -40,6 +44,7 @@ import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machin
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import tweetnacl from 'tweetnacl';
 import type { StoredCredentials } from '@/persistence';
+import { openResourceDataKeyEnvelope, readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -49,6 +54,41 @@ import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secret
 import { refreshSavedSecretCatalogForOperation } from "./hydrateSavedSecretCatalog";
 import * as savedSecretOperations from './hydrateSavedSecretCatalog';
 import * as savedSecretCatalogAdmissions from './savedSecretCatalogRead';
+
+async function createOwnerRecipientFixture(homeId: string, accountId: string, recoverySecret: Uint8Array) {
+  const accountKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
+  const publicKey = tweetnacl.box.keyPair.fromSecretKey(accountKey).publicKey;
+  accountKey.fill(0);
+  const ed25519Pk = encodeBase64(tweetnacl.sign.keyPair.fromSeed(recoverySecret).publicKey, 'base64url');
+  let signedXWingRecipient: AccountPqEnrollmentV1 | undefined;
+  {
+    const facts = { homeId, accountId, ed25519Pk, predecessorInstallations: [] };
+    await enrollAccountFromRecoverySecretV1({ ...facts, recoverySecret,
+      randomBytes: length => new Uint8Array(length).fill(61),
+      credentialIsCurrent: async () => true,
+      mutate: async request => {
+        if (request.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+        const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
+        signedXWingRecipient = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
+        return { status: 'enrolled', enrollment: signedXWingRecipient };
+      },
+    });
+    if (!signedXWingRecipient) throw new Error('fixture_missing_enrolled_recipient');
+  }
+  const recipient = SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
+    account: { kind: 'account', accountId, firstName: 'Owner', lastName: null, username: null, avatarUrl: null },
+    readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey),
+      contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) },
+    envelopeStatus: 'missing', recipientEd25519Pk: ed25519Pk, signedXWingRecipient,
+  });
+  return {
+    recipient,
+    census(body: unknown) {
+      expect(body).toEqual({ owner: { kind: 'account', accountId } });
+      return { status: 200, data: { contentEncryptionMode: 'e2ee', recipients: [recipient] } };
+    },
+  };
+}
 
 function publishUnrelatedAfterCatalogAdmission(when: (
   input: Parameters<typeof savedSecretCatalogAdmissions.readSavedSecretCatalogAdmissionForOperation>[0],
@@ -100,6 +140,7 @@ describe('SavedSecret material-demand legacy import', () => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'inline-account' })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(4) } };
     const material = credentials.encryption;
+    const ownerRecipient = material?.type === 'legacy' ? await createOwnerRecipientFixture('srv_inline_home', 'inline-account', material.secret) : null;
     const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
     const encryptedValue = material ? { _isSecretValue: true as const,
       encryptedValue: encryptSecretStringV1('inline-private', deriveSettingsSecretsKeySetV1(material).writeKey,
@@ -130,16 +171,10 @@ describe('SavedSecret material-demand legacy import', () => {
     expect(receipt.encryptedValue).toBe(encryptedValue);
     const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: 'inline-account', source: receipt.source });
     const resourceRef = `happier:shared-secret:v1:${resourceId}`;
-    const opaqueFixture = opaquePreset && material?.type === 'legacy' ? (() => {
-      const accountKey = deriveAccountMachineKeyFromRecoverySecret(material.secret);
-      const publicKey = tweetnacl.box.keyPair.fromSecretKey(accountKey).publicKey;
-      const recipient = {
-        account: { kind: 'account' as const, accountId: 'inline-account', firstName: 'Inline', lastName: null, username: 'inline', avatarUrl: null },
-        readiness: { status: 'available' as const, contentPublicKey: Buffer.from(publicKey).toString('base64'),
-          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) },
-        envelopeStatus: 'missing' as const,
-      };
-      const source = sealManagedMachinePresetContentV1({ presetId: 'opaque-preset', mode: 'e2ee',
+    const opaqueFixture = opaquePreset && ownerRecipient ? await (async () => {
+      const { recipient } = ownerRecipient;
+      const source = await sealManagedMachinePresetContentV1({ presetId: 'opaque-preset', mode: 'e2ee',
+        homeId: 'srv_inline_home', actor: { accountId: 'inline-account', readXWingPublicKey: () => readOwnAccountXWingPublicKey(credentials) },
         content: ManagedMachinePresetContentV1Schema.parse({ v: 1, name: 'Opaque source preset',
           setup: { secretRefs: { v: 1, bindings: { TOKEN: { ref: originalSecret.id } } } } }),
         recipientCensus: [recipient], randomBytes: length => new Uint8Array(length).fill(61) });
@@ -156,7 +191,7 @@ describe('SavedSecret material-demand legacy import', () => {
           retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
         presetContent: projection,
       });
-      return { accountKey, recipient, source, preset, snapshot };
+      return { recipient, source, preset, snapshot };
     })() : null;
     if (opaquePreset && !opaqueFixture) throw new Error('fixture_requires_e2ee_legacy_material');
     const publishedAfterCatalog = origin === 'after-receipt-catalog'
@@ -165,7 +200,7 @@ describe('SavedSecret material-demand legacy import', () => {
     let raw: Readonly<Record<string, unknown>> = originalRaw;
     let version = 4;
     const content = (): AccountSettingsStoredContentEnvelope => material ? { t: 'encrypted',
-      c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: raw,
+      c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material, payload: raw,
         randomBytes: length => new Uint8Array(length).fill(11) }) } : { t: 'plain', v: raw };
     let preparedMaterialAuthorityChecks = 0;
     let unrelatedCatalogPublished = false;
@@ -233,6 +268,7 @@ describe('SavedSecret material-demand legacy import', () => {
     let promoteRequests = 0;
     vi.mocked(axios.post).mockImplementation(async (url, body) => {
       const path = new URL(String(url)).pathname;
+      if (path === PRIVATE_LABEL_RECIPIENT_CENSUS_PATH && ownerRecipient) return ownerRecipient.census(body);
       if (path === machinePresetActionEndpointPathV1('machines.presets.list')) {
         expect(body).toEqual({ homeId: 'srv_inline_home', includeArchived: true });
         return { status: 200, data: { kind: 'listed', presets: opaqueFixture ? [opaqueFixture.preset] : [] } };
@@ -265,23 +301,26 @@ describe('SavedSecret material-demand legacy import', () => {
         expect(mutation.opaquePresetRewrites?.snapshots).toHaveLength(origin === 'opaque-e2ee' ? 1 : 0);
         const sourceRewrite = mutation.opaquePresetRewrites?.presets[0];
         if (!sourceRewrite) throw new Error('fixture_missing_source_preset_rewrite');
-        const openedSource = openManagedMachinePresetContentV1({ presetId: opaqueFixture.preset.id, mode: 'e2ee',
-          content: sourceRewrite.replacement.content, recipients: sourceRewrite.replacement.recipients,
-          accountId: 'inline-account', accountKey: opaqueFixture.accountKey });
+        const openDataKey = (dataEncryptionKey: string) => openResourceDataKeyEnvelope({ credentials, dataEncryptionKey, purpose: 'machine-preset' });
+        const projection = projectManagedMachinePresetForRecipientV1({ content: sourceRewrite.replacement.content,
+          recipients: sourceRewrite.replacement.recipients, recipientAccountId: 'inline-account' });
+        const openedSource = await openManagedMachinePresetRecipientProjectionWithDataKeyV1({
+          presetId: opaqueFixture.preset.id, projection, openDataKey });
         expect(openedSource?.setup?.secretRefs?.bindings.TOKEN).toEqual({ ref: resourceRef, revision: 1 });
-        const oldDataKey = openEncryptedDataKeyEnvelopeV1({ envelope: Buffer.from(opaqueFixture.source.recipients[0]!.envelope.encryptedDataKey, 'base64'),
-          recipientSecretKeyOrSeed: opaqueFixture.accountKey });
-        const freshDataKey = openEncryptedDataKeyEnvelopeV1({ envelope: Buffer.from(sourceRewrite.replacement.recipients[0]!.envelope.encryptedDataKey, 'base64'),
-          recipientSecretKeyOrSeed: opaqueFixture.accountKey });
+        const [oldDataKey, freshDataKey] = await Promise.all([
+          openDataKey(opaqueFixture.source.recipients[0]!.envelope.encryptedDataKey),
+          openDataKey(sourceRewrite.replacement.recipients[0]!.envelope.encryptedDataKey),
+        ]);
+        if (!oldDataKey || !freshDataKey) throw new Error('fixture_unreadable_preset_envelope');
         expect(freshDataKey).not.toEqual(oldDataKey);
         if (origin === 'opaque-e2ee') {
           const snapshotRewrite = mutation.opaquePresetRewrites?.snapshots[0];
           if (!snapshotRewrite) throw new Error('fixture_missing_snapshot_preset_rewrite');
           expect(snapshotRewrite.expectedContent).toEqual(opaqueFixture.snapshot.presetContent.content);
           expect(snapshotRewrite.expectedRecipientEnvelope).toEqual(opaqueFixture.snapshot.presetContent.recipientEnvelope);
-          const openedSnapshot = openManagedMachinePresetRecipientProjectionV1({ presetId: opaqueFixture.preset.id, mode: 'e2ee',
+          const openedSnapshot = await openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: opaqueFixture.preset.id,
             projection: { content: snapshotRewrite.replacementContent, recipientEnvelope: snapshotRewrite.expectedRecipientEnvelope },
-            accountId: 'inline-account', accountKey: opaqueFixture.accountKey });
+            openDataKey });
           expect(openedSnapshot?.setup?.secretRefs?.bindings.TOKEN).toEqual({ ref: resourceRef, revision: 1 });
         }
         expect(JSON.stringify(mutation)).not.toContain('inline-private');
@@ -316,6 +355,9 @@ describe('SavedSecret material-demand legacy import', () => {
       }
       applied.push(mutation);
       const envelope = mutation.keyEnvelopes?.[0];
+      if (mode === 'e2ee') {
+        expect(envelope && readEncryptedDataKeyEnvelopeV1Base64Tag(envelope.encryptedDataKey)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+      }
       resources.push({ resourceId, encryptionMode: mutation.encryptionMode, storedContent: mutation.storedContent,
         recipientEnvelope: envelope ? { encryptedDataKey: envelope.encryptedDataKey,
           recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } : null,
@@ -383,7 +425,7 @@ describe('SavedSecret material-demand legacy import', () => {
     let currentRaw = variant === 'changed-source' ? source('newer-chat-private') : originalRaw;
     let currentVersion = variant === 'changed-source' ? 5 : 4;
     const content = (): AccountSettingsStoredContentEnvelope => material ? { t: 'encrypted',
-      c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: currentRaw,
+      c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material, payload: currentRaw,
         randomBytes: length => new Uint8Array(length).fill(11) }) } : { t: 'plain', v: currentRaw };
     // This receipt describes the original carrier, not a synthetic personal SavedSecret record.
     const transferSource = readSavedSecretTransferSourceV1(originalRaw);
@@ -486,6 +528,7 @@ describe('SavedSecret material-demand legacy import', () => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'batch-account' })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(4) } };
     const material = credentials.encryption;
+    const ownerRecipient = material?.type === 'legacy' ? await createOwnerRecipientFixture('srv_batch_home', 'batch-account', material.secret) : null;
     const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
     const raw = { preferredLanguage: 'fr', futureSibling: { preserved: true } };
     const context = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://batch-home.example',
@@ -497,9 +540,11 @@ describe('SavedSecret material-demand legacy import', () => {
           length => new Uint8Array(length).fill(12)) } : { _isSecretValue: true as const, value: `${id}-private` } } }));
     const record = { key: 'configurations' as const, value: { v: 1 as const, entries: [{ service: { pluginId: 'fixture.service', localId: 'api' },
       modeId: 'api_key', revision: 'r1', values: {}, secretRefs: { first: 'first', second: 'second' } }] } };
-    const currentContent = sealConnectedAccountCatalogContentV1({ mode, material,
+    const currentContent = sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), mode, material,
       record: { key: 'configurations', value: { v: 1, entries: [] } } });
-    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({ features: { teams: { enabled: true } }, capabilities: {} }))));
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({
+      features: { teams: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: 'srv_batch_home' } },
+    }))));
     vi.mocked(axios.get).mockImplementation(async url => {
       expect(new URL(String(url)).origin).toBe('https://batch-home.example');
       const path = new URL(String(url)).pathname;
@@ -519,6 +564,10 @@ describe('SavedSecret material-demand legacy import', () => {
     });
     let observed: ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse> | undefined;
     vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
+      if (String(url) === `https://batch-home.example${PRIVATE_LABEL_RECIPIENT_CENSUS_PATH}` && ownerRecipient) {
+        expect(options?.headers).toMatchObject({ Authorization: `Bearer ${token}` });
+        return ownerRecipient.census(body);
+      }
       expect(String(url)).toBe('https://batch-home.example/v1/account/saved-secrets/resources/promote');
       expect(options?.headers).toMatchObject({ 'X-Captured-Action': 'approved-batch' });
       expect(options?.headers).not.toHaveProperty('Authorization');
@@ -538,7 +587,8 @@ describe('SavedSecret material-demand legacy import', () => {
     expect(await savedSecretOperations.promoteSavedSecretsWithConnectedAccountCatalog({ credentials, operationContext: context,
       preparedSavedSecrets, connectedAccountCatalog: { expectedRevision: 7, record }, authorizeRequest: () => null }))
       .toEqual({ status: 'unavailable' });
-    expect(axios.post).toHaveBeenCalledTimes(1);
+    const dispatchedPromotions = vi.mocked(axios.post).mock.calls.filter(([url]) => String(url).endsWith('/v1/account/saved-secrets/resources/promote'));
+    expect(dispatchedPromotions).toHaveLength(1);
     if (!observed) throw new Error('fixture_missing_atomic_request');
     const ids = preparedSavedSecrets.map(secret => deriveSavedSecretImportResourceIdV1({ accountId: 'batch-account',
       source: { kind: 'personal-saved-secret', secretId: secret.id } }));
@@ -546,19 +596,21 @@ describe('SavedSecret material-demand legacy import', () => {
     expect(observed.additionalSavedSecretResources?.map(resource => resource.resourceId)).toEqual([ids[1]]);
     // Privately prepared credentials are not persisted personal source identities.
     expect(observed.personalSecretPromotions).toBeUndefined();
-    const values = [observed, ...(observed.additionalSavedSecretResources ?? [])].map(created => {
+    const values = await Promise.all([observed, ...(observed.additionalSavedSecretResources ?? [])].map(async created => {
       expect(created.encryptionMode).toBe(mode);
       if (created.encryptionMode === 'plain') return openSavedSecretResourceStoredContentV1({ resourceId: created.resourceId,
         mode: 'plain', storedContent: created.storedContent });
       if (material?.type !== 'legacy') throw new Error('fixture_missing_account_key');
       const envelope = created.keyEnvelopes?.find(candidate => candidate.recipientAccountId === 'batch-account');
       if (!envelope) throw new Error('fixture_missing_owner_envelope');
-      const resourceDataKey = openEncryptedDataKeyEnvelopeV1({ envelope: Buffer.from(envelope.encryptedDataKey, 'base64'),
-        recipientSecretKeyOrSeed: deriveAccountMachineKeyFromRecoverySecret(material.secret) });
+      {
+        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(envelope.encryptedDataKey)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+      }
+      const resourceDataKey = await openResourceDataKeyEnvelope({ credentials, dataEncryptionKey: envelope.encryptedDataKey, purpose: 'saved-secret' });
       if (!resourceDataKey) throw new Error('fixture_unreadable_owner_envelope');
       return openSavedSecretResourceStoredContentV1({ resourceId: created.resourceId, mode: 'e2ee',
         storedContent: created.storedContent, resourceDataKey });
-    });
+    }));
     expect(values).toMatchObject([{ v: 1, value: 'first-private' }, { v: 1, value: 'second-private' }]);
     expect(observed.nextSettings).toBeNull();
     expect(observed).not.toHaveProperty('expectedSettingsVersion');
@@ -571,7 +623,6 @@ describe('SavedSecret material-demand legacy import', () => {
       record: { ...record, value: { ...record.value, entries: [{ ...record.value.entries[0], secretRefs: {
         first: `happier:shared-secret:v1:${ids[0]}`, second: `happier:shared-secret:v1:${ids[1]}`,
       } }] } } });
-    expect(axios.post).toHaveBeenCalledTimes(1);
     expect(context.readSnapshot()).toMatchObject({ rawSettings: { ...raw, preferredLanguage: 'de' }, settingsVersion: 8 });
   });
 
@@ -638,6 +689,7 @@ describe('SavedSecret material-demand legacy import', () => {
     const credentials: StoredCredentials = mode === 'e2ee'
       ? { token, encryption: { type: 'legacy', secret } } : { token, encryption: null };
     const material = credentials.encryption;
+    const ownerRecipient = material?.type === 'legacy' ? await createOwnerRecipientFixture('srv_import_home', 'import-account', material.secret) : null;
     const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
     const invocation = custody !== 'ambient';
     const inheritedArtifactBindings = custody === 'invocation-native-artifact';
@@ -674,13 +726,14 @@ describe('SavedSecret material-demand legacy import', () => {
     const unknownNotificationRecord = { ...notificationRecord, channels: [...notificationRecord.channels,
       { id: 'future-channel', kind: 'future-channel', signingSecretRef: inheritedRef }] };
     const retainedContent = (kind: typeof REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1 | typeof NOTIFICATION_CHANNELS_CIPHER_KIND_V1,
-      payload: unknown) => material ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload,
+      payload: unknown) => material ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind, material, payload,
         randomBytes: length => new Uint8Array(length).fill(11) }) }
       : { t: 'plain' as const, v: payload };
+    const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: null });
     const remoteHostContent = partialRemoteHost ? retainedContent(REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1, unknownRemoteHostRecord)
-      : sealRemoteHostCatalogContentV1({ mode, material, record: remoteHostRecord });
+      : sealRemoteHostCatalogContentV1({ writePolicy, mode, material, record: remoteHostRecord });
     const notificationContent = partialNotification ? retainedContent(NOTIFICATION_CHANNELS_CIPHER_KIND_V1, unknownNotificationRecord)
-      : sealNotificationChannelCatalogContentV1({ mode, material, record: notificationRecord });
+      : sealNotificationChannelCatalogContentV1({ writePolicy, mode, material, record: notificationRecord });
     if (partialRemoteHost) expect(openRemoteHostCatalogContentV1({ mode, material, content: remoteHostContent }).status).toBe('partial');
     if (partialNotification) expect(openNotificationChannelCatalogContentV1({ mode, material, content: notificationContent }).status).toBe('partial');
     const legacy = { id: collidingPersonalId ? inheritedRef : 'old-token', name: 'Legacy token', kind: 'token' as const,
@@ -692,7 +745,7 @@ describe('SavedSecret material-demand legacy import', () => {
       id: 'registry:private', title: 'Private', format: 'git', kinds: ['skill'], url: 'https://github.com/acme/private',
       enabled: false, addedAt: 1, token: { secretRef: legacy.id, header: { name: 'Authorization', scheme: 'Bearer' } } }] });
     let registryRevision = 7;
-    const registryContent = () => sealPromptLibraryContentV1({ mode, material,
+    const registryContent = () => sealPromptLibraryContentV1({ writePolicy, mode, material,
       record: { key: 'registry-sources', value: registrySources } });
     const future = { id: 'future-material', name: 'Future', kind: 'token', createdAt: 1, updatedAt: 1,
       encryptedValue: { _isSecretValue: true, encryptedValue: { t: 'future-secret-envelope', c: 'opaque' } } };
@@ -706,11 +759,11 @@ describe('SavedSecret material-demand legacy import', () => {
       ? { status: 'present', revision: 5, content: invalidActiveConnected
         // Retained invalid HTTP bytes cannot be produced by the current strict writer.
         ? { t: 'plain', v: connectedRecord }
-        : sealConnectedAccountCatalogContentV1({ mode, material, record: connectedRecord }) }
+        : sealConnectedAccountCatalogContentV1({ writePolicy, mode, material, record: connectedRecord }) }
       : { status: 'absent' };
     let referenceGuardRevision = 3;
     const profileRows: ProfileRowV1[] = nativeArtifact ? [{ id: 'p', revision: 2,
-      content: sealProfileRecordContentV1({ mode: 'plain', material: null, record: ProfileRecordV1Schema.parse({
+      content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), mode: 'plain', material: null, record: ProfileRecordV1Schema.parse({
         v: 1, id: 'p', definition: { kind: 'artifact', artifactId: 'selected' }, enabled: true, promptStack: [],
         secretBindings: inheritedArtifactBindings ? { MASKED: null } : {},
       }) }) }] : [];
@@ -729,7 +782,7 @@ describe('SavedSecret material-demand legacy import', () => {
     const storedSettings = (): AccountSettingsStoredContentEnvelope => {
       if (mode === 'plain') return { t: 'plain', v: raw };
       if (!material) throw new Error('missing_fixture_account_encryption_material');
-      return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: raw, randomBytes }) };
+      return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material, payload: raw, randomBytes }) };
     };
     let retained: AccountSettingsStoredContentEnvelope | null = storedSettings();
     const historyMutations: ReturnType<typeof AccountSettingsV2HistoryMutationRequestSchema.parse>[] = [];
@@ -789,6 +842,7 @@ describe('SavedSecret material-demand legacy import', () => {
     vi.mocked(axios.post).mockImplementation(async (url, body) => {
       expect(new URL(String(url)).origin).toBe('https://import-home.example');
       const path = new URL(String(url)).pathname;
+      if (path === PRIVATE_LABEL_RECIPIENT_CENSUS_PATH && ownerRecipient) return ownerRecipient.census(body);
       if (path === machinePresetActionEndpointPathV1('machines.presets.list')) {
         opaqueCaptureRequests++;
         expect(body).toEqual({ homeId: 'srv_import_home', includeArchived: true });
@@ -854,6 +908,9 @@ describe('SavedSecret material-demand legacy import', () => {
       } else throw new Error('missing_fixture_settings');
       applied.push(mutation);
       const envelope = mutation.keyEnvelopes?.[0];
+      if (mode === 'e2ee') {
+        expect(envelope && readEncryptedDataKeyEnvelopeV1Base64Tag(envelope.encryptedDataKey)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+      }
       resources.push({ resourceId: mutation.resourceId, encryptionMode: mode, storedContent: mutation.storedContent,
         recipientEnvelope: envelope ? { encryptedDataKey: envelope.encryptedDataKey,
           recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } : null,

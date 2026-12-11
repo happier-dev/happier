@@ -1,6 +1,14 @@
 import { bindTrackedSessionIdentity } from './sessionReportCorrelation';
 import { createPersistedTakeoverAdmissionWaiter } from '../spawn/persistedTakeoverAdmission';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import axios from 'axios';
+import tweetnacl from 'tweetnacl';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import type { StoredCredentials } from '@/persistence';
+import { restoreSpawnSessionOptionsFromRespawnDescriptor } from '../processSupervision/sessionRunnerRespawnDescriptor';
 
 import type { Metadata } from '@/api/types';
 import { configuration } from '@/configuration';
@@ -2713,15 +2721,29 @@ describe('createOnHappySessionWebhook', () => {
     )).toBe('C:\\Users\\Alice\\Documents\\happier');
   });
 
-  it('includes safe and sealed respawn env continuity for daemon-spawned sessions with spawnOptions', async () => {
-    const credentials = {
+  it.each(['before rotation', 'after rotation'] as const)('persists and restores the Account respawn environment %s', async (scenario) => {
+    const rotated = scenario === 'after rotation';
+    const machineKey = new Uint8Array(32).fill(9);
+    const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const contentRoot = new Uint8Array(32).fill(8);
+    const rotatedRecipient = rotated ? await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot)) : null;
+    rotatedRecipient?.secretKey.fill(0);
+    const credentials: StoredCredentials = {
       token: 't',
-      encryption: {
-        type: 'dataKey' as const,
-        publicKey: new Uint8Array(32).fill(3),
-        machineKey: new Uint8Array(32).fill(9),
-      },
+      encryption: rotated
+        ? { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32).fill(3) }
+        : { type: 'dataKey', publicKey, machineKey },
     };
+    const get = vi.spyOn(axios, 'get').mockResolvedValue({
+      status: 200, data: createAccountEncryptionCurrentnessFixture({
+        mode: 'e2ee',
+        ...(rotatedRecipient ? {
+          accountScopedWriteV2At: 8,
+          rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(rotatedRecipient.publicKey),
+        } : { contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey) }),
+      }),
+    });
+    onTestFinished(() => { get.mockRestore(); });
 
     const tracked: TrackedSession = {
       trackingKey: legacyPidSessionTrackingKey(555), pid: 555,
@@ -2785,7 +2807,7 @@ describe('createOnHappySessionWebhook', () => {
       },
       sealedEnvironmentVariables: {
         format: 'account_scoped_v1',
-        ciphertext: expect.any(String),
+        ciphertext: rotated ? expect.stringMatching(/^pqc2:/) : expect.any(String),
       },
     });
     expect(markerArgs.respawn?.token).toBeUndefined();
@@ -2793,6 +2815,8 @@ describe('createOnHappySessionWebhook', () => {
       ANTHROPIC_AUTH_TOKEN: expect.any(String),
       FOO: expect.any(String),
     });
+    const restored = await restoreSpawnSessionOptionsFromRespawnDescriptor(markerArgs.respawn, { credentials });
+    expect(restored.environmentVariables).toEqual(tracked.spawnOptions?.environmentVariables);
   });
 
   it('persists zellij topology in the daemon marker respawn fallback', async () => {

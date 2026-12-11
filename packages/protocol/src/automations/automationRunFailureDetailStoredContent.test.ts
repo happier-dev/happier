@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -54,7 +55,7 @@ describe('Automation Run failure-detail stored content', () => {
       mode: 'e2ee',
       correspondence,
       detail,
-      writeRule: 'predecessor', material,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material,
       randomBytes: (length) => new Uint8Array(length).fill(18),
     });
 

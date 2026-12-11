@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -35,6 +36,8 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { writeProviderAccountUsageRecordIdToMetadata } from '@happier-dev/protocol/sessions/metadata/providerAccountUsageRefsV1';
+
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 const runtime = vi.hoisted(() => ({ active: true, listeners: new Set<() => void>() }));
 // Visibility is an environment boundary. Auth, Home, mode, features, cache and opening remain real.
@@ -329,7 +332,7 @@ describe('useProviderAccountUsageSnapshots', () => {
         } finally { await mounted.unmount(); }
     });
 
-    it('matches cold sealed Pace and quota clocks after reading the sealed body', async () => {
+    it.each(['predecessor', 'current'] as const)('matches cold sealed Pace and quota clocks after reading the %s sealed body', async format => {
         const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
         const { sealProviderAccountUsageSnapshot } = await import('@happier-dev/protocol/connect/accountUsage');
@@ -337,12 +340,16 @@ describe('useProviderAccountUsageSnapshots', () => {
         const { deriveProviderAccountUsagePace } = await import('@happier-dev/protocol/connect/deriveProviderAccountUsagePace');
         const { projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4: projectQuota } =
             await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4');
-        const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(3) };
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const secret = new Uint8Array(32).fill(3);
+        const material = { type: 'legacy' as const, secret, contentRoot: deriveAccountContentRootV2(secret) };
+        const accountScopedWriteV2At = format === 'current' ? 1 : null;
+        const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At });
         const credentials = { token: createAccountTokenForTests('quota-account', { currentAccount: true }),
             secret: Buffer.from(material.secret).toString('base64url') };
         await connectForWakeCounts({ credentials, accountMode: 'e2ee',
             request: async input => new URL(String(input)).pathname === '/v1/account/encryption/currentness'
-                ? Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials)) : null,
+                ? Response.json({ ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials), accountScopedWriteV2At }) : null,
         });
         const start = Date.now() - 4_000;
         const base = quotaTestProviderUsageSnapshot(start);
@@ -352,7 +359,7 @@ describe('useProviderAccountUsageSnapshots', () => {
         const { recordId } = first;
         let nonce = 0;
         const seal = (reading: typeof first) => {
-            const { ciphertext } = sealProviderAccountUsageSnapshot({ material, snapshot: reading,
+            const { ciphertext } = sealProviderAccountUsageSnapshot({ writePolicy, material, snapshot: reading,
                 randomBytes: length => new Uint8Array(length).fill(++nonce) });
             return { content: { t: 'encrypted' as const, c: ciphertext }, sources: [{ bindingKind: 'account', ref: quotaTestRef }],
                 metadata: { fetchedAt: reading.fetchedAtMs, staleAfterMs: reading.staleAfterMs, status: 'ok' } };

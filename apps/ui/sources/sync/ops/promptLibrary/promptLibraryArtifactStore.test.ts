@@ -1,3 +1,4 @@
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import NativeAbortController from 'abort-controller';
 import { createPromptDocInLibrary, createPromptBundleInLibrary, updatePromptDocInLibrary, listPromptLibrary, readPromptDocInLibrary } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
@@ -397,7 +398,7 @@ describe('UI qualified prompt-library Artifact authority', () => {
         await requested.promise;
         const changedRow = await catalog.handle('/v1/account/entity-rows/prompt-library/folders', {
           method: 'POST', body: JSON.stringify(PromptLibraryRowMutationV1Schema.parse({ expectedRevision: 1,
-            content: sealPromptLibraryContentV1({ mode: 'plain', material: null,
+            content: sealPromptLibraryContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'plain', material: null,
               record: { key: 'folders', value: { v: 1, folders: [{ id: 'current', name: 'Current folder' }] } } }) })),
         });
         expect(await changedRow?.json()).toMatchObject({ status: 'updated', revision: 2 });

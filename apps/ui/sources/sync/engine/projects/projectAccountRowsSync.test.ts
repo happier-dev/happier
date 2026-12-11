@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it } from 'vitest';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { buildProjectAccountRowPhysicalKeyV1, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -7,7 +8,7 @@ import type { ProjectAccountRowsSnapshot } from '@/sync/store/domains/projectAcc
 import { buildProjectsListGroups } from '@/components/projects/projectsListGrouping';
 
 function harness(mode: 'plain' | 'e2ee' = 'plain', listOverride?: ProjectAccountRowsTransport['list']) {
-    const cipher = createProjectAccountRowCipherV1({ mode,
+    const cipher = createProjectAccountRowCipherV1({ mode, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
         material: mode === 'e2ee' ? { type: 'dataKey', machineKey: new Uint8Array(32).fill(3) } : null,
         randomBytes: length => new Uint8Array(length).fill(4) });
     let opens = 0;

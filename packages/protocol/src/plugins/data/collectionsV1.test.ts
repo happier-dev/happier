@@ -66,7 +66,7 @@ import {
   validatePluginCollectionUiQueryResultV1,
 } from './collectionsV1.js';
 import { AccountEncryptionMigrateCollectionInventoryItemSchema } from '../../account/encryptionMigrate.js';
-import { sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { createPluginJsonSchemaZodValueAdapter } from '../actions/jsonSchemaValidation.js';
 import type { PluginJsonSchemaV2 } from '../contributions/jsonSchema.js';
@@ -1558,7 +1558,7 @@ describe('Plugin Account Collection contracts', () => {
     const payload = { privateNote: 'only the direct Account client can open this' };
     const randomBytes = (length: number) => new Uint8Array(length).fill(3);
     const ciphertext = sealPluginCollectionPrivatePayloadV1({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material,
       payload,
       randomBytes,
@@ -1571,7 +1571,7 @@ describe('Plugin Account Collection contracts', () => {
     }, 'e2ee')).toEqual({ t: 'encrypted', c: ciphertext });
 
     const settingsCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'plugin_declarative_settings',
       material,
       payload,

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 import {
   ProfileTransferControlV1Schema, ProfileTransferMutationV1Schema,
@@ -11,13 +12,13 @@ const control = { v: 1 as const, phase: 'active' as const, sourceSettingsVersion
 describe('Profile transfer control', () => {
   it('authenticates the complete authority proof with the Account domain and fails closed on wrong mode or unavailable keys', () => {
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) };
-    const sealed = sealProfileTransferContentV1({ mode: 'e2ee', material, record: control, randomBytes: length => new Uint8Array(length).fill(1) });
+    const sealed = sealProfileTransferContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record: control, randomBytes: length => new Uint8Array(length).fill(1) });
     expect(Object.keys(sealed)).toEqual(['t', 'c']);
     expect(openProfileTransferContentV1({ mode: 'e2ee', material, content: sealed })).toEqual({ status: 'opened', record: control });
     expect(openProfileTransferContentV1({ mode: 'e2ee', material: null, content: sealed })).toEqual({ status: 'unavailable', reason: 'encryption-material-unavailable' });
     expect(openProfileTransferContentV1({ mode: 'plain', material: null, content: sealed })).toEqual({ status: 'unavailable', reason: 'account-mode-mismatch' });
     expect(openProfileTransferContentV1({ mode: 'e2ee', material: { ...material, secret: new Uint8Array(32).fill(9) }, content: sealed })).toEqual({ status: 'unavailable', reason: 'invalid-stored-content' });
-    const plain = sealProfileTransferContentV1({ mode: 'plain', material: null, record: control });
+    const plain = sealProfileTransferContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record: control });
     expect(openProfileTransferContentV1({ mode: 'plain', material: null, content: plain })).toEqual({ status: 'opened', record: control });
   });
 

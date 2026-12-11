@@ -4,7 +4,6 @@ import {
     TERMINAL_PROVISIONING_MAX_RESPONSE_BYTES,
     type TerminalProvisioningV2Response,
 } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import * as privacyKit from "privacy-kit";
 
 import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountPqBindingInTx } from "@/app/encryption/accountContentKeyAdmission";
@@ -83,7 +82,7 @@ export async function evaluateProvisioningResponsePolicy(input: Readonly<{
     }
     const encryptionMode = currentness.currentness.encryptionMode;
     if (kind === "restricted") {
-        return encryptionMode === 'e2ee' && pqcWriterActivationEnabled
+        return encryptionMode === 'e2ee'
             && await readCurrentAccountPqBindingInTx(input.tx, input.accountId)
             ? { status: "accepted", kind }
             : { status: "rejected", reason: "provisioning_material_unavailable" };
@@ -93,7 +92,7 @@ export async function evaluateProvisioningResponsePolicy(input: Readonly<{
     if (expected !== kind) {
         return { status: "rejected", reason: "provisioning_kind_mismatch" };
     }
-    if (expected === 'rotatedContent' && (!pqcWriterActivationEnabled || !input.allowRotatedTerminal
+    if (expected === 'rotatedContent' && (!input.allowRotatedTerminal
         || (await readCurrentAccountPqBindingInTx(input.tx, input.accountId))?.binding.v !== 2)) {
         return { status: "rejected", reason: "provisioning_material_unavailable" };
     }

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { logger } from '@/ui/logger';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1708,6 +1709,7 @@ describe('createQualifiedConnectedAccountDaemonPersistence', () => {
               randomBytes: (length) => new Uint8Array(length).fill(7),
             })
           : sealQualifiedConnectedAccountContentEnvelope({
+              writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
               kind: 'credential',
               accountMode: 'e2ee',
               material,
@@ -1839,6 +1841,7 @@ describe('createQualifiedConnectedAccountDaemonPersistence', () => {
               randomBytes: (length) => new Uint8Array(length).fill(8),
             })
           : sealQualifiedConnectedAccountContentEnvelope({
+              writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
               kind: 'configuration',
               accountMode: 'e2ee',
               material,
@@ -1855,6 +1858,7 @@ describe('createQualifiedConnectedAccountDaemonPersistence', () => {
       storedConfigurationContent =
         accountMode === 'plain'
           ? sealQualifiedConnectedAccountContentEnvelope({
+              writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
               kind: 'configuration',
               accountMode: 'e2ee',
               material,

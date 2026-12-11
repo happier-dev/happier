@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionDraftAddressV2, SessionDraftDocumentV2, SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import type { ChangeEntry } from '@happier-dev/protocol/changes';
@@ -25,7 +26,7 @@ const SCOPE: ServerAccountScope = Object.freeze({ serverId: 'server-a', accountI
 describe('sessionDraftSyncRuntime', () => {
     it('replays reconnect pages for 50 held drafts without reads and materializes one advancing revision once', async () => {
         const cipher = createSessionDraftCipher({
-            accountMode: 'plain', accountCryptoMaterial: null,
+            accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => ({ mode: 'plain' }),
             randomBytes: length => new Uint8Array(length),
         });
@@ -318,8 +319,7 @@ describe('sessionDraftSyncRuntime', () => {
         };
         let contextAvailable = true;
         const cipher = createSessionDraftCipher({
-            accountMode: 'plain',
-            accountCryptoMaterial: null,
+            accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => contextAvailable ? { mode: 'plain' as const } : null,
             randomBytes: (length) => new Uint8Array(length),
         });

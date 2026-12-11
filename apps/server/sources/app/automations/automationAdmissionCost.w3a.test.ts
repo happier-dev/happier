@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+    admitAccountWritePolicy,
     AutomationSourceSelectorIdV1Schema,
     AutomationTriggerIdSchema,
     buildAutomationPluginEventOccurrenceEvidenceV1,
@@ -913,7 +914,7 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
             }),
         });
         const encryptedCiphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: "automation_trigger_evidence",
             material: { type: "dataKey", machineKey: new Uint8Array(32).fill(7) },
             payload: { v: 1 },

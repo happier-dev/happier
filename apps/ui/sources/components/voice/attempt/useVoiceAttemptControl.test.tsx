@@ -1,3 +1,4 @@
+import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 /** @vitest-environment jsdom */
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import * as React from 'react';
@@ -256,6 +257,7 @@ async function installElevenLabsLifecycle(
   const { createSessionCreateOrLoad } =
     await import('@/sync/domains/session/hostedSystemSession');
   const created = await createSessionCreateOrLoad({
+    accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('plain', connection.credentials),
     credentials: connection.credentials,
     accountMode: 'plain',
     encryption: null,

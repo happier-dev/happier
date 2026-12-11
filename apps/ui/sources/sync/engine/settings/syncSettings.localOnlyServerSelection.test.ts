@@ -7,7 +7,7 @@ import { createDataKeyAccountEncryptionCurrentnessFixture, createPlainAccountEnc
 import { createDeferred } from '@/dev/testkit';
 import { AccountSettingsV2UpdateRequestSchema, type AccountSettingsV2UpdateRequest } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 
@@ -88,7 +88,7 @@ async function useE2ee() {
     homes.answer(scope.serverId, '/v1/account/encryption', { body: { mode: 'e2ee', updatedAt: 1 } });
 }
 function envelope(raw: Record<string, unknown>): AccountSettingsStoredContentEnvelope {
-    return encryption ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+    return encryption ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
         material: { type: 'dataKey', machineKey }, payload: raw, randomBytes: length => new Uint8Array(length).fill(3) }) }
         : { t: 'plain', v: raw };
 }

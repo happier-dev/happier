@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -364,7 +365,7 @@ describe('useNewSessionCapabilities', () => {
         const sessionId = 'c123456789012345678901234';
         const row = SessionCurrentProjectionRecordV1Schema.parse({ id: sessionId, seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
             encryptionMode: 'e2ee', metadataLayoutVersion: 1, metadata: 'unavailable-shared-ciphertext', metadataVersion: 1,
-            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1 }, material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
+            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata: { v: 1 }, material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
                 randomBytes: size => new Uint8Array(size).fill(5) }),
             agentState: null, agentStateVersion: 1, dataEncryptionKey: null, share: null,
             responsibleAccountId: null, responsibleAccount: null,

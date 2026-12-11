@@ -2,7 +2,7 @@ import { sealProfileTransferContentV1 } from '@happier-dev/protocol/profiles/pro
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveSavedSecretImportResourceIdV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from './accountSettingsHistoryNormalization';
 import { emptyAccountSettingsHistoryCaptureResponse } from './emptyAccountSettingsHistoryCapture.testkit';
@@ -99,7 +99,7 @@ describe('captured CLI Account Settings history normalization', () => {
       ...material, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, contentRoot,
     } };
     const retained = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'account_settings', material, randomBytes: tweetnacl.randomBytes,
       payload: { profiles: [{ id: 'moved' }], futurePreference: { keep: true } },
     }) };
@@ -111,6 +111,7 @@ describe('captured CLI Account Settings history normalization', () => {
       } };
       if (path === '/v1/account/entity-rows/profiles/transfer') return { status: 200, data: {
         status: 'present', revision: 2, content: sealProfileTransferContentV1({
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
           mode: 'e2ee', material,
           record: { v: 1, phase: 'active', sourceSettingsVersion: 6, migratedLogicalRevision: 1, inventory: [] },
         }),

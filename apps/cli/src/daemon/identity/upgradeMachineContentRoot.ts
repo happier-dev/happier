@@ -1,5 +1,4 @@
 import { randomBytes } from 'node:crypto';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { isInitialAccountPqBindingProof, verifyAccountPqCurrentBinding } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import axios from 'axios';
 
@@ -101,7 +100,6 @@ async function deriveCredentialRecipientKey(encryption: AccountEncryptionCredent
 export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonly<{
     installation: CurrentMachineInstallation;
 }>): Promise<void> {
-    if (!pqcWriterActivationEnabled) return;
     const { credentials, installation, signal } = scope;
     if (!hasStoredSessionCredentialProvenance(credentials) || readAccountE2eeCustody(credentials) !== 'active') return;
     if (!credentials.encryption) return;

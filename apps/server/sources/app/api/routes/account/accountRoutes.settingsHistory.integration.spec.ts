@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
 
@@ -311,7 +312,7 @@ describe("accountRoutes (/v2/account/settings/history) (integration)", () => {
         const candidate = { t: "plain", v: { profileEnabledById: { anthropic: true },
             promptStacksV1: { v: 1, surfaces: { other: { keep: true } } } } };
         await db.userKVStore.create({ data: { accountId: account.id, key: PROFILE_TRANSFER_ACCOUNT_KV_KEY, version: 1,
-            value: controlDbValue(sealProfileTransferContentV1({ mode: "e2ee",
+            value: controlDbValue(sealProfileTransferContentV1({ writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), mode: "e2ee",
                 material: { type: "dataKey", machineKey: new Uint8Array(32).fill(7) }, record: {
                     v: 1, phase: "active", sourceSettingsVersion: 1, migratedLogicalRevision: 1,
                     inventory: [{ kind: "account_row", id: "custom", revision: 1 }],
@@ -336,33 +337,33 @@ describe("accountRoutes (/v2/account/settings/history) (integration)", () => {
 
     it.each([
         { field: "mcp", root: "mcpServersSettingsV1", physicalKey: MCP_SERVER_CATALOG_ACCOUNT_KEY_V1,
-            seal: () => sealMcpServerCatalogContentV1({ mode: "e2ee",
+            seal: () => sealMcpServerCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), mode: "e2ee",
                 material: { type: "dataKey", machineKey: new Uint8Array(32).fill(7) },
                 catalog: { v: 1, servers: [], bindings: [] } }) },
         { field: "acp", root: "acpCatalogSettingsV1", physicalKey: ACP_CATALOG_ACCOUNT_ROW_KEY_V1,
-            seal: () => sealAcpCatalogContentV1({ mode: "e2ee",
+            seal: () => sealAcpCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), mode: "e2ee",
                 material: { type: "dataKey", machineKey: new Uint8Array(32).fill(7) },
                 record: { v: 1, definitions: [] } }) },
         { field: "providerConnections", root: "providerSettingsV1", physicalKey: PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1,
-            seal: () => sealProviderConnectionsContentV1({ mode: "e2ee",
+            seal: () => sealProviderConnectionsContentV1({ writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), mode: "e2ee",
                 material: { type: "dataKey", machineKey: new Uint8Array(32).fill(7) },
                 catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 }) },
         { field: "notificationChannels", root: "notificationChannelsV1", physicalKey: NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1,
-            seal: () => sealNotificationChannelCatalogContentV1({ mode: "e2ee",
+            seal: () => sealNotificationChannelCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), mode: "e2ee",
                 material: { type: "dataKey", machineKey: new Uint8Array(32).fill(7) },
                 record: { v: 1, channels: [] } }) },
         { field: "connectedPresentation", root: "connectedServicesProfileLabelByKey", physicalKey: CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1,
-            seal: () => sealConnectedPresentationContentV1({ mode: "e2ee",
+            seal: () => sealConnectedPresentationContentV1({ writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), mode: "e2ee",
                 material: { type: "dataKey", machineKey: new Uint8Array(32).fill(7) }, record: { v: 1, entries: [] } }) },
         { field: "connectedAcknowledgements", root: "connectedServicesDefaultAuthPoolAdoptionDismissedByKey",
             physicalKey: CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1,
-            seal: () => sealConnectedAcknowledgementsContentV1({ mode: "e2ee",
+            seal: () => sealConnectedAcknowledgementsContentV1({ writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), mode: "e2ee",
                 material: { type: "dataKey", machineKey: new Uint8Array(32).fill(7) }, record: { v: 1, entries: [] } }) },
         ...(["configurations", "purposes"] as const).map(key => ({
             field: key === "configurations" ? "connectedConfigurations" : "connectedPurposes",
             root: key === "configurations" ? "connectedAccountServiceConfigurationsV1" : "connectedAccountPurposeBindingsV1",
             physicalKey: buildConnectedAccountCatalogPhysicalKeyV1(key),
-            seal: () => sealConnectedAccountCatalogContentV1({ mode: "e2ee",
+            seal: () => sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), mode: "e2ee",
                 material: { type: "dataKey", machineKey: new Uint8Array(32).fill(7) },
                 record: emptyConnectedAccountCatalogRecordV1(key) }),
         })),

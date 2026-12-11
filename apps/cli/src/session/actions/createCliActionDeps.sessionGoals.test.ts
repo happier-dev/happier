@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -88,7 +89,7 @@ describe('CLI inactive goal transport', () => {
                 scopedActionRuntime: { credentials: null, actionsSettingsProvider: createActionSettingsProvider() } } });
         const sessionId = 'c123456789012345678901234';
         const credentials = { token: 'goal-token', encryption: null };
-        const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+        const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
             metadata: { machineId: 'target-machine', path: '/repo',
                 agentRuntimeDescriptorV1: buildTestCodexRuntimeDescriptorV1({ backendMode: 'appServer', providerSessionId: 'thread-1' }) }, agentState: null });
         const rawSession = createSessionRecordFixture({ id: sessionId, share: null, encryptionMode: 'plain', active: false, seq: 19,

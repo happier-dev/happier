@@ -1,25 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createAccountEncryptionModeModuleMock } from '@/dev/testkit';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 const mocks = vi.hoisted(() => ({
-    createEncryptionFromAuthCredentials: vi.fn(),
-    fetchAccountEncryptionMode: vi.fn(),
     serverFetch: vi.fn(),
 }));
-
-vi.mock('@/auth/encryption/createEncryptionFromAuthCredentials', () => ({
-    createEncryptionFromAuthCredentials: mocks.createEncryptionFromAuthCredentials,
-}));
-
-vi.mock('@/sync/api/account/apiAccountEncryptionMode', async (importOriginal) =>
-    await createAccountEncryptionModeModuleMock({
-        importOriginal,
-        overrides: { fetchAccountEncryptionMode: mocks.fetchAccountEncryptionMode },
-    }));
 
 vi.mock('@/sync/http/client', () => ({
     serverFetch: mocks.serverFetch,
 }));
+
+const secret = new Uint8Array(32).fill(9);
+const accountCredentials = { token: 'token-a', secret: encodeBase64(secret, 'base64url') };
 
 function jsonResponse(body: unknown): Response {
     return new Response(JSON.stringify(body), {
@@ -30,13 +22,11 @@ function jsonResponse(body: unknown): Response {
 
 describe('fetchAndApplySessionOrganizationSnapshot', () => {
     beforeEach(async () => {
-        mocks.createEncryptionFromAuthCredentials.mockReset();
-        mocks.createEncryptionFromAuthCredentials.mockResolvedValue({
-            getContentPrivateKey: () => new Uint8Array(32).fill(9),
-        });
-        mocks.fetchAccountEncryptionMode.mockReset();
-        mocks.fetchAccountEncryptionMode.mockResolvedValue({ mode: 'e2ee', updatedAt: 0 });
         mocks.serverFetch.mockReset();
+        mocks.serverFetch.mockImplementation(async (path: string) => {
+            expect(path).toBe('/v1/account/encryption/currentness');
+            return Response.json(createLegacyAccountEncryptionCurrentnessFixture({ secret }));
+        });
         const { getStorage } = await import('@/sync/domains/state/storageStore');
         getStorage().getState().clearSessionOrganizationForServer('server-a');
     });
@@ -49,7 +39,7 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
         mocks.serverFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Not found' }), {
             status: 404, headers: { 'Content-Type': 'application/json' },
         }));
-        await fetchAndApplySessionOrganizationSnapshot({ credentials: { token: 'token-a', secret: 'secret-a' },
+        await fetchAndApplySessionOrganizationSnapshot({ credentials: accountCredentials,
             serverId: 'server-a', request: { includeAllFolderAssignments: true, assignmentSessionIds: ['retained', 'unknown'] } });
         expect(getStorage().getState().sessionOrganizationFolderAssignmentsCompleteByServerId['server-a']).not.toBe(true);
         expect(getStorage().getState().sessionOrganizationFolderAssignmentsBySessionKey[
@@ -60,7 +50,7 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
             schemaVersion: 1, version: 1, pins: [], folders: [], folderAssignments: [], tags: [],
             tagAssignments: [], orderEntries: [], labels: [],
         } }));
-        await fetchAndApplySessionOrganizationSnapshot({ credentials: { token: 'token-a', secret: 'secret-a' },
+        await fetchAndApplySessionOrganizationSnapshot({ credentials: accountCredentials,
             serverId: 'server-a', request: { includeAllFolderAssignments: true } });
         expect(getStorage().getState().sessionOrganizationFolderAssignmentsCompleteByServerId['server-a']).toBe(true);
     });
@@ -70,7 +60,6 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
         const { fetchAndApplySessionOrganizationSnapshot } = await import('./fetchSessionOrganizationSnapshot');
         const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization/keys');
         const { SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS } = await import('@happier-dev/protocol/sessions/organization/constants');
-        mocks.fetchAccountEncryptionMode.mockResolvedValue({ mode: 'plain', updatedAt: 0 });
         const sessionIds = Array.from({ length: SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS + 2 }, (_, index) => `s${index}`);
         const queries: URLSearchParams[] = [];
         mocks.serverFetch.mockImplementation(async (path: string) => {
@@ -83,7 +72,7 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
             } });
         });
 
-        await fetchAndApplySessionOrganizationSnapshot({ credentials: { token: 'token-a', secret: 'secret-a' },
+        await fetchAndApplySessionOrganizationSnapshot({ credentials: accountCredentials,
             serverId: 'server-a', request: { includeFolders: true, includeTags: false, includeLabels: false, assignmentSessionIds: sessionIds } });
 
         expect(queries.map(query => query.get('assignmentSessionIds')?.split(',').length))
@@ -102,7 +91,7 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
         const snapshot = { schemaVersion: 1, version: 3, pins: [], folders: [], folderAssignments: [], tags: [],
             tagAssignments: [], orderEntries: [], labels: [] };
         mocks.serverFetch.mockImplementation(async () => jsonResponse({ snapshot }));
-        const credentials = { token: 'token-a', secret: 'secret-a' };
+        const credentials = accountCredentials;
         const request = { includeAllFolderAssignments: true };
         const received: string[] = [];
         const [sync, reminders] = await Promise.all(['sync', 'reminders'].map(caller => fetchAndApplySessionOrganizationSnapshot({
@@ -122,7 +111,7 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
         const { fetchAndApplySessionOrganizationSnapshot } = await import('./fetchSessionOrganizationSnapshot');
         const snapshot = { schemaVersion: 1, version: 7, pins: [], folders: [], folderAssignments: [], tags: [],
             tagAssignments: [], orderEntries: [], labels: [] };
-        const credentials = { token: 'token-a', secret: 'secret-a' };
+        const credentials = accountCredentials;
         mocks.serverFetch.mockResolvedValueOnce(jsonResponse({ snapshot }));
         await fetchAndApplySessionOrganizationSnapshot({ credentials, serverId: 'server-a' });
         const notifications = countStoreNotifications(getStorage());
@@ -144,7 +133,7 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
         const { prepareSessionOrganizationDisplayEnvelope } = await import('./sessionOrganizationDisplayEnvelope');
         const { fetchAndApplySessionOrganizationSnapshot } = await import('./fetchSessionOrganizationSnapshot');
         const display = await prepareSessionOrganizationDisplayEnvelope({
-            credentials: { token: 'token-a', secret: 'secret-a' },
+            credentials: accountCredentials,
             value: { name: 'Encrypted folder' },
         });
         mocks.serverFetch.mockResolvedValueOnce(jsonResponse({
@@ -172,7 +161,7 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
         }));
 
         await fetchAndApplySessionOrganizationSnapshot({
-            credentials: { token: 'token-a', secret: 'secret-a' },
+            credentials: accountCredentials,
             serverId: 'server-a',
             request: { includeFolders: true },
         });
@@ -192,7 +181,7 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
         const { prepareSessionOrganizationDisplayEnvelope } = await import('./sessionOrganizationDisplayEnvelope');
         const { fetchAndApplySessionOrganizationSnapshot } = await import('./fetchSessionOrganizationSnapshot');
         const display = await prepareSessionOrganizationDisplayEnvelope({
-            credentials: { token: 'token-a', secret: 'secret-a' },
+            credentials: accountCredentials,
             value: { name: 'Stale folder' },
         });
         mocks.serverFetch.mockResolvedValueOnce(jsonResponse({
@@ -221,7 +210,7 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
         let checks = 0;
 
         await fetchAndApplySessionOrganizationSnapshot({
-            credentials: { token: 'token-a', secret: 'secret-a' },
+            credentials: accountCredentials,
             serverId: 'server-a',
             request: { includeFolders: true },
             shouldContinue: () => {
@@ -252,7 +241,7 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
             const { getStorage } = await import('@/sync/domains/state/storageStore');
             const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization');
             const { fetchAndApplySessionOrganizationSnapshot } = await import('./fetchSessionOrganizationSnapshot');
-            const credentials = { token: 'token-a', secret: 'secret-a' };
+            const credentials = accountCredentials;
             const frame = await createEmbedEncryption();
             const baseline = SessionOrganizationSnapshotResponseSchema.parse({ snapshot: {
                 schemaVersion: 1, version: 1,

@@ -1,3 +1,4 @@
+import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { McpServerCatalogV1Schema, StoredMcpServerCatalogContentV1Schema } from "./catalogSchemasV1.js";
@@ -9,7 +10,7 @@ import tweetnacl from 'tweetnacl';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { StrictJsonValueSchema, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
 import { isAccountScopedBlobCiphertextForKind } from '../../crypto/accountScopedCipherEnvelope.js';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { appendSavedSecretReferencePathV1, listSavedSecretReferenceCarrierPathsV1, parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { McpServerCatalogEntryV1Schema, McpServerRuleV1Schema, McpServerConfigOverrideFieldsV1Schema, McpServerPluginSettingsMapV1Schema, isMcpPluginItemIdV1,
   type McpServerCatalogEntryV1, type McpServerRuleV1 } from './settingsV1.js';
@@ -146,7 +147,7 @@ export function projectStoredMcpServerCatalogV1(value: unknown,
 
 export type McpServerCatalogMigrationSourceV1 = Readonly<{ content: StoredMcpServerCatalogContentV1; payload: JsonValue }>;
 type McpServerCatalogOpenInputV1 = Readonly<{
-  mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; content: unknown; admission?: 'migration';
+  mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; predecessorHistory?: RecoverySelectedResealHistory | null; content: unknown; admission?: 'migration';
 }>;
 
 export function openMcpServerCatalogContentV1(input: McpServerCatalogOpenInputV1 & Readonly<{ admission: 'migration' }>):
@@ -166,7 +167,7 @@ export function openMcpServerCatalogContentV1(input: McpServerCatalogOpenInputV1
   else {
     if (!input.material) return { status: 'unavailable', reason: 'encryption-material-unavailable' };
     value = openAccountScopedBlobCiphertext({ kind: MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1,
-      material: input.material, ciphertext: content.data.c })?.value;
+      material: input.material, predecessorHistory: input.predecessorHistory, ciphertext: content.data.c })?.value;
   }
   const projection = projectStoredMcpServerCatalogV1(value);
   if (projection.status === 'unavailable') return projection;
@@ -203,7 +204,7 @@ export function parseMcpServerCatalogMigrationContentV1(value: unknown): StoredM
 
 /** Reseal complete original JSON only; the ordinary writer below remains strict. */
 export function sealMcpServerCatalogMigrationContentV1(input: Readonly<{
-  source: McpServerCatalogMigrationSourceV1; mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null;
+  source: McpServerCatalogMigrationSourceV1; mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; writePolicy: AdmittedAccountWritePolicy;
   randomBytes?: (length: number) => Uint8Array;
 }>): StoredMcpServerCatalogContentV1 {
   const source = parseMcpServerCatalogMigrationContentV1(input.source.content);
@@ -219,7 +220,7 @@ export function sealMcpServerCatalogMigrationContentV1(input: Readonly<{
   } else {
     if (!input.material) throw new Error('encryption-material-unavailable');
     converted = { ...metadata, t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: input.writePolicy,
       kind: MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1, material: input.material, payload,
       randomBytes: input.randomBytes ?? tweetnacl.randomBytes,
     }) };
@@ -230,7 +231,7 @@ export function sealMcpServerCatalogMigrationContentV1(input: Readonly<{
 }
 
 export function sealMcpServerCatalogContentV1(input: Readonly<{
-  catalog: McpServerCatalogV1; mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null;
+  catalog: McpServerCatalogV1; mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; writePolicy: AdmittedAccountWritePolicy;
   randomBytes?: (length: number) => Uint8Array;
 }>): McpServerCatalogContentV1 {
   const catalog = McpServerCatalogV1Schema.parse(input.catalog);
@@ -239,7 +240,7 @@ export function sealMcpServerCatalogContentV1(input: Readonly<{
     return { t: 'plain', v: catalog };
   }
   if (!input.material) throw new Error('encryption-material-unavailable');
-  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1,
+  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: input.writePolicy, kind: MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1,
     material: input.material, payload: catalog, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }
 

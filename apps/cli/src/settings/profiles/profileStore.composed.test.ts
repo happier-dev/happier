@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { expect, it } from 'vitest';
 import { createActionExecutor, getActionSpec } from '@happier-dev/protocol';
 import { ProfileRecordV1Schema, buildProfilePhysicalKey, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -111,7 +112,7 @@ it('saves a retained 0.2-shaped Profile and deletes it through the real Action b
       ] });
     const key = buildProfilePhysicalKey(record.id);
     await db.userKVStore.create({ data: { accountId: account.id, key, version: 1,
-      value: new TextEncoder().encode(JSON.stringify(sealProfileRecordContentV1({ mode: 'plain', material: null, record }))) } });
+      value: new TextEncoder().encode(JSON.stringify(sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record }))) } });
     const memoryRequests: string[] = [];
     const settingsRequests: string[] = [];
     server.addHook('onRequest', async request => {
@@ -143,7 +144,7 @@ it('saves a retained 0.2-shaped Profile and deletes it through the real Action b
           definition: { kind: 'legacy', profile: { name: 'Frontend review saved' } } } }] });
       const { createAuthoringMemoryClient } = await import('@/settings/authoringMemory/createAuthoringMemoryClient');
       const memory = await createAuthoringMemoryClient({ credentials });
-      expect(await memory.mutate('lastUsedProfile', 'absent', memory.seal('lastUsedProfile', 42)))
+      expect(await memory.mutate('lastUsedProfile', 'absent', { value: 42 }))
         .toMatchObject({ status: 'updated' });
       memoryRequests.length = 0;
       settingsRequests.length = 0;
@@ -153,8 +154,8 @@ it('saves a retained 0.2-shaped Profile and deletes it through the real Action b
       expect(settingsRequests).toEqual([]);
       const invalidRow = await memory.read('lastUsedProfile');
       if (invalidRow.status !== 'present') throw new Error('Expected the invalid current row to remain unchanged');
-      expect(memory.open('lastUsedProfile', invalidRow.content)).toBe(42);
-      await memory.mutate('lastUsedProfile', invalidRow.revision, memory.seal('lastUsedProfile', null));
+      expect(await memory.open('lastUsedProfile', invalidRow.content)).toBe(42);
+      await memory.mutate('lastUsedProfile', invalidRow.revision, { value: null });
       memoryRequests.length = 0;
       settingsRequests.length = 0;
       // R-NO-INTERMEDIATE: selection uses current memory directly, without a Settings import.
@@ -197,7 +198,7 @@ it('loads disabled unavailable Profile custody through real authenticated HTTP a
       definition: { kind: 'inline', profile: { v: 2, id: 'retained-profile', name: 'Retained', createdAt: 1, updatedAt: 1 } },
       promptStack: [{ id: 'disabled', enabled: false, placement: 'skill_instructions', ref: { kind: 'bundle', artifactId: 'missing' } }] });
     const key = buildProfilePhysicalKey(record.id);
-    const encode = (value: typeof record) => new TextEncoder().encode(JSON.stringify(sealProfileRecordContentV1({ mode: 'plain', material: null, record: value })));
+    const encode = (value: typeof record) => new TextEncoder().encode(JSON.stringify(sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record: value })));
     await db.userKVStore.create({ data: { accountId: account.id, key, version: 1, value: encode(record) } });
     let artifactReads = 0; let mutations = 0;
     server.addHook('onRequest', async request => {

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProfileRecordV1Schema, PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1,
@@ -31,7 +32,7 @@ beforeEach(() => {
     };
     if (path === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: {
       status: 'listed', rows: records.map(record => ({ id: record.id, revision: 1,
-        content: sealProfileRecordContentV1({ mode: 'plain', material: null, record }) })),
+        content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record }) })),
       complete: true, nextCursor: null, referenceGuardRevision: 'absent', transferControl: { status: 'absent' }, diagnostics: [],
     } };
     if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return { status: 200, data: { status: 'ready', revision: 'absent' } };

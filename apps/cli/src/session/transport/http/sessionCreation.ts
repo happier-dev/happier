@@ -204,6 +204,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
   const {
     desiredSessionEncryptionMode,
     accountEncryptionCurrentness,
+    accountWritePolicy,
     serverSupportsFeatureSnapshot,
     serverFeaturesSnapshot,
   } = encryptionModeResolution;
@@ -219,7 +220,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
       ? buildSessionMetadataEnvelopeCreateFields({
           credentials: params.credentials,
           accountEncryptionMode: accountEncryptionCurrentness.mode,
-          accountScopedWriteV2At: accountEncryptionCurrentness.accountScopedWriteV2At,
+          writePolicy: accountWritePolicy,
           metadata: creationMetadata,
           agentState: params.agentState,
           storedContentMode: 'plain',
@@ -231,7 +232,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
           return buildSessionMetadataEnvelopeCreateFields({
             credentials: params.credentials,
             accountEncryptionMode: accountEncryptionCurrentness.mode,
-            accountScopedWriteV2At: accountEncryptionCurrentness.accountScopedWriteV2At,
+            writePolicy: accountWritePolicy,
             metadata: creationMetadata,
             agentState: params.agentState,
             storedContentMode: 'e2ee',

@@ -2,7 +2,7 @@ import axios from 'axios';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { deriveSettingsSecretsKeySetV1, encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
-import { createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { AccountSettingsPersistedObjectSchema } from '@happier-dev/protocol/account/settings/accountSettingsPersistedObject';
 import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -252,7 +252,7 @@ describe('CLI MCP catalog Account publication', () => {
         recipientEnvelopeReadiness: { status: 'available' } } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
       if (path === '/v2/account/settings') return { status: 200, data: { version, content: { t: 'encrypted',
-        c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: raw, randomBytes }) } } };
+        c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material, payload: raw, randomBytes }) } } };
       if (path === '/v1/account/entity-rows/mcp') return { status: 200, data: row };
       if (path === '/v1/account/entity-rows/profiles') return { status: 200, data: { status: 'listed', rows: [],
         nextCursor: null, complete: true, referenceGuardRevision: 3, transferControl: { status: 'absent' }, diagnostics: [] } };

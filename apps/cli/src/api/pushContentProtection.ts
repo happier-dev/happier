@@ -6,7 +6,6 @@ import {
   LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES,
   projectLiveActivityRemoteUpdateForPreview,
 } from '@happier-dev/protocol/activity/live/remoteUpdates';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import {
   ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1,
   resolveGenericPushTextV1,
@@ -129,7 +128,6 @@ export async function protectPushContent(params: Readonly<{
   /** The push client's own category and subtitle rules, for the reduced data. */
   presentationFacts: PresentationFacts;
 }>): Promise<ProtectedPushContent> {
-  if (!pqcWriterActivationEnabled) return { title: params.title, body: params.body, data: params.data };
 
   const { clear, sealed } = splitPushDataForEncryptionV1(params.data);
   const key = resolveSealKey(params.keys, clear.sessionId);
@@ -183,7 +181,7 @@ export async function protectLiveActivityRequest(params: Readonly<{
   encryptedContentOnly: boolean;
   keys: PushContentKeys;
 }>): Promise<LiveActivityRemoteUpdateRequestV1> {
-  if (!pqcWriterActivationEnabled || !params.encryptedContentOnly) return params.request;
+  if (!params.encryptedContentOnly) return params.request;
   const statusOnly = projectLiveActivityRemoteUpdateForPreview(
     { ...params.request, transportMode: 'background_wake_best_effort' }, 'status_only',
   );

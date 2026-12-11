@@ -5,7 +5,7 @@ import { SESSION_METADATA_LAYOUT_VERSION_V1, createPlainSessionOwnerMetadataEnve
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { projectSessionDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayProjectionV1';
 import { sealSessionSharedDisplayEnvelopeV1Sync, sealSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
-import type { AccountScopedContentCryptoMaterial, AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, SessionDisplayProjectionV1 } from '@happier-dev/protocol';
 
 import { encodeBase64, encrypt } from '@/api/encryption';
@@ -29,7 +29,8 @@ type SessionMetadataEnvelopeBuildBaseParams = Readonly<{
   accountEncryptionMode: 'plain' | 'e2ee';
   metadata: unknown;
   agentState: unknown | null;
-}> & AccountScopedWritePolicy;
+  writePolicy: AdmittedAccountWritePolicy;
+}>;
 
 type SessionMetadataEnvelopeBuildParams =
   | SessionMetadataEnvelopeBuildBaseParams & Readonly<{
@@ -57,7 +58,7 @@ export type SessionMetadataEnvelopeTupleFields = SessionMetadataEnvelopeFields &
 export function buildSessionMetadataEnvelopeFields(
   params: SessionMetadataEnvelopeBuildParams,
 ): SessionMetadataEnvelopeTupleFields {
-  const scope = resolveSessionOwnerContentWriteScope(params.accountEncryptionMode, params);
+  const scope = resolveSessionOwnerContentWriteScope(params.accountEncryptionMode, params.writePolicy);
   return withSessionOwnerContentMaterial(params.credentials, scope, material =>
     buildSessionMetadataEnvelopeFieldsWithMaterial(params, material));
 }
@@ -99,7 +100,7 @@ function buildSessionMetadataEnvelopeFieldsWithMaterial(
       accountMode: params.accountEncryptionMode,
       display: display.owner,
       material,
-      accountScopedWriteV2At: params.accountScopedWriteV2At,
+      writePolicy: params.writePolicy,
       randomBytes: length => nodeRandomBytes(length),
     });
     if (!sharedDisplay.ok || !ownerDisplay.ok) {
@@ -140,7 +141,7 @@ function buildSessionMetadataEnvelopeFieldsWithMaterial(
         )
       : sealSessionOwnerMetadataEnvelopeV1({
           material,
-          accountScopedWriteV2At: params.accountScopedWriteV2At,
+          writePolicy: params.writePolicy,
           ownerMetadata: ownerMetadata.ownerMetadata,
           randomBytes: (length) => nodeRandomBytes(length),
         }),

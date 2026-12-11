@@ -9,6 +9,7 @@ import type { AutomationV3WorkerAssignmentsResponse, AutomationV3WorkerClaimRequ
 import { markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { readMachineAvailabilityStateInTx } from "@/app/machines/machineStateGuards";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { readAccountScopedWritePolicyRejectionInTx } from "@/app/encryption/accountScopedWritePolicy";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow, type EffectiveAccountEncryptionMode } from "@/app/encryption/accountEncryptionMode";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { projectWorkflowRunKeysFromOwnerInTx } from "@/app/workflows/workflowRunAccess";
@@ -1317,6 +1318,9 @@ export async function claimAutomationRun(params: {
                     accountId: params.accountId, candidate, accountCurrentness: preclaimCurrentness, recipeFeaturePolicy,
                 });
                 if (!firstFreeze) continue;
+                if (firstFreeze.frozenTemplateCiphertext !== null && await readAccountScopedWritePolicyRejectionInTx(
+                    tx, params.accountId, accountFence, { kind: "automation_template_payload", ciphertext: firstFreeze.frozenTemplateCiphertext },
+                )) continue;
                 candidate = { ...candidate, executionInputEnvelope: firstFreeze.executionInputEnvelope,
                     workflowCustodyState: firstFreeze.workflowDefinitionEnvelope !== null ? "pending" : null };
             }

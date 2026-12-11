@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { OpenProjectInputV1Schema, type OpenProjectInputV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
@@ -69,7 +70,7 @@ function draftRepository(storage?: SessionDraftRepositoryStorage) {
     let row: SessionDraftRecordV2 | null = null;
     return createSessionDraftRepository({ storage: storage ?? { getString: key => values.get(key), getAllKeys: () => [...values.keys()], set: (key, value) => values.set(key, value), delete: key => values.delete(key) },
         randomUUID: () => `00000000-0000-4000-8000-${String(sequence++).padStart(12, '0')}`,
-        cipher: createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+        cipher: createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => { throw new Error('Open has no Session'); }, randomBytes: size => new Uint8Array(size) }),
         scope: { serverId: 'srv_project_home', accountId: 'account' }, syncEnabled: true,
         // The authenticated draft HTTP row/CAS is the boundary, not repository logic.

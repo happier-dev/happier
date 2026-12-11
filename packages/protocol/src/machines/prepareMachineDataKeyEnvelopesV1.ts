@@ -1,12 +1,8 @@
 import type { MachineAccessRecipientCensusResponseV1, MachineKeyPreparationResultV1, MachineKeyPreparationUnavailableCodeV1, MachineRecipientKeyEnvelopeCommitInputV1, MachineRecipientKeyEnvelopeCommitResponseV1, MachineRecipientKeyEnvelopeInputV1 } from './machineAccessV1.js';
 import { isMachinePublishedContentSafeV1 } from './machinePublishedContentV1.js';
-import { computeContentPublicKeyFingerprint } from './identity/contentPublicKeyFingerprint.js';
 import { isMachineReplaced } from './identity/canonicalMachineId.js';
-import { decodeBase64 } from '../crypto/base64.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
-import { prepareResourceDataKeyEnvelopeItemV1 } from '../sessions/encryption/prepareSessionDataKeyEnvelopeItemV1.js';
 import { runSessionDataKeyPreparationPass } from '../sessions/encryption/sessionDataKeyPreparationPass.js';
-import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
 import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { MachinePublishedRowV1Schema } from './machineContentKeyTransitionV1.js';
 
@@ -48,7 +44,6 @@ export async function prepareMachineDataKeyEnvelopesV1(params: Readonly<{
   decodeStoredContent: (key: Uint8Array, content: string) => Promise<unknown>;
   isScopeCurrent: () => boolean;
   randomBytes: (length: number) => Uint8Array;
-  mapRecipients: <T>(items: readonly Recipient[], prepare: (item: Recipient) => T) => Promise<T[]>;
 }>): Promise<MachineKeyPreparationResultV1> {
   try {
     if (!params.isScopeCurrent()) return { kind: 'unavailable', code: 'machine_key_changed' };
@@ -107,50 +102,29 @@ export async function prepareMachineDataKeyEnvelopesV1(params: Readonly<{
       },
       itemKey: item => item.recipientAccountId,
       prepareEntries: async items => {
-        if (pqcWriterActivationEnabled) {
-          const entries: MachineRecipientKeyEnvelopeInputV1[] = [];
-          const failedItemKeys: string[] = [];
-          // Sequentially await each protected seal so cancellation bounds unfinished crypto.
-          for (const item of items) {
-            if (!params.isScopeCurrent()) break;
-            if (!item.signedXWingRecipient && (item.contentKey.status === 'available' || item.contentKey.reason === 'plain_account')) {
-              incompatible = true;
-              failedItemKeys.push(item.recipientAccountId);
-              continue;
-            }
-            try {
-              const [entry] = await sealResourceRecipientKeyEnvelopesV1({
-                purpose: 'machine', dataKey: key, recipients: [item], homeId: params.homeId, randomBytes: params.randomBytes,
-              });
-              if (entry) entries.push(entry);
-              else failedItemKeys.push(item.recipientAccountId);
-            } catch (error) {
-              if (!(error instanceof AccountRecipientKeyUnavailableError)) throw error;
-              failedItemKeys.push(item.recipientAccountId);
-              invalidBinding = true;
-            }
-          }
-          return { entries, failedItemKeys };
-        }
+        const entries: MachineRecipientKeyEnvelopeInputV1[] = [];
         const failedItemKeys: string[] = [];
-        const prepared = await params.mapRecipients(items, item => {
-          const sealed = prepareResourceDataKeyEnvelopeItemV1({
-            item: { ...item, envelopeState: item.encryptedDataKey === null ? 'missing' : 'invalid' },
-            resourceDataKey: key, randomBytes: params.randomBytes,
-          });
-          if (sealed.kind !== 'prepared') {
+        // Sequentially await each protected seal so cancellation bounds unfinished crypto.
+        for (const item of items) {
+          if (!params.isScopeCurrent()) break;
+          if (!item.signedXWingRecipient && (item.contentKey.status === 'available' || item.contentKey.reason === 'plain_account')) {
+            incompatible = true;
             failedItemKeys.push(item.recipientAccountId);
-            if (sealed.kind === 'invalid_binding') invalidBinding = true;
-            if (sealed.kind === 'setup_required' && sealed.reason === 'plain_account') incompatible = true;
-            return null;
+            continue;
           }
-          const fingerprint = computeContentPublicKeyFingerprint(decodeBase64(item.contentKey.status === 'available' ? item.contentKey.contentPublicKey : ''));
-          if (fingerprint !== item.contentPublicKeyFingerprint) {
-            throw new MachineDataKeyPreparationErrorV1('recipient_binding_changed');
+          try {
+            const [entry] = await sealResourceRecipientKeyEnvelopesV1({
+              purpose: 'machine', dataKey: key, recipients: [item], homeId: params.homeId, randomBytes: params.randomBytes,
+            });
+            if (entry) entries.push(entry);
+            else failedItemKeys.push(item.recipientAccountId);
+          } catch (error) {
+            if (!(error instanceof AccountRecipientKeyUnavailableError)) throw error;
+            failedItemKeys.push(item.recipientAccountId);
+            invalidBinding = true;
           }
-          return { ...sealed.entry, recipientContentPublicKeyFingerprint: fingerprint };
-        });
-        return { entries: prepared.filter(entry => entry !== null), failedItemKeys };
+        }
+        return { entries, failedItemKeys };
       },
       commitEntries: async entries => {
         const response = await params.transport.patchPage({

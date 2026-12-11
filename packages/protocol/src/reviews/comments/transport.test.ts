@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 import { createActionExecutor } from '../../actions/actionExecutor.js';
@@ -13,6 +14,7 @@ import { ReviewCommentActionOutputSchemasV1, type ReviewCommentActionIdV1 } from
 import type { ReviewCommentV1 } from './v1.js';
 
 const context: ReviewCommentTransportContextV1 = { accountId: 'account-1', mode: 'e2ee',
+  writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
   material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) } };
 const actor = { kind: 'user' as const, userId: 'account-1' };
 const workspace = { machineId: 'machine-1', path: '/repo' };
@@ -135,6 +137,7 @@ describe('canonical Review Comment client transport', () => {
       transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 };
     const split = splitReviewCommentV1(comment);
     const stored = { v: 1, structural: split.structural, sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       ...split, mode: 'e2ee', material: context.material!, randomBytes: length => new Uint8Array(length).fill(88),
     }) };
     const resolved: (string | undefined)[] = [];
@@ -154,6 +157,7 @@ describe('canonical Review Comment client transport', () => {
         findingSeverity, metadata: { severity }, transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 };
       const split = splitReviewCommentV1(comment);
       return { v: 1, structural: split.structural, sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         ...split, mode: 'e2ee', material: context.material!, randomBytes: length => new Uint8Array(length).fill(88),
       }) };
     };
@@ -234,6 +238,7 @@ describe('canonical Review Comment client transport', () => {
         transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 };
       const split = splitReviewCommentV1(comment);
       return { v: 1, structural: split.structural, sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         ...split, mode: 'e2ee', material: context.material!, randomBytes: (length) => new Uint8Array(length).fill(88),
       }) };
     };
@@ -275,7 +280,7 @@ describe('canonical Review Comment client transport', () => {
       anchor: create.anchor, snapshot: create.snapshot, body: 'Other private content', bodyVersion: 1, edits: [], author: actor,
       state: 'open', flags: {}, dispositions: {}, threadId: 'other-comment', transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 };
     const split = splitReviewCommentV1(previous);
-    const envelope = sealReviewCommentSensitiveEnvelopeV1({ ...split, mode: 'e2ee', material: context.material!,
+    const envelope = sealReviewCommentSensitiveEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ...split, mode: 'e2ee', material: context.material!,
       randomBytes: (length) => new Uint8Array(length).fill(95) });
     let commits = 0;
     let prepared: ReviewCommentPreparedRecordV1 | undefined;
@@ -315,7 +320,7 @@ describe('canonical Review Comment client transport', () => {
       state: 'open', flags: {}, dispositions: {}, threadId: 'retained-comment', transitions: [], createdAt: 1, updatedAt: 2, serverRevision: 5 };
     const split = splitReviewCommentV1(existing);
     const stored: StoredReviewCommentV1 = { v: 1, structural: split.structural,
-      sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ ...split, mode: 'e2ee', material: context.material!,
+      sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ...split, mode: 'e2ee', material: context.material!,
         randomBytes: (length) => new Uint8Array(length).fill(91) }) };
     let sent: unknown;
     const execute = (record: StoredReviewCommentV1, replayAtPrepare = false) => executeReviewCommentTransportV1({ actionId: 'reviews.comments.create',
@@ -341,7 +346,7 @@ describe('canonical Review Comment client transport', () => {
       anchor: create.anchor, snapshot: create.snapshot, body: create.body, bodyVersion: 1, edits: [], author: actor,
       state: 'open', flags: {}, dispositions: {}, threadId: 'comment-1', transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 };
     const split = splitReviewCommentV1(previous);
-    const envelope = sealReviewCommentSensitiveEnvelopeV1({ ...split, mode: 'e2ee', material: context.material!,
+    const envelope = sealReviewCommentSensitiveEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ...split, mode: 'e2ee', material: context.material!,
       randomBytes: (length) => new Uint8Array(length).fill(93) });
     const input = { workspace, commentIds: [previous.id], expectedServerRevisions: { [previous.id]: 1 },
       expectedState: 'open', toState: 'resolved', reason: 'PRIVATE-resolution', clientMutationId: 'bulk-race' };

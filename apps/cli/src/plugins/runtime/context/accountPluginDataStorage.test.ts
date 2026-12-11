@@ -293,11 +293,11 @@ describe('Account plugin Data storage host', () => {
             contribution: { ...definition, migrations: [] } });
         const value = { id: 'retained-union', status: 'closed', privateNote: 'retained' };
         const encoded = collectionCodec.encodePluginCollectionLogicalValueV1({
-            writePolicy: admitAccountWritePolicy({ mode: credentials.encryption ? 'e2ee' : 'plain' }),
+            writePolicy: admitAccountWritePolicy({ mode: credentials.encryption ? 'e2ee' : 'plain', accountScopedWriteV2At: null }),
             contract, isValidLogicalValue: compilePluginJsonSchema(contract.schema), value,
             encryptionMode: credentials.encryption ? 'e2ee' : 'plain',
             material: credentials.encryption ? { type: 'dataKey', machineKey: encryptedMachineKey } : null,
-            writePolicy: credentials.encryption ? admitAccountWritePolicy({ mode: 'e2ee' }) : null,
+            writePolicy: credentials.encryption ? admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) : null,
             randomBytes: length => new Uint8Array(length).fill(3),
         });
         if (encoded.status !== 'encoded') throw new Error('Expected the real Collection writer to accept the stored row');
@@ -816,7 +816,7 @@ describe('Account plugin Data storage host', () => {
         const content = credentials.encryption === null
             ? { t: 'plain' as const, v: { privateNote: 'selected page' } }
             : { t: 'encrypted' as const, c: sealPluginCollectionPrivatePayloadV1({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 payload: { privateNote: 'selected page' },
                 material: { type: 'dataKey', machineKey: encryptedMachineKey },
                 randomBytes: length => new Uint8Array(length).fill(3),
@@ -876,7 +876,7 @@ describe('Account plugin Data storage host', () => {
         const content = credentials.encryption === null
             ? { t: 'plain' as const, v: { privateNote: 'retained', retired: true } }
             : { t: 'encrypted' as const, c: sealPluginCollectionPrivatePayloadV1({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 payload: { privateNote: 'retained', retired: true },
                 material: { type: 'dataKey', machineKey: encryptedMachineKey },
                 randomBytes: length => new Uint8Array(length).fill(3),
@@ -954,7 +954,7 @@ describe('Account plugin Data storage host', () => {
                     : credentials.encryption === null
                     ? { t: 'plain', v: { privateNote } }
                     : { t: 'encrypted', c: sealPluginCollectionPrivatePayloadV1({
-                        writeRule: 'predecessor',
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                         payload: { privateNote }, material: { type: 'dataKey', machineKey: encryptedMachineKey },
                         randomBytes: length => new Uint8Array(length).fill(3),
                     }) } }, absenceEpoch: 0,
@@ -1619,7 +1619,7 @@ describe('Account plugin Data storage host', () => {
     it.each([plainCredentials, encryptedCredentials])('drops retired Collection fields on $token stored reads while keeping writes strict', async credentials => {
         const privatePayload = { privateNote: 'retained', retired: true };
         const content = credentials.encryption ? { t: 'encrypted', c: sealPluginCollectionPrivatePayloadV1({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'dataKey', machineKey: credentials.encryption.machineKey }, payload: privatePayload,
             randomBytes: length => new Uint8Array(length).fill(3),
         }) } : { t: 'plain', v: privatePayload };

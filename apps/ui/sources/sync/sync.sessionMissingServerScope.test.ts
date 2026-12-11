@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
@@ -4866,6 +4867,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             },
         });
         const ownerMetadataEnvelope = sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'dataKey', machineKey },
             ownerMetadata,
             randomBytes: (length) =>

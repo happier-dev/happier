@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 import { McpServersSettingsV1Schema } from './settingsV1.js';
 import { McpServerCatalogEntryV1Schema } from './settingsV1.js';
@@ -23,7 +24,7 @@ describe('MCP catalog complete inventory admission', () => {
     const produced = applyMcpServerCatalogMutationV1(emptyMcpServerCatalogV1(), { kind: 'server-create', entry,
       rules: reach.rules.map(rule => ({ ...rule, serverId: entry.id })) });
     const material = mode === 'plain' ? null : { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(19) };
-    const content = sealMcpServerCatalogContentV1({ catalog: produced, mode, material });
+    const content = sealMcpServerCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), catalog: produced, mode, material });
     expect(McpServerCatalogRowMutationV1Schema.parse({ expectedRevision: 'absent', sourceSettingsVersion: 7, content }))
       .toMatchObject({ content });
     const row = McpServerCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 3, content });

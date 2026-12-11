@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '../../crypto/pqcWriterActivation.js';
 import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { hexToBytes } from '@noble/hashes/utils.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
@@ -67,7 +66,6 @@ export async function sealSessionDataKeyEnvelopeItemV1(params: Readonly<{
   homeId?: string;
   randomBytes: (length: number) => Uint8Array;
 }>): Promise<PreparedSessionDataKeyEnvelopeItemV1> {
-  if (!pqcWriterActivationEnabled) return prepareSessionDataKeyEnvelopeItemV1(params);
   const { item, homeId, sessionDataKey, randomBytes } = params;
   if (!item.currentRecipient) return { kind: 'setup_required',
     reason: item.contentKey.status === 'unavailable' ? item.contentKey.reason : 'encryption_setup_required' };

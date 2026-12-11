@@ -32,15 +32,15 @@ export function createUiConnectedAccountAttemptTransactionApi(account: LazyActio
 
 /** Browser/native crypto adapt the same durable PKCE/device transaction policy. */
 export function createUiConnectedAccountAttemptTransactions(account: LazyActionAccountContext, signal?: AbortSignal) {
-    const content = createUiConnectedAccountContent(account);
+    const content = createUiConnectedAccountContent(account, signal);
     const api = createUiConnectedAccountAttemptTransactionApi(account, signal);
     return { api, transactions: createConnectedAccountAttemptTransactionAdapters({
         api,
         randomBytes: getRandomBytes,
         generatePkceCodes: () => generatePkceCodes({ randomBytes: getRandomBytes, sha256: bytes => digest('SHA-256', bytes) }),
-        seal: async payload => content.seal('attempt', await content.resolveAccountMode('fresh-authority'), payload),
+        seal: payload => content.seal('attempt', undefined, payload),
         open: async record => {
-            const opened = content.openResult('attempt', await content.resolveAccountMode(), record.content);
+            const opened = await content.openResult('attempt', undefined, record.content);
             if (opened.status !== 'opened') {
                 throw new Error('connected_account_attempt_transaction_unreadable');
             }

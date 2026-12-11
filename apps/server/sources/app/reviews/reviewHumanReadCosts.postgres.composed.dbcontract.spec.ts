@@ -4,6 +4,7 @@ import type { Prisma } from '@prisma/client';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ReviewListResponseV1Schema, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1, type ReviewCommentV1 } from '@happier-dev/protocol';
 import { createAccountServerActionDeps } from '../../../../cli/src/api/accountServerActionDeps';
@@ -168,7 +169,8 @@ it.each(['plain', 'e2ee'] as const)('keeps public %s Review list pages bodyless 
             const split = splitReviewCommentV1(comment);
             const envelope = encryptionMode === 'plain'
                 ? sealReviewCommentSensitiveEnvelopeV1({ ...split, mode: 'plain' })
-                : sealReviewCommentSensitiveEnvelopeV1({ ...split, mode: 'e2ee', material, randomBytes });
+                : sealReviewCommentSensitiveEnvelopeV1({ ...split, mode: 'e2ee', material,
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), randomBytes });
             await db.reviewComment.create({ data: { ...buildReviewCommentCanonicalStorageValues({
                 structural: split.structural, targetSensitiveEnvelope: envelope }), id: comment.id,
                 accountId: row.accountId, reviewId: row.id, threadId: comment.threadId, parentCommentId: comment.parentCommentId,

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it } from 'vitest';
 import { createSessionFixture } from '@/dev/testkit';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -32,6 +33,7 @@ describe('Session spawn metadata producer → default target', () => {
           runtimeDescriptorV1: { v: 1 as const, agentId: runtimeAgentId, agent: { definitionId: 'qa-a-acp-alpha' } },
           sessionCreationCorrespondenceV1: correspondence };
         const fields = buildSessionMetadataEnvelopeCreateFields({
+          writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
           credentials: { token: 'spawn-fixture', encryption: null }, accountEncryptionMode: 'plain',
           storedContentMode: 'plain', metadata: spawnMetadata, agentState: null,
         });

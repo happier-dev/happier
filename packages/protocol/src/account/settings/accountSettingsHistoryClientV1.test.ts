@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy, resolveAccountContentSecretKey } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it, vi } from 'vitest';
 import { captureAccountSettingsHistoryDestinationAuthorityV1, normalizeAccountSettingsHistoryClientV1,
   type AccountSettingsHistoryNormalizationCheckpointV1 } from './accountSettingsHistoryClientV1.js';
@@ -13,13 +14,13 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '../../connect/connected
 import { emptyConnectedAccountCatalogRecordV1 } from '../../connect/connectedAccountCatalogV1.js';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '../../providers/connections/connectionRowsV1.js';
 import { DEFAULT_PROVIDER_SETTINGS_V1 } from '../../providers/settings/v1.js';
-import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '../../acp/catalog/catalogRowsV1.js';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, sealAcpCatalogContentV1 } from '../../acp/catalog/catalogRowsV1.js';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '../../mcp/servers/serverRowsV1.js';
 import { formatSharedSavedSecretRefV1 } from './savedSecretReferenceV1.js';
 import { WebhookNotificationChannelV1Schema } from './notificationChannels.js';
 import { NOTIFICATION_CHANNELS_ROUTE_V1 } from './notificationChannelRecordV1.js';
 import { deriveSettingsSecretsKeySetV1, encryptSecretStringV1 } from '../../crypto/settingsSecretStringsV1.js';
-import { sealRemoteHostCatalogContentV1 } from '../../remoteHosts/remoteHostRecordV1.js';
+import { REMOTE_HOST_ROWS_ROUTE_V1, sealRemoteHostCatalogContentV1 } from '../../remoteHosts/remoteHostRecordV1.js';
 
 const privateCatalogAuthorities = [
   { field: 'providerConnections', root: 'providerSettingsV1', path: PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
@@ -53,7 +54,7 @@ describe('Account Settings history destination capture', () => {
         return AccountEncryptionCurrentnessResponseSchema.parse({ mode: 'plain', version: 1,
           signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, settingsVersion: 7 });
       },
-      resolveTransferMaterial: () => null,
+      resolveTransferStorage: () => ({ material: null }),
       unavailable: (_status: number, message: string): never => { throw new Error(message); },
       openSnapshot: (content: AccountSettingsStoredContentEnvelope): AccountSettingsPersistedObject => {
         openedSnapshots++;
@@ -93,7 +94,7 @@ describe('Account Settings history destination capture', () => {
     const result = await normalizeAccountSettingsHistoryClientV1({ destinationAuthority: { activeTransferredRoots: [] }, ports: {
       isCurrent: () => true,
       readCurrentness: async () => currentness,
-      resolveTransferMaterial: () => null,
+      resolveTransferStorage: () => ({ material: null }),
       unavailable: (_status: number, message: string): never => { throw new Error(message); },
       openSnapshot: (snapshot) => {
         if (snapshot.t !== 'plain') throw new Error('Expected Plain snapshot');
@@ -147,7 +148,7 @@ describe('Account Settings history destination capture', () => {
         isCurrent: () => true,
         readObservedCurrentness: async () => witness,
         readCurrentness: async () => { exactReads++; return currentness; },
-        resolveTransferMaterial: () => null,
+        resolveTransferStorage: () => ({ material: null }),
         unavailable: (_status: number, message: string): never => { throw new Error(message); },
         openSnapshot: (content: AccountSettingsStoredContentEnvelope) => {
           if (content.t !== 'plain') throw new Error('Expected Plain snapshot');
@@ -202,7 +203,7 @@ describe('Account Settings history destination capture', () => {
         return AccountEncryptionCurrentnessResponseSchema.parse({ mode: 'plain', version: 1,
           signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, settingsVersion: 7 });
       },
-      resolveTransferMaterial: () => null,
+      resolveTransferStorage: () => ({ material: null }),
       unavailable: (_status: number, message: string): never => { throw new Error(message); },
       openSnapshot: (content: AccountSettingsStoredContentEnvelope): AccountSettingsPersistedObject => {
         if (content.t !== 'plain') throw new Error('Expected Plain snapshot');
@@ -244,7 +245,7 @@ describe('Account Settings history destination capture', () => {
       isCurrent: () => true,
       readCurrentness: async () => AccountEncryptionCurrentnessResponseSchema.parse({ mode: 'plain', version: accountVersion++,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, settingsVersion: 7 }),
-      resolveTransferMaterial: () => null,
+      resolveTransferStorage: () => ({ material: null }),
       unavailable: (_status: number, message: string): never => { throw new Error(message); },
       openSnapshot: (content: AccountSettingsStoredContentEnvelope): AccountSettingsPersistedObject => {
         if (content.t !== 'plain') throw new Error('Expected Plain snapshot');
@@ -275,7 +276,7 @@ describe('Account Settings history destination capture', () => {
       isCurrent: () => true,
       readCurrentness: async () => AccountEncryptionCurrentnessResponseSchema.parse({ mode: 'plain', version: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, settingsVersion }),
-      resolveTransferMaterial: () => null,
+      resolveTransferStorage: () => ({ material: null }),
       unavailable: (_status: number, message: string): never => { throw new Error(message); },
       openSnapshot: (content: AccountSettingsStoredContentEnvelope): AccountSettingsPersistedObject => {
         if (content.t !== 'plain') throw new Error('Expected Plain snapshot');
@@ -324,7 +325,7 @@ describe('Account Settings history destination capture', () => {
       isCurrent: () => true,
       readCurrentness: async () => AccountEncryptionCurrentnessResponseSchema.parse({ mode: 'plain', version: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, settingsVersion }),
-      resolveTransferMaterial: () => null,
+      resolveTransferStorage: () => ({ material: null }),
       unavailable: (_status: number, message: string): never => { throw new Error(message); },
       openSnapshot: (content: AccountSettingsStoredContentEnvelope): AccountSettingsPersistedObject => {
         if (content.t !== 'plain') throw new Error('Expected Plain snapshot');
@@ -383,7 +384,7 @@ describe('Account Settings history destination capture', () => {
         isCurrent: () => true,
         readCurrentness: async () => AccountEncryptionCurrentnessResponseSchema.parse({ mode: 'plain', version: 1,
           signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, settingsVersion }),
-        resolveTransferMaterial: () => null,
+        resolveTransferStorage: () => ({ material: null }),
         unavailable: (_status: number, message: string): never => { throw new Error(message); },
         openSnapshot: (content: AccountSettingsStoredContentEnvelope): AccountSettingsPersistedObject => {
           if (content.t !== 'plain') throw new Error('Expected Plain snapshot');
@@ -438,7 +439,7 @@ describe('Account Settings history destination capture', () => {
       isCurrent: () => true,
       readCurrentness: async () => AccountEncryptionCurrentnessResponseSchema.parse({ mode: 'plain', version: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, settingsVersion }),
-      resolveTransferMaterial: () => null,
+      resolveTransferStorage: () => ({ material: null }),
       unavailable: (_status: number, message: string): never => { throw new Error(message); },
       openSnapshot: (content: AccountSettingsStoredContentEnvelope): AccountSettingsPersistedObject => {
         if (unreadable) throw new Error('Unopenable snapshot');
@@ -493,7 +494,7 @@ describe('Account Settings history destination capture', () => {
     const input = { destinationAuthority: { activeTransferredRoots: [] }, ports: {
       isCurrent: () => true,
       readCurrentness: async () => currentness,
-      resolveTransferMaterial: () => null,
+      resolveTransferStorage: () => ({ material: null }),
       unavailable: (_status: number, message: string): never => { throw new Error(message); },
       openSnapshot: (_content: AccountSettingsStoredContentEnvelope): AccountSettingsPersistedObject => {
         throw new Error('Failed detail reads cannot be opened');
@@ -563,7 +564,7 @@ describe('Account Settings history destination capture', () => {
               ? 'different-private-fixture' : value,
           }) },
         ports: {
-          isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferMaterial: () => material,
+          isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferStorage: () => ({ material }),
           unavailable: (_status: number, message: string): never => { throw new Error(message); },
           openSnapshot: (content: AccountSettingsStoredContentEnvelope): AccountSettingsPersistedObject => {
             if (content.t !== 'plain') throw new Error('Expected Plain recorded fixture');
@@ -575,7 +576,7 @@ describe('Account Settings history destination capture', () => {
             if (path === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
             if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [] } };
             if (path === '/v1/account/entity-rows/remote-hosts') return { status: 200, data: { status: 'present', revision: 2,
-              content: sealRemoteHostCatalogContentV1({ mode, material, record: { v: 1, hosts: [] } }) } };
+              content: sealRemoteHostCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode, material, record: { v: 1, hosts: [] } }) } };
             if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [{ version: 4,
               createdAt: '2026-01-01T00:00:00.000Z', contentKind: 'plain', byteLength: JSON.stringify(recorded).length }] } };
             if (path === '/v2/account/settings/history/4') return { status: 200, data: { version: 4,
@@ -621,7 +622,7 @@ describe('Account Settings history destination capture', () => {
           resolveResourceValue: state === 'inherited-no-resolver' ? undefined
             : () => state === 'different-material' || state === 'inherited-different-material' ? 'different-private-fixture' : value },
         ports: {
-          isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferMaterial: () => null,
+          isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferStorage: () => ({ material: null }),
           unavailable: (_status: number, message: string): never => { throw new Error(message); },
           openSnapshot: (content: AccountSettingsStoredContentEnvelope): AccountSettingsPersistedObject => {
             if (content.t !== 'plain') throw new Error('Expected Plain recorded fixture');
@@ -666,7 +667,7 @@ describe('Account Settings history destination capture', () => {
     let release!: () => void;
     const blocked = new Promise<void>(resolve => { release = resolve; });
     const capture = captureAccountSettingsHistoryDestinationAuthorityV1({ currentness, ports: {
-      isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferMaterial: () => null,
+      isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferStorage: () => ({ material: null }),
       unavailable: (_status, message): never => { throw new Error(message); },
       request: async path => {
         if (path === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
@@ -693,7 +694,7 @@ describe('Account Settings history destination capture', () => {
     const captured = await captureAccountSettingsHistoryDestinationAuthorityV1({ currentness,
       destinationAuthority: { activeTransferredRoots: ['connectedServicesProfileLabelByKey',
         'connectedServicesDefaultAuthPoolAdoptionDismissedByKey', 'dismissedCLIWarnings'] }, ports: {
-        isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferMaterial: () => null,
+        isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferStorage: () => ({ material: null }),
         unavailable: (_status, message): never => { throw new Error(message); },
         request: async path => {
           if (path === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
@@ -711,7 +712,7 @@ describe('Account Settings history destination capture', () => {
     activePrivateCatalogRevisions: { connectedPresentation: 2, connectedAcknowledgements: 4 } });
     const absent = await captureAccountSettingsHistoryDestinationAuthorityV1({ currentness,
       destinationAuthority: captured.authority, ports: {
-        isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferMaterial: () => null,
+        isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferStorage: () => ({ material: null }),
         unavailable: (_status, message): never => { throw new Error(message); },
         request: async path => ({ status: path === PROFILE_TRANSFER_ROUTE_V1 || path === PROMPT_LIBRARY_ROWS_ROUTE_V1 ? 200 : 404,
           data: path === PROFILE_TRANSFER_ROUTE_V1 ? { status: 'absent' }
@@ -728,7 +729,7 @@ describe('Account Settings history destination capture', () => {
         'acpCatalogSettingsV1', 'connectedAccountServiceConfigurationsV1', 'connectedAccountPurposeBindingsV1',
         'connectedServicesDefaultAuthByAgentIdV1', 'connectedServicesAdditionalDefaultAuthByAgentIdV1',
         'unadmittedFuturePrivateRoot'] }, ports: {
-        isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferMaterial: () => null,
+        isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferStorage: () => ({ material: null }),
         unavailable: (_status, message): never => { throw new Error(message); },
         // Captured Home transport is the only boundary; authority classification remains real.
         request: async path => {
@@ -746,7 +747,7 @@ describe('Account Settings history destination capture', () => {
       const captured = await captureAccountSettingsHistoryDestinationAuthorityV1({ currentness,
       destinationAuthority: { activeTransferredRoots: privateCatalogAuthorities.filter(candidate => candidate !== fixture).map(candidate => candidate.root),
         activePrivateCatalogRevisions: { [fixture.field]: 99 } }, ports: {
-        isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferMaterial: () => null,
+        isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferStorage: () => ({ material: null }),
         unavailable: (_status, message): never => { throw new Error(message); },
         request: async path => {
           if (path === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
@@ -771,7 +772,7 @@ describe('Account Settings history destination capture', () => {
       futureReference: { t: 'savedSecret', secretId: formatSharedSavedSecretRefV1('unclassified-resource') } }]) {
       await expect(captureAccountSettingsHistoryDestinationAuthorityV1({ currentness,
       destinationAuthority: { activeTransferredRoots: [fixture.root] }, ports: {
-        isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferMaterial: () => null,
+        isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferStorage: () => ({ material: null }),
         unavailable: (_status, message): never => { throw new Error(message); },
         request: async path => {
           if (path === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
@@ -783,13 +784,44 @@ describe('Account Settings history destination capture', () => {
       } })).rejects.toThrow();
     }
   });
+  it('authenticates retained catalogs with one scoped recovery-history read', async () => {
+    const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(17), contentRoot: new Uint8Array(32).fill(18) };
+    const rotated = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(19) };
+    const currentness = AccountEncryptionCurrentnessResponseSchema.parse({ mode: 'e2ee', version: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, settingsVersion: 7, accountScopedWriteV2At: 1 });
+    const seal = { mode: currentness.mode, material, writePolicy: admitAccountWritePolicy({
+      mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null }),
+      randomBytes: (length: number) => new Uint8Array(length).fill(20) };
+    const rows = new Map<string, unknown>([
+      [ACP_CATALOG_ROWS_ROUTE_V1, { status: 'present', revision: 3,
+        content: sealAcpCatalogContentV1({ ...seal, record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [] }) }) }],
+      [REMOTE_HOST_ROWS_ROUTE_V1, { status: 'present', revision: 4,
+        content: sealRemoteHostCatalogContentV1({ ...seal, record: { v: 1, hosts: [] } }) }],
+    ]);
+    const readPredecessorHistory = vi.fn(async () => ({ legacyContentKey: resolveAccountContentSecretKey(material),
+      predecessorContentRoots: [material.contentRoot.slice()] }));
+    const result = await captureAccountSettingsHistoryDestinationAuthorityV1({ currentness, ports: {
+      isCurrent: () => true,
+      readCurrentness: async () => currentness,
+      resolveTransferStorage: () => ({ material: rotated, readPredecessorHistory }),
+      unavailable: (_status, message): never => { throw new Error(message); },
+      request: async path => {
+        if (path === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
+        const row = rows.get(path);
+        return row ? { status: 200, data: row } : { status: 404, data: { error: 'not_found' } };
+      },
+    } });
+    expect(result.authority).toMatchObject({ activePrivateCatalogRevisions: { acp: 3, remoteHosts: 4 } });
+    expect(readPredecessorHistory).toHaveBeenCalledOnce();
+  });
+
   it('admits remote-host cleanup only from an opened complete catalog at the supplied revision', async () => {
     const currentness = AccountEncryptionCurrentnessResponseSchema.parse({ mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, settingsVersion: 7 });
     const requests: string[] = [];
     const captured = await captureAccountSettingsHistoryDestinationAuthorityV1({ currentness,
       destinationAuthority: { activeTransferredRoots: ['remoteHostsV1'], ...{ activePrivateCatalogRevisions: { remoteHosts: 2 } } }, ports: {
-        isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferMaterial: () => null,
+        isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferStorage: () => ({ material: null }),
         unavailable: (_status, message): never => { throw new Error(message); },
         request: async path => {
           requests.push(path);
@@ -825,7 +857,7 @@ describe('Account Settings history destination capture', () => {
         source: { raw: { secrets: state === 'still-source' ? [secret]
           : state === 'uncharacterized-source' ? [{ futureCredentialSource: secret.id }] : [] }, version: state === 'stale-source' ? 6 : 7 },
         resources: [resource] }, ports: {
-        isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferMaterial: () => null,
+        isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferStorage: () => ({ material: null }),
         unavailable: (_status: number, message: string): never => { throw new Error(message); },
         openSnapshot: (content: AccountSettingsStoredContentEnvelope): AccountSettingsPersistedObject => {
           if (content.t !== 'plain') throw new Error('Expected recorded Plain fixture');
@@ -867,7 +899,7 @@ describe('Account Settings history destination capture', () => {
     const captured = await captureAccountSettingsHistoryDestinationAuthorityV1({ currentness,
       destinationAuthority: { activeTransferredRoots: ['rolesV1', 'promptStacksV1', 'promptFoldersV1',
         'executionRunsGuidanceEntries', 'executionRunsGuidanceEnabled'] }, ports: {
-        isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferMaterial: () => null,
+        isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferStorage: () => ({ material: null }),
         unavailable: (_status, message) => { throw new Error(message); },
         request: async path => {
           if (path === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
@@ -887,7 +919,7 @@ describe('Account Settings history destination capture', () => {
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, settingsVersion: 7 });
     const destinationAuthority = { activeTransferredRoots: [], legacyRoleArtifactTransfers: [] };
     const captured = await captureAccountSettingsHistoryDestinationAuthorityV1({ currentness, destinationAuthority, ports: {
-      isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferMaterial: () => null,
+      isCurrent: () => true, readCurrentness: async () => currentness, resolveTransferStorage: () => ({ material: null }),
       unavailable: (_status, message) => { throw new Error(message); },
       request: async path => {
         if (path === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: { status: 'absent' } };

@@ -7,7 +7,6 @@ import type { ActionExecutorContext, ExternalActionExecutionAuthorizationV1, Ext
   ExternalActionTargetV1 } from '@happier-dev/protocol';
 import { ExternalActionWorkflowSessionLeafV1Schema, type InstalledWorkflowSessionLeafAdmission } from '@happier-dev/protocol/actions/externalActionApi';
 import { WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
@@ -66,7 +65,7 @@ export async function prepareInstalledWorkflowActionAuthorizationResult(input: I
     serverBaseUrl: input.serverHttpBaseUrl, signal: input.context.signal });
   const actionCrypto = encryption.mode === 'e2ee' ? {
     material: projectExternalActionAccountMaterialV2(encryption.material),
-    writePolicy: admitAccountWritePolicy({ mode: encryption.mode, ...encryption.writePolicy }),
+    writePolicy: encryption.admittedWritePolicy,
   } : undefined;
   return prepareExternalActionRequesterAccountAuthorizationResult({ ...input, accountId,
     requestId, token: input.credentials.token, tokenEpochHint, accountEncryptionMode: encryption.mode,

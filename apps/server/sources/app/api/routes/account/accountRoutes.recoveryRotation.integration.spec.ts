@@ -61,9 +61,6 @@ import { registerKeyChallengeAuthRoute } from '../auth/registerKeyChallengeAuthR
 import { machinesRoutes } from '../machines/machinesRoutes';
 import { registerAccountEncryptionRoutes } from './registerAccountEncryptionRoutes';
 
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
-    pqcWriterActivationEnabled: true,
-}));
 
 const rotationPath = '/v1/account/encryption/recovery/rotation';
 const homeId = 'srv_recovery_rotation';

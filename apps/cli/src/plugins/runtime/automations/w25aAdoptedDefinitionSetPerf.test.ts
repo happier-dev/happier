@@ -51,7 +51,7 @@ describe('W25-A AdoptedDefinitionSet E2EE admission sealing & validation cost co
         version: 3,
         contentKeyFingerprint: 'fp-test-key-1',
       },
-      writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: snapshot,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: snapshot,
     };
 
     const validateCalls = vi.fn((_value: unknown) => true);

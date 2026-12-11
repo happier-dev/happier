@@ -13,11 +13,7 @@ import { computeAccountPqEnrollmentPredecessorInstallationId, verifyAccountPqEnr
 import { executeHomeAuthentication } from './executeHomeAuthentication';
 import { scheduleCreatedAccountPqEnrollment } from './scheduleCreatedAccountPqEnrollment';
 
-const writerSelection = vi.hoisted(() => ({ enabled: true }));
 // Select the deployment's source control. The launch scheduler and enrollment remain real.
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
-  get pqcWriterActivationEnabled() { return writerSelection.enabled; },
-}));
 
 installTokenStorageWebPlatformMocks();
 const browserStorage = await vi.hoisted(async () => {
@@ -272,7 +268,7 @@ describe('generated-key provisioning on a Plain Home', () => {
   });
 
   it('does not acquire an enrollment transport while the coordinated writers are held', async () => {
-    writerSelection.enabled = false;
+
     try {
       const acquireTransport = vi.fn(async () => ({ transport: {}, close: async () => {} }));
       scheduleCreatedAccountPqEnrollment({
@@ -282,7 +278,7 @@ describe('generated-key provisioning on a Plain Home', () => {
       await vi.dynamicImportSettled();
       expect(acquireTransport).not.toHaveBeenCalled();
     } finally {
-      writerSelection.enabled = true;
+
     }
   });
 });

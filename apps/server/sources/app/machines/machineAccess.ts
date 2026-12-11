@@ -9,7 +9,6 @@ import { decodeSessionDataKeyEnvelopeCursorV1, encodeSessionDataKeyEnvelopeCurso
 import { isMachinePublishedContentSafeV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { parseEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { MachineRecipientKeyEnvelopePageQueryV1Schema, type AccessibleMachineAccessV1, type MachineAdmission, type MachineAccessRoleV1, type MachineAccessClassV1, type MachineAccessGrantSetBodyV1, type MachineAccessRefusalV1, type MachineAccessRefusalCode, type MachineAccessGrantRowV1, type MachineAccessGrantsListResultV1, type MachineAccessMutationResultV1, type MachineAccessRecipientCensusResponseV1, type MachineRecipientKeyEnvelopeCommitInputV1, type MachineRecipientKeyEnvelopeCommitResponseV1, type MachineRecipientKeyEnvelopePageQueryV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { type PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { resourceTeamShareScopeV1, type ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
@@ -1400,9 +1399,7 @@ export async function readMachineRecipientCensusInTx(tx: Tx, input: MachineActor
             (after === null || recipient.recipientAccountId > after)
             && (query.state !== 'action_required' || isMachineRecipientWorkPending(recipient)));
         const bounded = page.slice(0, query.limit);
-        const currentRecipients = pqcWriterActivationEnabled
-            ? await readCurrentAccountResourceRecipientsInTx(tx, bounded.map(recipient => recipient.recipientAccountId))
-            : undefined;
+        const currentRecipients = await readCurrentAccountResourceRecipientsInTx(tx, bounded.map(recipient => recipient.recipientAccountId));
         for (const { current: _current, ...recipient } of bounded) {
             const current = currentRecipients?.get(recipient.recipientAccountId);
             recipients.push(current ? { ...recipient, contentPublicKeyFingerprint: current.recipient.bindingFingerprint,
@@ -1476,12 +1473,12 @@ export async function commitMachineRecipientKeyEnvelopesInTx(tx: Tx, input: Mach
     if (!callerKey || !isDeepStrictEqual(callerKey, decodeBase64(input.expectedCallerDataEncryptionKey))) return refusal('recipient_binding_changed');
     const recipientIds = [...new Set(input.recipientKeyEnvelopes.map(envelope => envelope.recipientAccountId))];
     const accounts = await readExplicitResourceRecipientAccountsInTx(tx, recipientIds,
-        pqcWriterActivationEnabled ? {} : classicalRecipientEnvelopeWriteFilter());
+        {});
     const recipientsById = new Map(accounts.map(account => [account.id, account]));
     const roles = await machineRolesInTx(tx, [row], recipientIds);
     const prepared = input.recipientKeyEnvelopes.map(envelope => ({ ...envelope,
         encryptedDataKey: new Uint8Array(decodeBase64(envelope.encryptedDataKey)) }));
-    const requiredTag = pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG;
+    const requiredTag = ENCRYPTED_DATA_KEY_OTHER_TAG;
     if (prepared.some(envelope => readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) !== requiredTag)) {
         return refusal('invalid_recipient_envelope');
     }

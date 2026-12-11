@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyReply, FastifyRequest } from "fastify";
 
@@ -642,12 +643,13 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
         const sharedMetadata = { v: 1 as const, summary: { text: 'Mode-neutral shared display', updatedAt: 0 } };
         const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
         const randomBytes = (length: number) => new Uint8Array(length).fill(4);
-        const encryptedOwner = sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata, material, randomBytes });
+        const encryptedOwner = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata, material, randomBytes });
         const plainOwner = { t: 'plain' as const, v: ownerMetadata };
         const semantic = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
         const shared = sealSessionSharedDisplayEnvelopeV1Sync({
             sessionMode: 'plain', display: semantic.shared });
         const owner = sealSessionOwnerDisplayEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: fromMode, accountScopedWriteV2At: null }),
             accountMode: fromMode, display: semantic.owner!, material, randomBytes });
         if (!shared.ok || !owner.ok) throw new Error('Canonical mode-bound display producer failed');
         const displayProjectionV1 = { v: 1 as const, sourceMetadataVersion: 0, metadataLayoutVersion: 1 as const,

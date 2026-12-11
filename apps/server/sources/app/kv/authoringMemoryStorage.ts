@@ -1,4 +1,4 @@
-import { assertAuthoringMemoryContentForModeV1, assertAuthoringMemoryValueForKeyV1, assertStoredAuthoringMemoryValueForKeyV1, AuthoringMemoryChangeHintV1Schema, AuthoringMemoryContentV1Schema, StoredAuthoringMemoryContentV1Schema, type AuthoringMemoryContentV1, type AuthoringMemoryRowV1 } from '@happier-dev/protocol/account/authoringMemory';
+import { AUTHORING_MEMORY_ACCOUNT_SCOPED_BLOB_KIND_V1, assertAuthoringMemoryContentForModeV1, assertAuthoringMemoryValueForKeyV1, assertStoredAuthoringMemoryValueForKeyV1, AuthoringMemoryChangeHintV1Schema, AuthoringMemoryContentV1Schema, StoredAuthoringMemoryContentV1Schema, type AuthoringMemoryContentV1, type AuthoringMemoryRowV1 } from '@happier-dev/protocol/account/authoringMemory';
 
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
@@ -10,6 +10,7 @@ import {
 import {
     listReservedAccountScopedKvRowsInTx,
     mutateReservedAccountScopedKvRowInTx,
+    projectEncryptedReservedAccountScopedKvWrite,
     readReservedAccountScopedKvRowInSnapshot,
     readReservedAccountScopedKvRowMutationConflict,
     type ReservedAccountScopedKvRowDomain,
@@ -30,6 +31,7 @@ export const authoringMemoryDomain: ReservedAccountScopedKvRowDomain<AuthoringMe
     parseStoredEnvelope: (value) => parseEnvelope(value, StoredAuthoringMemoryContentV1Schema),
     parseCandidateEnvelope: (value) => parseEnvelope(value, AuthoringMemoryContentV1Schema),
     assertEnvelopeForMode: (envelope, mode) => { assertAuthoringMemoryContentForModeV1(envelope, mode); },
+    readAccountScopedCiphertext: projectEncryptedReservedAccountScopedKvWrite(AUTHORING_MEMORY_ACCOUNT_SCOPED_BLOB_KIND_V1),
 });
 
 function domainForKey(key: string): ReservedAccountScopedKvRowDomain<AuthoringMemoryContentV1> {

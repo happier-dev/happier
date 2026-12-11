@@ -11,7 +11,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { ApiClient } from '@/api/api';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { ConnectedServiceRefreshCoordinator } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator';
-import { ConnectedServiceQuotasCoordinator } from '../connectedServices/quotas/ConnectedServiceQuotasCoordinator';
+import { ConnectedServiceQuotasCoordinator, type QualifiedConnectedAccountQuotaRuntime } from '../connectedServices/quotas/ConnectedServiceQuotasCoordinator';
 import { startConnectedServiceRefreshLoop } from '../connectedServices/refresh/startConnectedServiceRefreshLoop';
 import { startConnectedServiceQuotasLoop } from '../connectedServices/quotas/startConnectedServiceQuotasLoop';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
@@ -33,7 +33,7 @@ it.each(['refresh', 'quota', 'quota-currentness'] as const)('cancels the startup
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/encryption/currentness' || path === '/v1/account/encryption') {
-      const block = mode === 'quota-currentness' ? path.endsWith('/currentness') : !path.endsWith('/currentness');
+      const block = mode === 'refresh' ? !path.endsWith('/currentness') : path.endsWith('/currentness');
       if (block) {
         reads++; activeReads++;
         requestSignal = config?.signal instanceof AbortSignal ? config.signal : undefined;
@@ -60,6 +60,9 @@ it.each(['refresh', 'quota', 'quota-currentness'] as const)('cancels the startup
       'openai-codex': { source: 'connected', profileId: 'work' },
     } } });
   const quota = new ConnectedServiceQuotasCoordinator({ api, credentials,
+    ...(mode === 'quota' ? { qualifiedConnectedAccountRuntime: {
+      resolvePeerClass: () => 'advertised_v4', listScheduledAccounts: async () => [],
+    } as unknown as QualifiedConnectedAccountQuotaRuntime } : {}),
     now: Date.now, randomBytes: length => new Uint8Array(length) });
   const common = { enabled: true, tickMs: 60_000, runImmediately: true, onTickError() {} };
   const loop = mode === 'refresh'

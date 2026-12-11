@@ -1,3 +1,5 @@
+import { areAccountScopedWritesAllowedForFencedRow } from '@/app/encryption/accountScopedWritePolicy';
+import { readSessionOwnerContentWrites } from '@/app/session/metadata/sessionOwnerContentWrites';
 import { decodeSessionStoredContent, encodeSessionStoredContent } from '@/storage/sessionMachineStoredContent';
 import { initializeSessionOwnerReadStateInTx } from "@/app/session/personal/readState";
 import { resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
@@ -11,7 +13,6 @@ import type { RunnerBirthRecipientAdmission } from '@/app/ephemeralRunner/materi
 import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 
 import { applySessionCreationPlacementInTx } from "@/app/session/organization/organizationMutations";
 import { writeSessionDataKeyEnvelopeInTx } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
@@ -187,7 +188,7 @@ export async function insertLayout1SessionRowInTx(
         prepared: PreparedLayout1SessionCreate;
         effectiveEncryptionMode: "e2ee" | "plain";
         ownerAccountMode: "e2ee" | "plain";
-        ownerAccount?: SessionCreatorOwnerAccountRow;
+        ownerAccount: SessionCreatorOwnerAccountRow;
         authentication: SessionAccessAuthentication;
         sessionId?: string;
         validatedInitialAccessAudience?: readonly string[];
@@ -202,6 +203,9 @@ export async function insertLayout1SessionRowInTx(
             sessionMode: effectiveEncryptionMode, accountMode: params.ownerAccountMode,
             metadataVersion: 0, metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1 });
     if (prepared.displayProjectionV1 != null && !display?.ok) throw new SessionOwnerEnvelopeError();
+    if (!areAccountScopedWritesAllowedForFencedRow(params.ownerAccount, readSessionOwnerContentWrites(
+        prepared.ownerMetadata, display?.ok ? display.projection.owner : undefined,
+    ))) throw new SessionOwnerEnvelopeError();
     if (prepared.originSessionId !== undefined) {
         const originAccess = await resolveSessionAccessForOperation(tx, {
             accountId: prepared.accountId,
@@ -251,7 +255,7 @@ export async function insertLayout1SessionRowInTx(
         if (admission.kind === 'admitted') birthMachineId = admission.machineId;
     }
     const runnerBirth = params.runnerBirthAdmission;
-    if (runnerBirth && (!pqcWriterActivationEnabled || effectiveEncryptionMode !== 'e2ee' || params.ownerAccountMode !== 'e2ee'
+    if (runnerBirth && (effectiveEncryptionMode !== 'e2ee' || params.ownerAccountMode !== 'e2ee'
         || runnerBirth.tx !== tx || runnerBirth.sessionId !== params.sessionId || runnerBirth.accountId !== prepared.accountId
         || !prepared.dataEncryptionKey || Buffer.from(prepared.dataEncryptionKey).toString('base64') !== runnerBirth.sessionDataKey
         || hasSessionInitialAccessAudienceV1(prepared))) throw new SessionOwnerEnvelopeError();
@@ -259,7 +263,7 @@ export async function insertLayout1SessionRowInTx(
         && readEncryptedDataKeyEnvelopeV1Tag(prepared.dataEncryptionKey) === ENCRYPTED_DATA_KEY_SELF_TAG;
     if (writesSelfEnvelope) {
         const launch = prepared.launch;
-        if (!pqcWriterActivationEnabled || !birthMachineId || launch?.machineId !== birthMachineId || !launch.installationId
+        if (!birthMachineId || launch?.machineId !== birthMachineId || !launch.installationId
             || params.ownerAccountMode !== 'e2ee'
             || effectiveEncryptionMode !== 'e2ee') throw new SessionOwnerEnvelopeError();
         // Initial audience materialization still uses the predecessor recipient format.
@@ -483,12 +487,10 @@ export async function insertLayout1SessionRowInTx(
     const ownerDataEncryptionKey = await publishSessionCreationInTx(tx, {
         session,
         ownerAccountMode: params.ownerAccountMode,
-        ...(params.ownerAccount ? {
-            newborn: {
-                ownerAccount: params.ownerAccount,
-                ownerDataEncryptionKeyBytes: effectiveEncryptionMode !== "plain" ? prepared.dataEncryptionKey : null,
-            },
-        } : {}),
+        newborn: {
+            ownerAccount: params.ownerAccount,
+            ownerDataEncryptionKeyBytes: effectiveEncryptionMode !== "plain" ? prepared.dataEncryptionKey : null,
+        },
     });
     return { session, ownerDataEncryptionKey, ...(machineAccessBindingCommittedFor ? { machineAccessBindingCommittedFor } : {}) };
 }

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
   sealAccountScopedBlobCiphertext,
 } from '@happier-dev/protocol';
@@ -42,7 +43,7 @@ const sessionHookArtifactMocks = vi.hoisted(() => ({
 const emptyAdoptResult = {
   adopted: 0,
   eligible: 0,
-} satisfies ReturnType<typeof adoptSessionsFromMarkers>;
+} satisfies Awaited<ReturnType<typeof adoptSessionsFromMarkers>>;
 
 function mockHappyProcessesForDiscovery(processes: ReadonlyArray<any>): void {
   vi.mocked(findAllHappyProcesses).mockResolvedValue([...processes]);
@@ -87,7 +88,7 @@ vi.mock('../reattach', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../reattach')>();
   return {
     ...actual,
-    adoptSessionsFromMarkers: vi.fn(() => emptyAdoptResult),
+    adoptSessionsFromMarkers: vi.fn(async () => emptyAdoptResult),
     isOwnedLiveDaemonSessionProcessCommand: isOwnedLiveDaemonSessionProcessCommandMock,
   };
 });
@@ -1569,7 +1570,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
       markerlessProcess,
       duplicateProcess,
     ]);
-    vi.mocked(adoptSessionsFromMarkers).mockImplementationOnce(({ trackedSessionsByKey }) => {
+    vi.mocked(adoptSessionsFromMarkers).mockImplementationOnce(async ({ trackedSessionsByKey }) => {
       trackedSessionsByKey.set(legacyPidSessionTrackingKey(markedProcess.pid), {
         trackingKey: legacyPidSessionTrackingKey(markedProcess.pid), pid: markedProcess.pid,
         startedBy: 'daemon',
@@ -2100,7 +2101,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
           sealedEnvironmentVariables: {
             format: 'account_scoped_v1',
             ciphertext: sealAccountScopedBlobCiphertext({
-              writeRule: 'predecessor',
+              writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
               kind: 'session_respawn_environment',
               material: credentials.encryption,
               payload: {
@@ -2196,7 +2197,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
           format: 'account_scoped_v1',
           ciphertext:
             sealAccountScopedBlobCiphertext({
-              writeRule: 'predecessor',
+              writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
               kind: 'session_respawn_environment',
               material: credentials.encryption,
               payload: {
@@ -2307,7 +2308,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
           format: 'account_scoped_v1',
           ciphertext:
             sealAccountScopedBlobCiphertext({
-              writeRule: 'predecessor',
+              writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
               kind: 'session_respawn_environment',
               material: credentials.encryption,
               payload: {
@@ -2377,7 +2378,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
       'happier opencode --happy-starting-mode remote --started-by daemon --existing-session session-birth-mismatch';
     const sealedCiphertext =
       sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'session_respawn_environment',
         material: credentials.encryption,
         payload: {
@@ -2500,7 +2501,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
     };
     const sealedCiphertext =
       sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'session_respawn_environment',
         material: credentials.encryption,
         payload: {

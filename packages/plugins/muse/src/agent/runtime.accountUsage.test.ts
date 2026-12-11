@@ -1,3 +1,4 @@
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { expect, it, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { ConnectedServiceBindingsV2Schema, isConnectedServiceQuotaObservationFresh, QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol';
@@ -70,7 +71,7 @@ it.each([
   });
   const persistence = createProviderAccountUsagePersistenceScheduler({ credentials,
     // All replayed samples have already occurred; do not make the changed sample future-dated.
-    api: { getAccountEncryptionMode: async () => 'plain' }, now: openWithZeroClock ? Date.now : () => Number(changed.observedAtMs),
+    currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(credentials), now: openWithZeroClock ? Date.now : () => Number(changed.observedAtMs),
     fingerprintKey: new Uint8Array(32).fill(3) });
   let admittedMaterial: Awaited<ReturnType<typeof readQualifiedConnectedAccountCredentialMaterial>> = null;
   // Daemon IPC is the replaced process boundary; canonical intake and storage remain real.

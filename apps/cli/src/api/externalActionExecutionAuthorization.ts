@@ -122,7 +122,7 @@ import { assertResolvedHomeTargetIdentity, type ResolvedHomeTarget } from '@happ
 import { resolveCliHomeTarget } from '@/server/homeTarget';
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
-import { admitAccountWritePolicy, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { listCurrentAccountMachines, readCurrentAccountMachineHostFactsFromPublication, type CurrentAccountMachineInventoryItem } from '@/api/machine/resolveCurrentAccountMachineTarget';
@@ -1643,7 +1643,7 @@ async function prepareOriginalAccountAction(
           const account = await phase('account_write_currentness', readAccountStorage);
           if (account.mode !== 'e2ee' || !await isCurrent()) return fail('content_unavailable');
           material = projectExternalActionAccountMaterialV2(account.material);
-          actionCrypto = { material, writePolicy: admitAccountWritePolicy({ mode: account.mode, ...account.writePolicy }) };
+          actionCrypto = { material, writePolicy: account.admittedWritePolicy };
         }
       } catch (error) { return parseActionExecuteFailure(error) ?? fail('content_unavailable'); }
     }
@@ -3259,7 +3259,7 @@ async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'in
           serverBaseUrl: requester?.serverHttpBaseUrl ?? params.serverHttpBaseUrl, signal: params.signal });
         if (account.mode !== 'e2ee' || (requester && !await requester.isCurrent())) return fail('content_unavailable');
         childCrypto = { material: projectExternalActionAccountMaterialV2(account.material),
-          writePolicy: admitAccountWritePolicy({ mode: account.mode, ...account.writePolicy }) };
+          writePolicy: account.admittedWritePolicy };
       } catch (error) { return parseActionExecuteFailure(error) ?? fail('content_unavailable'); }
     }
   }
@@ -3589,7 +3589,7 @@ async function prepareExternalActionHandoffAuthorization(input: Omit<
       ? { ...sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
           binding: projectExternalActionEncryptionBindingV2({ ...binding, actionId, target }),
           input: input.input, material: projectExternalActionAccountMaterialV2(admitted.material),
-          writePolicy: admitAccountWritePolicy({ mode: admitted.mode, ...admitted.writePolicy }), randomBytes }), handoffAdmission }
+          writePolicy: admitted.admittedWritePolicy, randomBytes }), handoffAdmission }
       : { v: 1 as const, requestId: binding.requestId, target, input: input.input, handoffAdmission };
     const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: input.machineId,
       envelope,

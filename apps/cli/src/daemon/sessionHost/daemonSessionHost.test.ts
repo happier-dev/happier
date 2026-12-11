@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { execFileSync } from 'node:child_process';
 import { captureProcessBirthWitness } from '@/daemon/processIdentity';
 import { EventEmitter, once } from 'node:events';
@@ -688,7 +689,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
         : null, updatedAt: 1 };
     const rawSessions = new Map([a, b, c].map(({ record }) => {
       const sessionId = record.happySessionId!;
-      const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: accountMode, agentState: null,
+      const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: accountMode, agentState: null,
         metadata: { path: testHome, hostPid: record.pid, hostProcessStartTimeMs: record.processStartTimeMs,
           ...(record === a.record ? { lifecycleState: 'running', lifecycleStateSince: 1 } : {}) },
         ...(accountMode === 'e2ee' ? { storedContentMode: 'e2ee', encryptionKey: secret, encryptionVariant: 'legacy' }

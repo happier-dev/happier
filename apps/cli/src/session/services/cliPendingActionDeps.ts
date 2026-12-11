@@ -132,11 +132,12 @@ export function createCliPendingActionDeps(
             throw Object.assign(new Error('reset_start_unsupported'), { code: 'reset_start_unsupported' });
           }
           const headers = authorizeRequest({ method: 'GET', path: '/v1/account/encryption/currentness' });
-          const [{ fetchAccountEncryptionCurrentness }, { readProviderAccountUsageQuotaV4, readProviderAccountUsageHistoryWitnessV4 }, { updatePendingQueueV2RequestedAction }] = await Promise.all([import("@/api/client/connectedServiceCredentialApi"), import("@/daemon/connectedServices/accountUsage/readQuota"), import("@/api/session/pendingQueueV2Transport")]);
-          const authority = await fetchAccountEncryptionCurrentness({ credentials: credentials, token: credentials.token, authorizationHeaders: headers,
+          const [{ resolveCliAccountContentStorageContext }, { readProviderAccountUsageQuotaV4, readProviderAccountUsageHistoryWitnessV4 }, { updatePendingQueueV2RequestedAction }] = await Promise.all([import("@/api/client/accountKvJsonTransport"), import("@/daemon/connectedServices/accountUsage/readQuota"), import("@/api/session/pendingQueueV2Transport")]);
+          const authority = await resolveCliAccountContentStorageContext({ credentials, authorizationHeaders: headers,
             ...(context.signal ? { signal: context.signal } : {}) });
           await assertCurrent();
-          const options = { credentials, accountMode: authority.mode, assertCurrent, authorizeRequest,
+          const options = { credentials, accountMode: authority.mode, material: authority.material ?? undefined,
+            readPredecessorHistory: authority.readPredecessorHistory, assertCurrent, authorizeRequest,
             includePendingWork: false, ...(context.signal ? { signal: context.signal } : {}) };
           const [quota, witness] = await Promise.all([
             readProviderAccountUsageQuotaV4({ source: reset.source }, options),

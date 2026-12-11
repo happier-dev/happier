@@ -67,7 +67,7 @@ export type ConnectedServiceCredentialSealedResponse = Readonly<{
 }> & ConnectedServiceCredentialRevisionBoundaryV1;
 
 export type ConnectedServiceCredentialApi = Readonly<{
-  getAccountEncryptionCurrentness(): Promise<AccountEncryptionCurrentnessResponse>;
+  getAccountEncryptionCurrentness(options?: Readonly<{ signal?: AbortSignal }>): Promise<AccountEncryptionCurrentnessResponse>;
   getAccountEncryptionMode(options?: AccountEncryptionModeReadOptions): Promise<ConnectedServiceAccountEncryptionMode>;
   getConnectedServiceCredentialPlain(params: Readonly<{
     serviceId: ConnectedServiceId;
@@ -138,8 +138,8 @@ export class ConnectedServiceCredentialHttpClient implements ConnectedServiceCre
     this.connectedServiceProfileListCache.clear();
   }
 
-  async getAccountEncryptionCurrentness(): Promise<AccountEncryptionCurrentnessResponse> {
-    return await fetchAccountEncryptionCurrentness({ token: this.credential.token,
+  async getAccountEncryptionCurrentness(options?: Readonly<{ signal?: AbortSignal }>): Promise<AccountEncryptionCurrentnessResponse> {
+    return await fetchAccountEncryptionCurrentness({ token: this.credential.token, signal: options?.signal,
       ...('encryption' in this.credential ? { credentials: this.credential } : {}) });
   }
 

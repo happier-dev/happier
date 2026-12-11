@@ -9,7 +9,6 @@ import type { AutomationRunTriggerEvidenceV1 } from '@happier-dev/protocol/autom
 import { openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import type { AccountScopedContentCryptoMaterial, AccountScopedWriteRule } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 
 import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -33,7 +32,7 @@ type EvidenceInput = Readonly<{
 /** Event and scoped Conversation hosts share one Account-signing boundary. */
 export function createAutomationTriggerInstallationEvidenceWriter(credentials: StoredCredentials) {
   const encryption = credentials.encryption;
-  if (!pqcWriterActivationEnabled || encryption?.type !== 'legacy' || readAccountE2eeCustody(credentials) !== 'active') {
+  if (encryption?.type !== 'legacy' || readAccountE2eeCustody(credentials) !== 'active') {
     return undefined;
   }
   return async (input: EvidenceInput): Promise<AutomationTriggerEvidenceEnvelopeV1 | null> => {

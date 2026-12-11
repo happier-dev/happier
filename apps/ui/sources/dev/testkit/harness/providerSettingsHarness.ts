@@ -1,3 +1,4 @@
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -44,7 +45,7 @@ import { ActionsSettingsV1Schema, type ActionSettingsActionId } from '@happier-d
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -752,7 +753,7 @@ export function createProviderSettingsAccountHarness() {
             };
             const encryption = secret ? await (await import('@/sync/encryption/encryption')).Encryption.create(secret) : null;
             const settingsContent = encryption ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 kind: 'account_settings', material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() }, payload: settings,
                 // Synthetic boundary fixture only; no production keys or private data are used.
                 randomBytes: length => new Uint8Array(length).fill(17),
@@ -763,7 +764,7 @@ export function createProviderSettingsAccountHarness() {
             });
             const catalog = options.catalog ?? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
             const catalogContent = secret ? (await import('@happier-dev/protocol/providers/connections/connectionRowsV1'))
-                .sealProviderConnectionsContentV1({ mode: 'e2ee', material: { type: 'legacy', secret }, catalog })
+                .sealProviderConnectionsContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'e2ee', material: { type: 'legacy', secret }, catalog })
                 : { t: 'plain' as const, v: catalog };
             const row: NonNullable<typeof catalogRow> = options.catalog === null
                 ? { revision: null, content: null } : { revision: 1, content: catalogContent };

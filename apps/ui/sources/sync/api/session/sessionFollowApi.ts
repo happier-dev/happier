@@ -8,15 +8,15 @@ import { resolveSessionEffectiveNotificationV1 } from '@happier-dev/protocol/ses
 import type { SessionFollowActionIdV1, SessionFollowActionOutputV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { FollowPreviewActionInputV1Schema, FollowRuleSetActionInputV1Schema, SessionFollowActionInputSchemasV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { equalFollowRuleReceiverV1, GetSessionFollowRuleResponseV1Schema, SetSessionFollowRuleResponseV1Schema,
-    SessionFollowRuleDefinitionV1Schema, SessionFollowRuleErrorResponseV1Schema,
+    SessionFollowRuleDefinitionV1Schema, SessionFollowRuleErrorResponseV1Schema, SESSION_FOLLOW_RULE_CIPHER_KIND_V1,
     type SessionFollowRuleFailureV1,
 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { openSessionFollowRuleContentV1, sealSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleContentCodecV1';
 import { ListAccountSessionFollowsResponseV1Schema, type ListAccountSessionFollowsResponseV1 } from '@happier-dev/protocol/sessions/follow/api';
 import { ListSessionFollowSourcesResponseSchema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
-import { classifyAccountStorageReadFailure, resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
+import { classifyAccountStorageReadFailure, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import type { AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { openAccountScopedStoredContentWithHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { assertSessionFollowRulesScope, readSessionFollowRuleCensus, type SessionFollowReadInputs, type SessionFollowRulesSnapshot } from './sessionFollowRulesApi';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import type { FollowListRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowListV1';
@@ -214,10 +214,11 @@ export async function executeSessionFollowAction<TActionId extends SessionFollow
                 ? { ruleId: parsedSource.data.ruleId, receiver: FollowReceiverRefV1Schema.parse(actionInput.receiver) } : null;
             const readStorage = async (usage: AccountEncryptionReadUsage = 'fresh-authority') => {
                 if (!context.credentials) throw new Error('encryption-material-unavailable');
-                const account = await resolveAccountStorageContext(context.credentials, { encryption: context.encryption, request: send, usage });
+                const account = await resolveAccountScopedStorageContext(context.credentials, {
+                    encryption: context.encryption, request: send, usage, serverId: context.targetServerId, signal: requestSignal,
+                });
                 if (!isCurrent()) throw new Error('scope-retired');
-                return { mode: account.mode, material: account.mode === 'plain' ? null
-                    : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials) };
+                return account;
             };
             const readRules = async () => {
                 if (readInputs?.rules.status === 'unavailable') throw new Error(readInputs.rules.reason);
@@ -267,7 +268,7 @@ export async function executeSessionFollowAction<TActionId extends SessionFollow
             const authored = ruleTarget && actionId === 'follow.set' ? FollowRuleSetActionInputV1Schema.parse(input) : null;
             const ruleContent = authored && account && ruleTarget ? sealSessionFollowRuleContentV1({ ruleId: authored.source.ruleId,
                 receiver: ruleTarget.receiver, definition: SessionFollowRuleDefinitionV1Schema.parse({ ...authored.ruleDefinition, policy: authored.policy }),
-                mode: account.mode, material: account.material }) : undefined;
+                mode: account.mode, material: account.material, writePolicy: account.writePolicy }) : undefined;
             const request = resolveSessionFollowActionRequest(actionId, input, { ...(ruleContent ? { ruleContent } : {}) });
             const response = await sendFollowRequest({ send, request, signal: requestSignal, isCurrent, ruleTarget: Boolean(ruleTarget) });
             if (response.kind === 'failed') return response;
@@ -278,7 +279,9 @@ export async function executeSessionFollowAction<TActionId extends SessionFollow
                 if (rule && (rule.ruleId !== ruleTarget.ruleId || !equalFollowRuleReceiverV1(rule.receiver, ruleTarget.receiver))) return UNAVAILABLE;
                 const current = await readStorage(sealUsage);
                 if (current.mode !== account.mode) return UNAVAILABLE;
-                const opened = rule ? openSessionFollowRuleContentV1({ ...rule, mode: current.mode, material: current.material }) : null;
+                const opened = rule ? await openAccountScopedStoredContentWithHistory({ ...current, kind: SESSION_FOLLOW_RULE_CIPHER_KIND_V1, content: rule.content },
+                    predecessorHistory => openSessionFollowRuleContentV1({ ...rule, mode: current.mode, material: current.material, predecessorHistory })) : null;
+                if (!isCurrent()) return UNAVAILABLE;
                 if (opened && opened.status !== 'opened') return UNAVAILABLE;
                 return { kind: 'ok', value: parseSessionFollowActionResponse(actionId, input, {
                     rule: rule && opened?.status === 'opened' ? { ruleId: rule.ruleId, receiver: rule.receiver,

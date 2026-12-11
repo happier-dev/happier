@@ -1,3 +1,4 @@
+import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 import { StoredRemoteHostRecordV1Schema, StoredLegacyRemoteHostRecordV1Schema, LegacyRemoteHostRecordV1Schema, RemoteHostCatalogRecordV1Schema, StoredRemoteHostCatalogContentV1Schema } from "./remoteHostSchemasV1.js";
 import type { RemoteHostRecordV1, LegacyRemoteHostRecordV1, RemoteHostCatalogRecordV1, RemoteHostCatalogContentV1, RemoteHostStoredCatalogContentV1, RemoteHostCatalogDiagnosticV1, RemoteHostCatalogRowReadResponseV1, RemoteHostCatalogSnapshotV1 } from "./remoteHostSchemasV1.js";
 export { RemoteHostAuthModeV1Schema, RemoteHostSshProfileV1Schema, RemoteHostRecordV1Schema, StoredRemoteHostRecordV1Schema, LegacyRemoteHostRecordV1Schema, StoredLegacyRemoteHostRecordV1Schema, RemoteHostCatalogRecordV1Schema, StoredRemoteHostCatalogRecordV1Schema, RemoteHostCatalogContentV1Schema, StoredRemoteHostCatalogContentV1Schema, RemoteHostCatalogRowFailureV1Schema, RemoteHostCatalogRowReadResponseV1Schema, RemoteHostCatalogRowMutationV1Schema, RemoteHostCatalogRowMutationResponseV1Schema, AccountEncryptionMigrateRemoteHostsDirectiveV1Schema, AccountEncryptionMigrateRemoteHostsResultV1Schema } from "./remoteHostSchemasV1.js";
@@ -6,7 +7,7 @@ import { z } from '../zodRuntimePolicy.js';
 import tweetnacl from 'tweetnacl';
 
 
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { openAccountScopedBlobCiphertext, openAccountScopedStoredContentWithHistory, type ReadAccountScopedPredecessorHistory, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { isAccountScopedBlobCiphertextForKind } from '../crypto/accountScopedCipherEnvelope.js';
 
 import { listSavedSecretReferenceCarrierPathsV1 } from '../account/settings/savedSecretReferenceV1.js';
@@ -69,7 +70,7 @@ export function assertRemoteHostCatalogContentForModeV1(content: RemoteHostStore
         kind: REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1, ciphertext: content.c,
     }))) throw new Error('account-mode-mismatch');
 }
-export function openRemoteHostCatalogContentV1(input: Readonly<{ content: unknown; mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null }>):
+export function openRemoteHostCatalogContentV1(input: Readonly<{ content: unknown; mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; predecessorHistory?: RecoverySelectedResealHistory | null }>):
     OpenedInventory<RemoteHostRecordV1> | Readonly<{ status: 'unavailable'; reason: 'account-mode-mismatch' | 'encryption-material-unavailable' }> {
     const content = StoredRemoteHostCatalogContentV1Schema.safeParse(input.content);
     if (!content.success) return { status: 'unavailable', reason: 'invalid-stored-content' };
@@ -78,22 +79,22 @@ export function openRemoteHostCatalogContentV1(input: Readonly<{ content: unknow
     if (input.mode === 'plain' && input.material !== null) return { status: 'unavailable', reason: 'account-mode-mismatch' };
     if (content.data.t === 'plain') return readRemoteHostCatalogRecordV1(content.data.v);
     if (!input.material) return { status: 'unavailable', reason: 'encryption-material-unavailable' };
-    const opened = openAccountScopedBlobCiphertext({ kind: REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1, material: input.material, ciphertext: content.data.c });
+    const opened = openAccountScopedBlobCiphertext({ kind: REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1, material: input.material, predecessorHistory: input.predecessorHistory, ciphertext: content.data.c });
     return opened ? readRemoteHostCatalogRecordV1(opened.value) : { status: 'unavailable', reason: 'invalid-stored-content' };
 }
 export function sealRemoteHostCatalogContentV1(input: Readonly<{ record: RemoteHostCatalogRecordV1; mode: 'plain' | 'e2ee';
-    material: AccountScopedCryptoMaterial | null; randomBytes?: (length: number) => Uint8Array }>): RemoteHostCatalogContentV1 {
+    material: AccountScopedContentCryptoMaterial | null; writePolicy: AdmittedAccountWritePolicy; randomBytes?: (length: number) => Uint8Array }>): RemoteHostCatalogContentV1 {
     const record = RemoteHostCatalogRecordV1Schema.parse(input.record);
     if (input.mode === 'plain') {
         if (input.material !== null) throw new Error('account-mode-mismatch');
         return { t: 'plain', v: record };
     }
     if (!input.material) throw new Error('encryption-material-unavailable');
-    return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1,
+    return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: input.writePolicy, kind: REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1,
         material: input.material, payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }
 /** This reader has no migration side effect; the admitted Account loader owns the bounded cutover. */
-export async function loadRemoteHostCatalogV1(input: Readonly<{ mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null;
+export async function loadRemoteHostCatalogV1(input: Readonly<{ mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
     readRow(): Promise<RemoteHostCatalogRowReadResponseV1>; signal?: AbortSignal }>): Promise<RemoteHostCatalogSnapshotV1> {
     if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
     if (input.mode === 'e2ee' && !input.material) return { status: 'unavailable', reason: 'encryption-material-unavailable' };
@@ -102,6 +103,8 @@ export async function loadRemoteHostCatalogV1(input: Readonly<{ mode: 'plain' | 
     if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
     if (row.status === 'absent' || row.status === 'deleted') return { status: 'ready', hosts: [], diagnostics: [], revision: row.status === 'absent' ? 'absent' : row.revision };
     if (row.status !== 'present') return { status: 'unavailable', reason: row.status };
-    const opened = openRemoteHostCatalogContentV1({ ...input, content: row.content });
+    const opened = await openAccountScopedStoredContentWithHistory({ ...input, kind: REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1, content: row.content },
+      predecessorHistory => openRemoteHostCatalogContentV1({ ...input, content: row.content, predecessorHistory }));
+    if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
     return opened.status === 'unavailable' ? opened : { ...opened, revision: row.revision };
 }

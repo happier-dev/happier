@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -331,7 +332,7 @@ describe('default Action executor mode and catalog contracts', () => {
       initialRow = SessionCurrentProjectionRecordV1Schema.parse({ ...initialRow, encryptionMode: 'e2ee',
         dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })),
         metadata: await encryption.getSessionEncryption(sessionId)!.encryptRaw(JSON.parse(initialRow.metadata)),
-        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'dataKey', machineKey: keys.secretKey },
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: keys.secretKey },
           ownerMetadata: initialRow.ownerMetadata.v, randomBytes: nacl.randomBytes }),
       });
     }

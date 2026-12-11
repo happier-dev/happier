@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -45,7 +46,7 @@ export async function runDeploymentRootMoveCoverage(input: Readonly<{
     await runWithServerHttpBaseUrl(home.baseUrl, async () => {
         await mutateQualifiedConnectedAccountCredentialV4({ token: home.token, mutation: { ref: account,
             authenticationModeId: PluginConnectedAccountAuthenticationV2Schema.parse(descriptor.authentication).defaultModeId, expectedCredentialRevision: null,
-            content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee',
+            content: sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
                 material: home.encryption!, payload: { v: 1, values: { token } },
                 randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }),
             metadata: { displayName: 'Root coverage GitHub', scopes: [],

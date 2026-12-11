@@ -7,8 +7,10 @@ import {
   isAccountScopedBlobCiphertextForKind,
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
-  type AccountScopedCryptoMaterial,
+  type AccountScopedContentCryptoMaterial,
+  type AdmittedAccountWritePolicy,
 } from '../../crypto/accountScopedCipher.js';
+import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
 import { StoredJsonContentEnvelopeSchema } from '../../storage/storedJsonContentEnvelope.js';
 import {
   stringifyReviewCommentPrincipalCanonicalJsonV1,
@@ -98,7 +100,9 @@ export type ReviewCommentPublicationTransportResponseV1 = z.infer<typeof ReviewC
 export type ReviewCommentPublicationCryptoContextV1 = Readonly<{
   accountId: string;
   mode: 'plain' | 'e2ee';
-  material: AccountScopedCryptoMaterial | null;
+  material: AccountScopedContentCryptoMaterial | null;
+  writePolicy: AdmittedAccountWritePolicy;
+  predecessorHistory?: RecoverySelectedResealHistory | null;
 }>;
 
 function binding(plan: ReviewCommentPublicationPlanV1, context: ReviewCommentPublicationCryptoContextV1) {
@@ -108,7 +112,7 @@ function binding(plan: ReviewCommentPublicationPlanV1, context: ReviewCommentPub
   const publicationPlanId = derive('plan', stringifyReviewCommentPrincipalCanonicalJsonV1(plan));
   return {
     v: 1 as const, mode: context.mode,
-    contentPublicKeyFingerprint: context.mode === 'e2ee' ? reviewCommentPublicationContentKeyFingerprintV1(context.material!) : null,
+    contentPublicKeyFingerprint: context.mode === 'e2ee' ? reviewCommentPublicationContentKeyFingerprintV1(context.material!, context.predecessorHistory) : null,
     targetKey, publicationPlanId,
     entries: plan.entries.map((entry) => ({ happierCommentId: entry.happierCommentId, expectedServerRevision: entry.expectedServerRevision,
       publicationCorrelationId: derive('entry', targetKey, entry.happierCommentId) })),
@@ -143,7 +147,7 @@ export function buildReviewCommentPublicationTransportRequestV1(params: Readonly
         ...params.context, purpose: 'externalRef', components: [bound.publicationPlanId, outcome.externalRef],
       }) } : {}),
       content: params.context.mode === 'plain' ? { t: 'plain' as const, v: payload } : { t: 'encrypted' as const,
-        c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'review_comment_sensitive', material: params.context.material!, payload, randomBytes: params.randomBytes }) },
+        c: sealAccountScopedBlobCiphertext({ writePolicy: params.context.writePolicy, kind: 'review_comment_sensitive', material: params.context.material!, payload, randomBytes: params.randomBytes }) },
     };
   };
   return ReviewCommentPublicationTransportRequestV1Schema.parse({ ...bound, settlement: { dispatchToken: settlement.dispatchToken, result: {
@@ -173,7 +177,7 @@ export function openReviewCommentPublicationTransportResponseV1(params: Readonly
     let value: unknown;
     if (params.context.mode === 'plain' && outcome.content.t === 'plain') value = outcome.content.v;
     else if (params.context.mode === 'e2ee' && outcome.content.t === 'encrypted') {
-      const opened = openAccountScopedBlobCiphertext({ kind: 'review_comment_sensitive', material: params.context.material!, ciphertext: outcome.content.c });
+      const opened = openAccountScopedBlobCiphertext({ kind: 'review_comment_sensitive', material: params.context.material!, predecessorHistory: params.context.predecessorHistory, ciphertext: outcome.content.c });
       if (!opened || opened.kindTag !== 'canonical') throw new Error('review_comment_publication_outcome_invalid');
       value = opened.value;
     } else throw new Error('review_comment_encryption_mode_mismatch');

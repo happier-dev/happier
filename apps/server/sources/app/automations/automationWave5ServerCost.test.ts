@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import {
+    admitAccountWritePolicy,
     buildAutomationConversationOccurrenceEvidenceV1,
     convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
     createAccountScopedCryptoMaterialSnapshotV1,
@@ -225,12 +226,12 @@ describe("Wave 5 server consolidation & query cost contracts (unit / postgres)",
         });
         const encryptedOccurrenceKey = deriveAutomationOccurrenceKeyV1(encEvidence);
         const encTriggerEvidenceEnvelope = sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
-            writeRule: 'predecessor', material: snapshot.material,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: snapshot.material,
             evidence: encEvidence,
             randomBytes: (length: number) => Uint8Array.from({ length }, (_, index) => (index + 17) % 251),
         });
         const encExecutionTriggerEvidenceEnvelope = sealAutomationRunTriggerEvidenceEnvelopeV1({
-            writeRule: 'predecessor', material: snapshot.material,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: snapshot.material,
             evidence: { ...encEvidence, observationReceivedAt: occurredAt + 500 },
             randomBytes: (length: number) => Uint8Array.from({ length }, (_, index) => (index + 97) % 251),
         });

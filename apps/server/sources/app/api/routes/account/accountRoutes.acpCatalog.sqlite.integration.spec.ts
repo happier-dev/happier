@@ -16,7 +16,7 @@ import { ACP_CATALOG_ACCOUNT_ROW_KEY_V1, ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRe
 import { deriveAccountEncryptionMigrationKeyFingerprints } from '@/app/encryption/accountEncryptionTransition';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64, encodeHex } from 'privacy-kit';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { signAccountContentKeyBindingV1, attachAccountEncryptionMigrateProofSignatureV1, createAccountEncryptionMigrateProofSigningInputV1,
     buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     type AccountEncryptionMigrateUnsignedRequest } from '@happier-dev/protocol';
@@ -119,7 +119,7 @@ describe('Account configured ACP catalog (SQLite)', () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
             HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: 'none' });
         const account = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
-        const content = sealAcpCatalogContentV1({ record, mode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(43) } });
+        const content = sealAcpCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), record, mode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(43) } });
         const retained = { ...content, futureEnvelopeCredential: { t: 'savedSecret', secretId: 'happier:shared-secret:v1:outer' } };
         const row = await db.userKVStore.create({ data: { accountId: account.id, key: ACP_CATALOG_ACCOUNT_ROW_KEY_V1, version: 3,
             value: new TextEncoder().encode(JSON.stringify(retained)) } });
@@ -209,7 +209,7 @@ describe('Account configured ACP catalog (SQLite)', () => {
     it('commits opaque E2EE source cleanup with catalog admission under the same captured Settings CAS', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(),
             settingsVersion: 11, settings: 'captured-encrypted-source' } });
-        const content = sealAcpCatalogContentV1({ record, mode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(43) } });
+        const content = sealAcpCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), record, mode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(43) } });
         const initial = { expectedRevision: 'absent', source: 'predecessor', sourceSettingsVersion: 11, content,
             settingsCleanup: { expectedSettingsVersion: 11, nextSettings: { t: 'encrypted', c: 'captured-cleaned-settings' } } };
         const app = createAuthenticatedTestApp() as Fastify; accountRoutes(app);
@@ -348,7 +348,7 @@ describe('Account configured ACP catalog (SQLite)', () => {
             })) };
         const toMode = fromMode === 'plain' ? 'e2ee' as const : 'plain' as const;
         // Genuine stored JSON can contain additive fields absent from the current ordinary-write grammar.
-        const encrypted = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_acp_catalog', material,
+        const encrypted = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_acp_catalog', material,
             payload: rawRecord, randomBytes: tweetnacl.randomBytes }) };
         const plain = { t: 'plain' as const, v: rawRecord };
         const envelopeMetadata = { note: 'Retained envelope', flags: [true, false] };
@@ -402,8 +402,8 @@ describe('Account configured ACP catalog (SQLite)', () => {
             contentPublicKey: recipient, contentPublicKeySig, settings: null } });
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(43) };
         const toMode = fromMode === 'plain' ? 'e2ee' as const : 'plain' as const;
-        const source = sealAcpCatalogContentV1({ record, mode: fromMode, material: fromMode === 'plain' ? null : material });
-        const content = sealAcpCatalogContentV1({ record, mode: toMode, material: toMode === 'plain' ? null : material });
+        const source = sealAcpCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: fromMode, accountScopedWriteV2At: null }), record, mode: fromMode, material: fromMode === 'plain' ? null : material });
+        const content = sealAcpCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: toMode, accountScopedWriteV2At: null }), record, mode: toMode, material: toMode === 'plain' ? null : material });
         const row = await db.userKVStore.create({ data: { accountId: account.id, key: ACP_CATALOG_ACCOUNT_ROW_KEY_V1, version: 5,
             value: new TextEncoder().encode(JSON.stringify(source)) } });
         const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);

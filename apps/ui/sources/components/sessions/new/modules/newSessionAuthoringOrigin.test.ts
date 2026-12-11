@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Metadata } from '@happier-dev/session-core/state';
 import {
@@ -47,7 +48,7 @@ describe('created Session authoring origin', () => {
             id: sessionId, createdAt: 1, updatedAt: 1, seq: 0, active: true, activeAt: 1,
             encryptionMode: 'e2ee', dataEncryptionKey: null, metadataLayoutVersion: 1, metadataVersion: 1,
             metadata: await sessionEncryption.encryptRaw(projectSessionSharedMetadataV1({ metadata })),
-            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
+            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret },
                 ownerMetadata: created.ownerMetadata, randomBytes: length => new Uint8Array(length).fill(7) }),
             agentStateVersion: 0, agentState: null, share: null,
             effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: createSessionAccessFixture().capabilities },
@@ -68,7 +69,7 @@ describe('created Session authoring origin', () => {
             if (!display.owner) throw new Error('Expected owner display from current birth producer');
             const shared = await sealSessionSharedDisplayEnvelopeV1({ sessionMode: 'e2ee', display: display.shared,
                 encryptPayload: payload => sessionEncryption.encryptRaw(payload) });
-            const privateDisplay = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', display: display.owner,
+            const privateDisplay = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountMode: 'e2ee', display: display.owner,
                 material: { type: 'legacy', secret }, randomBytes: length => new Uint8Array(length).fill(7) });
             if (!shared.ok || !privateDisplay.ok) throw new Error('Expected sealed current birth display');
             record = SessionCurrentProjectionRecordV1Schema.parse({ ...record, displayProjectionV1: {
@@ -109,7 +110,7 @@ describe('created Session authoring origin', () => {
                             metadataVersion: record.metadataVersion + 1,
                             displayProjectionV1: undefined,
                             metadata: await sessionEncryption.encryptRaw(projectSessionSharedMetadataV1({ metadata: advanced })),
-                            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
+                            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret },
                                 ownerMetadata: owner.ownerMetadata, randomBytes: length => new Uint8Array(length).fill(7) }),
                         });
                         await sealCurrentDisplayProjection();
@@ -160,7 +161,7 @@ describe('created Session authoring origin', () => {
                     metadataVersion: record.metadataVersion + 1,
                     displayProjectionV1: undefined,
                     metadata: await sessionEncryption.encryptRaw(projectSessionSharedMetadataV1({ metadata: advanced })),
-                    ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
+                    ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret },
                         ownerMetadata: owner.ownerMetadata, randomBytes: length => new Uint8Array(length).fill(7) }),
                 });
             }

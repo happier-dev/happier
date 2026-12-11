@@ -31,8 +31,7 @@ const encode = (value: Uint8Array) => Buffer.from(value).toString("base64url");
 
 /**
  * An E2EE Account that enrolled its PQ binding and then rotated its recovery key,
- * persisted exactly as the rotation commit stores it. Requires the PQC writer
- * switch to be on in the calling test.
+ * persisted exactly as the rotation commit stores it.
  */
 export async function createRotatedE2eeAccount(options: Readonly<{
     seed?: number;

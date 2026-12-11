@@ -2,10 +2,10 @@ import type { ConnectedMetadataCleanupV1 } from "./connectedAccountPresentationS
 export { ConnectedMetadataCleanupV1Schema } from "./connectedAccountPresentationSchemasV1.js";
 export type { ConnectedMetadataCleanupV1 } from "./connectedAccountPresentationSchemasV1.js";
 import * as z from '../zodRuntimePolicy.js';
-import type { AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { createAccountScopedStoredContentHistoryReader, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '../crypto/accountScopedCipher.js';
 import { resolveCatalogRowInitializationV1 } from '../account/settings/catalogRowInitialization.js';
 import { transferredAccountSettingsSourceNeedsCleanupV1 } from '../account/settings/accountSettingsLegacyCleanup.js';
-import { type ConnectedPresentationRecordV1, type ConnectedAcknowledgementsRecordV1, type ConnectedPresentationCatalogSnapshotV1, type ConnectedAcknowledgementsCatalogSnapshotV1, type LegacyConnectedMetadataInventoryV1, type ConnectedPresentationRowReadResponseV1Schema, type ConnectedAcknowledgementsRowReadResponseV1Schema, type ConnectedMetadataRowMutationResponseV1Schema, openConnectedPresentationContentV1, openConnectedAcknowledgementsContentV1, readLegacyConnectedMetadataV1, CONNECTED_PRESENTATION_SOURCE_ROOTS_V1, CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1, type ConnectedMetadataDiagnosticV1 } from './connectedAccountPresentationRowsV1.js';
+import { type ConnectedPresentationRecordV1, type ConnectedAcknowledgementsRecordV1, type ConnectedPresentationCatalogSnapshotV1, type ConnectedAcknowledgementsCatalogSnapshotV1, type LegacyConnectedMetadataInventoryV1, type ConnectedPresentationRowReadResponseV1Schema, type ConnectedAcknowledgementsRowReadResponseV1Schema, type ConnectedMetadataRowMutationResponseV1Schema, openConnectedPresentationContentV1, CONNECTED_PRESENTATION_ACCOUNT_CIPHER_KIND_V1, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_CIPHER_KIND_V1, openConnectedAcknowledgementsContentV1, readLegacyConnectedMetadataV1, CONNECTED_PRESENTATION_SOURCE_ROOTS_V1, CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1, type ConnectedMetadataDiagnosticV1 } from './connectedAccountPresentationRowsV1.js';
 
 export type ConnectedMetadataCatalogV1 = Readonly<{
     presentation: ConnectedPresentationCatalogSnapshotV1; acknowledgements: ConnectedAcknowledgementsCatalogSnapshotV1;
@@ -32,7 +32,7 @@ export type ConnectedMetadataSourceTransferV1 = Readonly<{
     normalizeHistory?(input: Readonly<{ activeTransferredRoots: readonly string[] }>): Promise<Readonly<{ status: 'complete' }> | Readonly<{ status: 'cleanup-pending'; versions: readonly number[] }>>;
 }>;
 export type ConnectedMetadataLoadInputV1 = Readonly<{
-    mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; signal?: AbortSignal;
+    mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; readPredecessorHistory?: ReadAccountScopedPredecessorHistory; signal?: AbortSignal;
     presentationOnly?: boolean;
     readPresentationRow(): Promise<z.infer<typeof ConnectedPresentationRowReadResponseV1Schema>>;
     readAcknowledgementsRow(): Promise<z.infer<typeof ConnectedAcknowledgementsRowReadResponseV1Schema>>;
@@ -64,22 +64,27 @@ async function readRows(input: ConnectedMetadataLoadInputV1, observed: Partial<M
     ]);
     return { presentation, acknowledgements };
 }
-function presentationSnapshot(input: ConnectedMetadataLoadInputV1, row: PresentationRead | RowTransportFailure): ConnectedPresentationCatalogSnapshotV1 {
+type ContentHistoryReader = ReturnType<typeof createAccountScopedStoredContentHistoryReader>;
+async function presentationSnapshot(input: ConnectedMetadataLoadInputV1, history: ContentHistoryReader, row: PresentationRead | RowTransportFailure): Promise<ConnectedPresentationCatalogSnapshotV1> {
     if (row.status === 'transport-unavailable') return { status: 'unavailable', reason: row.reason };
     if (row.status === 'absent') return { status: 'unavailable', reason: 'authority-not-confirmed' };
     if (row.status === 'deleted') return { status: 'ready', entries: [], revision: row.revision, diagnostics: [] };
     if (row.status !== 'present') return { status: 'unavailable', reason: row.status };
-    const opened = openConnectedPresentationContentV1({ ...input, content: row.content });
+    const opened = await history.open({ ...input, kind: CONNECTED_PRESENTATION_ACCOUNT_CIPHER_KIND_V1, content: row.content },
+        predecessorHistory => openConnectedPresentationContentV1({ ...input, content: row.content, predecessorHistory }));
+    if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
     if (opened.status === 'unavailable') return opened;
     if (opened.status === 'partial') return { status: 'partial', entries: opened.record.entries, revision: row.revision, diagnostics: opened.diagnostics };
     return { status: 'ready', entries: opened.record.entries, revision: row.revision, diagnostics: [] };
 }
-function acknowledgementSnapshot(input: ConnectedMetadataLoadInputV1, row: AcknowledgementsRead | RowTransportFailure): ConnectedAcknowledgementsCatalogSnapshotV1 {
+async function acknowledgementSnapshot(input: ConnectedMetadataLoadInputV1, history: ContentHistoryReader, row: AcknowledgementsRead | RowTransportFailure): Promise<ConnectedAcknowledgementsCatalogSnapshotV1> {
     if (row.status === 'transport-unavailable') return { status: 'unavailable', reason: row.reason };
     if (row.status === 'absent') return { status: 'unavailable', reason: 'authority-not-confirmed' };
     if (row.status === 'deleted') return { status: 'ready', entries: [], revision: row.revision, diagnostics: [] };
     if (row.status !== 'present') return { status: 'unavailable', reason: row.status };
-    const opened = openConnectedAcknowledgementsContentV1({ ...input, content: row.content });
+    const opened = await history.open({ ...input, kind: CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_CIPHER_KIND_V1, content: row.content },
+        predecessorHistory => openConnectedAcknowledgementsContentV1({ ...input, content: row.content, predecessorHistory }));
+    if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
     if (opened.status === 'unavailable') return opened;
     if (opened.status === 'partial') return { status: 'partial', entries: opened.record.entries, revision: row.revision, diagnostics: opened.diagnostics };
     return { status: 'ready', entries: opened.record.entries, revision: row.revision, diagnostics: [] };
@@ -92,6 +97,15 @@ export function connectedMetadataDiagnosticsForRootsV1(diagnostics: readonly Con
 }
 /** Present or versioned-deleted rows stay authoritative; each absent catalog initializes in its own CAS. */
 export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoadInputV1): Promise<ConnectedMetadataCatalogV1> {
+    const history = createAccountScopedStoredContentHistoryReader(input.readPredecessorHistory);
+    try {
+        return await readConnectedMetadataCatalog(input, history);
+    } finally {
+        history.dispose();
+    }
+}
+
+async function readConnectedMetadataCatalog(input: ConnectedMetadataLoadInputV1, history: ContentHistoryReader): Promise<ConnectedMetadataCatalogV1> {
     if (input.signal?.aborted) return unavailable('cancelled');
     if (input.mode === 'plain' && input.material !== null) return unavailable('account-mode-mismatch');
     if (input.mode === 'e2ee' && input.material === null) return unavailable('encryption-material-unavailable');
@@ -109,8 +123,8 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
         rows = await readRows(input);
     }
     if (input.signal?.aborted) return unavailable('cancelled');
-    let catalog: ConnectedMetadataCatalogV1 = { presentation: presentationSnapshot(input, rows.presentation),
-        acknowledgements: acknowledgementSnapshot(input, rows.acknowledgements) };
+    let catalog: ConnectedMetadataCatalogV1 = { presentation: await presentationSnapshot(input, history, rows.presentation),
+        acknowledgements: await acknowledgementSnapshot(input, history, rows.acknowledgements) };
     if (!input.transfer) return catalog;
     const transfer = input.transfer;
     const missingPresentation = rows.presentation?.status === 'absent';
@@ -196,7 +210,7 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
                 presentationFailure = presentationOutcome.receipt.status === 'settings-conflict' ? 'source-version-conflict' : presentationOutcome.receipt.status;
             }
             rows = { ...rows, presentation: presentationOutcome.value };
-            catalog = { ...catalog, presentation: presentationSnapshot(input, presentationOutcome.value) };
+            catalog = { ...catalog, presentation: await presentationSnapshot(input, history, presentationOutcome.value) };
         }
     }
     if (acknowledgementOutcome) {
@@ -208,7 +222,7 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
                 acknowledgementFailure = acknowledgementOutcome.receipt.status === 'settings-conflict' ? 'source-version-conflict' : acknowledgementOutcome.receipt.status;
             }
             rows = { ...rows, acknowledgements: acknowledgementOutcome.value };
-            catalog = { ...catalog, acknowledgements: acknowledgementSnapshot(input, acknowledgementOutcome.value) };
+            catalog = { ...catalog, acknowledgements: await acknowledgementSnapshot(input, history, acknowledgementOutcome.value) };
         }
     }
     catalog = withRetainedRows(catalog, presentationFailure, acknowledgementFailure);

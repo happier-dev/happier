@@ -9,7 +9,7 @@ import { getStorage } from '@/sync/domains/state/storage';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { useProviderSettings } from '@/providers/hooks/useProviderSettings';
@@ -132,7 +132,7 @@ describe('Provider catalog captured Account HTTP', () => {
             connections: [{ v: 1, id: 'pc_private', source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
                 role: 'named', displayName: 'Encrypted Account provider', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
         });
-        const rowContent = sealProviderConnectionsContentV1({ mode: 'e2ee', material,
+        const rowContent = sealProviderConnectionsContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'e2ee', material,
             catalog, randomBytes: length => new Uint8Array(length).fill(7) });
         let rowReads = 0;
         setRuntimeFetch(async (url, init) => {

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import axios, { AxiosHeaders } from 'axios';
@@ -1604,7 +1605,7 @@ describe('finite host operation custody', () => {
             if (nativeAdmissions.length === 1) return { type: 'error', errorCode: 'SPAWN_FAILED',
               errorMessage: 'Unexpected status from /v1/sessions: 503' };
             expect(committed).toBeNull();
-            const fields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+            const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
               storedContentMode: 'plain', agentState: null,
               metadata: buildCommittedLaunchMetadata({ options: request, directory: '/repo' }) });
             committed = createCurrentSessionProjectionRecordFixture({ id: 'ordinary-session', encryptionMode: 'plain', share: null,

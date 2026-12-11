@@ -4,7 +4,6 @@ import {
   decodeBase64,
   encodeBase64,
 } from '@happier-dev/protocol/crypto/base64';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -220,7 +219,7 @@ describe('Task keys for later Team members', () => {
     expect(await ownerClient.read(address)).toMatchObject({ dataKey: prepared.dataKey, todo });
   });
 
-  it.skipIf(!pqcWriterActivationEnabled)('persists and projects Task promotion for two rotated Accounts', async () => {
+  it('persists and projects Task promotion for two rotated Accounts', async () => {
     const owner = await createRotatedE2eeAccount({ seed: 56 });
     const peer = await createRotatedE2eeAccount({ seed: 57 });
     await makeShareEligibleForTest(owner.accountId, [peer.accountId]);

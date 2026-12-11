@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import fs from 'node:fs/promises';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -76,7 +77,7 @@ describe('connected-service credential exact 0.2.1 response boundary', () => {
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
     const api = new ConnectedServiceCredentialHttpClient({ token: 'dummy-account-token' });
     for (const accountMode of ['plain', 'e2ee'] as const) {
-      const envelope = sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode,
+      const envelope = sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode,
         material, payload: record, randomBytes: length => new Uint8Array(length).fill(2) });
       vi.mocked(axios.get).mockResolvedValue({ status: 200, data: envelope.t === 'plain'
         ? { content: envelope }

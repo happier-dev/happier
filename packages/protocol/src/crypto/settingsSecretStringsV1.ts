@@ -7,8 +7,7 @@ import {
   assertAccountScopedLegacyWriteMaterial,
   resolveAccountContentSecretKey,
   resolveAccountScopedCipherKeyV2,
-  usesAccountScopedV2Writes,
-  type AccountScopedWritePolicy,
+  type AdmittedAccountWritePolicy,
   type AccountScopedCryptoMaterial,
   type AccountScopedContentCryptoMaterial,
 } from './accountScopedCipher.js';
@@ -320,14 +319,16 @@ export function resealSecretsDeepV1<T>(
 type AccountSettingsSecretStringWrite = Readonly<{
   material: AccountScopedContentCryptoMaterial;
   randomBytes: (length: number) => Uint8Array;
-}> & AccountScopedWritePolicy;
+  writePolicy: AdmittedAccountWritePolicy;
+}>;
 
 /** Writes one new secret through the same Account policy as the outer Settings record. */
 export function encryptSecretStringForAccount(
   value: string,
   params: AccountSettingsSecretStringWrite,
 ): SealedSettingsSecretString {
-  if (!usesAccountScopedV2Writes(params)) {
+  if (!params.writePolicy) throw new TypeError('An admitted Account-scoped write policy is required');
+  if (params.writePolicy.writeRule === 'predecessor') {
     assertAccountScopedLegacyWriteMaterial(params.material);
     return encryptSecretStringV1(value, deriveSettingsSecretsKeySetV1(params.material).writeKey, params.randomBytes);
   }
@@ -371,7 +372,7 @@ export function resealAccountSettingsSecrets<T>(
     history?: RecoverySelectedResealHistory;
   }>,
 ): ResealSecretsDeepV1Result<T> & Readonly<{ complete: boolean }> {
-  if (!usesAccountScopedV2Writes(params)) return { value: input, changed: false, complete: false };
+  if (params.writePolicy.writeRule !== 'current') return { value: input, changed: false, complete: false };
 
   let currentKey: Uint8Array | undefined;
   let previousKeys: readonly (Uint8Array | null | undefined)[] | undefined;

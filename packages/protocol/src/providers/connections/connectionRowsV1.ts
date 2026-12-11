@@ -1,3 +1,4 @@
+import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
 import { splitProviderSettingsV1 } from "./catalogSchemasV1.js";
 export { splitProviderSettingsV1, composeProviderSettingsV1 } from "./catalogSchemasV1.js";
 export { reconcileProviderConnectionsCatalogV1 } from "./reconcileCatalogV1.js";
@@ -12,7 +13,7 @@ import type { ProviderConnectionsMigrationContentV1 } from './catalogSchemasV1.j
 
 
 import { isAccountScopedBlobCiphertextForKind } from '../../crypto/accountScopedCipherEnvelope.js';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema, ProviderDefaultModelSelectionsByAgentTargetKeyV1StoredSchema, type ProviderDefaultModelSelectionsByAgentTargetKeyV1 } from '../selection/v1.js';
 import { DEFAULT_PROVIDER_SETTINGS_V1, parseProviderSettingsV1Narrow, type ProviderSettingsParseDiagnosticV1 } from '../settings/v1.js';
 import { appendSavedSecretReferencePathV1, listSavedSecretReferenceCarrierPathsV1, parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
@@ -37,7 +38,7 @@ export function assertProviderConnectionsContentForModeV1(content: StoredProvide
 }
 export type ProviderConnectionsMigrationSourceV1 = Readonly<{ content: ProviderConnectionsMigrationContentV1; payload: JsonValue }>;
 type ProviderConnectionsOpenInputV1 = Readonly<{
-  mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; content: unknown; admission?: 'migration';
+  mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; predecessorHistory?: RecoverySelectedResealHistory | null; content: unknown; admission?: 'migration';
 }>;
 type ProviderConnectionsOpenResultV1 = Readonly<{ status: 'opened'; catalog: ProviderConnectionsCatalogV1; migrationSource?: ProviderConnectionsMigrationSourceV1 }> | Readonly<{
   status: 'unavailable'; reason: 'account-mode-mismatch' | 'encryption-material-unavailable' | 'invalid-stored-content';
@@ -55,7 +56,7 @@ export function openProviderConnectionsContentV1(input: ProviderConnectionsOpenI
   if (content.data.t === 'plain') value = content.data.v;
   else {
     if (!input.material) return { status: 'unavailable', reason: 'encryption-material-unavailable' };
-    value = openAccountScopedBlobCiphertext({ kind: PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1, material: input.material, ciphertext: content.data.c })?.value;
+    value = openAccountScopedBlobCiphertext({ kind: PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1, material: input.material, predecessorHistory: input.predecessorHistory, ciphertext: content.data.c })?.value;
   }
   const projection = readProviderConnectionsCatalogV1(value);
   if (projection.status === 'unavailable') return projection;
@@ -88,7 +89,7 @@ function listProviderConnectionsEnvelopeSavedSecretDiagnosticsV1(content: Stored
 
 /** Reseal the original stored JSON rather than the deliberately narrower display catalog. */
 export function sealProviderConnectionsMigrationContentV1(input: Readonly<{
-  source: ProviderConnectionsMigrationSourceV1; mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null;
+  source: ProviderConnectionsMigrationSourceV1; mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; writePolicy: AdmittedAccountWritePolicy;
   randomBytes?: (length: number) => Uint8Array;
 }>): ProviderConnectionsMigrationContentV1 {
   const source = parseProviderConnectionsMigrationContentV1(input.source.content);
@@ -102,7 +103,7 @@ export function sealProviderConnectionsMigrationContentV1(input: Readonly<{
     converted = { ...metadata, t: 'plain', v: payload };
   } else {
     if (!input.material) throw new Error('encryption-material-unavailable');
-    converted = { ...metadata, t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1,
+    converted = { ...metadata, t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: input.writePolicy, kind: PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1,
       material: input.material, payload, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
   }
   const result = parseProviderConnectionsMigrationContentV1(converted);
@@ -195,7 +196,7 @@ export function rewriteProviderConnectionsCatalogSavedSecretRefsV1(catalog: Prov
   }])) };
 }
 export function sealProviderConnectionsContentV1(input: Readonly<{
-  catalog: ProviderConnectionsCatalogV1; mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; randomBytes?: (length: number) => Uint8Array;
+  catalog: ProviderConnectionsCatalogV1; mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; writePolicy: AdmittedAccountWritePolicy; randomBytes?: (length: number) => Uint8Array;
 }>): ProviderConnectionsContentV1 {
   const catalog = ProviderConnectionsCatalogV1Schema.parse(input.catalog);
   if (input.mode === 'plain') {
@@ -203,6 +204,6 @@ export function sealProviderConnectionsContentV1(input: Readonly<{
     return { t: 'plain', v: catalog };
   }
   if (!input.material) throw new Error('encryption-material-unavailable');
-  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1,
+  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: input.writePolicy, kind: PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1,
     material: input.material, payload: catalog, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }

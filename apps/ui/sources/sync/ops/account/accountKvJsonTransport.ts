@@ -2,7 +2,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { kvGet, kvMutate, type KvItem } from '@/sync/api/account/apiKv';
 import { encodeAccountStoredJsonContent } from '@/sync/encryption/accountStoredJsonContent';
 import { AccountKvCipherError, AccountKvReadUnavailableError, openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
-import { usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createUiAccountKvCipher } from '@/sync/encryption/accountKvCipher';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { isRawAccountStorageEncryption, resolveAccountStorageContext, type AccountStorageContext } from '@/sync/encryption/accountStorageContext';
@@ -47,11 +47,13 @@ export function createUiAccountKvCipherForStorageContext(
 ) {
     if (context.mode === 'plain') return createUiAccountKvCipher('plain', null);
     const material = context.rotatedAccountMaterial ?? resolveAccountScopedCryptoMaterialFromCredentials(credentials, true);
-    return createUiAccountKvCipher('e2ee', material, context);
+    const writePolicy = admitAccountWritePolicy({ mode: context.mode, accountScopedWriteV2At: context.accountScopedWriteV2At ?? null });
+    return createUiAccountKvCipher('e2ee', material, { writePolicy, readPredecessorHistory: context.readPredecessorHistory });
 }
 
 export async function sealUiAccountKvJsonValue(credentials: AuthCredentials, context: AccountStorageContext, value: unknown) {
-    if (usesAccountScopedV2Writes(context)) {
+    const writePolicy = admitAccountWritePolicy({ mode: context.mode, accountScopedWriteV2At: context.accountScopedWriteV2At ?? null });
+    if (writePolicy.writeRule === 'current') {
         const cipher = createUiAccountKvCipherForStorageContext(credentials, context);
         return await cipher.seal(value);
     }

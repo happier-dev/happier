@@ -25,7 +25,6 @@ import {
 import { inTx, type Tx } from '@/storage/inTx';
 import { readAccountRecoveryHistoryInTx, readCurrentAccountPqBindingInTx } from './accountContentKeyAdmission';
 import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from './accountSessionOwnerMetadataFence';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { completeAccountContentRootUpgradeInTx } from './completeAccountContentRootUpgrade';
 
 export class AccountRecoveryRotationRevisionConflict extends Error {}
@@ -65,7 +64,6 @@ export async function applyAccountRecoveryRotation(
     request: AccountRecoveryRotationRequestV1,
     env: NodeJS.ProcessEnv,
 ): Promise<RotationResult> {
-    if (!pqcWriterActivationEnabled) return { status: 'unavailable' };
     let verifiedPasswordDigest: string | null = null;
     if (request.operation === 'challenge' && request.facts.expectedPasswordRevision !== null && request.passwordAuthKey) {
         try {
@@ -175,7 +173,7 @@ async function applyAccountRecoveryRotationInTx(
     await tx.terminalAuthRequest.deleteMany({ where: { responseAccountId: accountId } });
     await auth.revokeAllAccountCredentialsInTx(tx, accountId);
     // The Q11 owner linearizes write-mode admission against the same Account fence.
-    if (!await completeAccountContentRootUpgradeInTx(tx, accountId, undefined, undefined, 'recovery_rotation')) {
+    if (!await completeAccountContentRootUpgradeInTx(tx, accountId, undefined, 'recovery_rotation')) {
         throw new AccountRecoveryRotationRevisionConflict();
     }
     return { status: 'rotated' };

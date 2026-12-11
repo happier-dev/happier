@@ -1,3 +1,4 @@
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, createRenderCommitCounter, renderHook, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -53,7 +54,7 @@ it.each(cases)('$key persists through its real hook on this device and ignores u
         servers: [{ id: 'local', name: 'local', transport: 'stdio', stdio: { command: 'fixture', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }],
         bindings: [{ id: 'migrated-stack:project:project-a:local', serverId: 'local', target: place, enabled: true, createdAt: 1, updatedAt: 1 }],
     });
-    const content = sealMcpServerCatalogContentV1({ mode: 'plain', material: null, catalog: mcp });
+    const content = sealMcpServerCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'plain', material: null, catalog: mcp });
     const home = await createPlainArtifactHomeFixture(`https://device-${key.toLowerCase()}.test`, {
         handleRequest: async (path, init) => path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1
             ? Response.json({ status: 'present', revision: 1, content })

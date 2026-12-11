@@ -10,7 +10,6 @@ import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
@@ -915,7 +914,7 @@ describe('Growth worker SQLite execution', () => {
         const ownerKeys = tweetnacl.box.keyPair();
         const workerKeys = tweetnacl.box.keyPair();
         const seed = tweetnacl.randomBytes(32);
-        const xWingWorker = pqcWriterActivationEnabled ? await createXWingDraft11Recipient(seed) : null;
+        const xWingWorker = await createXWingDraft11Recipient(seed);
         const workerEnv = encryptionMode === 'plain' ? {} : xWingWorker ? {
             HAPPIER_GROWTH_WORKER_XWING_PUBLIC_KEY: encodeBase64(xWingWorker.publicKey),
             HAPPIER_GROWTH_WORKER_XWING_SEED: encodeBase64(seed),

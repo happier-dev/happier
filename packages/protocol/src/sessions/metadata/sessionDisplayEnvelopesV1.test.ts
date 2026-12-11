@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import {
   openSessionOwnerDisplayEnvelopeV1, sealSessionOwnerDisplayEnvelopeV1,
   openSessionSharedDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1,
@@ -45,7 +45,7 @@ describe('Session display content envelopes', () => {
       v: 1, summary: { text: 'Recipient title', updatedAt: 1 }, sessionTurnProgressV1: retry,
     } });
     const shared = await sealSessionSharedDisplayEnvelopeV1({ sessionMode: 'e2ee', display: display.shared, ...cipher });
-    const owner = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', display: ownerDisplay, material, randomBytes });
+    const owner = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountMode: 'e2ee', display: ownerDisplay, material, randomBytes });
     expect(shared.ok && owner.ok).toBe(true);
     if (!shared.ok || !owner.ok || shared.envelope.t !== 'encrypted' || owner.envelope.t !== 'encrypted') {
       throw new Error('Expected fresh-create display ciphertexts');
@@ -63,7 +63,7 @@ describe('Session display content envelopes', () => {
   it('opens genuine ciphertexts only with the Session key or Account material and correct audience and purpose', async () => {
     const cipher = sessionCipher(sharedKey);
     const shared = await sealSessionSharedDisplayEnvelopeV1({ sessionMode: 'e2ee', display: sharedDisplay, ...cipher });
-    const owner = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', display: ownerDisplay, material, randomBytes });
+    const owner = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountMode: 'e2ee', display: ownerDisplay, material, randomBytes });
     expect(shared.ok && owner.ok).toBe(true);
     if (!shared.ok || !owner.ok) throw new Error('Expected valid display ciphertexts');
     expect(await openSessionSharedDisplayEnvelopeV1({ sessionMode: 'e2ee', envelope: shared.envelope, ...cipher })).toEqual({ ok: true, display: sharedDisplay });
@@ -74,7 +74,7 @@ describe('Session display content envelopes', () => {
     expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: owner.envelope, material: { type: 'dataKey', machineKey: sharedKey } })).toEqual({ ok: false, reason: 'invalid_ciphertext' });
     if (owner.envelope.t !== 'encrypted') throw new Error('Expected Account ciphertext');
     expect(openAccountScopedBlobCiphertext({ kind: 'session_owner_metadata', material, ciphertext: owner.envelope.c })).toBeNull();
-    const wrongPurpose = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_display', material, randomBytes,
+    const wrongPurpose = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'session_owner_display', material, randomBytes,
       payload: { v: 1, audience: 'shared', purpose: 'session_shared_display', display: ownerDisplay } });
     expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: { t: 'encrypted', c: wrongPurpose }, material })).toEqual({ ok: false, reason: 'invalid_envelope' });
     const wrongSharedPurpose = cipher.encryptPayload({ v: 1, audience: 'owner', purpose: 'session_owner_display', display: sharedDisplay });
@@ -85,18 +85,19 @@ describe('Session display content envelopes', () => {
     const current = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(10) };
     const accountMode = 'e2ee' as const;
     const ciphertext = sealAccountScopedBlobCiphertext({ kind: 'session_owner_display',
-      material: { ...material, contentRoot: current.contentRoot }, randomBytes, writeRule: 'current',
+      material: { ...material, contentRoot: current.contentRoot }, randomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
       payload: { v: 1, audience: 'owner', purpose: 'session_owner_display', display: ownerDisplay } });
     const envelope = { t: 'encrypted' as const, c: ciphertext };
     expect(openSessionOwnerDisplayEnvelopeV1({ accountMode, envelope, material: current })).toEqual({ ok: true, display: ownerDisplay });
-    expect(sealSessionOwnerDisplayEnvelopeV1({ accountMode, display: ownerDisplay, material: current, randomBytes, accountScopedWriteV2At: 1 }))
+    const writePolicy = admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: 1 });
+    expect(sealSessionOwnerDisplayEnvelopeV1({ accountMode, display: ownerDisplay, material: current, randomBytes, writePolicy }))
       .toEqual({ ok: true, envelope });
   });
 
   it('keeps Account mode independent of plain Session mode and never needs a key for plain Account content', () => {
     const shared = sealSessionSharedDisplayEnvelopeV1Sync({ sessionMode: 'plain', display: sharedDisplay });
-    const encryptedOwner = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', display: ownerDisplay, material, randomBytes });
-    const plainOwner = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', display: ownerDisplay });
+    const encryptedOwner = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountMode: 'e2ee', display: ownerDisplay, material, randomBytes });
+    const plainOwner = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), accountMode: 'plain', display: ownerDisplay });
     expect(shared.ok && encryptedOwner.ok && plainOwner.ok).toBe(true);
     if (!shared.ok || !encryptedOwner.ok || !plainOwner.ok) throw new Error('Expected valid independent envelopes');
     expect(shared.envelope.t).toBe('plain');

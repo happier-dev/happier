@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import v8 from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
@@ -107,6 +108,7 @@ describe('refreshMemoryInventoryOnce', () => {
     const secret = new Uint8Array(32).fill(19);
     const credentials: StoredCredentials = { token: 'test', encryption: { type: 'legacy', secret } };
     const envelope = (machineId: string) => sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { machineId, path: '/workspace' } }),
       material: { type: 'legacy', secret }, randomBytes: n => new Uint8Array(n).fill(7),
     });
@@ -150,6 +152,7 @@ describe('refreshMemoryInventoryOnce', () => {
     const sessions = Array.from({ length: 2_000 }, (_, index) => row(`s${index}`, {
       encryptionMode: 'e2ee', metadataLayoutVersion: 1,
       ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { machineId: index % 2 ? 'here' : 'other', path: `/workspace/${'p'.repeat(2_000)}/${index}` } }),
         material: { type: 'legacy', secret }, randomBytes: n => new Uint8Array(n).fill(7),
       }),
@@ -178,7 +181,7 @@ describe('refreshMemoryInventoryOnce', () => {
     const metadata = mode === 'plain' ? JSON.stringify(shared) : encodeBase64(encryptLegacy(shared, secret));
     const session = row('local', { encryptionMode: mode, metadataLayoutVersion: 1, dataEncryptionKey: null, share: null,
       ownerMetadata: mode === 'plain' ? createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata)
-        : sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata, material: { type: 'legacy', secret }, randomBytes: n => new Uint8Array(n).fill(7) }),
+        : sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata, material: { type: 'legacy', secret }, randomBytes: n => new Uint8Array(n).fill(7) }),
     });
     let sharedReads = 0;
     Object.defineProperty(session, 'metadata', { enumerable: true, get() { sharedReads++; return metadata; } });

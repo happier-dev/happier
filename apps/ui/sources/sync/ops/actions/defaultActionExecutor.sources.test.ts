@@ -20,7 +20,7 @@ import { openEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encr
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { ArtifactRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncryption';
@@ -113,7 +113,7 @@ function answerMoveEncryptedCurrentness(serverId: string, secret: Uint8Array) {
 async function requireMoveReview(serverId: string, secret?: Uint8Array) {
     await homes.requireUiApproval(serverId, 'projects.sources.moveToTeam');
     if (secret) homes.answer(serverId, '/v2/account/settings', { body: { version: 2, content: { t: 'encrypted',
-        c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: { type: 'legacy', secret },
+        c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material: { type: 'legacy', secret },
             payload: { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {
                 'projects.sources.moveToTeam': { approvalRequiredSurfaces: ['ui'] },
             } }) }, randomBytes: nacl.randomBytes }),
@@ -377,7 +377,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     workflow.rows.set(automationId, AutomationDefinitionDetailSchema.parse({ ...fixture,
         assignments: fixture.assignments.map(assignment => ({ ...assignment, machineId: 'machine-a' })),
         executionRecipe: { ...fixture.executionRecipe,
-        workflow: mode === 'e2ee' ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload',
+        workflow: mode === 'e2ee' ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'automation_template_payload',
             material: { type: 'legacy', secret: accountSecret }, payload: workflowContext, randomBytes: nacl.randomBytes }) }
             : { t: 'plain', v: workflowContext },
     } }));
@@ -410,7 +410,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
             restoreScopedMovePolicy = () => saveAccountSettings(scope, settings, priorVersion);
             saveAccountSettings(scope, scopedSettings, priorVersion + 1);
             homes.answer(serverId, '/v2/account/settings', { body: { version: priorVersion + 1,
-                content: mode === 'e2ee' ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+                content: mode === 'e2ee' ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
                     material: { type: 'legacy', secret: accountSecret }, payload: scopedSettings, randomBytes: nacl.randomBytes }) }
                     : { t: 'plain', v: scopedSettings } } });
             // The host's actual captured Account, not the globally focused

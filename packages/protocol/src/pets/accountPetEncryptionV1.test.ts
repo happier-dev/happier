@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { describe, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
 
@@ -15,6 +16,7 @@ import {
 import {
   ACCOUNT_PET_ENCRYPTED_LIMITS_V1,
   admitAccountPetEncryptedCreateRequestV1,
+  createAccountPetLibraryReaderV1,
   openAccountPetSpritesheetV1,
   openAccountPetStoredEntryForModeV1,
   sealAccountPetPackageV1,
@@ -85,6 +87,7 @@ async function sealedRequest() {
   });
   if (!validated.ok) throw new Error(validated.reason);
   const sealed = sealAccountPetPackageV1({
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
     validated,
     material,
     randomBytes: random,
@@ -113,6 +116,40 @@ function servedEntry(
 }
 
 describe('E2EE Account pet packages', () => {
+  it('seals both pet frames with the admitted Account root and serves the asset bytes', async () => {
+    const root = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(8) };
+    const validated = await validateAccountPetCreateRequestV1(packageRequest(), { inspectAtlas: inspectValidAtlas });
+    if (!validated.ok) throw new Error(validated.reason);
+    const sealed = sealAccountPetPackageV1({
+      validated, material: root, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes: random,
+    });
+    if (!sealed.ok) throw new Error(sealed.reason);
+    const admitted = admitAccountPetEncryptedCreateRequestV1(sealed.request);
+    expect(admitted).not.toBeNull();
+    const opened = openAccountPetStoredEntryForModeV1(servedEntry(sealed.request), { mode: 'e2ee', material: root });
+    expect(opened?.manifest.displayName).toBe('Tide');
+    expect(openAccountPetSpritesheetV1({
+      ciphertext: admitted!.spritesheetCiphertext, material: root, expected: opened!.spritesheetAssetRef,
+    })).toEqual(PNG);
+  });
+  it('reopens retained metadata and asset bytes from one authenticated recovery history lease', async () => {
+    const request = await sealedRequest();
+    const admitted = admitAccountPetEncryptedCreateRequestV1(request)!;
+    const root = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(8) };
+    const legacyContentKey = material.machineKey.slice();
+    const readHistory = vi.fn(async () => ({ legacyContentKey, predecessorContentRoots: [] }));
+    const reader = createAccountPetLibraryReaderV1({ mode: 'e2ee', material: root }, readHistory);
+    try {
+      const entry = await reader.openEntry(servedEntry(request));
+      expect(entry?.manifest.displayName).toBe('Tide');
+      await expect(reader.openSpritesheet({
+        ciphertext: admitted.spritesheetCiphertext, expected: entry!.spritesheetAssetRef,
+      })).resolves.toEqual(PNG);
+      expect(readHistory).toHaveBeenCalledOnce();
+    } finally { reader.dispose(); }
+    expect(legacyContentKey).toEqual(new Uint8Array(32));
+  });
+
   it('admits v1 and v2 atlases and refuses oversized dimensions before raster decoding', async () => {
     for (const { width, height } of [PET_ATLAS_V1, PET_ATLAS_V2]) {
       await expect(validateAccountPetCreateRequestV1(packageRequest(pngWithDimensions(width, height)), {

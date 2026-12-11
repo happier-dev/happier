@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { x25519 } from '@noble/curves/ed25519';
 import { encodeBase64 } from '../crypto/base64.js';
-import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '../crypto/xWingDraft11.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { openEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
@@ -23,7 +22,7 @@ describe('scheduled media key handoff', () => {
   };
 
   it('seals only the pinned Artifact key for the authenticated worker recipient', async () => {
-    const worker = pqcWriterActivationEnabled ? await createXWingDraft11Recipient(new Uint8Array(32).fill(23)) : null;
+    const worker = await createXWingDraft11Recipient(new Uint8Array(32).fill(23));
     const handoff = await prepareScheduledMediaKeyHandoff(worker ? { ...input, recipient: {
       workerIdentity: 'growth_worker', recipientKeyId: computeSha256HexDigest(worker.publicKey),
       publicKey: encodeBase64(worker.publicKey),
@@ -56,21 +55,12 @@ describe('scheduled media key handoff', () => {
   });
 
   it('refuses a classical-only worker recipient after activation', async () => {
-    if (!pqcWriterActivationEnabled) {
-      const handoff = await prepareScheduledMediaKeyHandoff(input);
-      if ('custody' in handoff) throw new Error('Expected encrypted handoff');
-      expect(handoff.keyEnvelope).toBe('AFCmFAmx3dAyXpsWtwDnGel3LAcACxvXeG6QfGU9IEldBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFMAhZ6N2aMWMD09h2acqPqLZaBQ7e2PUvA5KzKt5WtX5jY+DM134D+KtEeEFsUbvO');
-      expect(handoff.bindingTag).toBe('w8/aIZGa0u7GffSOst3U/py+KfANnGQtXDEt6kt+TQg=');
-      return;
-    }
     await expect(prepareScheduledMediaKeyHandoff(input))
       .rejects.toMatchObject({ code: 'growth_worker_recipient_unavailable' });
   });
 
   it('refuses another requester, revision, or worker key', async () => {
-    const publicKey = pqcWriterActivationEnabled
-      ? (await createXWingDraft11Recipient(new Uint8Array(32).fill(23))).publicKey
-      : x25519.getPublicKey(secretKey);
+    const publicKey = (await createXWingDraft11Recipient(new Uint8Array(32).fill(23))).publicKey;
     const recipient = { ...input.recipient, recipientKeyId: computeSha256HexDigest(publicKey), publicKey: encodeBase64(publicKey) };
     await expect(prepareScheduledMediaKeyHandoff({ ...input, recipient, accountId: 'custodian' }))
       .rejects.toMatchObject({ code: 'artifact_content_unavailable' });

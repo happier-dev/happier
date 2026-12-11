@@ -6575,7 +6575,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                     : computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey), updatedAt: encryptionIdentityTimestamp } };
             if (path.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: currentMode, updatedAt: 0 } };
             if (path.endsWith('/v2/account/settings')) return { status: 200, data: { content: settingsRaw === null ? null : mode === 'plain'
-                ? { t: 'plain', v: settingsRaw } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+                ? { t: 'plain', v: settingsRaw } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
                     material: encryption!, payload: settingsRaw, randomBytes: tweetnacl.randomBytes }) }, version: settingsVersion } };
             if (new URL(path).pathname === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [], nextCursor: null,
                 complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } } };

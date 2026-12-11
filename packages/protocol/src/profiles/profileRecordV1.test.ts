@@ -4,7 +4,7 @@ import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '../providers/connection
 import { getHistoricalBuiltInAiLaunchProfileV1 } from './historicalCompatibilityV1.js';
 import type { ArtifactSharingResourceV1 } from '../artifacts/artifactSharingV1.js';
 import { buildLaunchProfileArtifactHeaderV1, LaunchProfileArtifactV1Schema } from '../launchProfiles/launchProfileArtifactV1.js';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedBlobKind } from '../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedBlobKind } from '../crypto/accountScopedCipher.js';
 import { AccountSettingsV2UpdateRequestSchema } from '../account/settings/accountSettingsApiV2.js';
 import { getBuiltInBackendProfile } from './builtInBackendProfiles.js';
 import { prepareLegacyProfileRecordsV1 } from './read.js';
@@ -37,7 +37,7 @@ describe('private Profile record', () => {
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
     for (const mode of ['plain', 'e2ee'] as const) {
       const modeMaterial = mode === 'plain' ? null : material;
-      const content = sealProfileRecordContentV1({ mode, material: modeMaterial, record: admitted,
+      const content = sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode, material: modeMaterial, record: admitted,
         randomBytes: length => new Uint8Array(length).fill(3) });
       expect(openProfileRecordContentV1({ mode, material: modeMaterial, expectedId: id, content }))
         .toEqual({ status: 'opened', record: inherited });
@@ -148,7 +148,7 @@ describe('private Profile record', () => {
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
     for (const mode of ['plain', 'e2ee'] as const) {
       const modeMaterial = mode === 'plain' ? null : material;
-      const content = sealProfileRecordContentV1({ mode, material: modeMaterial, record: admitted,
+      const content = sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode, material: modeMaterial, record: admitted,
         randomBytes: length => new Uint8Array(length).fill(3) });
       expect(openProfileRecordContentV1({ mode, material: modeMaterial, expectedId: admitted.id, content }))
         .toEqual({ status: 'opened', record: admitted });
@@ -158,7 +158,7 @@ describe('private Profile record', () => {
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
     // The allocation must exist before a Profile envelope can enter the live path.
     const kind = 'account_profile_record' as AccountScopedBlobKind;
-    const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload: record, randomBytes: length => new Uint8Array(length).fill(3) });
+    const ciphertext = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind, material, payload: record, randomBytes: length => new Uint8Array(length).fill(3) });
     expect(openAccountScopedBlobCiphertext({ kind, material, ciphertext })?.value).toEqual(record);
     expect(openAccountScopedBlobCiphertext({ kind: 'account_settings', material, ciphertext })).toBeNull();
   });
@@ -183,7 +183,7 @@ describe('private Profile record', () => {
       content: { t: 'plain', v: hidden },
     })).toEqual({ status: 'unavailable', reason: 'invalid-stored-content' });
     expect(openProfileRecordContentV1({ mode: 'e2ee', material, expectedId: record.id,
-      content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_profile_record', material,
+      content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_profile_record', material,
         payload: hidden, randomBytes: length => new Uint8Array(length).fill(3) }) },
     })).toEqual({ status: 'unavailable', reason: 'invalid-stored-content' });
     expect(openProfileRecordContentV1({ mode: 'plain', material: null, expectedId: record.id,

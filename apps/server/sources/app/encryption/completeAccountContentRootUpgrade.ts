@@ -1,5 +1,4 @@
 import type { AccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
-import { pqcWriterActivationEnabled as accountScopedV2WriteActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import { isPlainMachineDataKeyMarker } from "@happier-dev/protocol/machines/machineStoredContent";
 
 import { isMachineContentRootUpgradeReady } from "@/app/machines/machineContentRootReadiness";
@@ -48,10 +47,8 @@ export async function completeAccountContentRootUpgradeInTx(
     tx: Tx,
     accountId: string,
     admittedEnrollment?: AccountPqEnrollmentV1,
-    activateWrites = accountScopedV2WriteActivationEnabled,
     transition: "initial_enrollment" | "recovery_rotation" = "initial_enrollment",
 ): Promise<boolean> {
-    if (!activateWrites) return false;
     const account = await tx.account.findUnique({
         where: { id: accountId, status: "active", encryptionMode: "e2ee",
             ...(transition === "initial_enrollment" ? { accountScopedWriteV2At: null } : {}) },

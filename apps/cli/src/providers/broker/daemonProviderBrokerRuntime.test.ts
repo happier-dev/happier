@@ -1,3 +1,5 @@
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import {
@@ -89,6 +91,8 @@ import {
   resolveRunnerCredentialSelectionCurrentness,
   startDaemonProviderBrokerRuntime,
 } from './daemonProviderBrokerRuntime';
+
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 const authority = {
   payload: {
@@ -240,11 +244,13 @@ it('projects sealed PAU through a signed quota carrier for the actual recipient 
       unit: 'requests', resetsAt: 1_000, windowDurationMs: 1_000, status: 'ok', details: {} }],
   });
   const encryption = { type: 'legacy' as const, secret: new Uint8Array(32).fill(6) };
-  const sealed = sealProviderAccountUsageSnapshot({ material: encryption, snapshot, randomBytes: length => new Uint8Array(length).fill(4) });
+  const sealed = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, material: encryption, snapshot, randomBytes: length => new Uint8Array(length).fill(4) });
+  const currentnessRequest = createAccountEncryptionCurrentnessRequestFixture({ token: 'fixture-custodian', encryption });
   let quotaVisible = true;
   const http = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     expect(config?.headers).toMatchObject({ Authorization: 'Bearer fixture-custodian' });
     const path = new URL(String(url));
+    if (path.pathname === '/v1/account/encryption/currentness') return await currentnessRequest();
     if (path.pathname.endsWith('/sources/resolve')) {
       if (path.searchParams.get('expectedCredentialIncarnation') !== source.credentialIncarnation) return { status: 404, data: {} };
       return { status: 200, data: { source: usageSource, recordId: snapshot.recordId,
@@ -269,7 +275,7 @@ it('projects sealed PAU through a signed quota carrier for the actual recipient 
         return quotaVisible ? { ok: true, sealedSources } : { ok: false, reasonCode: 'quota_hidden' };
       },
       readInstallationPrivateKey: () => custodianInstallation.secretKey,
-      readAccountEncryptionMode: async () => 'e2ee', now: () => 150 }),
+      now: () => 150 }),
     createRequestId: () => 'unused',
   });
   closeTasks.push(runtime.close);

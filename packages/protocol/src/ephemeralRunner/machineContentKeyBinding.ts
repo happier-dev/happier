@@ -6,7 +6,7 @@ import {
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
   type AccountScopedContentCryptoMaterial,
-  type AccountScopedWriteRule,
+  type AdmittedAccountWritePolicy,
 } from '../crypto/accountScopedCipher.js';
 import { encodeBase64 } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -52,11 +52,11 @@ const RUNNER_MACHINE_CONTENT_KEY_VERIFIER_BLOB_KIND = 'runner_machine_content_ke
 export function sealRunnerMachineContentKeyVerifierFactV1(params: Readonly<{
   payload: RunnerMachineContentKeyVerifierFactPayloadV1;
   material: AccountScopedContentCryptoMaterial;
-  writeRule?: AccountScopedWriteRule;
+  writePolicy: AdmittedAccountWritePolicy;
   randomBytes: (length: number) => Uint8Array;
 }>): string {
   return sealAccountScopedBlobCiphertext({
-    writeRule: params.writeRule ?? 'predecessor',
+    writePolicy: params.writePolicy,
     kind: RUNNER_MACHINE_CONTENT_KEY_VERIFIER_BLOB_KIND,
     material: params.material,
     payload: RunnerMachineContentKeyVerifierFactPayloadV1Schema.parse(params.payload),

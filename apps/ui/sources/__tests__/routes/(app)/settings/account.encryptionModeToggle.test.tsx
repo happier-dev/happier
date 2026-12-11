@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import React from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 // The Account page is one virtualized page list (Devices can hold hundreds of sign-ins). This renderer has no
@@ -685,7 +686,9 @@ async function mountCurrentEncryptionHome(params: Readonly<{
     if (params.initialSettings) {
         const { sealAccountSettingsCleanup } = await import('@/sync/engine/settings/sealAccountSettingsCleanup');
         const material = mode === 'e2ee' ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } : null;
-        settingsContent = sealAccountSettingsCleanup(mode, material, settingsVersion, params.initialSettings).nextSettings;
+        const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        settingsContent = sealAccountSettingsCleanup(mode, material, admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+            settingsVersion, params.initialSettings).nextSettings;
     }
     const migrations: import('@happier-dev/protocol/account/encryptionMigrate').AccountEncryptionMigrateRequest[] = [];
     const requests: Array<{ path: string; method: string; body: unknown }> = [];
@@ -743,7 +746,7 @@ async function mountCurrentEncryptionHome(params: Readonly<{
         id: 'session-locked', seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 1, archivedAt: null,
         encryptionMode: 'e2ee', metadata: 'shared-metadata', metadataLayoutVersion: 1, metadataVersion: 7,
         agentState: null, agentStateVersion: 8, dataEncryptionKey: null, share: null,
-        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret: new Uint8Array(32).fill(8) },
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret: new Uint8Array(32).fill(8) },
             ownerMetadata: { v: 1 }, randomBytes: length => new Uint8Array(length).fill(9) }),
     }] : [], hasNext: false, nextCursor: null });
     const account = await restoreServerAccountForTest({

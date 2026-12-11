@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createCipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -365,7 +364,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     }> | undefined;
     if (hostedPlacement || restricted) {
         const installation = MachineInstallationPublicFactsV1Schema.safeParse(input.hostedInstallation ?? restricted?.installation);
-        if (!pqcWriterActivationEnabled || input.encryptedMetadata !== undefined || input.dataEncryptionKey != null
+        if (input.encryptedMetadata !== undefined || input.dataEncryptionKey != null
             || !installation.success
             || Buffer.from(input.installationPublicKey).toString('base64url') !== installation.data.installationEd25519Pk) {
             throw new ManagedMachineError('admission_unavailable');
@@ -416,7 +415,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             || classifyMachineAvailabilityState(existingGuest) !== 'available'
             || !existingGuest.installationId
             || (existingGuest.accessClass === 'restricted') !== Boolean(verifiedRestricted)
-            || (pqcWriterActivationEnabled && (!existingGuest.installationPublicKey
+            || ((!existingGuest.installationPublicKey
                 || !Buffer.from(existingGuest.installationPublicKey).equals(input.installationPublicKey)))
         ) {
             throw new ManagedMachineError('enrollment_retired');

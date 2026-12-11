@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createPluginSurfaceHostReadStore } from '@/components/plugins/surfaces/pluginSurfaceHostReadStore';
 import { UsageRecapComposeResultSchema } from '@happier-dev/protocol/usage/usageRecap';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
@@ -120,6 +121,8 @@ import { resolveUsageShownCalendarRange } from '@/sync/domains/usage/usageCalend
 import { createUiCoachSuppressionPort } from './usageCoachSuppressions';
 import { USAGE_COACH_SUPPRESSIONS_KV_KEY } from '@happier-dev/protocol/usage/coach/coachActions';
 import { countUsageCheckedSessions } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
+
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 const scmTransport = vi.hoisted(() => vi.fn());
 function workBatch(request: { payload: ScmWorkEvidenceReadRequest }, result: Omit<ScmWorkEvidenceSessionResult, 'sessionId'>) {
@@ -6809,7 +6812,7 @@ describe('usage query captured Resource adapter', () => {
       staleAfterMs: day, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
       meters: [{ meterId: 'weekly', label: 'Weekly', used: 60, limit: 100, utilizationPct: 60, unit: 'requests',
         status: 'ok', resetsAt: now + day, resetAtMs: now + day, windowDurationMs: 7 * day, details: {} }] });
-    const sealed = sealProviderAccountUsageSnapshot({ snapshot, material, randomBytes: length => new Uint8Array(length).fill(9) });
+    const sealed = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot, material, randomBytes: length => new Uint8Array(length).fill(9) });
     let generation = 1;
     let projectionReads = 0;
     // Stable old observations plus an append-only live frontier. Both
@@ -6854,7 +6857,7 @@ describe('usage query captured Resource adapter', () => {
         const frontier = entries.at(-1)!;
         return Response.json({ projection: { recordId: snapshot.recordId, demand: { range, resolution: 'accepted_observations' },
           observationCount: entries.length, frontier: { id: frontier.id, observedAtMs: frontier.observedAtMs },
-          content: sealProviderAccountUsagePageProjectionV1({ projection, accountMode: 'e2ee', material,
+          content: sealProviderAccountUsagePageProjectionV1({ writePolicy: predecessorUsageWritePolicy, projection, accountMode: 'e2ee', material,
             randomBytes: length => new Uint8Array(length).fill(9) }) }, complete: true },
         { headers: { etag: `"quota-generation-${generation}"` } });
       }

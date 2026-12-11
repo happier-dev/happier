@@ -16,7 +16,7 @@ import {
   encodeHomeQrInviteV2Payload,
 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import {
+import { admitAccountWritePolicy,
   openAccountScopedBlobCiphertext,
   resolveAccountContentSecretKey,
   sealAccountScopedBlobCiphertext,
@@ -245,7 +245,7 @@ describe('auth approve request pairing context', () => {
       const contentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(key).publicKey);
       const payload = { title: 'Existing encrypted Account content' };
       const ciphertext = sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'account_settings', material: account, payload, randomBytes: tweetnacl.randomBytes,
       });
       let started = false;

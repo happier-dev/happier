@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { SessionTurnMutationV1Schema, type SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
@@ -1071,7 +1072,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
         terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null },
     });
-    const fields = buildSessionMetadataEnvelopeFields({ credentials: storage.credentials, accountEncryptionMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: storage.credentials, accountEncryptionMode: 'plain',
       storedContentMode: 'plain', agentState: null, metadata: { path: target.directory, machineId: 'df38-machine',
         sessionDirectoryV1: { v: 1, kind: 'managed' }, sessionCreationCorrespondenceV1: correspondence } });
     const row = V2SessionByIdResponseSchema.parse({ session: { ...createSessionNotificationContextFixture(sessionId),
@@ -1571,7 +1572,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       ...(retainedDescriptor ? { runtimeDescriptorV1: retainedDescriptor,
         acpConfiguredBackendV1: buildAcpConfiguredBackendV1({ updatedAt: 1, backendId: 'alpha', title: 'alpha' }),
       } : {}) };
-    const fields = buildSessionMetadataEnvelopeFields({ credentials: storage.credentials, accountEncryptionMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: storage.credentials, accountEncryptionMode: 'plain',
       storedContentMode: 'plain', metadata: callerMetadata, agentState: null });
     let row: V2SessionByIdResponse['session'] = { ...createSessionNotificationContextFixture(sessionId),
       ...(outcome === 'archived-before-launch' ? { archivedAt: 1 } : {}),
@@ -2785,7 +2786,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
           if (path === '/v1/account/entity-rows/profiles/reference-guard') return homeResponse({ status: 'ready', revision: 1 });
           if (path === '/v1/account/entity-rows/profiles/transfer') return homeResponse({ status: 'absent' });
           if (path === '/v1/account/entity-rows/profiles') return homeResponse({ status: 'listed',
-            rows: [{ id: profile.id, revision: 1, content: sealProfileRecordContentV1({ mode: 'plain', material: null, record: profile }) }],
+            rows: [{ id: profile.id, revision: 1, content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record: profile }) }],
             nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } });
           if (path === '/v1/account/authoring-memory/lastUsedProfile') return homeResponse({ status: 'absent' });
           if (path === '/v1/account/saved-secrets/resources/materials') return homeResponse(SavedSecretResourceMaterialsResponseV1Schema.parse({
@@ -3257,7 +3258,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
           return true;
         } } };
     const trackedSessions = new Map([[tracked.trackingKey, tracked]]);
-    const metadata = buildSessionMetadataEnvelopeFields({ credentials: installedCredentials, accountEncryptionMode: 'plain',
+    const metadata = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: installedCredentials, accountEncryptionMode: 'plain',
       storedContentMode: 'plain', agentState: null, metadata: { path: storage.home, machineId: 'df38-machine',
         hostPid: tracked.pid, hostProcessStartTimeMs: tracked.processStartTimeMs, terminal: { mode: 'plain' },
         runtimeDescriptorV1: producedDescriptor, acpConfiguredBackendV1: buildAcpConfiguredBackendV1({

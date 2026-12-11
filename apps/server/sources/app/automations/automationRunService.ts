@@ -14,6 +14,7 @@ import {
     acquireAccountEncryptionTransitionFenceInTx,
     type AccountEncryptionTransitionFenceResult,
 } from "@/app/encryption/accountEncryptionTransition";
+import { AccountScopedWritePolicyChangedError, readAccountScopedWritePolicyRejectionInTx } from "@/app/encryption/accountScopedWritePolicy";
 import { acquireWorkflowPublicationLocksInTx, acquireWorkflowRunOwnerPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { readMachineAvailabilityStateInTx } from "@/app/machines/machineStateGuards";
 import { cancelWorkflowRunTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
@@ -28,7 +29,7 @@ import {
 } from "./automationRunCauseCodec";
 import { applyAutomationRunTerminalEffectsTx, failAutomationRunWithoutContentInTx } from "./automationRunSucceeded";
 import { cancelCloudAutomationRunInTx } from './automationCloudClaimService';
-import { assertAutomationRunFailureDetailEnvelopeOuterForMode } from "./automationStoredContentRead";
+import { AutomationStoredContentReadError, validateAutomationRunFailureDetailEnvelopeOuterForMode } from "./automationStoredContentRead";
 import { deriveStrictNewSessionCreationTag, findStrictNewSessionByRunCreationTagTx } from "./automationRunSessionTarget";
 import { type AutomationRunItem } from "./automationTypes";
 import { AutomationValidationError } from "./automationValidation";
@@ -513,6 +514,12 @@ async function settleSucceededAutomationRun(params: {
                 ) {
                     return null;
                 }
+            }
+            if (outer.envelope.t === "encrypted") {
+                const refusal = await readAccountScopedWritePolicyRejectionInTx(tx, params.accountId, accountFence, {
+                    kind: "automation_run_result", ciphertext: outer.envelope.c,
+                });
+                if (refusal) throw new AccountScopedWritePolicyChangedError(refusal.currentness);
             }
             resultEnvelopeAccountSeq = accountFence.account.version;
         }
@@ -1315,10 +1322,21 @@ async function failAutomationRunInternal(params: {
         }
 
         const errorMessage = params.errorDetailEnvelope ?? null;
-        assertAutomationRunFailureDetailEnvelopeOuterForMode({
+        if (errorMessage !== null) {
+            const outer = validateAutomationRunFailureDetailEnvelopeOuterForMode({
                 raw: errorMessage,
                 mode: accountFence.account.currentness.encryptionMode,
             });
+            if (outer.kind !== "available") {
+                throw new AutomationStoredContentReadError(outer.kind === "modeMismatch" ? "modeMismatch" : "contentInvalid");
+            }
+            if (outer.envelope.t === "encrypted") {
+                const refusal = await readAccountScopedWritePolicyRejectionInTx(tx, params.accountId, accountFence, {
+                    kind: "automation_run_failure_detail", ciphertext: outer.envelope.c,
+                });
+                if (refusal) throw new AccountScopedWritePolicyChangedError(refusal.currentness);
+            }
+        }
         const retainedStrictSessionId = deriveStrictNewSessionCreationTag({
             originKind: previousRun.originKind,
             automationId: previousRun.automationId,

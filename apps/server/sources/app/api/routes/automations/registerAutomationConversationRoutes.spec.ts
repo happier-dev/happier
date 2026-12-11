@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+    admitAccountWritePolicy,
     sealAccountScopedBlobCiphertext,
     type AutomationConversationActionHttpCallerV1,
     type PluginSourceCustodyV1,
@@ -119,7 +120,7 @@ const ENCRYPTED_ADMIT_BODY = {
         triggerEvidenceEnvelope: {
             t: "encrypted",
             c: sealAccountScopedBlobCiphertext({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 kind: "automation_trigger_evidence",
                 material: SEALED_ARM_MATERIAL,
                 payload: { v: 1, seed: 1 },
@@ -129,7 +130,7 @@ const ENCRYPTED_ADMIT_BODY = {
         executionTriggerEvidenceEnvelope: {
             t: "encrypted",
             c: sealAccountScopedBlobCiphertext({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 kind: "automation_trigger_evidence",
                 material: SEALED_ARM_MATERIAL,
                 payload: { v: 1, seed: 9 },

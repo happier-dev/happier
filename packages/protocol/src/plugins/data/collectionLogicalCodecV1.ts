@@ -219,25 +219,23 @@ export function encodePluginCollectionLogicalValueV1(input: Readonly<{
   for (const [field, value] of Object.entries(input.value)) {
     if (!reserved.has(field)) setJsonRecordValue(privatePayload, field, value);
   }
-  const material = input.resourceDataKey
-    ? { type: 'dataKey' as const, machineKey: input.resourceDataKey }
-    : input.material;
   if (input.resourceDataKey && (input.encryptionMode !== 'e2ee' || input.resourceDataKey.length !== ENCRYPTED_DATA_KEY_V1_BYTES)) {
     return { status: 'failed', reason: 'encryption-material-unavailable' };
   }
   // The existing per-row-key format can outlive any one Account's content root.
-  const writeRule = input.resourceDataKey ? 'predecessor' : input.writePolicy?.writeRule;
-  if (input.encryptionMode === 'e2ee' && (!material || !writeRule)) {
+  const sealWith = input.resourceDataKey
+    ? { resourceDataKey: input.resourceDataKey }
+    : input.material && input.writePolicy ? { material: input.material, writePolicy: input.writePolicy } : null;
+  if (input.encryptionMode === 'e2ee' && !sealWith) {
     return { status: 'failed', reason: 'encryption-material-unavailable' };
   }
   try {
-    const envelope = material && writeRule && input.encryptionMode === 'e2ee'
+    const envelope = sealWith && input.encryptionMode === 'e2ee'
       ? {
         t: 'encrypted' as const,
         ...(input.resourceDataKey ? { k: 'collection' as const } : {}),
         c: sealPluginCollectionPrivatePayloadV1({
-          writeRule,
-          material,
+          ...sealWith,
           payload: PluginCollectionPrivatePayloadV1Schema.parse(privatePayload),
           randomBytes: input.randomBytes,
         }),

@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionDraftDocumentV1} from '@happier-dev/protocol/drafts/sessionDrafts';
 import type { JsonValue  as StrictJsonValue} from '@happier-dev/protocol/json/strictJsonValue';
@@ -7,6 +8,7 @@ import { SessionDraftStoredContentEnvelopeV1Schema } from '@happier-dev/protocol
 import { createSessionDraftCipher } from './sessionDraftEncryption';
 import { SessionDraftContextUnavailableError } from '@/sync/ops/sessionDrafts/sessionDraftCipherError';
 import { ProjectOpenDraftDocumentV2Schema } from '@happier-dev/protocol/projects/openProjectDraftV1';
+import { openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 const sessionAddress = { kind: 'session', sessionId: 'session-a' } as const;
 const newAddress = { kind: 'newSession', draftId: '00000000-0000-4000-8000-000000000001' } as const;
@@ -35,10 +37,30 @@ function document(kind: 'session' | 'newSession'): SessionDraftDocumentV1 {
 }
 
 describe('sessionDraftEncryption', () => {
+    it('saves an Account draft with the admitted current root after rotation', async () => {
+        const contentRoot = new Uint8Array(32).fill(83);
+        const options = {
+            accountStorage: createSessionDraftAccountStorageFixture('e2ee', {
+                type: 'dataKey', machineKey: new Uint8Array(32).fill(42), predecessorReadOnly: true, contentRoot,
+            }, 1),
+            getSessionContext: () => null,
+            randomBytes: (length: number) => new Uint8Array(length),
+        };
+        const cipher = createSessionDraftCipher(options);
+        const authored = document('newSession');
+        const sealed = await cipher.seal(newAddress, authored);
+        if (sealed.t !== 'encrypted') throw new Error('Expected an encrypted Account draft');
+        expect(openAccountScopedBlobCiphertext({
+            kind: 'account_session_draft_private_payload',
+            material: { type: 'contentRoot', contentRoot },
+            ciphertext: sealed.c,
+        })).toMatchObject({ format: 'account_scoped_v2' });
+        await expect(cipher.open(newAddress, sealed)).resolves.toEqual(authored);
+    });
+
     it.each(['session', 'newSession'] as const)('validates a plain %s draft body once on open', async kind => {
         const cipher = createSessionDraftCipher({
-            accountMode: 'plain',
-            accountCryptoMaterial: null,
+            accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => ({ mode: 'plain' }),
             randomBytes: length => new Uint8Array(length),
         });
@@ -61,8 +83,7 @@ describe('sessionDraftEncryption', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('keeps Discussion drafts under the Account cipher without a Session (%s)', async accountMode => {
-        const cipher = createSessionDraftCipher({ accountMode,
-            accountCryptoMaterial: accountMode === 'plain' ? null : { type: 'dataKey', machineKey: new Uint8Array(32).fill(42) },
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture(accountMode, { type: 'dataKey', machineKey: new Uint8Array(32).fill(42) }),
             getSessionContext: () => { throw new Error('Discussion drafts have no Session cipher'); },
             randomBytes: length => new Uint8Array(length) });
         const field = (value: unknown) => ({ mutationId: '00000000-0000-4000-8000-000000000010', value });
@@ -75,8 +96,7 @@ describe('sessionDraftEncryption', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('keeps agent-free Open under the Account cipher without a Session (%s)', async accountMode => {
-        const cipher = createSessionDraftCipher({ accountMode,
-            accountCryptoMaterial: accountMode === 'plain' ? null : { type: 'dataKey', machineKey: new Uint8Array(32).fill(42) },
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture(accountMode, { type: 'dataKey', machineKey: new Uint8Array(32).fill(42) }),
             getSessionContext: () => { throw new Error('Open has no Session cipher'); }, randomBytes: length => new Uint8Array(length) });
         const field = (value: unknown) => ({ mutationId: '00000000-0000-4000-8000-000000000010', value });
         const input = { serverId: 'home', machineId: 'machine', source: { kind: 'folder', path: '/repo' }, materialization: { kind: 'attach' } };
@@ -89,8 +109,7 @@ describe('sessionDraftEncryption', () => {
     });
     it.each(['plain', 'e2ee'] as const)('seals and restores the lossless supported-predecessor newSession projection (%s)', async (accountMode) => {
         const cipher = createSessionDraftCipher({
-            accountMode,
-            accountCryptoMaterial: accountMode === 'plain' ? null : { type: 'dataKey', machineKey: new Uint8Array(32).fill(42) },
+            accountStorage: createSessionDraftAccountStorageFixture(accountMode, { type: 'dataKey', machineKey: new Uint8Array(32).fill(42) }),
             getSessionContext: () => null,
             randomBytes: (length) => new Uint8Array(length),
         });
@@ -120,8 +139,7 @@ describe('sessionDraftEncryption', () => {
 
     it.each(['plain', 'e2ee'] as const)('round-trips Temporary computer and its public reference through the Account cipher (%s)', async (accountMode) => {
         const cipher = createSessionDraftCipher({
-            accountMode,
-            accountCryptoMaterial: accountMode === 'plain' ? null : { type: 'dataKey', machineKey: new Uint8Array(32).fill(42) },
+            accountStorage: createSessionDraftAccountStorageFixture(accountMode, { type: 'dataKey', machineKey: new Uint8Array(32).fill(42) }),
             getSessionContext: () => { throw new Error('A Temporary computer draft has no Session cipher'); },
             randomBytes: (length) => new Uint8Array(length),
         });
@@ -152,7 +170,7 @@ describe('sessionDraftEncryption', () => {
 
     it('drops retired draft fields while retaining the known document and exact address binding', async () => {
         const cipher = createSessionDraftCipher({
-            accountMode: 'plain', accountCryptoMaterial: null,
+            accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => null, randomBytes: (length) => new Uint8Array(length),
         });
         const expected = document('newSession');
@@ -175,8 +193,7 @@ describe('sessionDraftEncryption', () => {
 
     it('uses plain envelopes for plain targets and validates the single private address binding', async () => {
         const cipher = createSessionDraftCipher({
-            accountMode: 'plain',
-            accountCryptoMaterial: { type: 'dataKey', machineKey: new Uint8Array(32) },
+            accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => ({ mode: 'plain' }),
             randomBytes: (length) => new Uint8Array(length),
         });
@@ -188,8 +205,7 @@ describe('sessionDraftEncryption', () => {
 
     it('does not require Account key material for token-only plain new-session drafts', async () => {
         const cipher = createSessionDraftCipher({
-            accountMode: 'plain',
-            accountCryptoMaterial: null,
+            accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => null,
             randomBytes: (length) => new Uint8Array(length),
         });
@@ -201,8 +217,7 @@ describe('sessionDraftEncryption', () => {
 
     it('opens an encrypted new-session draft written by remote-dev@9b097966', async () => {
         const cipher = createSessionDraftCipher({
-            accountMode: 'e2ee',
-            accountCryptoMaterial: { type: 'dataKey', machineKey: new Uint8Array(32).fill(42) },
+            accountStorage: createSessionDraftAccountStorageFixture('e2ee', { type: 'dataKey', machineKey: new Uint8Array(32).fill(42) }),
             getSessionContext: () => null,
             randomBytes: (length) => new Uint8Array(length),
         });
@@ -219,8 +234,7 @@ describe('sessionDraftEncryption', () => {
             decryptRaw: vi.fn(async () => ({ v: 1, address: sessionAddress, document: document('session') })),
         };
         const cipher = createSessionDraftCipher({
-            accountMode: 'e2ee',
-            accountCryptoMaterial: { type: 'dataKey', machineKey: new Uint8Array(32) },
+            accountStorage: createSessionDraftAccountStorageFixture('e2ee', { type: 'dataKey', machineKey: new Uint8Array(32) }),
             getSessionContext: () => ({ mode: 'e2ee', encryption: sessionEncryption }),
             randomBytes: (length) => new Uint8Array(length),
         });
@@ -237,7 +251,7 @@ describe('sessionDraftEncryption', () => {
         let secretReads = 0;
         const secret = new Uint8Array(32).fill(9);
         const material = { type: 'legacy' as const, get secret() { secretReads += 1; return secret; } };
-        const cipher = createSessionDraftCipher({ accountMode: 'e2ee', accountCryptoMaterial: material,
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('e2ee', material),
             getSessionContext: () => null, randomBytes: length => new Uint8Array(length).fill(3) });
         const addresses = Array.from({ length: 20 }, (_, index) => ({ kind: 'newSession' as const,
             draftId: `00000000-0000-4000-8000-${String(index + 100).padStart(12, '0')}` }));
@@ -250,8 +264,7 @@ describe('sessionDraftEncryption', () => {
 
     it('distinguishes unavailable Session context from invalid encrypted content', async () => {
         const unavailable = createSessionDraftCipher({
-            accountMode: 'e2ee',
-            accountCryptoMaterial: { type: 'dataKey', machineKey: new Uint8Array(32) },
+            accountStorage: createSessionDraftAccountStorageFixture('e2ee', { type: 'dataKey', machineKey: new Uint8Array(32) }),
             getSessionContext: () => null,
             randomBytes: (length) => new Uint8Array(length),
         });
@@ -260,8 +273,7 @@ describe('sessionDraftEncryption', () => {
             .rejects.toBeInstanceOf(SessionDraftContextUnavailableError);
 
         const plainSession = createSessionDraftCipher({
-            accountMode: 'plain',
-            accountCryptoMaterial: { type: 'dataKey', machineKey: new Uint8Array(32) },
+            accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => ({ mode: 'plain' }),
             randomBytes: (length) => new Uint8Array(length),
         });

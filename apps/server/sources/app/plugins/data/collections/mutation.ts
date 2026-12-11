@@ -11,11 +11,12 @@ import { type PluginCollectionRelationV1 } from '@happier-dev/protocol/plugins/d
 import { type PluginDataCollectionsCapabilities } from '@happier-dev/protocol/features/payload/capabilities/pluginDataCollectionsCapabilities';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { openPluginCollectionPrivatePayloadV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { openPluginCollectionPrivatePayloadV1, PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1, type PluginCollectionContentEnvelopeV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
-import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
+import { areAccountScopedWritesAllowedForFence, type AccountScopedWrite } from "@/app/encryption/accountScopedWritePolicy";
 import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { accountSealRecipientFingerprint, sealDataKeyForAccountRecipient } from '@/app/encryption/sealToAccountRecipient';
 import { readPluginsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
@@ -43,6 +44,12 @@ import { createPluginCollectionMutationQuotaInTx, type PluginCollectionQuotaRowW
 import { collectionRecipientEnvelopeStorageAdapter, endCollectionSharingInTx, publishCollectionSharingRowsChangedInTx, readCollectionSharingAudienceInTx } from './sharingStorage';
 
 export { measurePluginCollectionStoredRowEncodedBytes } from "./quota";
+
+export function readPluginCollectionAccountScopedWrites(content: PluginCollectionContentEnvelopeV1): AccountScopedWrite[] {
+    return content.t === "encrypted" && content.k !== "collection"
+        ? [{ kind: PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1, ciphertext: content.c }]
+        : [];
+}
 
 type StoredCollectionContract = Readonly<{
     id: string;
@@ -1800,6 +1807,7 @@ type PluginCollectionMutationInTxResult =
 async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
     tx: Tx;
     accountId: string;
+    fence: ReadyAccountEncryptionTransitionFence;
     actorAccountId?: string;
     request: PluginCollectionMutationRequestV1;
     resolved: ResolvedWritableCollection;
@@ -1981,6 +1989,10 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
                 encryptionMode: resolved.encryptionMode,
                 operation,
             });
+            if (!areAccountScopedWritesAllowedForFence(input.tx, input.accountId, input.fence,
+                readPluginCollectionAccountScopedWrites(operation.content))) {
+                throw new PluginCollectionMutationOperationError("collection_content_mode_mismatch");
+            }
             const encodedContent = JSON.stringify(operation.content);
             if (encodedContent === undefined) {
                 throw new PluginCollectionMutationOperationError("collection_mutation_invalid");
@@ -2392,7 +2404,7 @@ export async function mutatePluginCollectionInTx(input: Readonly<{
         encryptionMode: fence.account.currentness.encryptionMode,
         request: input.request,
     });
-    return await mutatePluginCollectionAfterAdmissionInTx({ ...input, resolved });
+    return await mutatePluginCollectionAfterAdmissionInTx({ ...input, fence, resolved });
 }
 
 /**
@@ -2493,6 +2505,7 @@ export async function forgetPluginCollection(input: Readonly<{
             const deleted = await mutatePluginCollectionAfterAdmissionInTx({
                 tx,
                 accountId: input.accountId,
+                fence,
                 resolved,
                 deployment: readPluginsFeatureEnv(process.env).collectionLimits,
                 physicallyRetiresRequestedRow: true,

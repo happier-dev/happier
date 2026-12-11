@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import { openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -73,13 +72,12 @@ describe('buildAccountEncryptionPrivateLabelsDirective', () => {
 
         expect(directive?.items).toHaveLength(2);
         const items = directive?.items ?? [];
-        if (pqcWriterActivationEnabled) {
+        {
             expect(items.map(item => readEncryptedDataKeyEnvelopeV1Tag(
                 decodeBase64(item.label.recipients[0]?.envelope.encryptedDataKey ?? ''),
             ))).toEqual([ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG]);
         }
-        const expectedFingerprint = pqcWriterActivationEnabled ? targetAccountRecipient.bindingFingerprint
-            : computeContentPublicKeyFingerprint(targetEncryption.contentDataKey);
+        const expectedFingerprint = targetAccountRecipient.bindingFingerprint;
         expect(items.map(item => item.label.recipients)).toEqual([
             [expect.objectContaining({ accountId, envelope: expect.objectContaining({
                 recipientContentPublicKeyFingerprint: expectedFingerprint,
@@ -92,13 +90,11 @@ describe('buildAccountEncryptionPrivateLabelsDirective', () => {
         const opened = await Promise.all(items.map(async item => {
             const envelope = item.label.recipients[0]?.envelope;
             if (!envelope) return null;
-            if (pqcWriterActivationEnabled) {
+            {
                 expect(await targetEncryption.decryptEncryptionKey(envelope.encryptedDataKey)).toBeNull();
             }
-            const dataKey = pqcWriterActivationEnabled
-                ? openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope.encryptedDataKey),
-                    recipient: currentRecipient, purpose: 'private-label', kem })
-                : await targetEncryption.decryptEncryptionKey(envelope.encryptedDataKey);
+            const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope.encryptedDataKey),
+                    recipient: currentRecipient, purpose: 'private-label', kem });
             return dataKey ? openPrivateLabelV1({ binding: { entity: item.entity, field: item.field, id: item.id }, label: item.label, dataKey,
                 readPolicy: { kind: 'account-owned', contentEncryptionMode: 'e2ee' } }) : null;
         }));
@@ -107,7 +103,7 @@ describe('buildAccountEncryptionPrivateLabelsDirective', () => {
             .not.toBe(items[1]?.label.recipients[0]?.envelope.encryptedDataKey);
     });
 
-    it.runIf(pqcWriterActivationEnabled)('refuses E2EE conversion without an admitted target recipient', async () => {
+    it('refuses E2EE conversion without an admitted target recipient', async () => {
         const targetEncryption = await Encryption.create(new Uint8Array(32).fill(17));
         const label = { content: { t: 'plain' as const, v: 'Private label' }, recipientEnvelope: null };
         await expect(buildAccountEncryptionPrivateLabelsDirective({

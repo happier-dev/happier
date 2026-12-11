@@ -1,6 +1,7 @@
 import { BoundReviewCommentEventSensitiveEnvelopeV1Schema, ReviewCommentAccountEncryptionMigrationInventoryResponseV1Schema, openReviewCommentEventSensitiveEnvelopeV1, openReviewCommentSensitiveMigrationSourceV1, bindReviewCommentEventSensitiveEnvelopeV1, reviewCommentEventSensitiveBindingMatchesV1, sealReviewCommentEventSensitiveEnvelopeV1, sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1, type BoundReviewCommentEventSensitiveEnvelopeV1, type ReviewCommentAccountEncryptionMigrationInventoryResponseV1, type ReviewCommentSensitiveMigrationSourceV1 } from '@happier-dev/protocol/reviews/comments/content';
 import { ReviewCommentEventV1Schema, type ReviewCommentEventV1 } from '@happier-dev/protocol/reviews/comments/v1';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { isAccountScopedBlobCiphertextForKind, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import type { StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 
 export type ReviewCommentAccountEncryptionMigrationDirectiveInputV1 =
@@ -24,8 +25,8 @@ export type ReviewCommentAccountEncryptionMigrationDirectiveInputV1 =
     }>;
 
 function requireTargetMaterial(
-    material: AccountScopedCryptoMaterial | undefined,
-): AccountScopedCryptoMaterial {
+    material: AccountScopedContentCryptoMaterial | undefined,
+): AccountScopedContentCryptoMaterial {
     if (!material) {
         throw new Error('review_comment_migration_target_material_unavailable');
     }
@@ -79,7 +80,8 @@ async function openEventDetails(params: Readonly<{
     item: ReviewCommentAccountEncryptionMigrationInventoryResponseV1[
         'items'
     ][number]['events'][number];
-    sourceMaterial?: AccountScopedCryptoMaterial;
+    sourceMaterial?: AccountScopedContentCryptoMaterial;
+    readSourceHistory: () => Promise<RecoverySelectedResealHistory | null>;
     openLegacyCiphertext?: (ciphertext: string) => Promise<unknown | null>;
 }>): Promise<Readonly<{
     details: ReviewCommentEventV1['event'];
@@ -98,12 +100,19 @@ async function openEventDetails(params: Readonly<{
             requestBinding: bound.binding.requestBinding,
         };
     }
-    const opened = openReviewCommentEventSensitiveEnvelopeV1({
+    const open = (predecessorHistory?: RecoverySelectedResealHistory) => openReviewCommentEventSensitiveEnvelopeV1({
         event: params.item.event,
         bound,
         mode: bound.sensitive.t === 'encrypted' ? 'e2ee' : 'plain',
         material: params.sourceMaterial,
+        predecessorHistory,
     });
+    let opened = open();
+    if (opened.status === 'locked' && opened.reason === 'content_unreadable' && bound.sensitive.t === 'encrypted'
+        && isAccountScopedBlobCiphertextForKind({ kind: 'review_comment_event_sensitive', ciphertext: bound.sensitive.c })) {
+        const history = await params.readSourceHistory();
+        if (history) opened = open(history);
+    }
     if (opened.status !== 'available') {
         throw new Error('review_comment_migration_event_source_locked');
     }
@@ -117,8 +126,10 @@ export async function buildReviewCommentAccountEncryptionMigrationDirective(
     params: Readonly<{
         toMode: 'plain' | 'e2ee';
         inventory: ReviewCommentAccountEncryptionMigrationInventoryResponseV1;
-        sourceMaterial?: AccountScopedCryptoMaterial;
-        targetMaterial?: AccountScopedCryptoMaterial;
+        sourceMaterial?: AccountScopedContentCryptoMaterial;
+        targetMaterial?: AccountScopedContentCryptoMaterial;
+        targetWritePolicy?: AdmittedAccountWritePolicy;
+        readPredecessorHistory?: () => Promise<RecoverySelectedResealHistory | null>;
         openLegacyCiphertext?: (ciphertext: string) => Promise<unknown | null>;
         randomBytes: (length: number) => Uint8Array;
     }>,
@@ -130,79 +141,95 @@ export async function buildReviewCommentAccountEncryptionMigrationDirective(
     if (inventory.items.length === 0) {
         return { action: 'assert_empty' };
     }
-    const targetMaterial = params.toMode === 'e2ee'
-        ? requireTargetMaterial(params.targetMaterial)
+    const target = params.toMode === 'e2ee' && params.targetWritePolicy
+        ? { material: requireTargetMaterial(params.targetMaterial), writePolicy: params.targetWritePolicy }
         : null;
-    const items = [];
-    for (const item of inventory.items) {
-        const opened = await openReviewCommentSensitiveMigrationSourceV1({
-            structural: item.structural,
-            source: item.sensitiveSource,
-            material: params.sourceMaterial,
-            openLegacyCiphertext: params.openLegacyCiphertext,
-        });
-        if (opened.status !== 'available') {
-            throw new Error('review_comment_migration_source_locked');
-        }
-        const sensitive = splitReviewCommentV1(opened.comment).sensitive;
-        const targetSensitiveEnvelope = params.toMode === 'plain'
-            ? sealReviewCommentSensitiveEnvelopeV1({
+    if (params.toMode === 'e2ee' && !target) throw new Error('review_comment_migration_target_material_unavailable');
+    const sourceHistory = createRecoverySelectedResealHistoryReader(params.readPredecessorHistory);
+    try {
+        const items = [];
+        for (const item of inventory.items) {
+            const open = (predecessorHistory?: RecoverySelectedResealHistory) => openReviewCommentSensitiveMigrationSourceV1({
                 structural: item.structural,
-                sensitive,
-                mode: 'plain',
-            })
-            : sealReviewCommentSensitiveEnvelopeV1({
-                structural: item.structural,
-                sensitive,
-                mode: 'e2ee',
-                material: targetMaterial!,
-                randomBytes: params.randomBytes,
-            });
-        const events = [];
-        for (const sourceEvent of item.events) {
-            const openedEvent = await openEventDetails({
-                item: sourceEvent,
-                sourceMaterial: params.sourceMaterial,
+                source: item.sensitiveSource,
+                material: params.sourceMaterial,
                 openLegacyCiphertext: params.openLegacyCiphertext,
+                predecessorHistory,
             });
-            const sensitive = params.toMode === 'plain'
-                ? sealReviewCommentEventSensitiveEnvelopeV1({
-                    payload: {
-                        v: 1,
-                        requestBinding: openedEvent.requestBinding,
-                        details: openedEvent.details,
-                    },
+            let opened = await open();
+            if (opened.status === 'locked' && opened.reason === 'content_unreadable' && item.sensitiveSource.layout === 'canonical_v1'
+                && item.sensitiveSource.envelope.t === 'encrypted' && isAccountScopedBlobCiphertextForKind({
+                    kind: 'review_comment_sensitive', ciphertext: item.sensitiveSource.envelope.c,
+                })) {
+                const history = await sourceHistory.read();
+                if (history) opened = await open(history);
+            }
+            if (opened.status !== 'available') {
+                throw new Error('review_comment_migration_source_locked');
+            }
+            const sensitive = splitReviewCommentV1(opened.comment).sensitive;
+            const targetSensitiveEnvelope = !target
+                ? sealReviewCommentSensitiveEnvelopeV1({
+                    structural: item.structural,
+                    sensitive,
                     mode: 'plain',
                 })
-                : sealReviewCommentEventSensitiveEnvelopeV1({
-                    payload: {
-                        v: 1,
-                        requestBinding: openedEvent.requestBinding,
-                        details: openedEvent.details,
-                    },
+                : sealReviewCommentSensitiveEnvelopeV1({
+                    structural: item.structural,
+                    sensitive,
                     mode: 'e2ee',
-                    material: targetMaterial!,
+                    ...target,
                     randomBytes: params.randomBytes,
                 });
-            events.push({
-                eventId: sourceEvent.event.eventId,
-                expectedSensitiveEnvelope: sourceEvent.sensitiveEnvelope,
-                targetSensitiveEnvelope:
-                    bindReviewCommentEventSensitiveEnvelopeV1({
-                        event: sourceEvent.event,
-                        requestBinding: openedEvent.requestBinding,
-                        sensitive,
-                    }),
+            const events = [];
+            for (const sourceEvent of item.events) {
+                const openedEvent = await openEventDetails({
+                    item: sourceEvent,
+                    sourceMaterial: params.sourceMaterial,
+                    readSourceHistory: sourceHistory.read,
+                    openLegacyCiphertext: params.openLegacyCiphertext,
+                });
+                const sensitive = !target
+                    ? sealReviewCommentEventSensitiveEnvelopeV1({
+                        payload: {
+                            v: 1,
+                            requestBinding: openedEvent.requestBinding,
+                            details: openedEvent.details,
+                        },
+                        mode: 'plain',
+                    })
+                    : sealReviewCommentEventSensitiveEnvelopeV1({
+                        payload: {
+                            v: 1,
+                            requestBinding: openedEvent.requestBinding,
+                            details: openedEvent.details,
+                        },
+                        mode: 'e2ee',
+                        ...target,
+                        randomBytes: params.randomBytes,
+                    });
+                events.push({
+                    eventId: sourceEvent.event.eventId,
+                    expectedSensitiveEnvelope: sourceEvent.sensitiveEnvelope,
+                    targetSensitiveEnvelope:
+                        bindReviewCommentEventSensitiveEnvelopeV1({
+                            event: sourceEvent.event,
+                            requestBinding: openedEvent.requestBinding,
+                            sensitive,
+                        }),
+                });
+            }
+            items.push({
+                commentId: item.structural.id,
+                expectedServerRevision: item.structural.serverRevision,
+                expectedBodyVersion: item.structural.bodyVersion,
+                expectedSensitiveSource: item.sensitiveSource,
+                targetSensitiveEnvelope,
+                events,
             });
         }
-        items.push({
-            commentId: item.structural.id,
-            expectedServerRevision: item.structural.serverRevision,
-            expectedBodyVersion: item.structural.bodyVersion,
-            expectedSensitiveSource: item.sensitiveSource,
-            targetSensitiveEnvelope,
-            events,
-        });
+        return { action: 'migrate', items };
+    } finally {
+        sourceHistory.dispose();
     }
-    return { action: 'migrate', items };
 }

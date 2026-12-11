@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
@@ -68,7 +69,7 @@ describe('CLI activity compatibility awareness', () => {
     const recapCredentials = encrypted ? { token: credentials.token, encryption: { type: 'legacy' as const, secret } } : credentials;
     const crypto = encrypted ? { mode: 'e2ee' as const, ctx: { encryptionKey: secret, encryptionVariant: 'legacy' as const } }
       : { mode: 'plain' as const, ctx: null };
-    const fields = buildSessionMetadataEnvelopeFields({ credentials: recapCredentials, accountEncryptionMode: encrypted ? 'e2ee' : 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: encrypted ? 'e2ee' : 'plain', accountScopedWriteV2At: null }), credentials: recapCredentials, accountEncryptionMode: encrypted ? 'e2ee' : 'plain',
       ...(encrypted ? { storedContentMode: 'e2ee' as const, encryptionKey: secret, encryptionVariant: 'legacy' as const }
         : { storedContentMode: 'plain' as const }),
       metadata: { path: '/repo', host: 'host', work: { memoryEnabled: true } }, agentState: {} });
@@ -114,7 +115,7 @@ describe('CLI activity compatibility awareness', () => {
   it('backfills display through the ordinary Account status Action using its captured Home and token', async () => {
     const credentials = terminalCredentials;
     const home = 'https://status-home.example';
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       metadata: { path: '/retained/workspace', host: 'retained-host', summary: { text: 'Retained status', updatedAt: 1 } }, agentState: {} });
     let row = createSessionRecordFixture({ id: sessionId, share: null, encryptionMode: 'plain', metadataLayoutVersion: 1,
       metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: fields.agentState,
@@ -152,7 +153,7 @@ describe('CLI activity compatibility awareness', () => {
     expect(axios.get).toHaveBeenCalledTimes(4);
   });
   function fullOwnerStatusRow() {
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       metadata: { path: '/retained/workspace', host: 'host', summary: { text: 'Full status fallback', updatedAt: 1 } }, agentState: {} });
     return createSessionRecordFixture({ id: sessionId, share: null, encryptionMode: 'plain', metadataLayoutVersion: 1,
       metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: fields.agentState,

@@ -1,3 +1,5 @@
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
   buildProviderAccountUsageRecordId,
   sealProviderAccountUsageSnapshot,
@@ -19,6 +21,8 @@ import {
   type ProviderAccountUsageHydrationSource,
 } from './hydration';
 import { createProviderAccountUsageStore } from './store';
+
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 const qualifiedService: QualifiedConnectedAccountServiceRef = {
   pluginId: 'happier.agent.codex',
@@ -114,7 +118,7 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
         return { source, recordId: row.snapshot.recordId, providerAccountId: row.snapshot.recordKey.accountSubjectId,
           fetchedAt: row.snapshot.fetchedAtMs, staleAfterMs: row.snapshot.staleAfterMs };
       },
-      api: { getAccountEncryptionMode: async () => 'plain', readProviderAccountUsageRecord: readRecord },
+      api: { currentnessRequest: createAccountEncryptionCurrentnessRequestFixture({ token: 'token', encryption: null }), readProviderAccountUsageRecord: readRecord },
       credentials: { token: 'token', encryption: null },
       store,
       resolveUsageIdentity: resolveService,
@@ -167,7 +171,7 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
     const hydrate = () => hydrateProviderAccountUsageStoreFromCurrentSources({
       sources: [v4HydrationSource()],
       resolveRecordIdForSource: source => resolveQualifiedProviderAccountUsageSourceV4({ token: 'token', source }),
-      api: { getAccountEncryptionMode: async () => 'plain',
+      api: { currentnessRequest: createAccountEncryptionCurrentnessRequestFixture({ token: 'token', encryption: null }),
         readProviderAccountUsageRecord: ({ recordId }) => readQualifiedProviderAccountUsageRecordV4({ token: 'token', recordId }) },
       credentials: { token: 'token', encryption: null }, store, nowMs: snapshot.fetchedAtMs + 1,
     });
@@ -204,7 +208,8 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
     };
     const snapshot = { ...base, providerId: recordKey.providerId, recordKey, recordId: buildProviderAccountUsageRecordId(recordKey) };
     const secret = new Uint8Array(32).fill(9);
-    const sealed = sealProviderAccountUsageSnapshot({ snapshot, material: { type: 'legacy', secret },
+    const credentials = { token: 'token', encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret } };
+    const sealed = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot, material: { type: 'legacy', secret },
       randomBytes: (length) => new Uint8Array(length).fill(7) });
     const store = createProviderAccountUsageStore();
     const result = await hydrateProviderAccountUsageStoreFromCurrentSources({
@@ -215,7 +220,7 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
       } : null,
       resolveRecordIdForSource: async (source) => ({ source, recordId: snapshot.recordId,
         providerAccountId: 'acct-work', fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs }),
-      api: { getAccountEncryptionMode: async () => mode,
+      api: { currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(credentials),
         readProviderAccountUsageRecord: async () => ({
           content: mode === 'plain' ? { t: 'plain' as const, v: snapshot }
             : { t: 'encrypted' as const, c: sealed.ciphertext },
@@ -223,7 +228,7 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
           sources: [qualifiedGroupSource],
         }),
       },
-      credentials: { token: 'token', encryption: { type: 'legacy', secret } }, store, nowMs: 1_001,
+      credentials, store, nowMs: 1_001,
     });
     expect(store.resolveBySource(localGroupSource)?.recordId ?? null).toBe(expectedHydrated ? snapshot.recordId : null);
     expect(result.dispositions[0]?.status).toBe(expectedHydrated ? 'hydrated_fresh' : 'ownership_unproven');
@@ -252,7 +257,7 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
         staleAfterMs: snapshot.staleAfterMs,
       }),
       api: {
-        getAccountEncryptionMode: async () => 'plain' as const,
+        currentnessRequest: createAccountEncryptionCurrentnessRequestFixture({ token: 'token', encryption: null }),
         readProviderAccountUsageRecord,
       },
       credentials: { token: 'token', encryption: null },
@@ -288,7 +293,7 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
         staleAfterMs: snapshot.staleAfterMs,
       }),
       api: {
-        getAccountEncryptionMode: async () => 'plain' as const,
+        currentnessRequest: createAccountEncryptionCurrentnessRequestFixture({ token: 'token', encryption: null }),
         readProviderAccountUsageRecord: async () => ({
           content: { t: 'plain' as const, v: snapshot },
           metadata: {
@@ -311,7 +316,7 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
     expect(store.listSnapshots()).toEqual([]);
   });
 
-  it.each(['before', 'after'] as const)('opens the V4 encrypted record %s recovery rotation', async rotation => {
+  it.each(['before', 'after', 'root_only'] as const)('opens the V4 encrypted record %s recovery rotation', async rotation => {
     const snapshot = {
       ...createSnapshot(),
       recoveryCreditDetails: { grant: { remainingCount: 2, appliesToProviderLimitIds: ['weekly'], unavailableReason: 'cooldown' as const } },
@@ -326,12 +331,31 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
       publicKey: new Uint8Array(32).fill(8),
       machineKey: new Uint8Array(32).fill(7),
     };
-    const sealed = sealProviderAccountUsageSnapshot({
+    const rotated = rotation === 'root_only';
+    const contentRoot = new Uint8Array(32).fill(19);
+    const credentials = { token: 'token', encryption: rotation === 'before' ? encryption : rotated
+      ? { type: 'rotatedContent' as const, contentRoot, recoveryLocator: new Uint8Array(32).fill(10) }
+      : { type: 'legacy' as const, secret: new Uint8Array(32).fill(9), recoveryLocator: new Uint8Array(32).fill(10),
+          legacyContentKey: encryption.machineKey } };
+    const selected = rotated ? createSnapshot() : snapshot;
+    const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const sealed = rotated ? { ciphertext: sealAccountScopedBlobCiphertext({ kind: 'provider_account_usage_snapshot',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+        material: { type: 'contentRoot', contentRoot }, payload: selected, randomBytes: length => new Uint8Array(length).fill(6) }),
+      subscription: undefined, recoveryCreditDetails: undefined }
+      : sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy,
       material: encryption,
       snapshot,
       randomBytes: (length) => new Uint8Array(length).fill(6),
     });
     const store = createProviderAccountUsageStore();
+    const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
+    const currentnessRequest = rotated ? async () => {
+      const fingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot));
+      return { status: 200, data: { mode: 'e2ee', version: 1, updatedAt: 2, signingKeyFingerprint: null, settingsVersion: 1,
+        contentKeyFingerprint: fingerprint, rotatedContentKeyFingerprint: fingerprint, accountScopedWriteV2At: 1 } };
+    } : createAccountEncryptionCurrentnessRequestFixture(credentials);
 
     const result = await hydrateProviderAccountUsageStoreFromCurrentSources({
       sources: [v4HydrationSource()],
@@ -343,7 +367,7 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
         staleAfterMs: snapshot.staleAfterMs,
       }),
       api: {
-        getAccountEncryptionMode: async () => 'e2ee' as const,
+        currentnessRequest,
         readProviderAccountUsageRecord: async () => ({
           content: { t: 'encrypted' as const, c: sealed.ciphertext, subscription: sealed.subscription, recoveryCreditDetails: sealed.recoveryCreditDetails },
           metadata: {
@@ -354,18 +378,15 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
           sources: [qualifiedGroupSource],
         }),
       },
-      credentials: { token: 'token', encryption: rotation === 'before' ? encryption : {
-        type: 'legacy', secret: new Uint8Array(32).fill(9), recoveryLocator: new Uint8Array(32).fill(10),
-        legacyContentKey: encryption.machineKey,
-      } },
+      credentials,
       store,
       nowMs: snapshot.fetchedAtMs + 1,
     });
 
     expect(result.hydratedRecordIds).toEqual([snapshot.recordId]);
     expect(store.resolveBySource(localGroupSource)?.recordId).toBe(snapshot.recordId);
-    expect(store.resolveBySource(localGroupSource)?.subscription).toEqual(snapshot.subscription);
-    expect(store.resolveBySource(localGroupSource)?.recoveryCreditDetails).toEqual(snapshot.recoveryCreditDetails);
+    expect(store.resolveBySource(localGroupSource)?.subscription).toEqual(selected.subscription);
+    expect(store.resolveBySource(localGroupSource)?.recoveryCreditDetails).toEqual(selected.recoveryCreditDetails);
   });
 
   it('hydrates future-dated evidence as stale and schedules a bounded refresh', async () => {
@@ -386,7 +407,7 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
         staleAfterMs: snapshot.staleAfterMs,
       }),
       api: {
-        getAccountEncryptionMode: async () => 'plain' as const,
+        currentnessRequest: createAccountEncryptionCurrentnessRequestFixture({ token: 'token', encryption: null }),
         readProviderAccountUsageRecord: async () => ({
           content: { t: 'plain' as const, v: snapshot },
           metadata: {

@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 // Load the Account fixture before modules that depend on its platform boundaries.
 import { ACCOUNT_ID, ACCOUNT_TOKEN, type SyncAccountChangeCatchUpHarness, type SyncAccountChangeWakeSchedulingHarness, accountChangeWake, changesResponse, domainHttp, jsonResponse, restoreTestAccount, sockets, loadTestSync } from './accountChangeCatchUpTestFixture';
 import { describe, expect, it, vi } from 'vitest';
@@ -35,7 +36,7 @@ describe('sync AccountChange catch-up projection · Session drafts', () => {
         const scope = getActiveServerAccountScope();
         if (!scope) throw new Error('Expected restored draft Account');
         const values = new Map<string, string>();
-        const cipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => ({ mode: 'plain' }), randomBytes: length => new Uint8Array(length) });
         const author = drafts.createSessionDraftRepository({ syncEnabled: false, cipher,
             storage: { getString: key => values.get(key), getAllKeys: () => [...values.keys()], set: (key, value) => values.set(key, value), delete: key => values.delete(key) } });
@@ -168,7 +169,7 @@ describe('sync AccountChange catch-up projection · Session drafts', () => {
         const address = { kind: 'session' as const, sessionId: 'cold-draft-session' };
         await authorEncryption.initializeSessions(new Map([[address.sessionId, null]]));
         const sessionEncryption = authorEncryption.getSessionEncryption(address.sessionId)!;
-        const cipher = createSessionDraftCipher({ accountMode: 'e2ee', accountCryptoMaterial: { type: 'legacy', secret },
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('e2ee', { type: 'legacy', secret }),
             getSessionContext: () => ({ mode: 'e2ee', encryption: sessionEncryption }), randomBytes: length => new Uint8Array(length) });
         const values = new Map<string, string>();
         const author = createSessionDraftRepository({ cipher, syncEnabled: false,

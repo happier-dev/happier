@@ -1,4 +1,4 @@
-import { assertPluginAccountSettingsContentForModeV1, PluginAccountSettingsContentV1Schema, PluginAccountSettingsMutationRequestV1Schema, type PluginAccountSettingsContentV1 } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
+import { assertPluginAccountSettingsContentForModeV1, PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1, PluginAccountSettingsContentV1Schema, PluginAccountSettingsMutationRequestV1Schema, type PluginAccountSettingsContentV1 } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -56,6 +56,9 @@ const pluginDeclarativeSettingsDomain: ReservedAccountScopedKvRowDomain<PluginDe
         assertEnvelopeForMode: (envelope, mode) => {
             assertPluginAccountSettingsContentForModeV1(envelope, mode);
         },
+        readAccountScopedCiphertext: envelope => envelope.t === "encrypted"
+            ? { kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1, ciphertext: envelope.c }
+            : null,
     });
 
 /**

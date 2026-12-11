@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -42,7 +43,7 @@ async function authorityFixture(initialMode: 'plain' | 'e2ee' = 'plain') {
     content: initialMode === 'plain'
       ? sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain',
         payload: { v: 1, values: { token: 'private-token' } }, randomBytes: length => new Uint8Array(length) })
-      : sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', material,
+      : sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee', material,
         payload: { v: 1, values: { token: 'private-token' } }, randomBytes: length => new Uint8Array(length) }), metadata: { scopes: [] } };
   const attempts = createConnectedAccountAttemptTransactionApiBoundary();
   const server = createServer(async (request, response) => {

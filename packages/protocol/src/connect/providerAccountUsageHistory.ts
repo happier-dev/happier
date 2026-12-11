@@ -3,16 +3,17 @@ export * from './providerAccountUsagePageProjection.js';
 import { getProviderAccountUsageQuotaPageFactsV1, getProviderAccountUsageQuotaHistoryV1, type PackedProviderAccountUsagePageProjectionV1Schema,
   type ProviderAccountUsagePageProjectionV1, type StoredProviderAccountUsagePageProjectionV1Schema } from './providerAccountUsagePageProjection.js';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from './qualifiedConnectedAccountsV4QueryCodec.js';
-import { serializeProviderAccountUsageSnapshotMaterialV1 } from './providerAccountUsagePrimitives.js';
+import { ProviderAccountUsageReadErrorV1, serializeProviderAccountUsageSnapshotMaterialV1 } from './providerAccountUsagePrimitives.js';
 import { parseBuiltInLegacyProviderAccountUsageSnapshotV1 } from './legacyConnectedServiceCompatibility.js';
 export { ProviderAccountUsageHistoryCursorV1Schema, ProviderAccountUsageHistoryWitnessV1Schema } from './providerAccountUsagePrimitives.js';
 import { QualifiedProviderAccountUsageRecordResponseV4Schema } from './qualifiedConnectedAccountProjectionsV4.js';
 import { deriveProviderAccountUsageEarlierWindowCurves, deriveProviderAccountUsagePace, deriveProviderAccountUsageUnusedCapacity, ProviderAccountUsageDerivationOperands, resolveProviderAccountUsagePaceWindow,
   type ProviderAccountUsageRecentHistoryRangesV1 } from './deriveProviderAccountUsagePace.js';
 import type { UsagePacingTargetsV1Schema } from '../account/settings/usagePacingPreferencesV1.js';
-import type { AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
+import type { AccountScopedContentCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import type { ProviderAccountUsageSnapshotV1 } from './providerAccountUsagePrimitives.js';
-import { createProviderAccountUsageEncryptedContentOpenerV4 } from './accountUsage.js';
+import { createProviderAccountUsageEncryptedContentOpenerV4, hasProviderAccountUsageEncryptedContentPurposeV4 } from './accountUsage.js';
 import type { ProviderAccountSubscriptionMonthlyPriceV1 } from './accountSubscription.js';
 import { PROVIDER_ACCOUNT_USAGE_DAY_MS, type ProviderAccountUsageDaySummaryV1 } from './providerAccountUsageDaySummary.js';
 import {
@@ -166,24 +167,20 @@ function appendCoalescedHistory(previous: z.infer<typeof OpenedProviderAccountUs
   return { entries: [...prefix.slice(0, -2), ...frontier.entries], nextCursor: frontier.nextCursor };
 }
 
-export class ProviderAccountUsageReadErrorV1 extends Error {
-  constructor(readonly code: 'provider_account_usage_content_mode_mismatch' | 'provider_account_usage_content_unavailable' | 'provider_account_usage_identity_mismatch') {
-    super(code);
-    this.name = 'ProviderAccountUsageReadErrorV1';
-  }
-}
+export { ProviderAccountUsageReadErrorV1 } from './providerAccountUsagePrimitives.js';
 
-export function openProviderAccountUsageRecordV4(input: Readonly<{ recordId: string; enteredMonthlyPrice?: ProviderAccountSubscriptionMonthlyPriceV1; accountMode: 'plain' | 'e2ee'; material?: AccountScopedCryptoMaterial; record: unknown }>): ProviderAccountUsageSnapshotV1 {
+export function openProviderAccountUsageRecordV4(input: UsageRecordOpenScope & Readonly<{ enteredMonthlyPrice?: ProviderAccountSubscriptionMonthlyPriceV1; record: unknown }>): ProviderAccountUsageSnapshotV1 {
   const record = QualifiedProviderAccountUsageRecordResponseV4Schema.parse(input.record);
   return createAdmittedUsageRecordOpener(input, input.enteredMonthlyPrice)(record);
 }
 
-type UsageRecordOpenScope = Readonly<{ recordId: string; accountMode: 'plain' | 'e2ee'; material?: AccountScopedCryptoMaterial }>;
+type UsageRecordOpenScope = Readonly<{ recordId: string; accountMode: 'plain' | 'e2ee'; material?: AccountScopedContentCryptoMaterial;
+  predecessorHistory?: RecoverySelectedResealHistory | null }>;
 
 /** Exact pages already admitted their envelopes at HTTP. Authenticate and validate every payload here. */
-function createAdmittedUsageRecordOpener({ recordId, accountMode, material }: UsageRecordOpenScope,
+function createAdmittedUsageRecordOpener({ recordId, accountMode, material, predecessorHistory }: UsageRecordOpenScope,
   enteredMonthlyPrice?: ProviderAccountSubscriptionMonthlyPriceV1) {
-  const openEncrypted = accountMode === 'e2ee' && material ? createProviderAccountUsageEncryptedContentOpenerV4(material) : undefined;
+  const openEncrypted = accountMode === 'e2ee' && material ? createProviderAccountUsageEncryptedContentOpenerV4(material, predecessorHistory) : undefined;
   return (record: AdmittedUsageHistoryPage['entries'][number]['record']): ProviderAccountUsageSnapshotV1 => {
     if ((accountMode === 'plain') !== (record.content.t === 'plain')) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_mode_mismatch');
     let snapshot: ProviderAccountUsageSnapshotV1 | null;
@@ -193,7 +190,8 @@ function createAdmittedUsageRecordOpener({ recordId, accountMode, material }: Us
     } else {
       snapshot = openEncrypted?.(record.content) ?? null;
     }
-    if (!snapshot) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
+    if (!snapshot) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable',
+      record.content.t === 'encrypted' && hasProviderAccountUsageEncryptedContentPurposeV4(record.content));
     if (snapshot.recordId !== recordId || snapshot.fetchedAtMs !== record.metadata.fetchedAt || snapshot.staleAfterMs !== record.metadata.staleAfterMs) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
     return projectProviderAccountUsageEnteredPriceV1(snapshot, enteredMonthlyPrice);
   };
@@ -227,4 +225,33 @@ export function createProviderAccountUsageHistoryEntryOpenerV4(scope: UsageRecor
 
 export function openProviderAccountUsageHistoryPageV4(input: UsageRecordOpenScope & Readonly<{ page: AdmittedUsageHistoryPage }>): z.infer<typeof OpenedProviderAccountUsageHistoryPageV1Schema> {
   return { entries: input.page.entries.map(createProviderAccountUsageHistoryEntryOpenerV4(input)), nextCursor: input.page.nextCursor };
+}
+
+/** One finite Usage acquisition borrows recovery custody only after an unreadable sealed row. */
+export function createProviderAccountUsageRecoveryReader(
+  readPredecessorHistory: (() => Promise<RecoverySelectedResealHistory | null>) | undefined,
+) {
+  const historyReader = createRecoverySelectedResealHistoryReader(readPredecessorHistory);
+  let retired = false;
+  let history: RecoverySelectedResealHistory | null = null;
+  return {
+    async open<T>(read: (history?: RecoverySelectedResealHistory) => T | Promise<T>): Promise<T> {
+      const attemptedHistory = history;
+      try {
+        return await read(attemptedHistory ?? undefined);
+      } catch (error) {
+        if (retired || !readPredecessorHistory || attemptedHistory
+          || !(error instanceof ProviderAccountUsageReadErrorV1) || !error.predecessorHistoryCandidate) throw error;
+        const predecessor = await historyReader.read();
+        if (!retired) history = predecessor;
+        if (retired || !predecessor) throw error;
+        return await read(predecessor);
+      }
+    },
+    dispose() {
+      retired = true;
+      historyReader.dispose();
+      history = null;
+    },
+  };
 }

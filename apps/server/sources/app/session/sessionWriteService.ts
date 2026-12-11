@@ -1,3 +1,6 @@
+import type { ReadyAccountEncryptionTransitionFence } from '@/app/encryption/accountEncryptionTransition';
+import { areAccountScopedWritesAllowedForFencedRow, readAccountScopedTargetWritesRejectionInTx } from '@/app/encryption/accountScopedWritePolicy';
+import { readSessionOwnerContentWrites } from '@/app/session/metadata/sessionOwnerContentWrites';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, type AccountDisplayProfileRow } from "@/app/account/profile/accountDisplayProfile";
 import { publishSessionUsageLimitWaitInTx } from './metadata/sessionUsageLimitWait';
 import { createHash } from 'node:crypto';
@@ -409,6 +412,7 @@ export async function migrateSessionAccountEncryptionInTx(
         fromMode: "plain" | "e2ee";
         toMode: "plain" | "e2ee";
         directive: unknown;
+        fence?: ReadyAccountEncryptionTransitionFence;
     }>,
 ): Promise<SessionAccountEncryptionMigrationInTxResult> {
     const directiveResult =
@@ -448,6 +452,10 @@ export async function migrateSessionAccountEncryptionInTx(
         }
     }
 
+    const writes = directive.items.flatMap(item => readSessionOwnerContentWrites(item.ownerMetadata, item.ownerDisplay));
+    if (await readAccountScopedTargetWritesRejectionInTx(params.tx, params.accountId, params.toMode, writes, params.fence)) {
+        return { status: "invalid_content" };
+    }
     const rowsById = new Map(
         rows.map((row) => [row.id, row]),
     );
@@ -5356,6 +5364,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             encryptionMode: true,
             contentPublicKey: true,
             contentPublicKeySig: true,
+            accountScopedWriteV2At: true,
         },
     });
     if (!account) {
@@ -5485,6 +5494,9 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         ) {
             return toOwnerMigrationConflict(current);
         }
+        if (!areAccountScopedWritesAllowedForFencedRow(account, readSessionOwnerContentWrites(
+            params.target.ownerMetadata, admittedDisplay?.owner,
+        ))) return { ok: false, error: 'invalid-params' };
         const updated = await tx.session.updateMany({
             where: {
                 id: params.sessionId,
@@ -5732,16 +5744,23 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             envelope: params.ownerMetadata,
             accountMode: accountCurrentness.currentness.encryptionMode,
         });
-    const nextAgentStateVersion = agentStateChanged
-        ? params.agentState.expectedVersion + 1
-        : current.agentStateVersion;
-    const previousDisplay = params.mode === 'shared_editor' && admittedDisplay
+    const previousDisplay = admittedDisplay && (params.mode === 'shared_editor' || admittedDisplay.owner?.t === 'encrypted')
         ? projectSessionDisplayForRecipient({
             session: { ...current, accountId: access.sessionOwnerId },
             recipient: { type: 'owner', accountId: access.sessionOwnerId,
                 accountMode: accountCurrentness.currentness.encryptionMode },
         })
         : undefined;
+    const previousOwnerDisplay = previousDisplay?.owner;
+    const suppliedOwnerDisplay = admittedDisplay?.owner;
+    const ownerDisplayChanged = suppliedOwnerDisplay?.t === 'encrypted'
+        && (previousOwnerDisplay?.t !== 'encrypted' || previousOwnerDisplay.c !== suppliedOwnerDisplay.c);
+    if (params.mode !== 'shared_editor' && !areAccountScopedWritesAllowedForFencedRow(account, readSessionOwnerContentWrites(
+        ownerMetadataChanged ? params.ownerMetadata : undefined, ownerDisplayChanged ? suppliedOwnerDisplay : undefined,
+    ))) return { ok: false, error: 'invalid-params' };
+    const nextAgentStateVersion = agentStateChanged
+        ? params.agentState.expectedVersion + 1
+        : current.agentStateVersion;
     const nextDisplayProjectionV1 = admittedDisplay ? JSON.stringify({
         ...admittedDisplay,
         ...(params.mode === 'shared_editor' && previousDisplay?.owner ? { owner: previousDisplay.owner } : {}),
@@ -5758,6 +5777,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             ...(metadataChanged ? { metadata: params.sharedMetadata.ciphertext } : {}),
             metadataVersion: nextMetadataVersion,
             ...(ownerMetadataChanged ? { ownerMetadata: JSON.stringify(params.ownerMetadata) } : {}),
+            metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
             ...(agentStateChanged ? { agentState: params.agentState.ciphertext, agentStateVersion: nextAgentStateVersion } : {}),
             ...(params.mode === "owner" && params.projectKey !== undefined
                 ? { projectKey: params.projectKey, projectKeyNone: params.projectKey === null } : {}),

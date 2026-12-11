@@ -1,4 +1,3 @@
-import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { randomBytes } from 'node:crypto';
 import axios from 'axios';
 import type { Socket } from 'socket.io-client';
@@ -11,6 +10,7 @@ import { ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1, projectActionOperationSna
 import { isDeploymentTargetLinkActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { emitSocketWithAck } from '@/session/transport/shared/socketAck';
@@ -91,12 +91,12 @@ export function createActionOperationSnapshotPublisher(input: Readonly<{
             }
             return true;
         }
-        const material = resolveCliAccountScopedCryptoMaterial(credentials);
-        if (!material) return false;
+        const storage = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: input.serverBaseUrl });
+        if (storage.mode !== 'e2ee') return false;
         for (const snapshot of admitted) {
             if (!await publish({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-                writeRule: 'predecessor',
-                kind: 'action_operation_snapshot', material, payload: outward(snapshot),
+                writePolicy: storage.admittedWritePolicy,
+                kind: 'action_operation_snapshot', material: storage.material, payload: outward(snapshot),
                 randomBytes: (length) => new Uint8Array(randomBytes(length)),
             }) })) return false;
         }

@@ -7,7 +7,6 @@ import { PatchSessionDataKeyEnvelopesResultV1Schema, PatchSessionDataKeyEnvelope
 import { SessionInitialAccessDraftV1Schema } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { sealSessionDataKeyEnvelopeItemV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
 import { runSessionDataKeyPreparationPass } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass';
 import type { PatchSessionDataKeyEnvelopesV1, SessionDataKeyEnvelopeItemV1, SessionDataKeyPreparationPassResult, OperationUpdateRequiredV1, SessionAccessErrorCodeV1, SessionInitialAccessDraftV1, SessionInitialAccessMaterializedV1 } from '@happier-dev/protocol';
@@ -104,7 +103,7 @@ export async function runSessionRecipientEnvelopePass(params: Readonly<{
     prepareEntries: async items => {
       const key = await (openedKey ??= Promise.resolve(params.resolveSessionDataKey()));
       if (!key) return { entries: [], failedItemKeys: items.map(item => item.recipientAccountId) };
-      const homeId = pqcWriterActivationEnabled && items.some(item => item.currentRecipient)
+      const homeId = items.some(item => item.currentRecipient)
         ? await (home ??= fetchServerFeaturesSnapshot({ serverUrl: params.serverHttpBaseUrl, signal: params.signal })
           .then(readServerIdentityIdFromFeaturesSnapshot)) : undefined;
       const entries: Array<PatchSessionDataKeyEnvelopesV1['entries'][number]> = [];

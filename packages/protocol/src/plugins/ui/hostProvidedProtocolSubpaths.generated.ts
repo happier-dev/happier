@@ -1144,7 +1144,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient',
     '@happier-dev/protocol/crypto/keyDerivation',
     '@happier-dev/protocol/crypto/pairingProvisioning',
-    '@happier-dev/protocol/crypto/pqcWriterActivation',
     '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1',
     '@happier-dev/protocol/crypto/privateLabelSchemaV1',
     '@happier-dev/protocol/crypto/privateLabelV1',

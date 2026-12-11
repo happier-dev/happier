@@ -6,7 +6,7 @@ import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, composeProviderSettingsV1, spl
 import { loadProviderConnectionsCatalogV1, listProviderConnectionsCatalogSavedSecretRefsV1,
   readRetainedProviderConnectionsCatalogV1, rewriteProviderConnectionsCatalogSavedSecretRefsV1,
   prepareProviderConnectionImportV1, providerConnectionsSourceNeedsCleanupV1 } from './providerConnectionsCatalogV1.js';
-import { sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import { ProviderSettingsV1Schema, parseProviderSettingsV1Narrow } from '../settings/v1.js';
 import { accountSettingsParse } from '../../account/settings/accountSettings.js';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
@@ -152,7 +152,7 @@ describe('Provider connection catalog row owner', () => {
 
   it.each(['plain', 'e2ee'] as const)('preserves connection scopes and models under its own mode envelope (%s)', mode => {
     const material = mode === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(73) };
-    const content = sealProviderConnectionsContentV1({ catalog, mode, material });
+    const content = sealProviderConnectionsContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), catalog, mode, material });
     expect(openProviderConnectionsContentV1({ content, mode, material })).toEqual({ status: 'opened', catalog });
     expect(openProviderConnectionsContentV1({ content, mode: mode === 'plain' ? 'e2ee' : 'plain', material: null })).toMatchObject({
       status: 'unavailable', reason: 'account-mode-mismatch',
@@ -219,14 +219,14 @@ describe('Provider connection catalog row owner', () => {
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(73) };
     const retainedExtension = { ...catalog, futureLabel: 'retained' };
     const extendedContent = mode === 'plain' ? { t: 'plain', v: retainedExtension } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'account_provider_connections', material, payload: retainedExtension, randomBytes: length => new Uint8Array(length).fill(12),
     }) };
     expect(openProviderConnectionsContentV1({ content: extendedContent, mode, material: mode === 'plain' ? null : material }))
       .toEqual({ status: 'opened', catalog });
     const original = { ...catalog, futureCredentials: { bootstrapCredentialRef: 'secret-unknown' } };
     const content = mode === 'plain' ? { t: 'plain', v: original } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'account_provider_connections', material, payload: original, randomBytes: length => new Uint8Array(length).fill(11),
     }) };
     const diagnostics = [{ path: 'futureCredentials.bootstrapCredentialRef', reason: 'unclassified_reference' }];
@@ -467,7 +467,7 @@ describe('Provider catalog explicit connection import', () => {
     let commits = 0;
     const read = (levels?: Array<'low' | 'high'>) => loadProviderConnectionsCatalogV1({ mode: 'plain', material: null,
       readRow: async () => ({ status: 'present', revision: 5,
-        content: sealProviderConnectionsContentV1({ mode: 'plain', material: null, catalog: current }) }),
+        content: sealProviderConnectionsContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, catalog: current }) }),
       importConnection: { candidate: { ...candidate,
         manualModels: candidate.manualModels.map(model => ({ ...model, ...(levels ? { reasoningEffortLevels: levels } : {}) })) },
         isCurrent: () => true, commitCatalog: async () => { commits++; return { status: 'applied', revision: 6 }; } },

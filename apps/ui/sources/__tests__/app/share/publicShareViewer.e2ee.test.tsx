@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderScreen } from '@/dev/testkit';
 import { describe, expect, it, vi } from 'vitest';
@@ -127,6 +128,7 @@ describe('PublicShareViewerScreen (e2ee)', () => {
             crypto: {
                 encryptPayload,
                 encodeOwnerMetadata: async ownerMetadata => sealSessionOwnerMetadataEnvelopeV1({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     material: { type: 'legacy', secret: new Uint8Array(32).fill(9) }, ownerMetadata, randomBytes,
                 }),
             },

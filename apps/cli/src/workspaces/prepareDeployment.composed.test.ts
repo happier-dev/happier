@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios, { AxiosHeaders } from 'axios';
 import { validatePreparedDeploymentHead } from './prepareDeploymentValidation.composed.testkit';
 import childProcess from 'child_process';
@@ -299,7 +300,7 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
       data: { session: { ...rawSession, id: 'existing-preparation-session' } } };
     if (String(url).includes('/v1/account/entity-rows/connected-accounts/purposes')) return { status: 200,
       data: ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
-        content: sealConnectedAccountCatalogContentV1({ mode: 'plain', material: null,
+        content: sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null,
           record: emptyConnectedAccountCatalogRecordV1('purposes') }) }) };
     if (String(url).includes('/v2/account/settings/history')) return { status: 200, data: { snapshots: [] } };
     if (String(url).includes('/v2/sessions/prepare-caller')) return { status: 200,
@@ -1271,7 +1272,7 @@ describe('Prepare Session source through the canonical SCM PR owner', () => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/entity-rows/connected-accounts/purposes') { purposeReads++; return { status: 200,
         data: ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
-          content: sealConnectedAccountCatalogContentV1({ mode: 'plain', material: null,
+          content: sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null,
             record: emptyConnectedAccountCatalogRecordV1('purposes') }) }) }; }
       if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
       if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };

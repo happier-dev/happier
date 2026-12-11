@@ -1,3 +1,4 @@
+import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -7,6 +8,7 @@ import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/pr
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
     computeRunnerAuthoringCommitmentV1,
@@ -26,7 +28,6 @@ import { signAccountContentKeyBindingV1} from '@happier-dev/protocol/crypto/acco
 import { computeContentPublicKeyFingerprint} from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionDisplayProjectionV1Schema, openSessionOwnerDisplayEnvelopeV1, openSessionSharedDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions';
 import type { RunnerActivationBindingV1, RunnerEndpointFactsRecipientV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
@@ -241,12 +242,14 @@ describe('creator Runner review and materialization', () => {
         }, { ...endpointFactsContent, retiredFactsField: true,
             machine: { ...endpointFactsContent.machine, retiredMachineField: true } });
         const prepared = await prepareRunnerActivationReviewV1({
+            accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', { token: 'token', secret: encodeBase64(accountSecret, 'base64url') }),
             projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
             credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
             credentials: { token: 'token', secret: encodeBase64(accountSecret, 'base64url') }, encryption,
         });
         expect(prepared.custody.launchManifest.endpointFacts).toEqual(endpointFactsContent);
         await expect(prepareRunnerActivationReviewV1({
+            accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', { token: 'token', secret: encodeBase64(accountSecret, 'base64url') }),
             projection: { ...fixture.projection, endpointFacts: { ...fixture.projection.endpointFacts,
                 facts: { ...fixture.projection.endpointFacts.facts, activationSignature: 'A'.repeat(86) } } },
             expectedBinding: fixture.binding, preparedAuthoring,
@@ -358,7 +361,7 @@ describe('creator Runner review and materialization', () => {
         });
         const credentials = { token: 'token', secret: encodeBase64(currentSecret, 'base64url'), recoveryLocator: recipientEd25519Pk };
         const material = { type: 'contentRoot' as const, contentRoot: root };
-        const accountOwnerContent = { material, writePolicy: { accountScopedWriteV2At: 12 } };
+        const accountOwnerContent = { material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 12 }) };
         const prepareInput = {
             projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
             credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
@@ -421,7 +424,10 @@ describe('creator Runner review and materialization', () => {
             legacyContentKey: encodeBase64(encryption.getContentPrivateKey(), 'base64url'),
         };
         const material = resolveAccountScopedCryptoMaterialFromCredentials(materializationCredentials, true);
-        const accountOwnerContent = rotation === 'after' ? { material, writePolicy: { accountScopedWriteV2At: 12 } } : undefined;
+        const accountOwnerContent = {
+            material,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: rotation === 'after' ? 12 : null }),
+        };
         const signing = tweetnacl.sign.keyPair.fromSeed(accountSecret);
         const fixture = await claimedFixtureWithCreatorCustody({
             mode: 'e2ee', creatorAccountId: 'creator',
@@ -431,6 +437,7 @@ describe('creator Runner review and materialization', () => {
             contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey),
         });
         const prepared = await prepareRunnerActivationReviewV1({
+            accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials),
             projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
             credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
             credentials, encryption,
@@ -485,8 +492,7 @@ describe('creator Runner review and materialization', () => {
                 },
             }), { status: 200, headers: { 'Content-Type': 'application/json' } });
         });
-        const xWing = pqcWriterActivationEnabled
-            ? await createXWingDraft11Recipient(deriveAccountXWingSeedV1(material.contentRoot!)) : null;
+        const xWing = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(material.contentRoot!));
         let accountRecipient;
         if (xWing) {
             const mlDsaSeed = new Uint8Array(32).fill(95);
@@ -505,29 +511,11 @@ describe('creator Runner review and materialization', () => {
                 ...(accountRecipient ? { accountRecipient } : {}) },
             custody: prepared.custody, credentials: materializationCredentials, encryption, accountOwnerContent, tag: 'runner-session',
             agentState: null,
-            initialAccess: pqcWriterActivationEnabled ? undefined : {
-                grants: [
-                    {
-                        subject: { kind: 'account' as const, accountId: 'recipient-account' },
-                        accessLevel: 'view' as const,
-                        canApprovePermissions: false,
-                    },
-                    {
-                        subject: { kind: 'account' as const, accountId: 'setup-pending-account' },
-                        accessLevel: 'view' as const,
-                        canApprovePermissions: false,
-                    },
-                    {
-                        subject: { kind: 'account' as const, accountId: 'repair-required-account' },
-                        accessLevel: 'view' as const,
-                        canApprovePermissions: false,
-                    },
-                ],
-            },
+            initialAccess: undefined,
             requestRecipientEnvelopeProjection,
         };
         const request = await buildRunnerMaterializationRequestV1(input);
-        if (pqcWriterActivationEnabled) {
+        {
             await writePreparedRunnerCreatorLaunchCustody({ scope: creatorScope, activationId: fixture.binding.activationId, preparedAuthoring });
             await acceptRunnerCreatorActivationBinding(creatorScope, fixture.projection);
             await writeReviewedRunnerCreatorLaunchCustody({ scope: creatorScope, activationId: fixture.binding.activationId, custody: prepared.custody });
@@ -568,7 +556,7 @@ describe('creator Runner review and materialization', () => {
         expect(sessionKey).not.toEqual(encryption.getContentPrivateKey());
         expect(sessionKey).not.toEqual(prepared.custody.machineContentKey);
         expect(request.session.dataEncryptionKey).not.toBeNull();
-        if (pqcWriterActivationEnabled) {
+        {
             const sessionEnvelope = decodeBase64(request.session.dataEncryptionKey!, 'base64');
             const machineEnvelope = decodeBase64(request.machine.dataEncryptionKey, 'base64');
             expect(readEncryptedDataKeyEnvelopeV1Tag(sessionEnvelope)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
@@ -580,29 +568,6 @@ describe('creator Runner review and materialization', () => {
             await expect(buildRunnerMaterializationRequestV1({ ...input, initialAccess: { grants: [{
                 subject: { kind: 'account', accountId: 'other-account' }, accessLevel: 'view', canApprovePermissions: false,
             }] } })).rejects.toMatchObject({ code: 'recipient_key_unavailable' });
-        } else {
-            expect(await encryption.decryptEncryptionKey(request.session.dataEncryptionKey!)).toEqual(sessionKey);
-            expect(requestRecipientEnvelopeProjection).toHaveBeenCalledTimes(3);
-            const directGrant = request.session.initialAccess?.grants[0];
-            expect(directGrant?.subject).toEqual({ kind: 'account', accountId: 'recipient-account' });
-            expect(directGrant && 'accountEnvelopeInput' in directGrant
-                ? openEncryptedDataKeyEnvelopeV1({
-                    envelope: decodeBase64(directGrant.accountEnvelopeInput!.encryptedDataKey, 'base64'),
-                    recipientSecretKeyOrSeed: recipientContent.secretKey,
-                })
-                : null).toEqual(sessionKey);
-            expect(request.session.initialAccess?.grants.slice(1)).toEqual([
-                {
-                    subject: { kind: 'account', accountId: 'setup-pending-account' },
-                    accessLevel: 'view',
-                    canApprovePermissions: false,
-                },
-                {
-                    subject: { kind: 'account', accountId: 'repair-required-account' },
-                    accessLevel: 'view',
-                    canApprovePermissions: false,
-                },
-            ]);
         }
         expect(await new AES256Encryption(sessionKey).decrypt([decodeBase64(request.session.metadata, 'base64')])).toEqual([{ v: 1 }]);
         expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: request.session.ownerMetadata, material })).toMatchObject({ ok: true, ownerMetadata: { workspace: { path: '/work/project' } } });
@@ -628,24 +593,6 @@ describe('creator Runner review and materialization', () => {
         expect(machineEncryption).not.toBeNull();
         expect(await machineEncryption!.decryptMetadata(1, request.machine.metadata)).toEqual(endpointFactsContent.machine);
 
-        if (!pqcWriterActivationEnabled) {
-            await expect(buildRunnerMaterializationRequestV1({
-                projection: { ...fixture.projection, state: 'consented', review: prepared.review, consent, readiness },
-                custody: prepared.custody, credentials, encryption, tag: 'runner-session-malformed-recipient',
-                agentState: null,
-                initialAccess: {
-                    grants: [{
-                        subject: { kind: 'account', accountId: 'malformed-recipient' },
-                        accessLevel: 'view',
-                        canApprovePermissions: false,
-                    }],
-                },
-                requestRecipientEnvelopeProjection: async () => new Response('{', {
-                    status: 200,
-                    headers: { 'Content-Type': 'application/json' },
-                }),
-            })).rejects.toMatchObject({ code: 'session_access_invalid_recipient_envelope' });
-        }
     });
 
     it('signs the scoped Machine key proof for a data-key credential that holds no Account signing key', async () => {
@@ -677,6 +624,7 @@ describe('creator Runner review and materialization', () => {
         });
 
         const prepared = await prepareRunnerActivationReviewV1({
+            accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials),
             projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
             credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
             credentials, encryption,
@@ -738,6 +686,7 @@ describe('creator Runner review and materialization', () => {
             contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey),
         });
         await expect(prepareRunnerActivationReviewV1({
+            accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', { token: 'token', secret: encodeBase64(accountSecret, 'base64url') }),
             projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
             credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
             credentials: { token: 'token', secret: encodeBase64(accountSecret, 'base64url') },
@@ -790,6 +739,7 @@ describe('creator Runner review and materialization', () => {
         });
 
         await expect(buildRunnerMaterializationRequestV1({
+            accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('plain', { token: 'token' }),
             projection: { ...fixture.projection, state: 'consented', review: prepared.review, consent, readiness },
             custody: prepared.custody,
             credentials: { token: 'token' },
@@ -843,6 +793,7 @@ describe('creator Runner review and materialization', () => {
             installationSecretKey: fixture.installationKey.secretKey,
         });
         await expect(buildRunnerMaterializationRequestV1({
+            accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('plain', { token: 'token' }),
             projection: { ...fixture.projection, state: 'consented', review: prepared.review, consent, readiness },
             custody: {
                 ...prepared.custody,
@@ -903,6 +854,7 @@ describe('creator Runner review and materialization', () => {
             throw new Error('Plain materialization must not request recipient key material');
         });
         const request = await buildRunnerMaterializationRequestV1({
+            accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('plain', { token: 'token' }),
             projection: { ...fixture.projection, state: 'consented', review: prepared.review, consent, readiness },
             custody: prepared.custody, credentials: { token: 'token' }, encryption: null, tag: 'runner-session',
             agentState: null,

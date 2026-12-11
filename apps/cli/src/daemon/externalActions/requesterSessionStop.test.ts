@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
@@ -71,7 +72,7 @@ describe('createRequesterSessionStopEffect', () => {
       contentKeyFingerprint: mode === 'plain' ? null
         : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(crypto.contentPublicKeyFingerprint),
     };
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: mode, storedContentMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode, storedContentMode: 'plain',
       metadata: { path: '/repo', machineId: machineTarget.machineId, lifecycleState: 'running',
         terminal: { mode: 'tmux', controlServiceabilityV1: { v: 1, attachmentId: 'voice-runner', state: 'servable', observedAt: 1 } } },
       agentState: null });

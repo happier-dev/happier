@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Prisma } from '@prisma/client';
@@ -376,6 +377,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         const session = await db.session.create({ data: {
             accountId: owner.id, tag: crypto.randomUUID(), metadata: 'encrypted', encryptionMode: 'e2ee', metadataLayoutVersion: 1,
             ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: { type: 'dataKey', machineKey: content.secretKey },
                 randomBytes, ownerMetadata: { v: 1 },
             })),

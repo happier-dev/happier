@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash, randomBytes } from "node:crypto";
 import {
     CONNECTED_ACCOUNT_ATTEMPT_TRANSACTION_LIFETIME_MS,
@@ -115,6 +116,42 @@ describe("Connected Account attempt transaction routes", () => {
 
     afterAll(async () => await harness.close());
 
+    it("refuses predecessor attempt creates and replacements after the Account write switch", async () => {
+        const account = await createE2eeAccount();
+        const app = createTestApp();
+        const headers = { "x-test-user-id": account.id };
+        const path = "/v2/connect/connected-account-attempt-transactions";
+        const attempt = `${path}/device/retained-attempt`;
+        const expiresAtMs = Date.now() + 60_000;
+        const write = (accountScopedWriteV2At: number | null) => ({
+            scope: deviceScope, expiresAtMs,
+            content: { t: "encrypted" as const, c: sealAccountScopedBlobCiphertext({
+                kind: "qualified_connected_account_attempt_transaction",
+                material: { type: "dataKey", machineKey: new Uint8Array(32).fill(13), contentRoot: new Uint8Array(32).fill(14) },
+                writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At }),
+                randomBytes, payload: { phase: "awaitingDeviceAuthorization" },
+            }) },
+        });
+        const original = write(null);
+        const seeded = await app.inject({ method: "POST", url: attempt, headers, payload: original });
+        expect(seeded.statusCode, seeded.body).toBe(200);
+        const switchedAt = new Date();
+        await db.account.update({ where: { id: account.id }, data: { accountScopedWriteV2At: switchedAt } });
+        const staleCreate = await app.inject({ method: "POST", url: `${path}/device/new-attempt`, headers, payload: write(null) });
+        const staleReplace = await app.inject({ method: "PATCH", url: attempt, headers, payload: { ...write(null), expectedRevision: 1 } });
+        for (const response of [staleCreate, staleReplace]) {
+            expect(response.statusCode, response.body).toBe(409);
+            expect(response.json()).toEqual({ error: "connected_account_attempt_transaction_storage_mode_mismatch" });
+        }
+        const retained = await app.inject({ method: "GET", url: transactionReadUrl(attempt), headers });
+        expect(retained.statusCode, retained.body).toBe(200);
+        expect(retained.json()).toMatchObject({ content: original.content, revision: 1 });
+        const current = await app.inject({ method: "PATCH", url: attempt, headers,
+            payload: { ...write(switchedAt.getTime()), expectedRevision: 1 } });
+        expect(current.statusCode, current.body).toBe(200);
+        expect(current.json()).toMatchObject({ revision: 2 });
+    });
+
     it.each(["plain", "e2ee"] as const)("uses the portable durable owner through real HTTP/CAS above half-MiB with a %s Account", async accountMode => {
         const account = accountMode === "plain" ? await createPlainAccount() : await createE2eeAccount();
         const app = createTestApp();
@@ -127,7 +164,7 @@ describe("Connected Account attempt transaction routes", () => {
             async seal(payload) {
                 return accountMode === "plain"
                     ? sealQualifiedConnectedAccountContentEnvelope({ kind: "attempt", accountMode, payload, randomBytes })
-                    : sealQualifiedConnectedAccountContentEnvelope({ kind: "attempt", accountMode, material, payload, randomBytes });
+                    : sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: null }), kind: "attempt", accountMode, material, payload, randomBytes });
             },
             async open(record) {
                 return accountMode === "plain"

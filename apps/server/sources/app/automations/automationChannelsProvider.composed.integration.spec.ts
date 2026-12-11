@@ -10,7 +10,7 @@ import {
     conversationBindingPolicyForOmittedFieldsV1,
     conversationConnectionWebhookSourceInstanceIdV1,
 } from "../../../../../packages/channels-protocol/src/v1/index";
-import { createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1 } from "@happier-dev/protocol/automations/automationEventTriggerEvidence";
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1, signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
 import {
@@ -1908,7 +1908,7 @@ describe("Channels first-party provider Automation Event composition", () => {
         const definition = serializeAutomationStoredDefinitionExecutionRecipeV1({
             v: 1, templateVersion: 1,
             template: { t: "encrypted", c: sealAccountScopedBlobCiphertext({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 kind: "automation_template_payload", material: snapshot.material,
                 payload: { v: 1, prompt: "Respond to the incoming message" }, randomBytes,
             }) },
@@ -2330,7 +2330,7 @@ describe("Channels first-party provider Automation Event composition", () => {
         const handoffId = run.replyHandoffId;
         const replyText = "The deployment is healthy";
         const resultEnvelope = sealAutomationRunResultStoredEnvelopeV1({
-            mode: "e2ee", writeRule: 'predecessor', material: snapshot.material, randomBytes,
+            mode: "e2ee", writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: snapshot.material, randomBytes,
             correspondence: { accountId: ACCOUNT_ID, automationId: AUTOMATION_ID, runId: run.id, handoffId },
             result: { v: 1, kind: "text", text: replyText },
         });

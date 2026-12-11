@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 
@@ -28,7 +29,7 @@ function sealSettings(payload: JsonRecord, fill: number): AccountSettingsStoredC
   return {
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'account_settings',
       material: { type: 'legacy', secret: accountSettingsSecret },
       payload,

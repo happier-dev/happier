@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
-import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { encodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { sealConnectedServiceCredentialCiphertext } from "@happier-dev/protocol/connect/connectedServiceCipher";
 import { deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
@@ -13,9 +13,6 @@ import { registerConnectedServiceCredentialRoutesV2 } from "../connect/connected
 import { resolveLegacyQualifiedConnectedAccountService } from "../connect/qualifiedConnectedAccounts/identity";
 import { accountRoutes } from "./accountRoutes";
 
-vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({
-    pqcWriterActivationEnabled: true,
-}));
 
 it("completes the selected re-seal only for the current root and every live selected revision", async () => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "happier-selected-reseal-" });
@@ -43,7 +40,7 @@ it("completes the selected re-seal only for the current root and every live sele
                     sealed: {
                         format: version === 1 ? "account_scoped_v1" : "account_scoped_v2",
                         ciphertext: sealConnectedServiceCredentialCiphertext({
-                            material, accountScopedWriteV2At: version === 1 ? null : switchedAt.getTime(),
+                            material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: version === 1 ? null : switchedAt.getTime() }),
                             payload: { v: 1, token: "sealed-fixture" }, randomBytes: tweetnacl.randomBytes,
                         }),
                     },
@@ -65,7 +62,7 @@ it("completes the selected re-seal only for the current root and every live sele
                     settingsVersion,
                     settings: sealAccountScopedBlobCiphertext({
                         kind: "account_settings", material, payload: { analyticsOptOut: true },
-                        writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At: version === 1 ? null : switchedAt.getTime() }),
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: version === 1 ? null : switchedAt.getTime() ?? null }),
                         randomBytes: tweetnacl.randomBytes,
                     }),
                 },

@@ -1316,7 +1316,7 @@ describe('whole external Action encryption', () => {
     const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: {}, material, randomBytes });
     const fixed = measureExternalActionResponseEnvelopeUtf8BytesV1({ v: 1, actionId: binding.actionId,
       requestId: binding.requestId, execution: { ok: true, result: '' } });
-    const c = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'external_action_transport', material, randomBytes,
+    const c = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'external_action_transport', material, randomBytes,
       payload: { ...binding, v: 2, direction: 'response', executedMachineId: 'machine-1',
         requestPayloadDigest: computeCanonicalDomainSeparatedDigest('happier:external_action_request:v2', [request.payload.c]),
         execution: { ok: true, result: 'x'.repeat(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES - fixed + 1) } } });
@@ -1354,7 +1354,7 @@ describe('whole external Action encryption', () => {
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: { ...request, target: { kind: 'session', sessionId: 'other' } }, binding, material })).toBeNull();
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(1) } })).toBeNull();
     for (const extra of [{ direction: 'response' }, { authority: 'present_user' }]) {
-      const c = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'external_action_transport', material, randomBytes,
+      const c = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'external_action_transport', material, randomBytes,
         payload: { v: 2, direction: 'request', ...binding, input: {}, ...extra } });
       expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: { ...request, payload: { t: 'encrypted', c } }, binding, material })).toBeNull();
     }

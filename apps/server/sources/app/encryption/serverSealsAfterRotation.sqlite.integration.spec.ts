@@ -40,7 +40,6 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 
-vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({ pqcWriterActivationEnabled: true }));
 
 /** Ruling 4 (PQC round 4): after an Account rotates, nothing the Home seals reaches the retired key. */
 describe("Home-written seals after Account recovery key rotation", () => {

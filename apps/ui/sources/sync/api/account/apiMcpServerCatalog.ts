@@ -15,10 +15,9 @@ import {
 import { loadMcpServerCatalogV1, commitMcpServerCatalogMutationV1, readRetainedMcpServerCatalogSourceV1, extractRetainedMcpServerCatalogPolicyV1,
     type McpServerCatalogSnapshotV1, type McpServerCatalogMutationV1,
     type McpServerCatalogMutationResponseV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy, ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
+import { classifyAccountStorageReadFailure, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
 import { readCurrentAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
@@ -62,11 +61,11 @@ export function readMcpServerCatalogRowInContext(context: McpServerCatalogAccoun
 }
 
 async function admit<T>(context: McpServerCatalogAccountContext, usage: 'identity' | 'fresh-authority',
-    operation: (mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null) => Promise<T>): Promise<T> {
+    operation: (mode: 'plain' | 'e2ee', material: AccountScopedContentCryptoMaterial | null, writePolicy: AdmittedAccountWritePolicy, readPredecessorHistory?: ReadAccountScopedPredecessorHistory) => Promise<T>): Promise<T> {
     const { encryption } = await context.resolveAccountEncryption();
-    const storage = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request, usage });
+    const storage = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request, serverId: context.serverId, usage });
     context.assertCurrent();
-    return operation(storage.mode, storage.mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials));
+    return operation(storage.mode, storage.material, storage.writePolicy, storage.mode === 'e2ee' ? storage.readPredecessorHistory : undefined);
 }
 
 async function withAccount<T>(scope: ServerAccountScope, signal: AbortSignal | undefined,
@@ -89,7 +88,7 @@ export function classifyMcpServerCatalogReadFailure(error: unknown, signal?: Abo
 async function checkMcpServerCatalogAccountMode(context: McpServerCatalogAccountContext, mode: 'plain' | 'e2ee',
     snapshot: McpServerCatalogSnapshotV1): Promise<McpServerCatalogSnapshotV1> {
     const { encryption } = await context.resolveAccountEncryption();
-    const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
+    const current = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request, serverId: context.serverId, usage: 'identity' });
     context.assertCurrent();
     return current.mode === mode ? snapshot : { status: 'unavailable', reason: 'account-mode-mismatch' };
 }
@@ -105,7 +104,7 @@ async function readMcpServerCatalogWithMaintenanceInContext(context: McpServerCa
     finishReady?: (snapshot: McpServerCatalogSnapshotV1) => void,
     onConfirmedEmptySource?: (sourceSettingsVersion: number) => void): Promise<McpServerCatalogSnapshotV1> {
     try {
-        return await admit(context, 'identity', async (mode, material) => {
+        return await admit(context, 'identity', async (mode, material, _writePolicy, readPredecessorHistory) => {
             const waitForMaintenance = async () => {
                 await whenLaunchUsable();
                 throwIfAborted(signal);
@@ -169,7 +168,7 @@ async function readMcpServerCatalogWithMaintenanceInContext(context: McpServerCa
                     }
                 }
             }
-            const result = await loadMcpServerCatalogV1({ mode, material, signal, deferEmptyInitialization: true, onConfirmedEmptySource,
+            const result = await loadMcpServerCatalogV1({ mode, material, readPredecessorHistory, signal, deferEmptyInitialization: true, onConfirmedEmptySource,
                 readRow: () => {
                     const initial = first;
                     first = undefined;
@@ -233,7 +232,7 @@ export type McpServerCatalogWriteInput = Readonly<{
 /** Composite resource transactions use this same crypto/reference producer, without a separate write. */
 export function prepareMcpServerCatalogMutationInContext(context: McpServerCatalogAccountContext,
     input: McpServerCatalogWriteInput, signal?: AbortSignal): Promise<McpServerCatalogRowMutationV1> {
-    return admit(context, 'fresh-authority', async (mode, material) => {
+    return admit(context, 'fresh-authority', async (mode, material, writePolicy) => {
         if (input.expectedMode !== undefined && input.expectedMode !== mode) throw new McpServerCatalogOperationError('account-mode-mismatch');
         const catalog = input.catalog;
         const proofs = await captureSavedSecretReferenceRevisionsInContext(context, {
@@ -242,7 +241,7 @@ export function prepareMcpServerCatalogMutationInContext(context: McpServerCatal
         });
         context.assertCurrent();
         return McpServerCatalogRowMutationV1Schema.parse({ expectedRevision: input.expectedRevision,
-            content: sealMcpServerCatalogContentV1({ catalog, mode, material, randomBytes: getRandomBytes }),
+            content: sealMcpServerCatalogContentV1({ catalog, mode, material, writePolicy, randomBytes: getRandomBytes }),
             ...(input.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: input.sourceSettingsVersion }), ...proofs });
     });
 }
@@ -304,8 +303,8 @@ export async function mutateMcpServerCatalogInContext(context: McpServerCatalogA
             version => { sourceSettingsVersion = version; });
     } else {
         try {
-            snapshot = await admit(context, 'identity', async (mode, material) => checkMcpServerCatalogAccountMode(context, mode,
-                await loadMcpServerCatalogV1({ mode, material, signal,
+            snapshot = await admit(context, 'identity', async (mode, material, _writePolicy, readPredecessorHistory) => checkMcpServerCatalogAccountMode(context, mode,
+                await loadMcpServerCatalogV1({ mode, material, readPredecessorHistory, signal,
                     readRow: () => readMcpServerCatalogRowInContext(context, signal) })));
         } catch (error) {
             throw new McpServerCatalogOperationError(classifyMcpServerCatalogReadFailure(error, signal).reason, error);

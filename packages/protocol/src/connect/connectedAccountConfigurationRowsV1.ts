@@ -1,3 +1,4 @@
+import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 import { CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1, ConnectedAccountCatalogKeyV1Schema, ConnectedConfigurationCatalogV1Schema, ConnectedAccountCatalogRecordV1Schema, StoredConnectedAccountCatalogContentV1Schema } from "./connectedAccountCatalogSchemasV1.js";
 import type { ConnectedAccountCatalogKeyV1, ConnectedConfigurationCatalogV1, ConnectedAccountCatalogRecordV1, ConnectedAccountCatalogContentV1, StoredConnectedAccountCatalogContentV1, ConnectedAccountCatalogDiagnosticV1, ConnectedAccountCatalogOpenResultV1 } from "./connectedAccountCatalogSchemasV1.js";
 export { ConnectedAccountCatalogKeyV1Schema, ConnectedConfigurationCatalogV1Schema, ConnectedPurposeCatalogV1Schema, ConnectedAccountCatalogRecordV1Schema, StoredConnectedAccountCatalogRecordV1Schema, ConnectedAccountCatalogContentV1Schema, StoredConnectedAccountCatalogContentV1Schema, ConnectedAccountCatalogRowFailureV1Schema, ConnectedAccountCatalogRowReadResponseV1Schema, ConnectedAccountCatalogRowMutationV1Schema, ConnectedAccountCatalogRowMutationResponseV1Schema, AccountEncryptionMigrateConnectedConfigurationsDirectiveV1Schema, AccountEncryptionMigrateConnectedPurposesDirectiveV1Schema, AccountEncryptionMigrateConnectedConfigurationsResultV1Schema, AccountEncryptionMigrateConnectedPurposesResultV1Schema } from "./connectedAccountCatalogSchemasV1.js";
@@ -16,7 +17,7 @@ import { QualifiedConnectedAccountPurposeBindingV1Schema, QualifiedConnectedAcco
 
 import { appendSavedSecretReferencePathV1, listSavedSecretReferenceCarrierPathsV1, parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { isAccountScopedBlobCiphertextForKind } from '../crypto/accountScopedCipherEnvelope.js';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 
 export const CONNECTED_CONFIGURATION_ACCOUNT_ROW_PREFIX_V1 = '@happier/account/connected-configurations/v1/' as const;
 export const CONNECTED_PURPOSE_ACCOUNT_ROW_PREFIX_V1 = '@happier/account/connected-purposes/v1/' as const;
@@ -157,7 +158,7 @@ export function assertConnectedAccountCatalogContentForModeV1(content: StoredCon
   }
 }
 type ConnectedAccountCatalogOpenInputV1 = Readonly<{
-  key: ConnectedAccountCatalogKeyV1; mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; content: unknown;
+  key: ConnectedAccountCatalogKeyV1; mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; predecessorHistory?: RecoverySelectedResealHistory | null; content: unknown;
   admission?: 'migration';
 }>;
 export function openConnectedAccountCatalogContentV1(input: ConnectedAccountCatalogOpenInputV1 & Readonly<{ admission: 'migration' }>):
@@ -175,7 +176,7 @@ export function openConnectedAccountCatalogContentV1(input: ConnectedAccountCata
   if (content.t === 'plain') value = content.v;
   else {
     if (!input.material) return { status: 'unavailable', reason: 'encryption-material-unavailable' };
-    value = openAccountScopedBlobCiphertext({ kind: connectedAccountCatalogCipherKindV1(input.key), material: input.material, ciphertext: content.c })?.value;
+    value = openAccountScopedBlobCiphertext({ kind: connectedAccountCatalogCipherKindV1(input.key), material: input.material, predecessorHistory: input.predecessorHistory, ciphertext: content.c })?.value;
   }
   const projected = projectStoredConnectedAccountCatalogRecordV1(value, input.key);
   if (projected.status === 'unavailable') return projected;
@@ -206,7 +207,7 @@ export function parseConnectedAccountCatalogMigrationContentV1(value: unknown,
 
 /** Account conversion reseals complete original JSON; ordinary writes remain strict below. */
 export function sealConnectedAccountCatalogMigrationContentV1(input: Readonly<{
-  source: ConnectedAccountCatalogMigrationSourceV1; mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null;
+  source: ConnectedAccountCatalogMigrationSourceV1; mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; writePolicy: AdmittedAccountWritePolicy;
   randomBytes?: (length: number) => Uint8Array;
 }>): StoredConnectedAccountCatalogContentV1 {
   const payload = StrictJsonValueSchema.parse(input.source.payload);
@@ -222,7 +223,7 @@ export function sealConnectedAccountCatalogMigrationContentV1(input: Readonly<{
     converted = { ...metadata, t: 'plain', v: payload };
   } else {
     if (!input.material) throw new Error('encryption-material-unavailable');
-    converted = { ...metadata, t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: connectedAccountCatalogCipherKindV1(key),
+    converted = { ...metadata, t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: input.writePolicy, kind: connectedAccountCatalogCipherKindV1(key),
       material: input.material, payload, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
   }
   const content = parseConnectedAccountCatalogMigrationContentV1(converted, key);
@@ -230,7 +231,7 @@ export function sealConnectedAccountCatalogMigrationContentV1(input: Readonly<{
   return content;
 }
 export function sealConnectedAccountCatalogContentV1(input: Readonly<{
-  record: ConnectedAccountCatalogRecordV1; mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null;
+  record: ConnectedAccountCatalogRecordV1; mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; writePolicy: AdmittedAccountWritePolicy;
   randomBytes?: (length: number) => Uint8Array;
 }>): ConnectedAccountCatalogContentV1 {
   const record = ConnectedAccountCatalogRecordV1Schema.parse(input.record);
@@ -240,7 +241,7 @@ export function sealConnectedAccountCatalogContentV1(input: Readonly<{
     return { t: 'plain', v: record };
   }
   if (!input.material) throw new Error('encryption-material-unavailable');
-  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: connectedAccountCatalogCipherKindV1(record.key), material: input.material,
+  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: input.writePolicy, kind: connectedAccountCatalogCipherKindV1(record.key), material: input.material,
     payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }
 

@@ -1,5 +1,4 @@
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { prepareSessionDataKeyEnvelopeItemV1, sealSessionDataKeyEnvelopeItemV1, type PreparedSessionDataKeyEnvelopeItemV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
 import { runSessionDataKeyPreparationPass, type SessionDataKeyPreparationProgress } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass';
@@ -242,14 +241,10 @@ export async function prepareCurrentSessionDataKeyEnvelopes(
                 chunkSize: params.sealChunkSize ?? SESSION_DATA_KEY_SEAL_CHUNK_SIZE,
                 ...(params.yieldBetweenChunks === undefined ? {} : { yieldBetweenChunks: params.yieldBetweenChunks }),
             };
-            const homeId = pqcWriterActivationEnabled ? resolvePortableServerIdentityForRoutingId(scope.session.serverId) : null;
-            const prepared = pqcWriterActivationEnabled
-                ? await mapAsyncCryptoBatchWithYield(items, async item => notePreparation(item, await sealSessionDataKeyEnvelopeItemV1({
+            const homeId = resolvePortableServerIdentityForRoutingId(scope.session.serverId);
+            const prepared = await mapAsyncCryptoBatchWithYield(items, async item => notePreparation(item, await sealSessionDataKeyEnvelopeItemV1({
                     item, sessionDataKey, homeId: homeId ?? undefined, randomBytes: getRandomBytes,
-                })), { ...batchOptions, isCurrent: isScopeCurrent })
-                : await mapCryptoBatchWithYield(items, item => notePreparation(item, prepareSessionDataKeyEnvelopeItemV1({
-                    item, sessionDataKey, randomBytes: getRandomBytes,
-                })), batchOptions);
+                })), { ...batchOptions, isCurrent: isScopeCurrent });
             const entries = prepared.filter((entry) => entry !== null);
             return { entries, failedItemKeys };
         },

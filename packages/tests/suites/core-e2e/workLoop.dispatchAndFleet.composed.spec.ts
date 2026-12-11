@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -498,7 +499,7 @@ async function bindSlackToBot(
   const authenticationModeId = 'bot-tokens';
   const payload = projectQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId,
     payload: { v: 1, values: { botToken: 'xoxb-fin-test-only', appToken: 'xapp-fin-test-only' } }, metadata, now: Date.now() });
-  const content = sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee',
+  const content = sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
     material: { type: 'dataKey', machineKey: account.credentials.encryption.machineKey }, payload, randomBytes });
   const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse({ ref, authenticationModeId, content,
     metadata, expectedCredentialRevision: null, directExportContract: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 });

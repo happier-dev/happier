@@ -441,7 +441,7 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
           privateKey: Buffer.from(f.installationPrivateKey).toString('base64url') });
         const key = { kind: 'workspace-ref', serverId: f.serverId, id: 'ci-checkout' } as const;
         const graphKey = { kind: 'relationship-graph' } as const;
-        const cipher = createProjectAccountRowCipherV1({ mode, material: credentials.encryption, randomBytes: nacl.randomBytes });
+        const cipher = createProjectAccountRowCipherV1({ mode, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), material: credentials.encryption, randomBytes: nacl.randomBytes });
         const seeded = await typed.inject({ method: 'POST', url: '/v1/account/project-rows/mutate',
           headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), authorization: `Bearer ${credentials.token}` },
           payload: { mutations: [{ key, expectedRevision: 'absent', content: cipher.seal({ key, value: {

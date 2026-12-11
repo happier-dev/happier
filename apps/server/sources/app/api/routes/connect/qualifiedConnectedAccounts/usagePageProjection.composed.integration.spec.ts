@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Session } from 'node:inspector/promises';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -39,6 +40,8 @@ import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-
 import { projectUsagePlanInsights } from '../../../../../../../../packages/protocol/src/usage/usagePlanInsights';
 import { projectUsagePlans, projectUsagePastCycles, projectUsageEarlierCurves, summarizeUsagePlanFit,
     resolveUsageResetStartBinding, adviseUsageBankedReset } from '../../../../../../../ui/sources/components/settings/usage/widgets/plans/usagePlansModel';
+
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 describe('B page projection through producer, qualified HTTP/SQLite, Usage Resource and Plans', () => {
     async function profileCold<T>(name: string, run: () => Promise<T>): Promise<T> {
@@ -118,7 +121,7 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
             } });
             expect(credential.statusCode, credential.body).toBe(200);
             for (const snapshot of [first, late]) {
-                const sealedPayload = accountMode === 'e2ee' ? sealProviderAccountUsageSnapshot({ snapshot, material,
+                const sealedPayload = accountMode === 'e2ee' ? sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot, material,
                     randomBytes: length => new Uint8Array(length).fill(9) }) : undefined;
                 const written = await app.inject({ method: 'POST', url: '/v4/connect/qualified/provider-account-usage', headers, payload: {
                     source, expectedCredentialRevision: credential.json().credentialRevision, expectedConfigurationRevision: null,
@@ -147,7 +150,7 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
                 return new Response(response.statusCode === 304 ? null : response.body, { status: response.statusCode, headers: responseHeaders });
             };
             const read = (projection = demand) => getProviderAccountUsageQuota({ token: 'test' }, { source, projection },
-                { accountMode, material, request, nowMs: now, includePendingWork: false });
+                { accountMode, material, writePolicy: predecessorUsageWritePolicy, request, nowMs: now, includePendingWork: false });
             const complete = await read();
             expect(complete.pageFacts?.resetWitness?.observedAtMs).toBe(late.observedAtMs);
             expect(demandMethods).toEqual(['GET']);
@@ -171,8 +174,9 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
             expect(unchangedDemand.headers.vary).toContain('Authorization');
             const stored = ProviderAccountUsagePageProjectionReadV1Schema.parse(demandRead.json()).projection!;
             const opened = openProviderAccountUsagePageProjectionV1({ recordId: first.recordId, accountMode, material, content: stored.content });
-            const resealed = { ...stored, content: sealProviderAccountUsagePageProjectionV1({ projection: opened, accountMode, material,
-                randomBytes: length => new Uint8Array(length).fill(3) }) };
+            const resealed = { ...stored, content: sealProviderAccountUsagePageProjectionV1({ projection: opened, ...(accountMode === 'plain'
+                ? { accountMode } : { accountMode, material, writePolicy: predecessorUsageWritePolicy,
+                    randomBytes: length => new Uint8Array(length).fill(3) }) }) };
             const acknowledged = await app.inject({ method: 'PUT', url: '/v4/connect/qualified/provider-account-usage/history', headers, payload: resealed });
             expect(acknowledged.statusCode, acknowledged.body).toBe(200);
             expect(acknowledged.headers.etag).toBe(writeEtag); // Actual stored seal, not this client's new ciphertext.
@@ -212,7 +216,7 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
             const append = async (offset = accepted) => {
                 const snapshot = { ...base, fetchedAtMs: base.fetchedAtMs + offset, observedAtMs: base.observedAtMs + offset,
                     meters: base.meters.map(meter => ({ ...meter, used: accepted, utilizationPct: accepted })) };
-                const sealedPayload = accountMode === 'e2ee' ? sealProviderAccountUsageSnapshot({ snapshot, material,
+                const sealedPayload = accountMode === 'e2ee' ? sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot, material,
                     randomBytes: length => new Uint8Array(length).fill(9) }) : undefined;
                 if (offset < 0) {
                     // Seed a retained historical witness. The live current
@@ -266,7 +270,7 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
                 return new Response(response.statusCode === 304 ? null : response.body, { status: response.statusCode, headers: responseHeaders });
             };
             const read = (documents = projectionDocuments) => getProviderAccountUsageQuota({ token: 'test' }, { source, projection: demand },
-                { accountMode, material, request, projectionDocuments: documents, nowMs: now, includePendingWork: false });
+                { accountMode, material, writePolicy: predecessorUsageWritePolicy, request, projectionDocuments: documents, nowMs: now, includePendingWork: false });
             const coverage = async () => {
                 const row = await db.providerAccountUsageRecord.findUniqueOrThrow({ where: { accountId_recordId: { accountId: account.id, recordId: base.recordId } } });
                 const metadata = row.metadata;
@@ -286,7 +290,7 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
             await append();
             await getProviderAccountUsageQuota({ token: 'test' }, { source,
                 projection: { ...demand, range: { ...demand.range, endAtMs: base.fetchedAtMs + accepted } } },
-                { accountMode, material, request, projectionDocuments: new Map(), nowMs: now, includePendingWork: false });
+                { accountMode, material, writePolicy: predecessorUsageWritePolicy, request, projectionDocuments: new Map(), nowMs: now, includePendingWork: false });
             const beforeWiderWriter = documentBytes;
             traffic.length = 0;
             const narrowRead = await read();
@@ -345,7 +349,7 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
             // day coverage reuses the reader's admitted body.
             const otherDocuments: NonNullable<ProviderAccountUsageQuotaReadOptions['projectionDocuments']> = new Map();
             const otherRead = () => getProviderAccountUsageQuota({ token: 'test' }, { source, projection: demand },
-                { accountMode, material, request, projectionDocuments: otherDocuments, nowMs: now, includePendingWork: false });
+                { accountMode, material, writePolicy: predecessorUsageWritePolicy, request, projectionDocuments: otherDocuments, nowMs: now, includePendingWork: false });
             await otherRead();
             for (let cycle = 0; cycle < 5; cycle++) {
                 const heldPrefix = projectionDocuments.get(base.recordId)!.exact!.projection;
@@ -397,7 +401,7 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
                 headers, payload: { recordId: base.recordId, dayStartAtMs, payload: {
                     v: 1, coverage: { observationCount: dayEntries.length, frontier: { id: frontier.id, observedAtMs: frontier.observedAtMs } },
                     content: accountMode === 'plain' ? { t: 'plain', v: summary }
-                        : sealProviderAccountUsageDaySummaryV1({ summary, material, randomBytes: length => new Uint8Array(length).fill(7) }),
+                        : sealProviderAccountUsageDaySummaryV1({ writePolicy: predecessorUsageWritePolicy, summary, material, randomBytes: length => new Uint8Array(length).fill(7) }),
                 } } });
             expect(summaryWrite.statusCode, summaryWrite.body).toBe(200);
             await read();
@@ -490,7 +494,7 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
                 metadata: { scopes: [], providerIdentity: { accountId: snapshot.recordKey.accountSubjectId } },
             } });
             expect(credential.statusCode, credential.body).toBe(200);
-            const sealedPayload = accountMode === 'e2ee' ? sealProviderAccountUsageSnapshot({ snapshot, material,
+            const sealedPayload = accountMode === 'e2ee' ? sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot, material,
                 randomBytes: length => new Uint8Array(length).fill(9) }) : undefined;
             const written = await app.inject({ method: 'POST', url: '/v4/connect/qualified/provider-account-usage', headers, payload: {
                 source, expectedCredentialRevision: credential.json().credentialRevision, expectedConfigurationRevision: null,
@@ -514,7 +518,7 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
                 for (const [name, value] of Object.entries(response.headers)) if (value !== undefined) responseHeaders.set(name, String(value));
                 return new Response(init?.method === 'HEAD' ? null : response.body, { status: response.statusCode, headers: responseHeaders });
             };
-            const options = { accountMode, material, request, nowMs: now, includePendingWork: false };
+            const options = { accountMode, material, writePolicy: predecessorUsageWritePolicy, request, nowMs: now, includePendingWork: false };
             const first = await getProviderAccountUsageQuota({ token: 'test' }, input, options);
             expect(first.pageFacts?.historyStatus).toBe('complete');
             expect({ exactGets, puts }).toEqual({ exactGets: 1, puts: 1 });
@@ -535,7 +539,7 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
             const obsolete = buildProviderAccountUsagePageProjectionV1({ recordId: snapshot.recordId, range: input.projection.range,
                 history: { entries: [{ id: accepted.id, observedAtMs: accepted.observedAt.getTime(), snapshot }], nextCursor: null } });
             metadata.pageProjection.content = accountMode === 'plain' ? { t: 'plain', v: obsolete }
-                : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_page_projection', material,
+                : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'provider_account_usage_page_projection', material,
                     payload: obsolete, randomBytes: length => new Uint8Array(length).fill(3) }) };
             await db.providerAccountUsageRecord.update({ where, data: { metadata } });
             const retainedRetryOptions = { ...options, projectionDocuments: new Map() };

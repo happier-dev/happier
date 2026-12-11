@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey, sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -342,11 +341,11 @@ async function prepareArtifactProvenanceWrite(params: Readonly<{
     const initializeKey = !cached.provenanceEnvelope;
     const dataKey = cached.provenanceDataKey ?? ArtifactEncryption.generateDataEncryptionKey();
     const grantInitialization = initializeKey && params.existingArtifact !== undefined && params.existingArtifact.access !== 'owner';
-    const seal = initializeKey && pqcWriterActivationEnabled && !grantInitialization
+    const seal = initializeKey && !grantInitialization
         ? await sealAccountRecipientDataKey({ dataKey, purpose: 'artifact-provenance', randomBytes: getRandomBytes,
             recipient: params.accountRecipient ?? await readArtifactOwnerSealRecipient(params) }) : undefined;
     const envelope = cached.provenanceEnvelope ?? seal?.encryptedDataKey
-        ?? (pqcWriterActivationEnabled && grantInitialization ? undefined
+        ?? (grantInitialization ? undefined
             : encodeBase64(await requireArtifactEncryption(params.encryption).encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact-provenance' }), 'base64'));
     let ownerEnvelope = envelope;
     let ownerFingerprint = seal?.recipientContentPublicKeyFingerprint;
@@ -356,14 +355,10 @@ async function prepareArtifactProvenanceWrite(params: Readonly<{
             || census.provenanceDataEncryptionKey)
             throw Object.assign(new Error('Artifact data key changed'), { code: 'artifact_data_key_changed' });
         const recipients = census.recipients.filter(recipient => recipient.recipientAccountId === census.ownerAccountId);
-        const homeId = pqcWriterActivationEnabled
-            ? resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined : undefined;
-        const protectedOwner = pqcWriterActivationEnabled
-            ? (await sealResourceRecipientKeyEnvelopesV1({ dataKey, recipients, purpose: 'artifact-provenance',
-                randomBytes: getRandomBytes, replaceExisting: true, homeId }))[0] : undefined;
-        const prepared = pqcWriterActivationEnabled ? protectedOwner?.encryptedDataKey
-            : prepareArtifactRecipientKeyEnvelopesV1({ dataKey: cached.dataKey, provenanceDataKey: dataKey, recipients,
-                randomBytes: getRandomBytes, replaceExisting: true })[0]?.encryptedProvenanceDataKey;
+        const homeId = resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined;
+        const protectedOwner = (await sealResourceRecipientKeyEnvelopesV1({ dataKey, recipients, purpose: 'artifact-provenance',
+                randomBytes: getRandomBytes, replaceExisting: true, homeId }))[0];
+        const prepared = protectedOwner?.encryptedDataKey;
         if (!prepared)
             throw Object.assign(new Error('Artifact owner key is unavailable'), { code: 'artifact_content_unavailable' });
         ownerEnvelope = prepared;
@@ -392,7 +387,7 @@ async function acknowledgeArtifactProvenanceWrite(params: Readonly<{
             || census.provenanceDataEncryptionKey !== prepared.initializedOwnerEnvelope || !census.dataEncryptionKey)
             throw Object.assign(new Error('Artifact data key changed'), { code: 'artifact_data_key_changed' });
         const recipients = await sealArtifactRecipientKeyEnvelopesV1({ dataKey: cached.dataKey,
-            homeId: pqcWriterActivationEnabled ? resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined : undefined,
+            homeId: resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined,
             provenanceDataKey: prepared.candidate.provenanceDataKey,
             recipients: census.recipients.filter(recipient => recipient.recipientAccountId !== census.ownerAccountId), randomBytes: getRandomBytes });
         if (recipients.length) await api.commitKeyEnvelopes({ artifactId: params.artifactId,
@@ -1356,7 +1351,7 @@ async function openArtifactWithRecipientKeyPreparation(params: Readonly<{
         const accessApi = createArtifactAccessApi(params.credentials, sourcePublication ? params
             : { ...params, projectSourceId: undefined, projectSourcePatch: undefined });
         await runArtifactRecipientKeyPreparationV1({
-            homeId: pqcWriterActivationEnabled ? resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined : undefined,
+            homeId: resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined,
             artifactId: artifact.id, dataKey: key.dataKey,
             provenanceDataKey: key.provenanceDataKey, openedProvenanceDataEncryptionKey: key.provenanceEnvelope,
             openedDataEncryptionKey: key.envelope, randomBytes: getRandomBytes, signal: params.signal,
@@ -1379,7 +1374,7 @@ export async function prepareOwedArtifactRecipientKeys(params: Readonly<{
     const { encryption, artifactDataKeys, signal } = params;
     const accessApi = createArtifactAccessApi(params.credentials, { request: params.request });
     await prepareOwedArtifactRecipientKeysV1({
-        homeId: pqcWriterActivationEnabled ? resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined : undefined,
+        homeId: resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined,
         randomBytes: getRandomBytes, signal,
         readOwedPage: cursor => accessApi.readOwedRecipients(cursor, signal),
         openKeys: async census => {
@@ -1771,7 +1766,7 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
             storedBody = encodePlainArtifactStoredContent(envelope);
         } else {
             const dataEncryptionKey = ArtifactEncryption.generateDataEncryptionKey();
-            if (pqcWriterActivationEnabled) {
+            {
                 accountRecipient = await readArtifactOwnerSealRecipient({ ...params, request: capturedRequest, serverId: sourceServerId });
             }
             const seal = accountRecipient ? await sealAccountRecipientDataKey({

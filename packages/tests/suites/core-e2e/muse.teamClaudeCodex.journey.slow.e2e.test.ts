@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 // J2 drives the real UI picker and Session birth; the real CLI session.message.send
 // Action supplies native-turn stimulus (MUSE ORCH scope ruling, 2026-11-17 08:22Z).
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -193,7 +194,7 @@ it('MUSE.J2 shares A’s Muse with B, launches Claude and Codex from the UI, pre
     const metadata = { displayName: 'Synthetic Muse account', providerIdentity: { accountId: ref.accountId } };
     const payload = projectQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: 'api-key',
       payload: { v: 1, values: { credentialMode: 'manual', inferenceKey: 'synthetic-team-muse-key' } }, metadata, now: Date.now() });
-    const content = sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee',
+    const content = sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
       material: { type: 'dataKey', machineKey: owner.auth.accountMachineKey }, payload, randomBytes });
     const imported = await fetchJson<unknown>(`${fixture.server.baseUrl}/v4/connect/qualified/credential`, {
       method: 'POST', headers: { Authorization: `Bearer ${owner.credentials.token}`, 'Content-Type': 'application/json' },

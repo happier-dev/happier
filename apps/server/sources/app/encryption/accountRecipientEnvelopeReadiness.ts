@@ -6,7 +6,6 @@ import {
     type VerifiedAccountContentKeyBinding,
 } from "@/app/encryption/accountContentKeyAdmission";
 
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { projectVerifiedOtherResourceRecipientV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { Tx } from '@/storage/inTx';
 import { getActivePrismaRuntime } from '@/storage/prisma';
@@ -167,9 +166,7 @@ export async function readAccountSealRecipientInTx(tx: Tx, accountId: string): P
 
 /** Legacy envelopes may only be written to Accounts whose classical binding is current. */
 export function classicalRecipientEnvelopeWriteFilter() {
-    return pqcWriterActivationEnabled
-        ? { pqRecoveryRotationProofV1: { equals: getActivePrismaRuntime().DbNull } }
-        : {};
+    return { pqRecoveryRotationProofV1: { equals: getActivePrismaRuntime().DbNull } };
 }
 
 /**
@@ -180,7 +177,6 @@ export async function canWriteClassicalRecipientEnvelopeSetInTx(
     tx: Tx,
     recipientIds: Iterable<string>,
 ): Promise<boolean> {
-    if (!pqcWriterActivationEnabled) return true;
     const values = [...new Set(recipientIds)];
     for (const ids of portableQueryChunks({ values, bindingsPerValue: 1 })) {
         const eligible = await tx.account.count({

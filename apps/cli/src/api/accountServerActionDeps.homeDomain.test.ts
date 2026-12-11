@@ -7,6 +7,7 @@ import { API_TOKEN_FULL_GRANT_V1, ARTIFACT_PLAIN_DATA_KEY_MARKER, EXTERNAL_ACTIO
 import type { ApprovalRequest } from '@happier-dev/protocol';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
 
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createAccountServerActionDeps } from './accountServerActionDeps';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
@@ -36,7 +37,7 @@ describe('Home family CLI adapter', () => {
   afterEach(async () => { restore(); await app.close(); });
 
   it('composes semantic section Actions over one captured Home and its retained folder transport', async () => {
-    app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 0 }));
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
     const definitions = new Map<string, ReturnType<typeof SessionOrganizationFolderSchema.parse>>();
     const assignments = new Map<string, string>();
     const requests: { method: string; path: string }[] = [];
@@ -93,12 +94,12 @@ describe('Home family CLI adapter', () => {
     expect(await executor.execute('session.sections.update', { sectionId, name: 'Release' }, context)).toMatchObject({ ok: true,
       result: { section: { sectionId, displayState: { status: 'available', value: { name: 'Release', icon: 'rocket-outline' } } } } });
     expect(await executor.execute('session.sections.list', {}, context)).toMatchObject({ ok: true, result: { sections: [{ sectionId }] } });
-    const displayReadsBeforeAssignment = requests.filter(request => request.path === '/v1/account/encryption').length;
+    const displayReadsBeforeAssignment = requests.filter(request => request.path === '/v1/account/encryption/currentness').length;
     expect(await executor.execute('session.section.set', { sessionIds: ['unloaded'], sectionId }, context)).toMatchObject({ ok: true,
       result: { results: [{ sessionId: 'unloaded', ok: true, sectionId, previousSectionId: null }] } });
     expect(await executor.execute('session.section.set', { sessionIds: ['unloaded'], sectionId: null }, context)).toMatchObject({ ok: true,
       result: { results: [{ sessionId: 'unloaded', ok: true, sectionId: null, previousSectionId: sectionId }] } });
-    expect(requests.filter(request => request.path === '/v1/account/encryption')).toHaveLength(displayReadsBeforeAssignment);
+    expect(requests.filter(request => request.path === '/v1/account/encryption/currentness')).toHaveLength(displayReadsBeforeAssignment);
     assignmentAcknowledged = false;
     expect(await executor.execute('session.section.set', { sessionIds: ['unloaded'], sectionId }, context)).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
     expect(await executor.execute('session.sections.reorder', { sectionId, beforeSectionId: null }, context)).toMatchObject({ ok: true, result: { sectionId } });

@@ -1,9 +1,10 @@
+import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import tweetnacl from 'tweetnacl';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, isAccountScopedBlobCiphertextForKind,
-  type AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
+  type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { ExpoPushNotificationChannelV1Schema, WebhookNotificationChannelV1Schema, NotificationChannelTopicsStrictV1Schema, DEFAULT_NOTIFICATION_CHANNEL_TOPICS_V1,
   deriveExpoPushNotificationChannelFromLegacySettings, type NotificationChannelV1 } from './notificationChannels.js';
 import { NotificationsSettingsV1Schema } from './accountSettings.js';
@@ -98,7 +99,7 @@ export function assertNotificationChannelCatalogContentForModeV1(content: Notifi
     && !isAccountScopedBlobCiphertextForKind({ kind: NOTIFICATION_CHANNELS_CIPHER_KIND_V1, ciphertext: content.c })) throw new Error('account-mode-mismatch');
 }
 export function openNotificationChannelCatalogContentV1(input: Readonly<{
-  content: unknown; mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null;
+  content: unknown; mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; predecessorHistory?: RecoverySelectedResealHistory | null;
 }>): Readonly<{ status: 'opened'; record: NotificationChannelCatalogRecordV1 }>
 | Readonly<{ status: 'partial'; record: NotificationChannelCatalogRecordV1; diagnostics: readonly NotificationChannelCatalogDiagnosticV1[] }> | Readonly<{
   status: 'unavailable'; reason: 'account-mode-mismatch' | 'encryption-material-unavailable' | 'invalid-stored-content';
@@ -116,7 +117,7 @@ export function openNotificationChannelCatalogContentV1(input: Readonly<{
   if (content.data.t === 'plain') value = content.data.v;
   else {
     if (!input.material) return { status: 'unavailable', reason: 'encryption-material-unavailable' };
-    value = openAccountScopedBlobCiphertext({ kind: NOTIFICATION_CHANNELS_CIPHER_KIND_V1, material: input.material, ciphertext: content.data.c })?.value;
+    value = openAccountScopedBlobCiphertext({ kind: NOTIFICATION_CHANNELS_CIPHER_KIND_V1, material: input.material, predecessorHistory: input.predecessorHistory, ciphertext: content.data.c })?.value;
   }
   const outer = storedCatalogContainer.safeParse(value);
   if (!outer.success) return { status: 'unavailable', reason: 'invalid-stored-content' };
@@ -127,7 +128,7 @@ export function openNotificationChannelCatalogContentV1(input: Readonly<{
   return entries.diagnostics.length ? { status: 'partial', record, diagnostics: entries.diagnostics } : { status: 'opened', record };
 }
 export function sealNotificationChannelCatalogContentV1(input: Readonly<{
-  record: NotificationChannelCatalogRecordV1; mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null;
+  record: NotificationChannelCatalogRecordV1; mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; writePolicy: AdmittedAccountWritePolicy;
   randomBytes?: (length: number) => Uint8Array;
 }>): NotificationChannelCatalogContentV1 {
   const record = NotificationChannelCatalogRecordV1Schema.parse(input.record);
@@ -136,7 +137,7 @@ export function sealNotificationChannelCatalogContentV1(input: Readonly<{
     return { t: 'plain', v: record };
   }
   if (!input.material) throw new Error('encryption-material-unavailable');
-  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: NOTIFICATION_CHANNELS_CIPHER_KIND_V1, material: input.material,
+  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: input.writePolicy, kind: NOTIFICATION_CHANNELS_CIPHER_KIND_V1, material: input.material,
     payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }
 export type NotificationChannelCatalogUnavailableReasonV1 = 'loading' | 'account-not-found' | 'account-inconsistent' | 'account-mode-mismatch'

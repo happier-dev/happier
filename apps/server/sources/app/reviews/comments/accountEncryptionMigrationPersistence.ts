@@ -5,6 +5,7 @@ import { BoundReviewCommentEventSensitiveEnvelopeV1Schema, ReviewCommentAccountE
 import { ReviewCommentAnchorV1Schema, ReviewCommentEventV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSchema";
+import { readAccountScopedTargetWritesRejectionInTx, type AccountScopedWrite } from "@/app/encryption/accountScopedWritePolicy";
 
 import type { Tx } from "@/storage/inTx";
 import { prismaRuntime as Prisma } from "@/storage/prisma";
@@ -574,6 +575,19 @@ export function createReviewCommentAccountEncryptionMigrationPersistenceInTx(
             return toNumber(rows[0]?.count ?? 0);
         },
         async rewriteSensitiveEnvelopes(params) {
+            const writes: AccountScopedWrite[] = [];
+            for (const item of params.items) {
+                if (item.targetSensitiveEnvelope.t === "encrypted") {
+                    writes.push({ kind: "review_comment_sensitive", ciphertext: item.targetSensitiveEnvelope.c });
+                }
+                for (const event of item.events) {
+                    const { sensitive } = event.targetSensitiveEnvelope;
+                    if (sensitive.t === "encrypted") writes.push({ kind: "review_comment_event_sensitive", ciphertext: sensitive.c });
+                }
+            }
+            if (await readAccountScopedTargetWritesRejectionInTx(tx, params.accountId, params.targetMode, writes)) {
+                throw new Error("review_comment_migration_write_policy_mismatch");
+            }
             const comments = params.items.map(item => {
                 const entry = commentsById.get(item.commentId)!;
                 return { item, row: entry.row, values: buildReviewCommentCanonicalStorageValues({

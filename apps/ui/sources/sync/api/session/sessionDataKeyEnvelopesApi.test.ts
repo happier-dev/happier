@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -32,7 +33,7 @@ async function sealedOwnerMetadata() {
     const { sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
     const current = createPlainSessionCurrentProjectionRecordFixture({ metadata: null });
     if (current.ownerMetadata?.t !== 'plain') throw new Error('Expected the canonical owner fixture');
-    return sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'dataKey', machineKey: MANAGER_CONTENT_KEYS.secretKey },
+    return sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: MANAGER_CONTENT_KEYS.secretKey },
         ownerMetadata: current.ownerMetadata.v, randomBytes: tweetnacl.randomBytes });
 }
 

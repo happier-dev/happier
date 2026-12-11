@@ -9,7 +9,7 @@ import { createAccountPet, deleteAccountPet, listAccountPets } from '@/sync/api/
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import type { LazyActionAccountContext } from './actionAccountContext';
 
-type PetActionAccount = Pick<LazyActionAccountContext, 'credentials' | 'serverId' | 'assertCurrent' | 'request'>;
+type PetActionAccount = Pick<LazyActionAccountContext, 'credentials' | 'serverId' | 'endpointUrl' | 'assertCurrent' | 'request'>;
 type PetRegistry = Readonly<{ readRegistryPet: (input: Readonly<{ sourceId: string; itemId: string }>) => Promise<RegistryPetAcquisitionV1> }>;
 
 /** The existing approval owner requests daemon validation before presenting Keep. */
@@ -57,8 +57,9 @@ export function createUiPetActionExecute(account: PetActionAccount | null,
             return result.account.ok ? { ok: true, result: { pet: result.account.pet,
                 ...(result.account.reused ? { reused: true } : {}) } } : result.account;
         }
+        const home = { request: account.request, serverId: account.serverId, serverUrl: account.endpointUrl, signal: args.context.signal };
         if (source.kind === 'registry') {
-            const library = await listAccountPets(account.credentials, { request: account.request });
+            const library = await listAccountPets(account.credentials, home);
             account.assertCurrent(); args.context.signal?.throwIfAborted();
             if (!library.ok) return library;
             const existing = findMatchingAccountPetV1(library.pets, source);
@@ -66,8 +67,7 @@ export function createUiPetActionExecute(account: PetActionAccount | null,
         }
         const request = source.kind === 'package' ? source.package
             : buildAccountPetCreateRequestV1(await (await registry(args.context)).readRegistryPet(source));
-        const result = await createAccountPet(account.credentials, request,
-            { request: account.request, signal: args.context.signal });
+        const result = await createAccountPet(account.credentials, request, home);
         account.assertCurrent(); args.context.signal?.throwIfAborted();
         return result.ok ? { ok: true, result: { pet: result.pet, ...(result.reused ? { reused: true } : {}) } } : result;
     };

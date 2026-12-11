@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  admitAccountWritePolicy,
   deriveAutomationManualOccurrenceKeyV1, AutomationTriggerIdSchema,
   sealAutomationTriggerDefinitionStoredEnvelopeV1, serializeAutomationStoredWorkflowDefinitionRecipeV2,
   createAccountScopedCryptoMaterialSnapshotV1,
@@ -28,7 +29,7 @@ function fixture(change: 'missing' | 'disabled' | 'scope' | 'kind' | 'selector' 
     kind: locked && change === 'kind' ? 'ciFailed' : 'prComment',
     sourceSessionId: locked && change === 'scope' ? 'another-session' : scopedTrigger.sessionId,
     definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
-      ...(change === 'encryptedRevision' ? { mode: 'e2ee' as const, writeRule: 'predecessor' as const,
+      ...(change === 'encryptedRevision' ? { mode: 'e2ee' as const, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }).material,
         randomBytes: (length: number) => new Uint8Array(length).fill(1) } : { mode: 'plain' as const }),

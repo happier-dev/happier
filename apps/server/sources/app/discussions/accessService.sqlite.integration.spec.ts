@@ -2,7 +2,6 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
-import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1, projectVerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { DiscussionAccessGrantMutationResponseV1Schema, DiscussionAccessRecipientCensusResponseV1Schema, DiscussionLeaveResponseV1Schema } from "@happier-dev/protocol/discussions/access";
@@ -38,7 +37,7 @@ describe("Discussion grant service (SQLite)", () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it.skipIf(!pqcWriterActivationEnabled)('admits only current owner and initial participant envelopes after rotation', async () => {
+    it('admits only current owner and initial participant envelopes after rotation', async () => {
         const owner = await createRotatedE2eeAccount({ seed: 181 });
         const invitee = await createRotatedE2eeAccount({ seed: 182 });
         await makeShareEligibleForTest(owner.accountId, [invitee.accountId]);
@@ -80,7 +79,7 @@ describe("Discussion grant service (SQLite)", () => {
         });
     });
 
-    it.skipIf(!pqcWriterActivationEnabled)('converts an independent Discussion with current owner and participant envelopes', async () => {
+    it('converts an independent Discussion with current owner and participant envelopes', async () => {
         const owner = await createRotatedE2eeAccount({ seed: 183 });
         const peer = await createRotatedE2eeAccount({ seed: 184 });
         const proof = await inTx(tx => readCurrentAccountPqBindingInTx(tx, owner.accountId));

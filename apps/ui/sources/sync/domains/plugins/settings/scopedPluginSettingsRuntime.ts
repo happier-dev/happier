@@ -1,11 +1,12 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
+import type { AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
 import { eraseAccountSettingsPluginSecretBindings, listUnreferencedPluginCreatedSecretResources, PLUGIN_SECRET_BINDINGS_SETTINGS_KEY } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PluginAccountSettingsMutationResponseV1Schema, PluginAccountSettingsReadResponseV1Schema, PluginAccountSettingsStorageUnavailableV1Schema, PluginAccountSettingsValuesV1Schema, PluginAccountSettingsValuesV1StoredSchema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { createSavedSecretResource, deleteSavedSecretResource } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { withProfileAccount, readProfileTransferSourceInContext } from '@/sync/api/account/apiProfileCatalog';
 import { readSavedSecretCatalogInContext } from '@/sync/api/account/apiSavedSecretCatalog';
@@ -411,26 +412,23 @@ function requestHeaders(context: ActiveAccountRequestContext): Readonly<Record<s
     };
 }
 
-/** The canonical mode owner, including its downgrade pin; any refusal leaves the record unavailable. */
-async function readAccountEncryptionMode(
+function readPluginSettingsAccountStorage(
     context: ActiveAccountRequestContext,
-    usage: 'identity' | 'fresh-authority',
-): Promise<'plain' | 'e2ee' | null> {
-    if (!isCurrent(context)) return null;
-    const mode = await fetchAccountEncryptionMode(context.credentials, {
-        usage, request: context.request,
-    }).then(result => result.mode, () => null);
-    return isCurrent(context) ? mode : null;
+    usage: AccountEncryptionReadUsage,
+) {
+    return resolveAccountScopedStorageContext(context.credentials, {
+        usage, request: context.request, encryption: context.encryption, serverId: context.expectedActiveServer.serverId,
+    });
 }
 
 async function readAccountRecord(
     input: Readonly<{ pluginId: string; target: ScopedPluginSettingsAccountTarget }>,
     context: ActiveAccountRequestContext | null,
 ): Promise<ScopedPluginSettingsAccountRecordRead> {
-    if (!context) return { status: 'unavailable' };
+    if (!context || !isCurrent(context)) return { status: 'unavailable' };
     try {
-        const mode = await readAccountEncryptionMode(context, 'identity');
-        if (!mode || !isCurrent(context)) return { status: 'unavailable' };
+        const account = await readPluginSettingsAccountStorage(context, 'identity');
+        if (!isCurrent(context)) return { status: 'unavailable' };
         const response = await serverFetch(
             `/v1/account/plugin-settings/${encodePluginId(input.pluginId)}`,
             { method: 'GET', headers: requestHeaders(context) },
@@ -448,18 +446,20 @@ async function readAccountRecord(
         if (parsed.data.status === 'absent') return { status: 'absent' };
         if (parsed.data.status === 'deleted') return { status: 'deleted', revision: parsed.data.revision };
         if (parsed.data.content.t === 'plain') {
-            if (mode !== 'plain') return { status: 'unavailable' };
+            if (account.mode !== 'plain') return { status: 'unavailable' };
             const values = PluginAccountSettingsValuesV1StoredSchema.safeParse(parsed.data.content.v);
             return values.success
                 ? { status: 'present', revision: parsed.data.revision, values: values.data.values }
                 : { status: 'unavailable' };
         }
-        if (mode !== 'e2ee' || !context.encryption) return { status: 'unavailable' };
-        const opened = openAccountScopedBlobCiphertext({
+        if (account.mode !== 'e2ee') return { status: 'unavailable' };
+        const opened = await openAccountScopedBlobCiphertextWithHistory({
             kind: 'plugin_declarative_settings',
-            material: { type: 'dataKey', machineKey: context.encryption.getContentPrivateKey() },
+            material: account.material,
             ciphertext: parsed.data.content.c,
+            readPredecessorHistory: account.readPredecessorHistory,
         });
+        if (!isCurrent(context)) return { status: 'unavailable' };
         const values = opened ? PluginAccountSettingsValuesV1StoredSchema.safeParse(opened.value) : null;
         return values?.success
             ? { status: 'present', revision: parsed.data.revision, values: values.data.values }
@@ -476,22 +476,21 @@ async function writeAccountRecord(input: Readonly<{
     values: Readonly<Record<string, unknown>>;
     isCurrent?: () => boolean;
 }>, context: ActiveAccountRequestContext | null): Promise<ScopedPluginSettingsAccountRecordWriteResult> {
-    if (!context) return { status: 'unavailable' };
+    if (!context || !isCurrent(context)) return { status: 'unavailable' };
     let issued = false;
     try {
         const values = PluginAccountSettingsValuesV1Schema.safeParse({ v: 1, values: input.values });
         if (!values.success) return { status: 'unavailable' };
-        const mode = await readAccountEncryptionMode(context, 'fresh-authority');
-        if (!mode || !isCurrent(context)) return { status: 'unavailable' };
-        if (mode === 'e2ee' && !context.encryption) return { status: 'unavailable' };
-        const content = mode === 'plain'
+        const account = await readPluginSettingsAccountStorage(context, 'fresh-authority');
+        if (!isCurrent(context)) return { status: 'unavailable' };
+        const content = account.mode === 'plain'
             ? { t: 'plain' as const, v: values.data }
             : {
                 t: 'encrypted' as const,
                 c: sealAccountScopedBlobCiphertext({
-                    writeRule: 'predecessor',
+                    writePolicy: account.writePolicy,
                     kind: 'plugin_declarative_settings',
-                    material: { type: 'dataKey' as const, machineKey: context.encryption!.getContentPrivateKey() },
+                    material: account.material,
                     payload: values.data,
                     randomBytes: getRandomBytes,
                 }),

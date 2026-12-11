@@ -1948,7 +1948,7 @@ describe('startDaemonSessionControlRuntime', () => {
         acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({ registry: native.runtimeRegistry,
             source: 'active', durableRevision: 1, release: async () => {} });
         let settingsVersion = 1;
-        let settings = prepareAccountSettingsV2Content({ credentials: bob, raw: sealedSend ? {} : finiteWake ? {
+        let settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: bob, raw: sealedSend ? {} : finiteWake ? {
             actionsSettingsV1: { v: 1, actions: { 'machines.managed.power.set': { enabled: Boolean(finiteRpc) || refreshRequesterPolicy } },
                 ...(finiteRpc && finiteRpc !== 'ask' && finiteRpc !== 'revoked-after-ask' && finiteRpc !== 'reviewer-retired-after-ask'
                     ? { approvalWaivedSurfaces: { 'machines.managed.power.set': ['cli'] } } : {}) },
@@ -2592,7 +2592,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 // The same admitted invocation must re-read its real requester's
                 // changed policy before a later native effect, without publishing Bob globally.
                 settingsVersion = 2;
-                settings = prepareAccountSettingsV2Content({ credentials: bob, raw: {
+                settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: bob, raw: {
                     actionsSettingsV1: { v: 1, actions: { 'machines.managed.power.set': { enabled: false } } },
                 }, envelopeKind: 'encrypted' });
             }

@@ -2,11 +2,16 @@ import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScop
 import type { AccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
-import { resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1,
+  type ValidatedAutomationAccountEncryptionV1,
+} from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 
-export { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
-export type { AdmittedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
-export type { AvailableE2eeAutomationAccountEncryptionV1, AvailableAutomationAccountEncryptionV1, ValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol';
+export { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 };
+export type { AdmittedAutomationAccountEncryptionV1, AvailableAutomationAccountEncryptionV1,
+  AvailableE2eeAutomationAccountEncryptionV1, ValidatedAutomationAccountEncryptionV1,
+} from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 
 /**
  * Captures the Account-content owner material for one prospective Automation
@@ -27,22 +32,26 @@ export function createAutomationAccountEncryptionMaterialSnapshotV1(
 export async function resolveAutomationWorkerAccountEncryption(params: Readonly<{
   token: string;
   credentials?: StoredCredentials;
+  serverBaseUrl?: string;
   signal?: AbortSignal;
-}>) {
-  const controller = params.signal ? null : new AbortController();
-  const signal = params.signal ?? controller!.signal;
-  return await resolveValidatedAutomationAccountEncryptionV1({
+  readCurrentness?: typeof readAccountEncryptionCurrentnessForRead;
+}>): Promise<ValidatedAutomationAccountEncryptionV1> {
+  const { token, credentials } = params;
+  const serverBaseUrl = params.serverBaseUrl ?? resolveServerHttpBaseUrl();
+  const signal = params.signal ?? new AbortController().signal;
+  const reading = (params.readCurrentness ?? readAccountEncryptionCurrentnessForRead)({ token, credentials, signal, serverBaseUrl });
+  const admitted = await resolveValidatedAutomationAccountEncryptionV1({
     signal,
-    resolveAccountEncryptionCurrentness: async (currentnessSignal) =>
-      await readAccountEncryptionCurrentnessForRead({
-        token: params.token,
-        credentials: params.credentials,
-        signal: currentnessSignal,
-      }),
-    resolveAccountEncryptionMaterial: async () => (
-      params.credentials
-        ? createAutomationAccountEncryptionMaterialSnapshotV1(params.credentials)
-        : null
-    ),
+    resolveAccountEncryptionCurrentness: () => reading,
+    resolveAccountEncryptionMaterial: async () => credentials ? createAutomationAccountEncryptionMaterialSnapshotV1(credentials) : null,
   });
+  if (admitted.kind !== 'available' || !isAvailableE2eeAutomationAccountEncryptionV1(admitted)
+    || !credentials || credentials.token !== token) return admitted;
+  const currentness = await reading;
+  if (!currentness.rotatedContentKeyFingerprint) return admitted;
+  return { ...admitted, readPredecessorHistory: async () => {
+    const storage = await resolveCliAccountContentStorageForIdentity({ currentness, credentials, signal,
+      predecessorHistoryHome: { serverBaseUrl } });
+    return await storage.readPredecessorHistory?.() ?? null;
+  } };
 }

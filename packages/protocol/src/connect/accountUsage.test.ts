@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { createHash } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
@@ -229,10 +230,10 @@ describe('provider account usage protocol', () => {
         const recoveryCreditDetails = { grant: { remainingCount: 2, appliesToProviderLimitIds: ['five_hour', 'seven_day'], unavailableReason: 'cooldown' } };
         const snapshot = accountUsageModule.ProviderAccountUsageSnapshotV1Schema.parse({ ...base, recoveryCreditDetails });
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-        const sealed = accountUsageModule.sealProviderAccountUsageSnapshot({ material, snapshot, randomBytes: length => new Uint8Array(length).fill(3) });
+        const sealed = accountUsageModule.sealProviderAccountUsageSnapshot({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, snapshot, randomBytes: length => new Uint8Array(length).fill(3) });
         expect(accountUsageModule.openProviderAccountUsageSnapshotCiphertext({ material, ciphertext: sealed.ciphertext })?.value).toEqual(base);
         expect(accountUsageModule.openSealedProviderAccountUsageSnapshot({ material, sealed })).toEqual(snapshot);
-        const newer = accountUsageModule.sealProviderAccountUsageSnapshot({ material, snapshot: { ...base, fetchedAtMs: base.fetchedAtMs + 1 }, randomBytes: length => new Uint8Array(length).fill(4) });
+        const newer = accountUsageModule.sealProviderAccountUsageSnapshot({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, snapshot: { ...base, fetchedAtMs: base.fetchedAtMs + 1 }, randomBytes: length => new Uint8Array(length).fill(4) });
         expect(accountUsageModule.openSealedProviderAccountUsageSnapshot({ material, sealed: { ...newer, recoveryCreditDetails: sealed.recoveryCreditDetails } })).toBeNull();
         expect(accountUsageModule.serializeProviderAccountUsageSnapshotMaterialV1(snapshot)).not.toEqual(accountUsageModule.serializeProviderAccountUsageSnapshotMaterialV1(base));
         const quota = projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4({ snapshot, ref: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'work' } });
@@ -245,7 +246,7 @@ describe('provider account usage protocol', () => {
             ...createSnapshot(), state: 'error_last_known_good', diagnostics,
         });
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-        const sealed = accountUsageModule.sealProviderAccountUsageSnapshot({ material, snapshot,
+        const sealed = accountUsageModule.sealProviderAccountUsageSnapshot({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, snapshot,
             randomBytes: length => new Uint8Array(length).fill(3) });
         expect(sealed).toHaveProperty('refreshErrorAt', diagnostics[0].observedAtMs);
         const opened = accountUsageModule.openSealedProviderAccountUsageSnapshot({ material, sealed });
@@ -304,6 +305,7 @@ describe('provider account usage protocol', () => {
             lastRefreshError: { observedAtMs: old.fetchedAtMs + 1_000, code: 'network' },
         });
         const rewritten = accountUsageModule.sealProviderAccountUsageSnapshot({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material,
             snapshot: { ...old, fetchedAtMs: old.fetchedAtMs + 1_000, subscription: failedRefresh },
             randomBytes: (length) => new Uint8Array(length).fill(4),
@@ -314,6 +316,7 @@ describe('provider account usage protocol', () => {
         });
         const otherRecordKey = { ...old.recordKey, accountSubjectId: 'other-account' };
         const otherSealed = accountUsageModule.sealProviderAccountUsageSnapshot({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material,
             snapshot: {
                 ...old,

@@ -12,7 +12,6 @@ import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encry
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { verifyCurrentMaterializedRunnerPrincipalInTx } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { backgroundDeliveryAuthentication, resolveQualifiedSessionTeamIdsInTx, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { projectCurrentResourceRecipientEnvelope, projectResourceRecipientEnvelope, resourceGrantRelationsSelect, resolveResourceGrantAccessFromFacts,
@@ -682,13 +681,13 @@ export async function isDiscussionRecipientKeyPreparationRequiredInTx(tx: Tx, in
             recipientAccountId: { in: recipientIds } }, select: {
                 recipientAccountId: true, encryptedDataKey: true, recipientContentPublicKeyFingerprint: true,
             } }),
-        pqcWriterActivationEnabled ? readCurrentAccountResourceRecipientsInTx(tx, recipientIds) : undefined,
+        readCurrentAccountResourceRecipientsInTx(tx, recipientIds),
     ]);
     const envelopesByAccountId = new Map(envelopes.map(envelope => [envelope.recipientAccountId, envelope]));
     return accounts.some(account => {
         const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
         const recipient = current?.get(account.id);
-        if (pqcWriterActivationEnabled ? !recipient : readiness.status !== 'available') return false;
+        if (!recipient) return false;
         const envelope = envelopesByAccountId.get(account.id);
         return envelope === undefined || projectCurrentResourceRecipientEnvelope(account, envelope, readiness, recipient) === null;
     });

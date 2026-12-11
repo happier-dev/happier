@@ -1,7 +1,5 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
-import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { createSavedSecretWriteRecipient } from "@/testkit/savedSecretWriteRecipient";
 import * as envelopeFormat from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import * as accountKeyBinding from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { SavedSecretResourceOwedEnvelopeCensusResponseV1Schema } from "@happier-dev/protocol/account/settings/savedSecretCatalogV1";
@@ -319,27 +317,25 @@ describe("Saved Secret resource audience lifecycle (SQLite integration)", () => 
     });
     // The Saved Secrets repair sweep asks once for everything this custodian owes, not once per resource.
     it("answers every owned E2EE resource's owed envelopes in one read, omitting resources that owe nothing", async () => {
-        const keys = tweetnacl.box.keyPair();
-        const owner = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding(keys.publicKey) } });
-        const ready = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
+        const owner = await createSavedSecretWriteRecipient(124);
+        const ready = await createSavedSecretWriteRecipient(125);
+        const other = await createSavedSecretWriteRecipient(126);
         const unready = await db.account.create({ data: { encryptionMode: "e2ee" } });
-        const other = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
-        const envelopeFor = (account: typeof owner) => {
-            const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
-            if (readiness.status !== "available") throw new Error("Fixture recipient is unavailable");
-            return { recipientAccountId: account.id, recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint,
-                encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
-                    recipientPublicKey: account.contentPublicKey!, randomBytes: tweetnacl.randomBytes })) };
-        };
-        const resource = (id: string, ownerAccountId: string, encryptionMode: "e2ee" | "plain", grants: readonly string[], envelopes: readonly ReturnType<typeof envelopeFor>[]) =>
-            db.savedSecretResource.create({ data: { id, ownerAccountId, displayName: id, kind: "token", encryptionMode, storedContent: "{}",
-                accountGrants: { create: grants.map(accountId => ({ accountId, createdByAccountId: ownerAccountId })) },
-                keyEnvelopes: { create: envelopes.map(envelope => envelope) } } });
-        await resource("owes_ready", owner.id, "e2ee", [ready.id, unready.id], [envelopeFor(owner)]);
-        await resource("all_prepared", owner.id, "e2ee", [ready.id], [envelopeFor(owner), envelopeFor(ready)]);
-        await resource("unshared", owner.id, "e2ee", [], [envelopeFor(owner)]);
+        const dataKey = tweetnacl.randomBytes(32);
+        const [ownerEnvelope, memberEnvelope, otherEnvelope] = await Promise.all([
+            owner.seal(dataKey), ready.seal(dataKey), other.seal(dataKey),
+        ]);
+        const resource = (
+            id: string, ownerAccountId: string, encryptionMode: "e2ee" | "plain",
+            grants: readonly string[], envelopes: readonly (typeof ownerEnvelope)[],
+        ) => db.savedSecretResource.create({ data: { id, ownerAccountId, displayName: id, kind: "token", encryptionMode, storedContent: "{}",
+            accountGrants: { create: grants.map(accountId => ({ accountId, createdByAccountId: ownerAccountId })) },
+            keyEnvelopes: { create: [...envelopes] } } });
+        await resource("owes_ready", owner.id, "e2ee", [ready.id, unready.id], [ownerEnvelope]);
+        await resource("all_prepared", owner.id, "e2ee", [ready.id], [ownerEnvelope, memberEnvelope]);
+        await resource("unshared", owner.id, "e2ee", [], [ownerEnvelope]);
         await resource("plain_shared", owner.id, "plain", [ready.id], []);
-        await resource("someone_elses", other.id, "e2ee", [ready.id], [envelopeFor(other)]);
+        await resource("someone_elses", other.id, "e2ee", [ready.id], [otherEnvelope]);
         const team = await db.team.create({ data: { name: "Prepared recipients at scale" } });
         const members = Array.from({ length: 198 }, () => ({ id: crypto.randomUUID(), encryptionMode: "plain" }));
         await db.account.createMany({ data: members });
@@ -354,8 +350,6 @@ describe("Saved Secret resource audience lifecycle (SQLite integration)", () => 
         await db.savedSecretTeamGrant.createMany({ data: preparedIds.map(resourceId => ({
             resourceId, teamId: team.id, createdByAccountId: owner.id,
         })) });
-        const ownerEnvelope = envelopeFor(owner);
-        const memberEnvelope = envelopeFor(ready);
         await db.savedSecretResourceKeyEnvelope.createMany({ data: preparedIds.flatMap(resourceId => [
             { resourceId, ...ownerEnvelope }, { resourceId, ...memberEnvelope },
         ]) });
@@ -378,7 +372,8 @@ describe("Saved Secret resource audience lifecycle (SQLite integration)", () => 
                 .toEqual([{ resourceId: "owes_ready", recipients: [ready.id] }]);
             expect(census.resources[0]).toMatchObject({ revision: 1, recipients: [{ readiness: { status: "available" }, envelopeStatus: "missing" }] });
             const reads = queries.filter(query => /^\s*(SELECT|WITH)\b/i.test(query));
-            expect(reads).toHaveLength(2);
+            // Activated reads also verify the candidate Accounts in one signed-recipient query.
+            expect(reads).toHaveLength(owner.rotated ? 3 : 2);
             expect(bindings.mock.calls.length).toBeLessThanOrEqual(1);
             expect(envelopes).not.toHaveBeenCalled();
             expect(reads.some(query => query.includes('"encryptedDataKey"'))).toBe(false);

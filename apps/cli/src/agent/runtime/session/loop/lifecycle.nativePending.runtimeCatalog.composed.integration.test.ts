@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { setImmediate } from 'node:timers/promises';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -44,7 +45,7 @@ it.each(['presentation', 'runtime', 'model-readback', 'send-now'] as const)('dra
   });
   const sessionId = 'native-pending-session';
   const token = `header.${Buffer.from(JSON.stringify({ sub: 'pending-delivery-account' })).toString('base64url')}.signature`;
-  const fields = buildSessionMetadataEnvelopeFields({ credentials: { token, encryption: null },
+  const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token, encryption: null },
     accountEncryptionMode: 'plain', metadata: createMetadata(), agentState: null, storedContentMode: 'plain' });
   const text = 'First line\nSECOND-LINE';
   let pending = true;

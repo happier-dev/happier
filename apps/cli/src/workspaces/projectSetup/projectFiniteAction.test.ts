@@ -55,6 +55,7 @@ import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/re
 import { createInstalledProjectFiniteRuntime } from '@/daemon/startup/createInstalledProjectFiniteRuntime';
 import * as installationStore from '@/daemon/identity/store';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { projectExternalActionRequesterHttpAuthorization, verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import nacl from 'tweetnacl';
 import { ApiMachineClient } from '@/api/apiMachine';
@@ -337,7 +338,9 @@ describe('authenticated finite Project Action owner', () => {
         };
         const installPreferenceReadHttpBoundary = () => vi.spyOn(axios, 'request').mockImplementation(async config => {
             expect(config.headers).toMatchObject({ Authorization: `Bearer ${credentialToken}` });
-            if (config.url === 'https://home.example/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            if (config.url === 'https://home.example/v1/account/encryption/currentness') {
+                return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+            }
             expect(config.url).toBe(`https://home.example${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`);
             expect(config.data).toEqual({ address: { serverId: homeId, refId: address.workspaceId } });
             const preference = await workspaceExecutionConfig.get({ workspace: { serverId: homeId, refId: address.workspaceId } });
@@ -1082,7 +1085,7 @@ describe('authenticated finite Project Action owner', () => {
         const request = vi.spyOn(axios, 'request').mockImplementation(async config => {
             const path = new URL(config.url!).pathname;
             requests.push(path);
-            if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
             if (path === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) return { status: 200,
                 data: { status: 'absent' } };
             throw new Error('Unexpected Home request');
@@ -1116,7 +1119,7 @@ describe('authenticated finite Project Action owner', () => {
             // so total config reads remain 2 while project.command.review no longer blocks sequentially on policy HTTP.
             expect.soft(phaseReads['project.command.review']).toEqual([{ config: 0, project: 0 }, { config: 0, project: 0 }]);
             expect.soft(phaseReads['project.sync.prepare']).toEqual([{ config: 0, project: 0 }]);
-            expect(requests.filter(path => path === '/v1/account/encryption')).toHaveLength(2);
+            expect(requests.filter(path => path === '/v1/account/encryption/currentness')).toHaveLength(2);
             const stages = diagnostics.mock.calls.filter(([event]) => event === '[external-action-stage]')
                 .map(([, fields]) => fields);
             expect(stages).toEqual(expect.arrayContaining([
@@ -2511,7 +2514,9 @@ describe('authenticated finite Project Action owner', () => {
         });
         vi.spyOn(axios, 'request').mockImplementation(async config => {
             expect(config.headers).toMatchObject({ 'x-happier-action-execution-authorization': authorization.token });
-            if (config.url === 'https://home.example/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            if (config.url === 'https://home.example/v1/account/encryption/currentness') {
+                return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+            }
             expect(config.url).toBe(`https://home.example${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`);
             expect(config.data).toEqual({ address: { serverId: homeId, refId: h.address.workspaceId } });
             const preference = await h.workspaceExecutionConfig.get({ workspace: { serverId: homeId, refId: h.address.workspaceId } });
@@ -2973,8 +2978,8 @@ describe('authenticated finite Project Action owner', () => {
         vi.spyOn(axios, 'request').mockImplementation(async config => {
             if (config.headers?.Authorization) expect(config.headers).toMatchObject({ Authorization: `Bearer ${token}` });
             else expect(config.headers).toMatchObject({ 'x-happier-action-execution-authorization': 'home-issued-finite-authorization' });
-            if (config.url === 'https://home.example/v1/account/encryption') {
-                return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            if (config.url === 'https://home.example/v1/account/encryption/currentness') {
+                return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
             }
             if (scenario === 'workspace' && config.url === `https://home.example${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) {
                 expect(config.data).toEqual({ address: { serverId: 'home', refId: h.address.workspaceId } });
@@ -4013,8 +4018,8 @@ describe('authenticated finite Project Action owner', () => {
             { machineId: 'machine', priorityTier: 0, enabled: true, state: 'connected' },
         ];
         vi.spyOn(axios, 'request').mockImplementation(async config => {
-            if (config.url === 'https://home.example/v1/account/encryption') {
-                return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            if (config.url === 'https://home.example/v1/account/encryption/currentness') {
+                return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
             }
             if (String(config.url).endsWith('/v1/machines/pools/get')) {
                 const view: MachinePoolPrivateViewV1 = {

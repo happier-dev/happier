@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionListQueryV1 } from '@happier-dev/protocol';
@@ -24,7 +25,7 @@ function createHome(rows: Row[]) {
   const queries: SessionListQueryV1[] = [];
   const patches: Array<{ sessionId: string; projectKey: string | null | undefined }> = [];
   const raw = (row: Row): RawSessionRecord => {
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       metadata: row.metadata, agentState: null });
     return createSessionRecordFixture({ id: row.id, encryptionMode: 'plain', metadataVersion: 0, agentStateVersion: 0,
       metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,

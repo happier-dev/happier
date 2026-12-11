@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import type { FastifyInstance } from "fastify";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
+import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountScopedCipher";
 
 import { createFakeRouteApp, createReplyStub, getRouteEntry, getRouteHandler } from "@/app/api/testkit/routeHarness";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -53,6 +54,8 @@ import {
 import { createReviewCommentOperations } from "./operations";
 import { registerReviewCommentRoutes } from "./routes";
 import { createReviewCommentAccountEncryptionMigrationPersistenceInTx } from "./accountEncryptionMigrationPersistence";
+
+const predecessorReviewWritePolicy = admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null });
 import { createSqlReviewCommentStore } from "./store";
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { serializeFollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -330,7 +333,7 @@ describe("review comment durable storage", () => {
         await createTrustedMachineInstallation({ accountId: account.id, machineId, installationId, keyPair });
         const actor = { kind: "executionRun", agentId: "claude", runId: "run-ingest-batch" } as const;
         const material = { type: "dataKey", machineKey: new Uint8Array(32).fill(84) } as const;
-        const context = { accountId: account.id, mode: "e2ee", material } as const;
+        const context = { accountId: account.id, mode: "e2ee", material, writePolicy: predecessorReviewWritePolicy } as const;
         const items = Array.from({ length: 15 }, (_, ordinal) => ({ context, actor, input: {
             workspace: { machineId, path: "/repo" }, runId: actor.runId, engineId: actor.agentId,
             findingId: `finding-${ordinal}`, findingIdentity: createHash('sha256').update(`identity-${ordinal}`).digest('hex'),
@@ -460,11 +463,11 @@ describe("review comment durable storage", () => {
             .toEqual(events.map((entry) => entry.eventId).sort());
     });
 
-    it("prepares and commits canonical E2EE records over HTTP without plaintext sensitive columns", async () => {
+    it("refuses predecessor canonical E2EE records and events after the Account write switch", async () => {
         const account = await db.account.create({ data: { id: "account-encrypted-canonical", ...e2eeAccountFields(73) } });
         await initEncrypt();
         const actor = { kind: "user", userId: account.id } as const;
-        const material = { type: "dataKey", machineKey: new Uint8Array(32).fill(74) } as const;
+        const material = { type: "dataKey", machineKey: new Uint8Array(32).fill(74), contentRoot: new Uint8Array(32).fill(75) } as const;
         const input = { workspace: { machineId: "machine-canonical", path: "/repo" },
             anchor: { kind: "file", filePath: "private.ts" }, snapshot: textSnapshot(), body: "private canonical body",
             metadata: { tags: ["private canonical tag"] }, authorIntent: "open", clientMutationId: "canonical-e2ee-1" };
@@ -477,10 +480,23 @@ describe("review comment durable storage", () => {
             expect(JSON.stringify(preparation)).not.toContain("private canonical");
             const prepared = preparation.records[0]!;
             const sensitive = applyReviewCommentPreparedSensitiveMutationV1({ mutation, input, prepared });
-            const commitInput = { v: 1, receipt: preparation.receipt, records: [{ commentId: prepared.structural.id,
-                sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ structural: prepared.structural, sensitive, mode: "e2ee", material, randomBytes: (length) => new Uint8Array(length).fill(31) }),
-                eventEnvelope: buildReviewCommentMutationEventEnvelopeV1({ accountId: account.id, actor, actionId: mutation.actionId, input, mode: "e2ee", material, randomBytes: (length) => new Uint8Array(length).fill(32) }),
-            }] };
+            const sealRecord = (writePolicy: typeof predecessorReviewWritePolicy) => ({ commentId: prepared.structural.id,
+                sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ structural: prepared.structural, sensitive, mode: "e2ee", material,
+                    writePolicy, randomBytes: (length) => new Uint8Array(length).fill(31) }),
+                eventEnvelope: buildReviewCommentMutationEventEnvelopeV1({ accountId: account.id, actor, actionId: mutation.actionId, input, mode: "e2ee", material,
+                    writePolicy, randomBytes: (length) => new Uint8Array(length).fill(32) }),
+            });
+            const previous = sealRecord(predecessorReviewWritePolicy);
+            const switchedAt = new Date();
+            await db.account.update({ where: { id: account.id }, data: { accountScopedWriteV2At: switchedAt } });
+            const current = sealRecord(admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: switchedAt.getTime() }));
+            for (const record of [{ ...current, sensitiveEnvelope: previous.sensitiveEnvelope }, { ...current, eventEnvelope: previous.eventEnvelope }]) {
+                const refusal = await app.inject({ method: "POST", url: "/v1/reviews/comments/mutations/commit", headers: { "x-test-user-id": account.id },
+                    payload: { v: 1, receipt: preparation.receipt, records: [record] } });
+                expect(refusal.statusCode, refusal.body).toBe(400);
+                expect(refusal.json().error).toBe("review_comment_encryption_mode_mismatch");
+            }
+            const commitInput = { v: 1, receipt: preparation.receipt, records: [current] };
             const committed = await app.inject({ method: "POST", url: "/v1/reviews/comments/mutations/commit", headers: { "x-test-user-id": account.id }, payload: commitInput });
             expect(committed.statusCode, committed.body).toBe(200);
             const stored = ReviewCommentCommitMutationResponseV1Schema.parse(committed.json()).comments[0]!;
@@ -558,7 +574,8 @@ describe("review comment durable storage", () => {
         const account = await db.account.create({ data: { id: "account-encrypted-lifecycle", ...e2eeAccountFields(75) } });
         await initEncrypt();
         const actor = { kind: "user", userId: account.id } as const;
-        const context = { accountId: account.id, mode: "e2ee", material: { type: "dataKey", machineKey: new Uint8Array(32).fill(76) } } as const;
+        const context = { accountId: account.id, mode: "e2ee", writePolicy: predecessorReviewWritePolicy,
+            material: { type: "dataKey", machineKey: new Uint8Array(32).fill(76) } } as const;
         const workspace = { machineId: "machine-lifecycle", path: "/repo" };
         await withAuthenticatedTestApp(registerReviewCommentRoutes, async (app) => {
             const run = async (actionId: ReviewCommentMutationActionIdV1, input: Record<string, unknown>) => executeReviewCommentTransportV1({
@@ -700,7 +717,8 @@ describe("review comment durable storage", () => {
         const actor = { kind: "agent", agentId: "codex", sessionId } as const;
         const workspace = { machineId, path: "/repo" };
         await initEncrypt();
-        const context = { accountId: account.id, mode: "e2ee", material: { type: "dataKey", machineKey: new Uint8Array(32).fill(41) } } as const;
+        const context = { accountId: account.id, mode: "e2ee", writePolicy: predecessorReviewWritePolicy,
+            material: { type: "dataKey", machineKey: new Uint8Array(32).fill(41) } } as const;
         const input = { workspace, sessionId, runId: "encrypted-round-1", engineId: "codex", findingIdentity: "9".repeat(64),
             anchor: { kind: "file" as const, filePath: "src/example.ts" }, snapshot: textSnapshot(),
             body: "Private finding",
@@ -1247,7 +1265,8 @@ describe("review comment durable storage", () => {
         expect(transitioned.contentPublicKey).not.toBeNull();
         expect(transitioned.contentPublicKeySig).not.toBeNull();
 
-        const context = { accountId: account.id, mode: "plain" as const, material: null };
+        const context = { accountId: account.id, mode: "plain" as const, material: null,
+            writePolicy: admitAccountWritePolicy({ mode: "plain", accountScopedWriteV2At: null }) };
         const plan: ReviewCommentPublicationPlanV1 = {
             target: { providerId: "github", configuredAccountId: "github-account-1",
                 entryRef: { sourceId: "github", kindId: "pull-request", collisionScope: "repository-1", entryId: "42" }, subtarget: null },
@@ -1273,8 +1292,8 @@ describe("review comment durable storage", () => {
         const account = await db.account.create({ data: {
             id: "account-publication-private", ...e2eeAccountFields(71),
         }, select: { id: true } });
-        const context = { accountId: account.id, mode: "e2ee" as const,
-            material: { type: "dataKey" as const, machineKey: new Uint8Array(32).fill(72) } };
+        const context = { accountId: account.id, mode: "e2ee" as const, writePolicy: predecessorReviewWritePolicy,
+            material: { type: "dataKey" as const, machineKey: new Uint8Array(32).fill(72), contentRoot: new Uint8Array(32).fill(73) } };
         const plan: ReviewCommentPublicationPlanV1 = {
             target: { providerId: "github", configuredAccountId: "private-account-canary",
                 entryRef: { sourceId: "github", kindId: "pull-request", collisionScope: "private-repository-canary", entryId: "private-pr-canary" }, subtarget: null },
@@ -1282,8 +1301,8 @@ describe("review comment durable storage", () => {
             verdict: { kind: "comment", body: "private-summary-canary" },
         };
         const route = getRouteHandler(registerDefaultRoutes(), "POST", "/v1/reviews/comments/publication/claim");
-        const build = (input: Parameters<typeof buildReviewCommentPublicationTransportRequestV1>[0]["input"]) =>
-            buildReviewCommentPublicationTransportRequestV1({ input, context, randomBytes: (length) => tweetnacl.randomBytes(length) });
+        const build = (input: Parameters<typeof buildReviewCommentPublicationTransportRequestV1>[0]["input"], writePolicy = context.writePolicy) =>
+            buildReviewCommentPublicationTransportRequestV1({ input, context: { ...context, writePolicy }, randomBytes: (length) => tweetnacl.randomBytes(length) });
         const firstWire = build(plan);
         const first = openReviewCommentPublicationTransportResponseV1({ plan, context,
             response: await route({ userId: account.id, body: firstWire }, createReplyStub()) });
@@ -1296,10 +1315,16 @@ describe("review comment durable storage", () => {
             response: await route({ userId: account.id, body: firstWire }, createReplyStub()) });
         expect(retry.instructions.verdict).toBe("dispatch");
         expect(retry.priorResult?.verdict).toMatchObject({ outcome: { kind: "failed", code: "private-provider-error-canary" } });
-        const publishedWire = build({ ...plan, settlement: { dispatchToken: retry.dispatchToken, result: {
+        const publishedPlan = { ...plan, settlement: { dispatchToken: retry.dispatchToken, result: {
             publicationPlanId: retry.publicationPlanId, entries: [], verdict: { publicationCorrelationId: retry.verdict!.publicationCorrelationId,
-                outcome: { kind: "published", externalRef: "https://private-provider-canary/review/7" } },
-        } } });
+                outcome: { kind: "published" as const, externalRef: "https://private-provider-canary/review/7" } },
+        } } };
+        const switchedAt = new Date();
+        await db.account.update({ where: { id: account.id }, data: { accountScopedWriteV2At: switchedAt } });
+        const staleWriteReply = createReplyStub();
+        await route({ userId: account.id, body: build(publishedPlan) }, staleWriteReply);
+        expect(staleWriteReply.send).toHaveBeenCalledWith(expect.objectContaining({ error: "review_comment_encryption_mode_mismatch" }));
+        const publishedWire = build(publishedPlan, admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: switchedAt.getTime() }));
         await route({ userId: account.id, body: publishedWire }, createReplyStub());
         const rejoined = openReviewCommentPublicationTransportResponseV1({ plan, context,
             response: await route({ userId: account.id, body: firstWire }, createReplyStub()) });
@@ -1325,7 +1350,9 @@ describe("review comment durable storage", () => {
         expect(staleKeyReply.send).toHaveBeenCalledWith(expect.objectContaining({ error: "review_comment_encryption_mode_mismatch" }));
         const wrongModeReply = createReplyStub();
         await route({ userId: account.id, body: buildReviewCommentPublicationTransportRequestV1({ input: plan,
-            context: { accountId: account.id, mode: "plain", material: null }, randomBytes: (length) => tweetnacl.randomBytes(length) }) }, wrongModeReply);
+            context: { accountId: account.id, mode: "plain", material: null,
+                writePolicy: admitAccountWritePolicy({ mode: "plain", accountScopedWriteV2At: null }) },
+            randomBytes: (length) => tweetnacl.randomBytes(length) }) }, wrongModeReply);
         expect(wrongModeReply.send).toHaveBeenCalledWith(expect.objectContaining({ error: "review_comment_encryption_mode_mismatch" }));
     });
 
@@ -1568,7 +1595,7 @@ describe("review comment durable storage", () => {
         } });
         await initEncrypt();
         await withAuthenticatedTestApp(registerReviewCommentRoutes, async (app: FastifyInstance) => {
-            const context = { accountId: account.id, mode: "e2ee", material: {
+            const context = { accountId: account.id, mode: "e2ee", writePolicy: predecessorReviewWritePolicy, material: {
                 type: "dataKey", machineKey: new Uint8Array(32).fill(36),
             } } as const;
             const output = await executeReviewCommentTransportV1({
@@ -1674,9 +1701,10 @@ describe("review comment durable storage", () => {
             const material = { type: "dataKey", machineKey: new Uint8Array(32).fill(42) } as const;
             const sensitive = applyReviewCommentPreparedSensitiveMutationV1({ mutation, input, prepared });
             const commitInput = { v: 1, receipt: preparation.receipt, records: [{ commentId: prepared.structural.id,
-                sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ structural: prepared.structural, sensitive, mode: "e2ee", material, randomBytes }),
+                sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ structural: prepared.structural, sensitive, mode: "e2ee", material,
+                    writePolicy: predecessorReviewWritePolicy, randomBytes }),
                 eventEnvelope: buildReviewCommentMutationEventEnvelopeV1({ accountId: account.id, actor: { kind: "user", userId: account.id },
-                    actionId: mutation.actionId, input, mode: "e2ee", material, randomBytes }),
+                    actionId: mutation.actionId, input, mode: "e2ee", material, writePolicy: predecessorReviewWritePolicy, randomBytes }),
             }] };
             const latch = pauseNextDatabaseTransaction();
             const pendingCreate = app.inject({ method: "POST", url: "/v1/reviews/comments/mutations/commit", headers, payload: commitInput }).then(response => response);
@@ -2293,7 +2321,8 @@ describe("review comment durable storage", () => {
         const app = registerDefaultRoutes();
         await initEncrypt();
         const actor = { kind: "user", userId: account.id } as const;
-        const context = { accountId: account.id, mode: "e2ee", material: { type: "dataKey", machineKey: new Uint8Array(32).fill(23) } } as const;
+        const context = { accountId: account.id, mode: "e2ee", writePolicy: predecessorReviewWritePolicy,
+            material: { type: "dataKey", machineKey: new Uint8Array(32).fill(23) } } as const;
         const run = (actionId: ReviewCommentMutationActionIdV1, input: Record<string, unknown>) => executeReviewCommentTransportV1({ actionId, input, actor, context, randomBytes,
             request: async (request) => getRouteHandler(app, "POST", request.path)({ userId: account.id, authAuthority: "present_user", method: "POST", url: request.path, body: request.body }, createReplyStub()),
         });

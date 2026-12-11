@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
 import type { AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
-import { sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
 import { encodeBase64 } from '../crypto/base64.js';
 import { MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } from '../automations/automationStoredContentEnvelopeV1.js';
 import { createDeepWorkflowDefinition } from './workflowDefinition.testkit.js';
@@ -290,7 +290,7 @@ describe('Workflow stored Account content', () => {
   });
   it('refuses pre-cut Account-derived workflow ciphertext without fallback', () => {
     const envelope = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'workflow_checkpoint', material, randomBytes,
       payload: { v: 1, binding: checkpointBinding, content: {
         kind: 'happier.workflow-checkpoint.v1', rootRecordId: 'row-1', nextSequence: '1',

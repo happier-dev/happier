@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -386,7 +387,7 @@ function createQualifiedServerBoundary(params: ConstructorParameters<typeof Conn
       qualifiedMetadata.set(`${binding.serviceId}:${binding.profileId}`, input.metadata);
       const result = mode === 'plain'
         ? await api.registerConnectedServiceCredentialPlain({ ...binding, content: { t: 'plain', v: record }, expectedCredentialRevision: input.expectedCredentialRevision, refreshLeaseOwnerId: input.refreshLeaseOwnerId })
-        : await api.registerConnectedServiceCredentialSealed({ ...binding, sealed: { format: 'account_scoped_v1', ciphertext: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'connected_service_credential', material: material!, payload: record, randomBytes }) }, metadata: { kind: record.kind, expiresAt: record.expiresAt, providerAccountId: record.oauth?.providerAccountId ?? null, providerEmail: record.oauth?.providerEmail ?? null }, expectedCredentialRevision: input.expectedCredentialRevision, refreshLeaseOwnerId: input.refreshLeaseOwnerId });
+        : await api.registerConnectedServiceCredentialSealed({ ...binding, sealed: { format: 'account_scoped_v1', ciphertext: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'connected_service_credential', material: material!, payload: record, randomBytes }) }, metadata: { kind: record.kind, expiresAt: record.expiresAt, providerAccountId: record.oauth?.providerAccountId ?? null, providerEmail: record.oauth?.providerEmail ?? null }, expectedCredentialRevision: input.expectedCredentialRevision, refreshLeaseOwnerId: input.refreshLeaseOwnerId });
       return QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse({ ...result, configurationRevision: null });
     },
   };
@@ -428,7 +429,7 @@ function createNeedsReauthRefreshHarness(params: Readonly<{
     },
   });
   let sealedCiphertext = sealAccountScopedBlobCiphertext({
-    writeRule: 'predecessor',
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
     kind: 'connected_service_credential',
     material: { type: 'legacy', secret: credentials.encryption.secret },
     payload: record,
@@ -839,7 +840,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -1022,7 +1023,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
 
     let credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -1568,7 +1569,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     const sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -1739,7 +1740,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -1840,7 +1841,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -1930,7 +1931,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     const sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -2058,7 +2059,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       },
     });
     const sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -2214,14 +2215,14 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
     const sealedByProfileId = new Map<string, string>([
       ['workA', sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: buildProfileRecord('workA', 'active-access'),
         randomBytes: (length) => randomBytes(length),
       })],
       ['workB', sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: buildProfileRecord('workB', 'member-access'),
@@ -2457,7 +2458,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       },
     });
     const sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -2573,7 +2574,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       },
     });
     const sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -2695,7 +2696,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       },
     });
     const seal = (payload: typeof codexRecord | typeof claudeRecord) => sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: legacySecret },
       payload,
@@ -2815,7 +2816,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedPrimaryCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: primaryRecord,
@@ -2996,7 +2997,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
 
     if (credentials.encryption.type !== 'legacy') throw new Error('fixture');
     const sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -3418,7 +3419,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -3541,7 +3542,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     let committed!: () => void;
     const credentialCommitted = new Promise<void>(resolve => { committed = resolve; });
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -3689,7 +3690,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       },
     });
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -3815,7 +3816,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -3949,7 +3950,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -4094,14 +4095,14 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     const sealedByServiceId = new Map<string, string>();
     const credentialKey = (serviceId: string, profileId: string) => `${serviceId}/${profileId}`;
     sealedByServiceId.set(credentialKey('openai-codex', 'work'), sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: openaiRecord,
       randomBytes: (length) => randomBytes(length),
     }));
     sealedByServiceId.set(credentialKey('openai-codex', 'backup'), sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: backupRecord,
@@ -4213,7 +4214,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -4311,7 +4312,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       },
     });
     const sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -4543,7 +4544,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -4876,7 +4877,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,

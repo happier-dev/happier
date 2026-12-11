@@ -1,6 +1,5 @@
 import type { AccountScopedResealCompletionRequest } from '@happier-dev/protocol/account/encryptionMode';
 
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import type { Tx } from '@/storage/inTx';
@@ -15,7 +14,6 @@ export async function completeAccountScopedResealInTx(
     accountId: string,
     request: AccountScopedResealCompletionRequest,
 ): Promise<boolean> {
-    if (!pqcWriterActivationEnabled) return false;
     const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'exclusive', { includeSettings: true });
     if (fence.status !== 'ready'
         || fence.account.currentness.encryptionMode !== 'e2ee'

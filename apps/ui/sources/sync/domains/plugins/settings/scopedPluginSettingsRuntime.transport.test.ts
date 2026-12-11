@@ -1,6 +1,8 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
 import type { SettingsChange } from '@happier-dev/plugin-sdk/settings';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createDeferred, flushHookEffects } from '@/dev/testkit';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -15,6 +17,47 @@ const { createUiAccountActionSettingsService } = await import('./accountActionSe
 const { publishActiveScopedPluginSettingsChanges } = await import('./scopedPluginSettingsChangeWatch');
 
 describe('Account plugin Settings HTTP issue admission', () => {
+    it('uses the newly activated Home policy when sealing a rollout-ready Account record', async () => {
+        const bridge = await loadSyncSingletonForTests();
+        const secret = new Uint8Array(32).fill(7);
+        const contentRoot = deriveAccountContentRootV2(secret);
+        const currentness = createLegacyAccountEncryptionCurrentnessFixture({ secret });
+        let activated = false;
+        let ciphertext: string | null = null;
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://plugin-settings-current.test', serverIdentityId: 'srv_settings_current', accountId: 'account-a',
+            credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'account-a' })).toString('base64url')}.signature`,
+                secret: Buffer.from(secret).toString('base64url') },
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') {
+                    return Response.json({ ...currentness, accountScopedWriteV2At: activated ? 12 : null });
+                }
+                if (path !== '/v1/account/plugin-settings/acme.settings') return null;
+                if (init?.method === 'POST') {
+                    ciphertext = JSON.parse(String(init.body)).content.c;
+                    return Response.json({ status: 'updated', revision: 1 });
+                }
+                if (ciphertext) return Response.json({ status: 'present', revision: 1, content: { t: 'encrypted', c: ciphertext } });
+                activated = true;
+                return Response.json({ status: 'absent' });
+            },
+        });
+        onTestFinished(async () => { await connection.dispose(); bridge.dispose(); });
+        const { scopedPluginSettingsStorageAdapterForTests: adapter } = await import('./scopedPluginSettingsRuntime');
+        const settings = { pluginId: 'acme.settings', scope: { kind: 'account' },
+            target: { kind: 'account', serverIdentityId: 'srv_settings_current' }, fields: [{ key: 'endpoint', redacted: false }] } as const;
+        await expect(adapter.write({ ...settings, fieldId: 'endpoint', mutation: { kind: 'set', value: 'https://endpoint.test' },
+            expectedRevision: { kind: 'account', value: 'absent' }, isCurrent: () => true })).resolves.toMatchObject({ status: 'ready' });
+        if (!ciphertext) throw new Error('Expected the composed plugin settings write');
+        const opened = openAccountScopedBlobCiphertext({ kind: 'plugin_declarative_settings', material: { type: 'contentRoot', contentRoot }, ciphertext });
+        expect(opened).toMatchObject({ format: 'account_scoped_v2', value: { v: 1, values: { endpoint: 'https://endpoint.test' } } });
+        await expect(adapter.read(settings)).resolves.toMatchObject({
+            status: 'ready', snapshot: { values: { endpoint: 'https://endpoint.test' } },
+        });
+    });
+
     it('observes only changed portable Account setting ids through the real scoped record and retires its watch', async () => {
         const bridge = await loadSyncSingletonForTests();
         let revision = 1;
@@ -109,7 +152,7 @@ describe('Account plugin Settings HTTP issue admission', () => {
     it.each(['field-retired', 'account-retired', 'current'] as const)(
         'checks the existing intent after encryption preparation: %s', async disposition => {
             const bridge = await loadSyncSingletonForTests();
-            const mode = createDeferred<Response>();
+            const mode = createDeferred<void>();
             const preparingWrite = createDeferred<void>();
             const posts: unknown[] = [];
             let recordRead = false;
@@ -118,9 +161,10 @@ describe('Account plugin Settings HTTP issue admission', () => {
                 serverUrl: 'https://plugin-settings-issue.test', serverIdentityId: 'srv_settings_issue', accountId: 'account-a',
                 request: async (url, init) => {
                     const path = new URL(String(url)).pathname;
-                    if (path === '/v1/account/encryption') {
-                        if (recordRead) { preparingWrite.resolve(); return mode.promise; }
-                        return Response.json({ mode: 'plain', updatedAt: 1 });
+                    if (path === '/v1/account/encryption' || path === '/v1/account/encryption/currentness') {
+                        if (recordRead) { preparingWrite.resolve(); await mode.promise; }
+                        return Response.json(path === '/v1/account/encryption/currentness'
+                            ? createPlainAccountEncryptionCurrentnessFixture() : { mode: 'plain', updatedAt: 1 });
                     }
                     if (path === '/v1/account/plugin-settings/acme.settings') {
                         if (init?.method === 'POST') {
@@ -148,7 +192,7 @@ describe('Account plugin Settings HTTP issue admission', () => {
                     const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
                     await disconnectActiveServerConnection();
                 }
-                mode.resolve(Response.json({ mode: 'plain', updatedAt: 1 }));
+                mode.resolve();
                 const result = await write;
                 if (disposition === 'current') {
                     expect(result.status).toBe('ready');
@@ -159,7 +203,7 @@ describe('Account plugin Settings HTTP issue admission', () => {
                     expect(posts).toEqual([]);
                     expect(result).toEqual({ status: 'unavailable', reason: 'transport' });
                 }
-            } finally { mode.resolve(Response.json({ mode: 'plain', updatedAt: 1 })); await connection.dispose(); bridge.dispose(); }
+            } finally { mode.resolve(); await connection.dispose(); bridge.dispose(); }
         },
     );
 

@@ -31,7 +31,7 @@ import {
 } from '@/app/kv/reservedAccountScopedKvRow';
 import { inTx, transactionResult, type Tx } from '@/storage/inTx';
 import { readUserKvMutationConflict } from '@/app/kv/kvMutate';
-import { projectAccountRowFromStorage, projectAccountRowStorageDomain } from './projectAccountRowStorage';
+import { projectAccountRowFromStorage, projectAccountRowStorageDomain, readProjectAccountRowCiphertext } from './projectAccountRowStorage';
 
 /** Publishes only the changed row identity/revision through the incumbent change stream. */
 export async function markProjectAccountRowChangedInTx(tx: Tx, input: Readonly<{ accountId: string; key: ProjectAccountRowKeyV1; revision: number }>): ReturnType<typeof markAccountChanged> {
@@ -219,7 +219,10 @@ export async function mutateProjectAccountRows(input: Readonly<{ accountId: stri
                         envelope: mutation.content === null ? null : {
                             ...mutation.content, ...(authoringSession ? { authoringSession } : {}),
                         },
-                        domain: domainByPhysical.get(physicalKey)! as ReservedAccountScopedKvRowDomain<unknown, unknown>,
+                        domain: {
+                            ...domainByPhysical.get(physicalKey)!,
+                            readAccountScopedCiphertext: readProjectAccountRowCiphertext,
+                        } as ReservedAccountScopedKvRowDomain<unknown, unknown>,
                     };
                 }),
                 markChanged: ({ tx: changeTx, physicalKey, revision }) => markProjectAccountRowChangedInTx(changeTx, {

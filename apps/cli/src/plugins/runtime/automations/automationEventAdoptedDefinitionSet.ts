@@ -1507,7 +1507,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
       }
       if (!isAvailableE2eeAutomationAccountEncryptionV1(accountEncryption)) return null;
       const accountMaterial = accountEncryption.material.material;
-      const writeRule = accountEncryption.writePolicy.writeRule;
+      const { writePolicy } = accountEncryption;
       const subjectDeclaration = selected[0]?.subjectDeclaration;
       const projectedSubjects = projectPluginAutomationSubjectsV1({
         serverId: subjectDeclaration?.subjectServerId ?? '', pluginId: admissionInput.eventRef.pluginId,
@@ -1582,7 +1582,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
             ...baseWithoutEnvelope,
             triggerEvidenceEnvelope: sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
               material: accountMaterial,
-              writeRule,
+              writePolicy,
               evidence,
               randomBytes: request.randomBytes,
             }),
@@ -1615,7 +1615,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
 
           const sealInput = {
             material: accountMaterial,
-            writeRule,
+            writePolicy,
             randomBytes: request.randomBytes,
             evidence: {
               ...evidence,

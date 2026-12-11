@@ -4,7 +4,6 @@ import {
   ENCRYPTED_DATA_KEY_OTHER_TAG,
   readEncryptedDataKeyEnvelopeV1Base64Tag,
 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -111,7 +110,7 @@ async function discussionCreateFixture(mode: 'plain' | 'e2ee') {
   const caller = mode === 'plain' ? keyless : { ...credentials,
     token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
   let selfRecipient;
-  if (mode === 'e2ee' && pqcWriterActivationEnabled) {
+  if (mode === 'e2ee') {
     const identity = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(52));
     const pqSeed = new Uint8Array(32).fill(53);
     const xWing = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(credentials.encryption.secret)));
@@ -1446,7 +1445,7 @@ describe('Home Discussion resource transport', () => {
     expect(axiosRequest.mock.calls.filter(([request]) => request.method === 'POST')).toHaveLength(1);
     if (mode === 'e2ee') {
       expect(written.map(readEncryptedDataKeyEnvelopeV1Base64Tag)).toEqual([
-        pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG,
+        ENCRYPTED_DATA_KEY_OTHER_TAG,
       ]);
     }
   });

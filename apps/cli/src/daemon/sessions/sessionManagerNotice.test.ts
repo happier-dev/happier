@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import fastify from 'fastify';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { expect, it } from 'vitest';
@@ -23,6 +24,7 @@ it.each(['plain', 'e2ee'] as const)('reuses the connected Account observation wh
     encryption: mode === 'plain' ? null : { type: 'legacy', secret },
   };
   const fields = buildSessionMetadataEnvelopeFields({
+    writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }),
     credentials, accountEncryptionMode: mode,
     ...(mode === 'plain' ? { storedContentMode: mode } : { storedContentMode: mode, encryptionKey: secret, encryptionVariant: 'legacy' }),
     metadata: { path: '/workspace', host: 'host', machineId, lastNotifiedManagerSessionId: managerId },

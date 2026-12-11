@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { accountRoutes } from './accountRoutes';
 import { kvRoutes } from '../kv/kvRoutes';
@@ -33,7 +34,7 @@ describe('Account prompt-library reserved rows (SQLite)', () => {
             ...(mode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
         const material = mode === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(37) };
         const record = emptyPromptLibraryRecordV1('coding');
-        const content = sealPromptLibraryContentV1({ mode, material, record });
+        const content = sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), mode, material, record });
         const unknownKey = `${PROMPT_LIBRARY_ACCOUNT_ROW_PREFIX_V1}future-skill-usage`;
         const unknownValue = new TextEncoder().encode(JSON.stringify(content));
         await db.userKVStore.createMany({ data: [
@@ -68,7 +69,7 @@ describe('Account prompt-library reserved rows (SQLite)', () => {
 
     it('serves exactly the requested Prompt Library keys, including tombstones', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const content = sealPromptLibraryContentV1({ mode: 'plain', material: null,
+        const content = sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), mode: 'plain', material: null,
             record: emptyPromptLibraryRecordV1('registry-sources') });
         await db.userKVStore.createMany({ data: [
             { accountId: account.id, key: buildPromptLibraryPhysicalKeyV1('registry-sources'), version: 3,
@@ -117,7 +118,7 @@ describe('Account prompt-library reserved rows (SQLite)', () => {
         const headers = { 'x-test-user-id': account.id };
         const resourceId = 'missing-registry-token';
         const ref = formatSharedSavedSecretRefV1(resourceId);
-        const content = sealPromptLibraryContentV1({ mode, material: mode === 'plain' ? null : {
+        const content = sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), mode, material: mode === 'plain' ? null : {
             type: 'legacy', secret: new Uint8Array(32).fill(29) }, record: {
             key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [{ id: 'private', title: 'Private', enabled: true,
                 format: 'git', kinds: ['skill'], url: 'https://example.test/private.git', addedAt: 0,
@@ -147,7 +148,7 @@ describe('Account prompt-library reserved rows (SQLite)', () => {
         expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: owner.id, resourceId,
             displayName: 'Token', kind: 'token', encryptionMode: 'plain', storedContent: {
                 t: 'plain', v: { v: 1, name: 'Token', kind: 'token', value: 'fixture-private' } } }))).toMatchObject({ ok: true });
-        const content = sealPromptLibraryContentV1({ mode: 'plain', material: null, record: { key: 'registry-sources', value: {
+        const content = sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), mode: 'plain', material: null, record: { key: 'registry-sources', value: {
             v: 2, disabledSourceIds: [], sources: [{ id: 'private', title: 'Private', format: 'git', kinds: ['skill'],
                 url: 'https://example.test/private.git', addedAt: 0, enabled: false, token: { secretRef: ref } }] } } });
         const app = createAuthenticatedTestApp() as Fastify;
@@ -223,7 +224,7 @@ describe('Account prompt-library reserved rows (SQLite)', () => {
                 const keys = [...PromptLibraryCatalogKeyV1Schema.options].reverse().slice(0, size);
                 const body = (sourceSettingsVersion: number) => ({ sourceSettingsVersion,
                     rows: keys.map(key => ({ key, content: sealPromptLibraryContentV1({
-                        mode: 'plain', material: null, record: emptyPromptLibraryRecordV1(key),
+                        writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), mode: 'plain', material: null, record: emptyPromptLibraryRecordV1(key),
                     }) })) });
                 const post = (payload: Record<string, unknown>) => app.inject({ method: 'POST', url: '/v1/account/entity-rows/prompt-library',
                     headers: { 'x-test-user-id': account.id }, payload });
@@ -243,7 +244,7 @@ describe('Account prompt-library reserved rows (SQLite)', () => {
                 if (size < PromptLibraryCatalogKeyV1Schema.options.length) {
                     const missingKey = PromptLibraryCatalogKeyV1Schema.options[0];
                     competing.rows.unshift({ key: missingKey, content: sealPromptLibraryContentV1({
-                        mode: 'plain', material: null, record: emptyPromptLibraryRecordV1(missingKey),
+                        writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), mode: 'plain', material: null, record: emptyPromptLibraryRecordV1(missingKey),
                     }) });
                 }
                 const occupied = await captureSqlTelemetry(() => post(competing));
@@ -293,8 +294,8 @@ describe('Account prompt-library reserved rows (SQLite)', () => {
             reviewer: { roleId: 'reviewer', workspaceWrites: 'deny' as const, instructionsOverride: 'Keep this restriction' },
         } } };
         const toMode = fromMode === 'plain' ? 'e2ee' as const : 'plain' as const;
-        const source = sealPromptLibraryContentV1({ record, mode: fromMode, material: fromMode === 'plain' ? null : material });
-        const content = sealPromptLibraryContentV1({ record, mode: toMode, material: toMode === 'plain' ? null : material });
+        const source = sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: fromMode, accountScopedWriteV2At: null }), record, mode: fromMode, material: fromMode === 'plain' ? null : material });
+        const content = sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: toMode, accountScopedWriteV2At: null }), record, mode: toMode, material: toMode === 'plain' ? null : material });
         const key = buildPromptLibraryPhysicalKeyV1(record.key);
         await db.userKVStore.create({ data: { accountId: account.id, key, version: 5, value: new TextEncoder().encode(JSON.stringify(source)) } });
         const tombstone = await db.userKVStore.create({ data: { accountId: account.id, key: buildPromptLibraryPhysicalKeyV1('folders'), version: 9, value: null } });

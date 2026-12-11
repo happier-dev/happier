@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios, { AxiosHeaders } from 'axios';
 import { readFile } from 'node:fs/promises';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -143,7 +144,7 @@ describe('daemon Account Action Session caller context', () => {
       updatedAt: 1, recipientEnvelopeReadiness: mode === 'plain'
         ? { status: 'unavailable' as const, reason: 'plain_account' as const } : { status: 'available' as const } };
     const metadata = createTestMetadata({ path: fixture.metadata.path, machineId: fixture.metadata.machineId });
-    const envelopes = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: mode, metadata, agentState: null,
+    const envelopes = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode, metadata, agentState: null,
       ...(mode === 'plain' ? { storedContentMode: 'plain' } : { storedContentMode: 'e2ee', encryptionKey: secret, encryptionVariant: 'legacy' }) });
     let row = createSessionRecordFixture({ ...createSessionNotificationContextFixture(fixture.sessionId), encryptionMode: mode,
       metadataLayoutVersion: 1, metadata: envelopes.sharedMetadata.ciphertext, ownerMetadata: envelopes.ownerMetadata,
@@ -1058,7 +1059,7 @@ describe('daemon Account Action Session caller context', () => {
     const legacy = readLegacyRolesV1(rawSettings, accountId)[0];
     if (!legacy) throw new Error('invalid current guidance fixture');
     let settingsVersion = 7;
-    const settingsContent = () => sealAccountSettingsV2RawContent({ credentials, raw: rawSettings,
+    const settingsContent = () => sealAccountSettingsV2RawContent({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: rawSettings,
       envelopeKind: mode === 'plain' ? 'plain' : 'encrypted', randomBytes: n => new Uint8Array(n).fill(9) });
     const publish = () => setActiveAccountSettingsSnapshot({ scopeKey, source: 'network', settings: accountSettingsParse(rawSettings),
       rawSettings, settingsVersion, settingsSecretsReadKeys: deriveSettingsSecretsReadKeysForCredentials(credentials), loadedAtMs: settingsVersion });

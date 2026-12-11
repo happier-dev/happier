@@ -9,7 +9,7 @@ import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_ST
     from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { buildConnectedAccountCatalogPhysicalKeyV1, connectedAccountCatalogCipherKindV1,
     type ConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { VoiceProviderContributionSchema } from '@happier-dev/protocol';
 import { applySavedSecretCatalogVoiceCredentialSourceMutationV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -85,7 +85,7 @@ describe('Connected Account configuration and purpose catalogs (SQLite)', () => 
             ? { ...fixture.v.value, retainedCatalog: { color: 'green' }, entries: configurations.v.value.entries.map(entry => ({ ...entry, retainedEntry: { color: 'red' } })) }
             : { ...fixture.v.value, retainedCatalog: { color: 'green' }, bindings: purposes.v.value.bindings.map(binding => ({ ...binding, retainedEntry: { color: 'red' } })) } };
         const source = { t: 'encrypted', retainedEnvelope: { color: 'orange' }, c: sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: connectedAccountCatalogCipherKindV1(key), material: { type: 'legacy', secret: new Uint8Array(32).fill(41) },
             payload, randomBytes: length => new Uint8Array(length).fill(35),
         }) };

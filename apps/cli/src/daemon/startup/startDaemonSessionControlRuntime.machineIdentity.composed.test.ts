@@ -38,7 +38,7 @@ it('preserves a live Machine identity through Session-control runtime creation a
   const secret = nacl.randomBytes(32);
   const credentials = { token, encryption: { type: 'legacy' as const, secret } };
   const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
-  const settingsContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+  const settingsContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
     material: credentials.encryption, payload: {}, randomBytes: nacl.randomBytes }) };
   // The exported runtime consumes a live identity. Full startDaemon producer
   // wiring still requires the Add-folder identity-rotation live journey.

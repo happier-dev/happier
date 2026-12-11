@@ -1,3 +1,4 @@
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import {
     SPAWN_SESSION_ERROR_CODES,
     buildProviderAccountUsageRecordId,
@@ -282,7 +283,7 @@ describe('createDaemonControlApp provider account usage routes', () => {
             status: 200, data: { success: true, source: { status: 'linked' } },
         });
         const persistence = createProviderAccountUsagePersistenceScheduler({
-            api: { getAccountEncryptionMode: async () => 'plain' },
+            currentnessRequest: createAccountEncryptionCurrentnessRequestFixture({ token: 'token', encryption: null }),
             credentials: { token: 'token', encryption: null },
             now: () => 2_000, fingerprintKey: new Uint8Array(32).fill(3),
         });

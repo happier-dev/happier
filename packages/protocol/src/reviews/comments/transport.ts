@@ -3,7 +3,7 @@ import { readActionErrorCodeV1 } from '../../actions/actionErrorClassV1.js';
 import { ActionExecuteFailureSchema, parseActionExecuteFailure, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
-import { deriveReviewCommentMutationCommitmentV1, type AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
+import { deriveReviewCommentMutationCommitmentV1, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { ReviewCommentActionInputSchemasV1, stringifyReviewCommentPrincipalCanonicalJsonV1, type ReviewCommentActionIdV1, type ReviewCommentCreateResponseV1, } from './actions.js';
 import { buildReviewCommentMutationEventEnvelopeV1, openReviewCommentSensitiveEnvelopeV1, openReviewCommentSensitiveMigrationSourceV1, reviewCommentMutationInputWithoutEventEnvelopeV1, sealReviewCommentSensitiveEnvelopeV1, StoredReviewCommentV1Schema, type ReviewCommentMutationActionIdV1, type ReviewCommentResourceCryptoV1, } from './content.js';
@@ -12,6 +12,8 @@ import { canonicalReviewCommentListFilters, createReviewCommentListPredicate } f
 import type { ReviewCommentActorRefV1, ReviewCommentCreateRequestV1, ReviewCommentV1 } from './v1.js';
 import type { ReviewCommentPrincipalHeaderV1 } from './actions.js';
 import { reviewCommentFindingScopeV1 } from './findingIdentity.js';
+import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
+
 export type ReviewCommentTransportRequestV1 = Readonly<{
     method: 'get' | 'post';
     path: string;
@@ -23,7 +25,9 @@ export type ReviewCommentTransportRequestV1 = Readonly<{
 export type ReviewCommentTransportContextV1 = Readonly<{
     accountId: string;
     mode: 'plain' | 'e2ee';
-    material: AccountScopedCryptoMaterial | null;
+    material: AccountScopedContentCryptoMaterial | null;
+    writePolicy?: AdmittedAccountWritePolicy;
+    predecessorHistory?: RecoverySelectedResealHistory | null;
     resource?: ReviewCommentResourceCryptoV1;
 }>;
 function fail(code: string): never { throw Object.assign(new Error(code), { code }); }
@@ -58,7 +62,7 @@ async function open(value: z.infer<typeof sourceSchema>, context: ReviewCommentT
         ? openReviewCommentSensitiveEnvelopeV1({ structural: record.structural,
             envelope: { t: 'plain', v: await context.resource.open(record.source.envelope) }, mode: 'plain' })
         : await openReviewCommentSensitiveMigrationSourceV1({ ...record,
-            ...(context.material ? { material: context.material } : {}) });
+            ...(context.material ? { material: context.material, predecessorHistory: context.predecessorHistory } : {}) });
     if (result.status !== 'available')
         fail(`review_comment_${result.reason}`);
     return result.comment;
@@ -199,6 +203,12 @@ type MutationParams = Readonly<{
 }>;
 function prepareMutation(params: MutationParams) {
     const { actionId } = params;
+    const { mode, material, resource, writePolicy } = params.context;
+    const crypto = mode === 'plain' || resource
+        ? { mode: 'plain' as const }
+        : writePolicy && material
+            ? { mode: 'e2ee' as const, material, writePolicy, randomBytes: params.randomBytes }
+            : fail('review_comment_encryption_material_unavailable');
     const logicalInput = reviewCommentMutationInputWithoutEventEnvelopeV1(params.input);
     const mutation = projectReviewCommentStructuralMutationV1(actionId, logicalInput);
     const contentCommitment = digest(params.context, 'effect', logicalInput);
@@ -206,10 +216,10 @@ function prepareMutation(params: MutationParams) {
         ...(actionId === 'reviews.comments.create' ? { createRequestFingerprint: buildReviewCommentCreateEquivalenceCommitmentV1({
                 context: params.context, actor: params.actor, input: logicalInput
             }) } : {}) });
-    return { actionId, logicalInput, mutation, contentCommitment, request };
+    return { actionId, logicalInput, mutation, contentCommitment, request, crypto };
 }
 async function sealPreparedMutation(params: MutationParams, state: ReturnType<typeof prepareMutation>, prepared: z.infer<typeof ReviewCommentPrepareMutationResponseV1Schema>) {
-    const { actionId, logicalInput, mutation, request } = state;
+    const { actionId, logicalInput, mutation, request, crypto } = state;
     if (stringifyReviewCommentPrincipalCanonicalJsonV1(prepared.request) !== stringifyReviewCommentPrincipalCanonicalJsonV1(request)) {
         fail('review_comment_content_binding_mismatch');
     }
@@ -253,13 +263,11 @@ async function sealPreparedMutation(params: MutationParams, state: ReturnType<ty
         const [sensitiveEnvelope, eventEnvelope] = await Promise.all([
             resource && plainSensitive?.t === 'plain' ? resource.seal(plainSensitive.v)
                 : sealReviewCommentSensitiveEnvelopeV1({ structural: record.structural, sensitive,
-                    ...(params.context.mode === 'plain' ? { mode: 'plain' as const }
-                        : { mode: 'e2ee' as const, material: params.context.material!, randomBytes: params.randomBytes }) }),
+                    ...crypto }),
             resource && plainEvent?.t === 'plain' ? resource.seal(plainEvent.v)
                 : buildReviewCommentMutationEventEnvelopeV1({ accountId: params.context.accountId,
                     actor: params.actor, actionId, input: logicalInput,
-                    ...(params.context.mode === 'plain' ? { mode: 'plain' as const }
-                        : { mode: 'e2ee' as const, material: params.context.material!, randomBytes: params.randomBytes }) }),
+                    ...crypto }),
         ]);
         return { commentId: record.structural.id, sensitiveEnvelope, eventEnvelope };
     }));

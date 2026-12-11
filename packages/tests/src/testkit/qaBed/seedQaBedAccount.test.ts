@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import {
@@ -88,7 +89,7 @@ it('seeds Production and a deployed preview as ordinary API records without a da
   });
   const rows = ProjectAccountRowListResponseV1Schema.parse(census.data);
   if (rows.status !== 'listed') throw new Error(rows.status);
-  const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee',
+  const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
     material: { type: 'dataKey', machineKey: seeded.auth.accountMachineKey }, randomBytes });
   const refs = rows.rows.flatMap(row => row.key.kind === 'workspace-ref' && row.content
     ? [ProjectAccountWorkspaceRefV1Schema.parse(cipher.open(row.key, row.content).value)] : []);

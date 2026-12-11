@@ -35,7 +35,6 @@ import {
     settleSessionRefreshImportInTx,
 } from "./sessionSecretGrants";
 
-vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({ pqcWriterActivationEnabled: true }));
 
 describe("Session-scoped Machine secret grants (SQLite integration)", () => {
     let harness: LightSqliteHarness;

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -105,6 +106,7 @@ describe('Review Comment Account-encryption UI adapter', () => {
         const sourceEvent = event();
         const directive = await buildReviewCommentAccountEncryptionMigrationDirective({
             toMode: 'e2ee',
+            targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             inventory: {
                 v: 1,
                 items: [{
@@ -197,6 +199,7 @@ describe('Review Comment Account-encryption UI adapter', () => {
         const split = splitReviewCommentV1(source);
         const sourceEvent = event();
         const commentEnvelope = sealReviewCommentSensitiveEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             structural: split.structural,
             sensitive: split.sensitive,
             mode: 'e2ee',
@@ -207,6 +210,7 @@ describe('Review Comment Account-encryption UI adapter', () => {
             event: sourceEvent,
             requestBinding: eventRequestBinding(),
             sensitive: sealReviewCommentEventSensitiveEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 payload: {
                     v: 1,
                     requestBinding: eventRequestBinding(),

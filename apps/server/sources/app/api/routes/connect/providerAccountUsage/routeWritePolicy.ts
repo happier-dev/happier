@@ -10,6 +10,7 @@ import { mergeProviderAccountSubscription } from '@happier-dev/protocol/connect/
 
 import { inTx } from "@/storage/inTx";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
+import { areAccountScopedWritesAllowedForFencedRow, type AccountScopedWrite } from "@/app/encryption/accountScopedWritePolicy";
 import {
     persistProviderAccountUsageObservation,
     readProviderAccountUsageRecordWithCurrentGuard,
@@ -163,6 +164,7 @@ async function writeProviderAccountUsageRecordWithPolicyInClient(
             encryptionMode: true,
             contentPublicKey: true,
             contentPublicKeySig: true,
+            accountScopedWriteV2At: true,
         },
     });
     const expectedMode = params.payloadMode === "plain_json_v1" ? "plain" : "e2ee";
@@ -170,10 +172,26 @@ async function writeProviderAccountUsageRecordWithPolicyInClient(
         ? deriveAccountEncryptionCurrentnessFromRow(account)
         : null;
     if (
-        currentness?.status !== "ready"
+        !account || currentness?.status !== "ready"
         || currentness.currentness.encryptionMode !== expectedMode
     ) {
         throw new ProviderAccountUsagePayloadInvariantError("Provider account usage payload mode does not match account storage mode");
+    }
+    const writes: AccountScopedWrite[] = [];
+    if (params.sealedPayload) {
+        const { ciphertext, subscription, recoveryCreditDetails } = params.sealedPayload;
+        writes.push({
+            kind: params.legacyQuotaCompatibility ? "connected_service_quota_snapshot" : "provider_account_usage_snapshot",
+            ciphertext,
+        });
+        if (subscription) writes.push({ kind: "provider_account_usage_snapshot", ciphertext: subscription.ciphertext });
+        if (recoveryCreditDetails) writes.push({ kind: "provider_account_usage_snapshot", ciphertext: recoveryCreditDetails.ciphertext });
+    }
+    if (params.legacyQuotaCompatibility && params.legacyQuotaCompatibility.sealed.ciphertext !== params.sealedPayload?.ciphertext) {
+        writes.push({ kind: "connected_service_quota_snapshot", ciphertext: params.legacyQuotaCompatibility.sealed.ciphertext });
+    }
+    if (writes.length && !areAccountScopedWritesAllowedForFencedRow(account, writes)) {
+        throw new ProviderAccountUsagePayloadInvariantError("Provider account usage ciphertext does not match account write policy");
     }
     await params.admitSource?.();
     const incomingFingerprint = normalizeFingerprint(params.materialFingerprint);

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAccountEncryptionCurrentnessFixture, createMockSession, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -48,7 +49,7 @@ describe('ApiSessionClient injected transport', () => {
 
     it.each(['snapshot', 'push'] as const)('delivers Pending from startup %s without a daemon wake', async source => {
         const sessionId = 'startup-pending-session';
-        const fields = buildSessionMetadataEnvelopeFields({ credentials: { token: 'startup-token', encryption: null },
+        const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token: 'startup-token', encryption: null },
             accountEncryptionMode: 'plain', metadata: createTestMetadata(), agentState: null, storedContentMode: 'plain' });
         const activity = createSessionRuntimeActivityHomeStub({ machineId: 'startup-machine' });
         const socket = createApiSessionSocketStub({ connected: true, emitWithAck: (event, payload) => {
@@ -114,7 +115,7 @@ describe('ApiSessionClient injected transport', () => {
         const sessionId = 'pending-drain';
         const token = 'pending-drain-token';
         const metadata = createTestMetadata({ startedBy: 'daemon' });
-        const fields = buildSessionMetadataEnvelopeFields({ credentials: { token, encryption: null },
+        const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token, encryption: null },
             accountEncryptionMode: 'plain', metadata, agentState: null, storedContentMode: 'plain' });
         const socket = createApiSessionSocketStub();
         const features = FeaturesResponseSchema.parse({ features: { sharing: { pendingQueueV2: { enabled: true } } },
@@ -210,7 +211,7 @@ describe('ApiSessionClient injected transport', () => {
         const token = 'idle-owner-token';
         const credentials = { token, encryption: null };
         const metadata = createTestMetadata({ path: '/idle', host: 'idle-host' });
-        const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+        const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
             metadata, agentState: null, storedContentMode: 'plain' });
         const raw = createSessionRecordFixture({ id: 'idle-session', encryptionMode: 'plain',
             metadataLayoutVersion: 1, metadataVersion: 7, agentStateVersion: 4,
@@ -273,7 +274,7 @@ describe('ApiSessionClient injected transport', () => {
             await session.refreshSessionSnapshotFromServerRequired({ reason: 'explicit-drain' });
             await vi.waitFor(() => expect(reResolutions).toBe(1));
             await new Promise<void>(resolve => setImmediate(resolve));
-            const repaired = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+            const repaired = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
                 metadata: { ...metadata, summary: { text: 'Repaired authoritative content', updatedAt: 2 } },
                 agentState: null, storedContentMode: 'plain' });
             raw.metadata = repaired.sharedMetadata.ciphertext;
@@ -342,6 +343,7 @@ describe('ApiSessionClient injected transport', () => {
         const sharedMetadata = { v: 1 as const, summary: { text: 'Recipient-safe summary', updatedAt: 1 },
             publicAgentState: { completedRequests: { done: { tool: 'Bash', createdAt: 1, completedAt: 2, status: 'approved' as const } } } };
         const privateTuple = buildSessionMetadataEnvelopeFields({
+            writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
             credentials: { token, encryption: null }, accountEncryptionMode: 'plain',
             metadata: { path: '/private-owner-path', host: 'owner-host' },
             agentState: { requests: { secret: { tool: 'Bash', arguments: { command: 'private-owner-command' }, createdAt: 1 } } },

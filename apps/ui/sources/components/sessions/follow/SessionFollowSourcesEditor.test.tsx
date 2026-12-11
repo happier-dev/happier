@@ -1,3 +1,4 @@
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { storage } from '@/sync/domains/state/storageStore';
 import * as React from 'react';
@@ -91,7 +92,7 @@ const RULE_HOME = 'srv_follow_editor';
 async function activateRuleCensus(input: unknown) {
     const rule = OpenedSessionFollowRuleV1Schema.parse(input);
     const { definition, ...identity } = rule;
-    let stored = { ...identity, content: sealSessionFollowRuleContentV1({ ...identity, definition, mode: 'plain', material: null }) };
+    let stored = { ...identity, content: sealSessionFollowRuleContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, ...identity, definition, mode: 'plain', material: null }) };
     const writes: Array<ReturnType<typeof SetSessionFollowRuleRequestV1Schema.parse>> = [];
     const homes = createHomeGovernanceHarness();
     ruleHomes = homes;

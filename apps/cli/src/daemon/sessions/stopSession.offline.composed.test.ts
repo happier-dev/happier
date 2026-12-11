@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { configuration } from '@/configuration';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -151,7 +152,7 @@ describe.skipIf(process.platform !== 'linux')('offline Stop through physical exi
               happyHomeDir: homeDir, trackedSession: tracked,
               expectedRunner: { pid, startTimeMs: identity.processStartTimeMs! } });
           expect(metadata).not.toHaveProperty('hostPid');
-          const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: accountMode,
+          const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: accountMode,
             metadata, agentState: null, ...(accountMode === 'e2ee'
               ? { storedContentMode: 'e2ee', encryptionKey: secret, encryptionVariant: 'legacy' }
               : { storedContentMode: 'plain' }) });

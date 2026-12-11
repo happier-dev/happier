@@ -843,7 +843,7 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await verify(actionId, 'POST', '/v1/account/project-rows/list', {
             kinds: ['project-organization'],
         })).toBeNull();
-        const rowCipher = createProjectAccountRowCipherV1({ mode: contentMode,
+        const rowCipher = createProjectAccountRowCipherV1({ mode: contentMode, writePolicy: admitAccountWritePolicy({ mode: contentMode, accountScopedWriteV2At: null }),
             material: contentMode === 'plain' ? null : { type: 'dataKey', machineKey: f.accountKeys.secretKey },
             randomBytes: nacl.randomBytes });
         const workspaceValue = { id: 'selected-workspace', serverId, rootPath: '/repo', machineId: f.member.id, createdAtMs: 1 };

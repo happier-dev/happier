@@ -1,5 +1,6 @@
 import {
   REMOTE_HOST_ACCOUNT_KV_KEY_V1, RemoteHostCatalogContentV1Schema, RemoteHostCatalogRowMutationV1Schema,
+  REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1,
   StoredRemoteHostCatalogContentV1Schema, assertRemoteHostCatalogContentForModeV1,
   readRemoteHostCatalogRecordV1, readRetainedRemoteHostCatalogV1,
   type RemoteHostCatalogRowMutationV1, type StoredRemoteHostCatalogContentV1,
@@ -11,8 +12,13 @@ import { validateSavedSecretResourceReferencesInTx } from '@/app/account/savedSe
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { validateAccountSettingsVersionAtPublicationInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
 import { openPlainAccountSettingsDbValue, PlainAccountSettingsStorageUnavailableError } from '@/app/encryption/accountSettingsStorage';
-import { mutateReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowInSnapshot, readReservedAccountScopedKvRowWithModeInTx,
-  type ReservedAccountScopedKvRowDomain } from '@/app/kv/reservedAccountScopedKvRow';
+import {
+  mutateReservedAccountScopedKvRowInTx,
+  projectEncryptedReservedAccountScopedKvWrite,
+  readReservedAccountScopedKvRowInSnapshot,
+  readReservedAccountScopedKvRowWithModeInTx,
+  type ReservedAccountScopedKvRowDomain,
+} from '@/app/kv/reservedAccountScopedKvRow';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import type { Tx } from '@/storage/inTx';
 
@@ -34,6 +40,7 @@ export const remoteHostRowDomain: ReservedAccountScopedKvRowDomain<StoredRemoteH
     return record.status === 'ready' ? { t: 'plain', v: { v: 1, hosts: record.hosts } } : null;
   },
   assertEnvelopeForMode: assertRemoteHostCatalogContentForModeV1,
+  readAccountScopedCiphertext: projectEncryptedReservedAccountScopedKvWrite(REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1),
 };
 
 export function markRemoteHostCatalogRowChangedInTx(tx: Tx, input: Readonly<{ accountId: string; revision: number }>): ReturnType<typeof markAccountChanged> {

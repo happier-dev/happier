@@ -13,7 +13,7 @@ import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/acc
 import { NotificationChannelCatalogMutationV1Schema, NotificationChannelCatalogReadResponseV1Schema,
   openNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { decodeBase64 } from '@/api/encryption';
@@ -182,7 +182,7 @@ describe('notification catalog initial signing resource transfer', () => {
     const material = mode === 'plain' ? null : { type: 'legacy' as const, secret };
     const settingsVersion = 7;
     const source: AccountSettingsStoredContentEnvelope = mode === 'plain' ? { t: 'plain', v: raw } : { t: 'encrypted',
-      c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: credentials.encryption, payload: raw,
+      c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material: credentials.encryption, payload: raw,
         randomBytes: length => new Uint8Array(length).fill(6) }) };
     let row = NotificationChannelCatalogReadResponseV1Schema.parse({ status: 'absent' });
     const mutations: ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>[] = [];

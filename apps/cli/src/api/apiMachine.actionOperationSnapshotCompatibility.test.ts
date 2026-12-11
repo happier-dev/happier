@@ -2,7 +2,7 @@ import { logger } from '@/ui/logger';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ActionOperationSnapshotV1Schema, projectActionOperationSnapshotForV1Reader } from '@happier-dev/protocol/actions/operations/v1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
@@ -17,20 +17,62 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+
+function snapshotHomeResponse(url: string, mode: 'plain' | 'e2ee', secret = new Uint8Array(32)) {
+  if (!url.endsWith('/currentness')) return { status: 200, data: { mode, updatedAt: 1 } };
+  const contentKeyFingerprint = mode === 'e2ee'
+    ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(createAccountScopedCryptoMaterialSnapshotV1({
+        accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret },
+      }).contentPublicKeyFingerprint)
+    : null;
+  return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode, contentKeyFingerprint }) };
+}
 
 describe('Action operation snapshot producer compatibility', () => {
   beforeEach(() => {
-    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: {
-      mode: 'e2ee', updatedAt: 1,
-    } });
+    vi.spyOn(axios, 'get').mockImplementation(async url => snapshotHomeResponse(url, 'e2ee'));
   });
   afterEach(() => vi.restoreAllMocks());
+
+  it('acknowledges and publishes an activated Account snapshot after rotation', async () => {
+    const accountId = 'rotated-snapshot-owner';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const contentRoot = new Uint8Array(32).fill(27);
+    const { publicKey, secretKey } = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+    secretKey.fill(0);
+    const currentness = createAccountEncryptionCurrentnessFixture({
+      mode: 'e2ee', accountScopedWriteV2At: 8,
+      rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey),
+    });
+    vi.spyOn(axios, 'get').mockImplementation(async url => ({
+      status: 200, data: url.endsWith('/currentness') ? currentness : { mode: 'e2ee', updatedAt: 8 },
+    }));
+    const publishContentAcknowledged = vi.fn(async (_content: Parameters<typeof emitActionOperationSnapshotV1>[0]['content']) => true);
+    const publisher = createActionOperationSnapshotPublisher({
+      resolveAccountId: async () => accountId, serverBaseUrl: 'https://rotated-snapshot-home.example',
+      readCredentials: async () => ({ token, encryption: { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32).fill(28) } }),
+      publishContent: vi.fn(), publishContentAcknowledged,
+    });
+    const snapshot: ActionOperationSnapshotV1 = { version: 1, operationId: 'rotated-operation', revision: 1,
+      actionId: 'session.fork', state: 'accepted', scope: { accountId, machineId: 'machine-1' },
+      title: 'Fork', createdAt: 1, cancellation: 'unsupported' };
+    await expect(publisher.acknowledge(snapshot)).resolves.toBe(true);
+    const content = publishContentAcknowledged.mock.calls[0]?.[0];
+    expect(content).toMatchObject({ t: 'encrypted', c: expect.stringMatching(/^pqc2:/) });
+    if (content?.t !== 'encrypted') return;
+    expect(openAccountScopedBlobCiphertext({
+      kind: 'action_operation_snapshot', material: { type: 'contentRoot', contentRoot }, ciphertext: content.c,
+    })?.value).toEqual(snapshot);
+  });
 
   it.each(['plain', 'e2ee'] as const)('publishes current TargetLink Environment identity through the existing %s Account push', async mode => {
     const accountId = 'target-link-owner-' + mode;
     const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode, updatedAt: 1 } });
+    vi.spyOn(axios, 'get').mockImplementation(async url => snapshotHomeResponse(url, mode, material.secret));
     const contents: Parameters<typeof emitActionOperationSnapshotV1>[0]['content'][] = [];
     const publisher = createActionOperationSnapshotPublisher({ resolveAccountId: async () => accountId,
       serverBaseUrl: 'https://target-link-home.example',
@@ -54,7 +96,7 @@ describe('Action operation snapshot producer compatibility', () => {
     const accountId = 'setup-terminal-owner';
     const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode, updatedAt: 1 } });
+    vi.spyOn(axios, 'get').mockImplementation(async url => snapshotHomeResponse(url, mode, material.secret));
     const contents: Parameters<typeof emitActionOperationSnapshotV1>[0]['content'][] = [];
     const publisher = createActionOperationSnapshotPublisher({ resolveAccountId: async () => accountId,
       serverBaseUrl: 'https://setup-terminal-home.example',
@@ -89,7 +131,7 @@ describe('Action operation snapshot producer compatibility', () => {
     const accountId = 'setup-owner';
     const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode, updatedAt: 1 } });
+    vi.spyOn(axios, 'get').mockImplementation(async url => snapshotHomeResponse(url, mode, material.secret));
     let acknowledge!: (accepted: boolean) => void;
     const homeAnswer = new Promise<boolean>(resolve => { acknowledge = resolve; });
     const emit = vi.fn();
@@ -130,7 +172,7 @@ describe('Action operation snapshot producer compatibility', () => {
     const accountId = 'reboot-owner';
     const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode, updatedAt: 1 } });
+    vi.spyOn(axios, 'get').mockImplementation(async url => snapshotHomeResponse(url, mode, material.secret));
     const contents: Parameters<typeof emitActionOperationSnapshotV1>[0]['content'][] = [];
     const publisher = createActionOperationSnapshotPublisher({ resolveAccountId: async () => accountId,
       serverBaseUrl: 'https://original-home.example', readCredentials: async () => ({ token, encryption: mode === 'plain' ? null : material }),
@@ -205,7 +247,7 @@ describe('Action operation snapshot producer compatibility', () => {
     expect(published.some(snapshot => snapshot.operationId === 'snapshot-1')).toBe(false);
     expect(runtime.store.readLiveWork().items.some(item => item.actionOperationId === 'snapshot-1')).toBe(true);
   });
-  it('retains released encrypted publication when the Home exposes persisted mode but no currentness endpoint', async () => {
+  it('withholds encrypted publication when the Home exposes persisted mode but no currentness endpoint', async () => {
     const accountId = 'older-account';
     const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
@@ -224,13 +266,7 @@ describe('Action operation snapshot producer compatibility', () => {
       actionId: 'session.fork', state: 'accepted', scope: { accountId, machineId: 'machine-1' },
       title: 'Fork', createdAt: 1, cancellation: 'unsupported' };
     await publisher(snapshot);
-    expect(contents).toHaveLength(1);
-    const content = contents[0]!;
-    expect(content.t).toBe('encrypted');
-    if (content.t !== 'encrypted') return;
-    expect(PredecessorSnapshotSchema.parse(openAccountScopedBlobCiphertext({
-      kind: 'action_operation_snapshot', material, ciphertext: content.c,
-    })?.value)).toEqual(snapshot);
+    expect(contents).toHaveLength(0);
   });
   it('publishes keyless Plain Script observations only after the exact Home admits the Account mode', async () => {
     const warnings = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);

@@ -20,7 +20,7 @@ const plain: AdmittedAutomationAccountEncryptionV1 = {
 };
 const encrypted: AdmittedAutomationAccountEncryptionV1 = {
   kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-  writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+  writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
     material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }),
 };
 

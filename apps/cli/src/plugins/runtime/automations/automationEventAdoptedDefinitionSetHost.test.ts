@@ -4,6 +4,7 @@ import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
+  admitAccountWritePolicy,
   AutomationEventSourcesListInputV1Schema,
   AutomationEventStoredDefinitionsReadResultV1Schema,
   AutomationSourceSelectorIdV1Schema,
@@ -11,7 +12,7 @@ import {
   AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1,
   computeAccountEncryptionMigrateKeyFingerprintV1,
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
-  type AccountScopedWriteRule,
+  type AdmittedAccountWritePolicy,
   createAccountScopedCryptoMaterialSnapshotV1,
   openAccountScopedBlobCiphertext,
   sealAutomationTriggerDefinitionStoredEnvelopeV1,
@@ -113,7 +114,7 @@ function storedDefinition(options: Readonly<{
   triggerRevision?: number;
   sourceSelectorId?: typeof sourceSelectorId;
   encryptionMaterial?: AccountScopedContentCryptoMaterial;
-  writeRule?: AccountScopedWriteRule;
+  writePolicy?: AdmittedAccountWritePolicy;
 }> = {}): AutomationEventStoredDefinitionProjectionV1 {
   const automationId = options.automationId ?? 'automation-1';
   const selectedTriggerId = options.triggerId ?? triggerId;
@@ -133,7 +134,9 @@ function storedDefinition(options: Readonly<{
     payloadSchema: { type: 'object' },
     storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
       ...(options.encryptionMaterial
-        ? { mode: 'e2ee' as const, writeRule: options.writeRule ?? 'predecessor', material: options.encryptionMaterial, randomBytes: (length: number) => new Uint8Array(length).fill(4) }
+        ? { mode: 'e2ee' as const,
+          writePolicy: options.writePolicy ?? admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+          material: options.encryptionMaterial, randomBytes: (length: number) => new Uint8Array(length).fill(4) }
         : { mode: 'plain' as const }),
       binding: {
         v: 1,
@@ -228,7 +231,7 @@ describe('Automation Event adopted-definition host factory', () => {
       material: { type: 'legacy', secret: credentials.encryption.secret } });
     const definition = storedDefinition();
     definition.storedDefinitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
-      mode: 'e2ee', writeRule: 'predecessor', material: snapshot.material, randomBytes: length => new Uint8Array(length).fill(4),
+      mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: snapshot.material, randomBytes: length => new Uint8Array(length).fill(4),
       binding: { v: 1, automationId: definition.automationId, triggerId, triggerRevision,
         triggerKind: 'pluginEvent', eventRef: definition.eventRef, sourceSelectorId },
       definition: { v: 1, sourceInstanceId: 'repository-1', sourceConfig: {}, displayLabel: 'Repository',
@@ -925,7 +928,7 @@ describe('Automation Event adopted-definition host factory', () => {
         triggerId: AutomationTriggerIdSchema.parse(`trigger-large-${index}`),
         storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
           mode: 'e2ee',
-          writeRule: 'predecessor', material: snapshot.material,
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: snapshot.material,
           randomBytes: (length) => new Uint8Array(length).fill(4),
           binding: {
             v: 1,
@@ -1064,7 +1067,7 @@ describe('Automation Event adopted-definition host factory', () => {
           ...storedDefinition({ automationId, triggerId: definitionTriggerId }),
           storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
             mode: 'e2ee',
-            writeRule: 'predecessor', material: snapshot.material,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: snapshot.material,
             randomBytes: (length) => new Uint8Array(length).fill(4),
             binding: {
               v: 1,
@@ -1203,7 +1206,7 @@ describe('Automation Event adopted-definition host factory', () => {
       ...plain,
       storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
         mode: 'e2ee',
-        writeRule: 'predecessor', material: snapshot.material,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: snapshot.material,
         randomBytes: (length) => new Uint8Array(length).fill(4),
         binding: {
           v: 1,
@@ -1287,7 +1290,10 @@ describe('adopted definition set Account-currentness cost', () => {
     const contentRoot = new Uint8Array(32).fill(8);
     const predecessor = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
       material: { ...credentials.encryption, contentRoot } });
-    const definition = storedDefinition({ encryptionMaterial: predecessor.material, writeRule: 'current' });
+    const definition = storedDefinition({
+      encryptionMaterial: predecessor.material,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+    });
     const currentness: AccountEncryptionCurrentnessResponse = {
       mode: 'e2ee', version: 8, signingKeyFingerprint: null, updatedAt: 8,
       contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(predecessor.contentPublicKeyFingerprint),

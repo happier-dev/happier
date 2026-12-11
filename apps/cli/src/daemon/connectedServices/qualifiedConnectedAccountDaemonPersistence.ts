@@ -13,15 +13,14 @@ import { ConnectedConfigurationCatalogV1Schema,
   type ConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
 import { replaceConnectedServiceConfigurationCatalogV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
-import { openQualifiedConnectedAccountContentEnvelope, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { connectedAccountSourceCustodyV1Equal } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { isStoredJsonContentEnvelopeModeCompatible } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
-import type { AccountScopedCryptoMaterial, ConnectedServiceCredentialRecordV1, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+import type { ConnectedServiceCredentialRecordV1, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 
 import { readHttpStatus } from '@/api/client/httpStatusError';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import {
   QualifiedConnectedAccountCompatibilityError,
   QualifiedConnectedAccountCredentialConflictError,
@@ -41,9 +40,7 @@ import type {
 } from '@/api/clientCompatibility/sessionSyncPendingInputServerContract';
 import { logger } from '@/ui/logger';
 import type { StoredCredentials } from '@/persistence';
-import { requireConnectedAccountCryptoMaterial as requireCryptoMaterial,
-  resolveConnectedAccountCryptoMaterial as cryptoMaterial,
-  sealConnectedAccountCredentialForWrite } from './accountScopedCryptoMaterial';
+import { openConnectedAccountContent, sealConnectedAccountContentForWrite } from './accountScopedCryptoMaterial';
 import {
   commitActiveConnectedAccountCatalog,
   getActiveAccountSettingsSnapshot,
@@ -228,49 +225,9 @@ export function createAccountSettingsConnectedAccountSecrets(input: Readonly<{
   });
 }
 
-function openContent(input: Readonly<{
-  kind: 'credential' | 'configuration';
-  accountMode: Exclude<ConnectedServiceAccountEncryptionMode, 'unknown'>;
-  credentials: StoredCredentials;
-  material: AccountScopedCryptoMaterial | null;
-  envelope: Parameters<typeof openQualifiedConnectedAccountContentEnvelope>[0]['envelope'];
-}>): unknown | null {
-  return input.accountMode === 'plain'
-    ? openQualifiedConnectedAccountContentEnvelope({
-        kind: input.kind,
-        accountMode: 'plain',
-        envelope: input.envelope,
-      })
-    : openQualifiedConnectedAccountContentEnvelope({
-        kind: input.kind,
-        accountMode: 'e2ee',
-        material: requireCryptoMaterial(input.credentials, input.material),
-        envelope: input.envelope,
-      });
-}
-
-function sealContent(input: Readonly<{
-  kind: 'credential' | 'configuration';
-  accountMode: Exclude<ConnectedServiceAccountEncryptionMode, 'unknown'>;
-  credentials: StoredCredentials;
-  material: AccountScopedCryptoMaterial | null;
-  payload: unknown;
-  randomBytes(length: number): Uint8Array;
-}>) {
-  return input.accountMode === 'plain'
-    ? sealQualifiedConnectedAccountContentEnvelope({
-        kind: input.kind,
-        accountMode: 'plain',
-        payload: input.payload,
-        randomBytes: input.randomBytes,
-      })
-    : sealQualifiedConnectedAccountContentEnvelope({
-        kind: input.kind,
-        accountMode: 'e2ee',
-        material: requireCryptoMaterial(input.credentials, input.material),
-        payload: input.payload,
-        randomBytes: input.randomBytes,
-      });
+async function openContent(input: Parameters<typeof openConnectedAccountContent>[0]): Promise<unknown | null> {
+  const opened = await openConnectedAccountContent(input);
+  return opened.status === 'opened' ? opened.value ?? null : null;
 }
 
 /** The web app the Home advertises (`capabilities.server.webappUrl`); absent until its features are read. */
@@ -335,7 +292,7 @@ export function createQualifiedConnectedAccountDaemonPersistence(
     params.mutateConfiguration ?? mutateQualifiedConnectedAccountConfigurationV4;
   const listProfiles =
     params.listProfiles ?? listQualifiedConnectedAccountsV4;
-  const material = cryptoMaterial(params.credentials);
+  const serverBaseUrl = resolveServerHttpBaseUrl();
   const randomBytes = params.randomBytes ?? defaultRandomBytes;
   const createConfigurationRevision =
     params.createConfigurationRevision
@@ -547,11 +504,11 @@ export function createQualifiedConnectedAccountDaemonPersistence(
             'Connected-account configuration content does not match the persisted Account encryption mode',
           );
         }
-        const opened = openContent({
+        const opened = await openContent({
           kind: 'configuration',
           accountMode,
           credentials: params.credentials,
-          material,
+          serverBaseUrl,
           envelope: snapshot.configurationContent,
         });
         if (opened === null) return null;
@@ -606,11 +563,11 @@ export function createQualifiedConnectedAccountDaemonPersistence(
                   expectedConfigurationRevision: input.expectedRevision,
                   expectedCredentialRevision: credentialRevision,
                   ...(input.scopeChange ? { scopeChange: input.scopeChange.effect } : {}),
-                  replacementContentEnvelope: sealContent({
+                  replacementContentEnvelope: await sealConnectedAccountContentForWrite({
                     kind: 'configuration',
                     accountMode,
                     credentials: params.credentials,
-                    material,
+                    serverBaseUrl,
                     payload: replacement,
                     randomBytes,
                   }),
@@ -692,7 +649,7 @@ export function createQualifiedConnectedAccountDaemonPersistence(
               readCredential: ({ ref }) => readCredential({ token: params.credentials.token, ref,
                 requestPurpose: 'connected-accounts:persistence' }),
               openCredentialContent: (mode, envelope) => openContent({ kind: 'credential', accountMode: mode,
-                credentials: params.credentials, material, envelope }),
+                credentials: params.credentials, serverBaseUrl, envelope }),
               secrets: params.secrets,
             });
             if (held && entries.every(([key, value]) => held.credential.values[key] === value)) return candidate;
@@ -760,10 +717,8 @@ export function createQualifiedConnectedAccountDaemonPersistence(
           return 'applied';
         },
         resolveAccountMode: usage => resolveAccountMode(usage ? { usage } : undefined),
-        seal: (kind, accountMode, payload) => kind === 'credential' && accountMode === 'e2ee'
-          ? sealConnectedAccountCredentialForWrite({ credentials: params.credentials, payload, randomBytes })
-          : sealContent({ kind, accountMode, credentials: params.credentials, material, payload, randomBytes }),
-        open: (kind, accountMode, envelope) => openContent({ kind, accountMode, credentials: params.credentials, material, envelope }),
+        seal: (kind, accountMode, payload) => sealConnectedAccountContentForWrite({ kind, accountMode, credentials: params.credentials, serverBaseUrl, payload, randomBytes }),
+        open: (kind, accountMode, envelope) => openContent({ kind, accountMode, credentials: params.credentials, serverBaseUrl, envelope }),
         parseConfigurationContent: (content, revision) => configurationContent(parsePhysicalConfigurationRecord({ content, revision, scope: 'account' })),
         mutateCredential: (mutation, request) => executeNegotiatedOperation({
           service: mutation.ref.service,

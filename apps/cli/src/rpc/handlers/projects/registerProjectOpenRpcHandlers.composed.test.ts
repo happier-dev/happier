@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import tweetnacl from 'tweetnacl';
@@ -223,7 +224,7 @@ describe('Project Open RPC', () => {
     const homeId = 'srv_ordinary_owner_home';
     await seedTestServerProfile({ id: profileId, homeId, serverUrl: 'https://ordinary-owner.example' });
     const material = mode === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-    const cipher = createProjectAccountRowCipherV1({ mode, material, randomBytes: n => new Uint8Array(n).fill(3) });
+    const cipher = createProjectAccountRowCipherV1({ mode, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), material, randomBytes: n => new Uint8Array(n).fill(3) });
     let current = true;
     const admitted: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'admitted-account-root', binding: {
       accountId: 'account', custodianAccountId: 'account', serverIdentityId: homeId,
@@ -232,7 +233,7 @@ describe('Project Open RPC', () => {
       requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
     }, requesterAccountProjection: {
       accountId: 'account', serverId: homeId, accountEncryptionMode: mode, projectAccountRowCipher: cipher,
-      resolveProjectTrustRowCipher: async () => createProjectSetupTrustRowCipher({ mode, material, accountScopedWriteV2At: null }),
+      resolveProjectTrustRowCipher: async () => createProjectSetupTrustRowCipher({ mode, material, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }) }),
       resolveMachineContentEncryptionContext: () => ({ encryptionMode: 'plain' }),
       isCurrent: async () => current, readArtifact: async () => null,
     } };
@@ -314,7 +315,7 @@ describe('Project Open RPC', () => {
     const homeId = 'srv_listing_home';
     await seedTestServerProfile({ id: homeId, homeId, serverUrl: 'https://listing.example' });
     const material = mode === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-    const cipher = createProjectAccountRowCipherV1({ mode, material, randomBytes: n => new Uint8Array(n).fill(3) });
+    const cipher = createProjectAccountRowCipherV1({ mode, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), material, randomBytes: n => new Uint8Array(n).fill(3) });
     const admitted: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'agent-open-root', binding: {
       accountId: 'account', custodianAccountId: 'account', serverIdentityId: homeId,
       machineId: 'machine', installationId: 'installation', actionId: 'projects.open', accountEncryptionMode: mode,
@@ -322,7 +323,7 @@ describe('Project Open RPC', () => {
       requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
     }, requesterAccountProjection: {
       accountId: 'account', serverId: homeId, accountEncryptionMode: mode, projectAccountRowCipher: cipher,
-      resolveProjectTrustRowCipher: async () => createProjectSetupTrustRowCipher({ mode, material, accountScopedWriteV2At: null }),
+      resolveProjectTrustRowCipher: async () => createProjectSetupTrustRowCipher({ mode, material, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }) }),
       resolveMachineContentEncryptionContext: () => ({ encryptionMode: 'plain' }),
       isCurrent: async () => true, readArtifact: async () => null,
     } };
@@ -1140,7 +1141,7 @@ describe('Project Open RPC', () => {
     };
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`;
     const material = mode === 'e2ee' ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) } : null;
-    const cipher = createProjectAccountRowCipherV1({ mode, material, randomBytes: n => new Uint8Array(n) });
+    const cipher = createProjectAccountRowCipherV1({ mode, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), material, randomBytes: n => new Uint8Array(n) });
     const key = { kind: 'workspace-ref' as const, serverId: homeId, id: 'bob-checkout' };
     const workspace = { id: key.id, serverId: homeId,
       machineId: fault === 'remote_source_ack' || fault === 'remote_source_refusal' ? 'remote-source' : 'machine', rootPath: root, createdAtMs: 1 };
@@ -1160,7 +1161,7 @@ describe('Project Open RPC', () => {
           role: 'use' as const, encryptionMode: 'plain' as const } } } : {}),
       requestId: 'requester-open', requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'machine' } },
       requesterAccountProjection: { accountId: 'bob', serverId: homeId, accountEncryptionMode: mode, projectAccountRowCipher: cipher,
-        resolveProjectTrustRowCipher: async () => createProjectSetupTrustRowCipher({ mode, material, accountScopedWriteV2At: null }),
+        resolveProjectTrustRowCipher: async () => createProjectSetupTrustRowCipher({ mode, material, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }) }),
         resolveMachineContentEncryptionContext: machine => {
           const context = resolvePublishedMachineEncryptionContext({ credentials: { token, encryption: material }, machineId: machine.id,
             publishedDataEncryptionKey: machine.dataEncryptionKey, access: machine.access,

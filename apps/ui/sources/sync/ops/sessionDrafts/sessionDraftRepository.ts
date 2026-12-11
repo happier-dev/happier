@@ -26,6 +26,7 @@ import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountS
 import { getSessionDraftPersistenceStorage } from './sessionDraftPersistenceStorage';
 import { isSessionDraftContextUnavailableError } from './sessionDraftCipherError';
 import { isSessionDraftEpochUnavailableError } from './sessionDraftEpochError';
+import { AccountStorageCurrentnessUnavailableError } from '@/sync/encryption/accountStorageReadFailure';
 import { shouldRetryError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import type { NewSessionDraftLocalState } from './newSessionDraftLocalState';
 import { readSessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
@@ -2395,6 +2396,18 @@ export class SessionDraftRepository {
                     this.writeLatestReplicaStatus(params.scope, params.address, { status: 'offline' });
                     return { status: 'offline' };
                 }
+                if (error instanceof AccountStorageCurrentnessUnavailableError) {
+                    if (error.reason === 'unsupported') {
+                        this.writeLatestReplicaStatus(params.scope, params.address, { status: 'unsupported' });
+                        return { status: 'error', code: 'session_draft_epoch_unavailable' };
+                    }
+                    if (error.reason === 'unreachable' && shouldRetryError(error.cause)) {
+                        this.writeLatestReplicaStatus(params.scope, params.address, { status: 'offline' });
+                        scoped?.onTransportError?.(error.cause);
+                        runtime.onFlushRetryRequested?.(error.cause);
+                        return { status: 'offline' };
+                    }
+                }
                 this.writeLatestReplicaStatus(params.scope, params.address, { status: 'error', errorReason: 'crypto' });
                 return { status: 'error' };
             }
@@ -3042,7 +3055,7 @@ export class SessionDraftRepository {
                     staged.set(canonicalSessionDraftAddressV2(address), { address, response, document });
                 }));
             };
-            if (sessionIds.length && params.runtime.cipher.withSessionContexts) {
+            if (params.runtime.cipher.withSessionContexts) {
                 await params.runtime.cipher.withSessionContexts(sessionIds, open);
             } else await open(params.runtime.cipher);
         };

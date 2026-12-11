@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -143,6 +144,7 @@ describe('Agent Session message to a Session on another Machine', () => {
       machine: Awaited<ReturnType<typeof createMachine>>,
     ) => {
       const fields = buildSessionMetadataEnvelopeCreateFields({
+        writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
         credentials,
         accountEncryptionMode: 'plain',
         storedContentMode: 'plain',

@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import { describe, expect, it, vi } from 'vitest';
 import { canonicalSessionDraftAddressV2, createSessionDraftPrivatePayloadV2, SessionDraftListRequestV2Schema,
     SessionDraftReadRequestV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
@@ -18,7 +19,7 @@ describe('draft census request cost after remote cleanup', () => {
     it('opens a retained draft by exact key without reading sibling bodies', async () => {
         const storage = memoryStorage();
         const getString = vi.spyOn(storage, 'getString');
-        const cipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => null, randomBytes: length => new Uint8Array(length) });
         const options = { storage, cipher, syncEnabled: false };
         const writer = createSessionDraftRepository(options);
@@ -49,7 +50,7 @@ describe('draft census request cost after remote cleanup', () => {
 
     it('batches exact Session demand without reading the offscreen draft', async () => {
         const getSessionContext = () => ({ mode: 'plain' as const });
-        const baseCipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+        const baseCipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext, randomBytes: length => new Uint8Array(length) });
         const contextBatches: string[][] = [];
         const cipher = { ...baseCipher, async withSessionContexts<T>(
@@ -97,7 +98,7 @@ describe('draft census request cost after remote cleanup', () => {
 
     it('resumes a cut-off census from its next page and applies nothing until the listing completes', async () => {
         // P03-RECONNECT-REST: a census cut off by a hide/outage restarted from page 1 on the next show.
-        const cipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => null, randomBytes: length => new Uint8Array(length) });
         const author = createSessionDraftRepository({ storage: memoryStorage(), cipher, syncEnabled: false });
         const seedId = '20000000-0000-4000-8000-000000000000';
@@ -150,7 +151,7 @@ describe('draft census request cost after remote cleanup', () => {
         expect(http.read()).toEqual({ '/v2/account/session-drafts/list:first': 1, '/v2/account/session-drafts/list:after': 2 });
     });
     it('still reads the tombstone and retains a pending edit as an explicit conflict', async () => {
-        const cipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => null, randomBytes: length => new Uint8Array(length) });
         const address = { kind: 'newSession' as const, draftId: '10000000-0000-4000-8000-000000009999' };
         const author = createSessionDraftRepository({ storage: memoryStorage(), cipher, syncEnabled: false });
@@ -186,7 +187,7 @@ describe('draft census request cost after remote cleanup', () => {
 
     it('hydrates the New Session section without reopening or reconciling other draft kinds', async () => {
         const getSessionContext = vi.fn(() => ({ mode: 'plain' as const }));
-        const cipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext, randomBytes: length => new Uint8Array(length) });
         const draftId = '10000000-0000-4000-8000-000000000001';
         const newSession = { kind: 'newSession' as const, draftId };
@@ -225,7 +226,7 @@ describe('draft census request cost after remote cleanup', () => {
     it.each([false, true])('reconciles 7,232 acknowledged Account drafts without exact reads (read outage: %s)', async readOutage => {
         // QA-DRAFT-CLEANUP removed this many never-edited New Session drafts on
         // 2026-11-04. Seed retained bytes through the real document/census owners.
-        const cipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => null, randomBytes: length => new Uint8Array(length) });
         const author = createSessionDraftRepository({ storage: memoryStorage(), cipher, syncEnabled: false });
         const draftId = '10000000-0000-4000-8000-000000000000';
@@ -288,7 +289,7 @@ describe('draft census request cost after remote cleanup', () => {
     });
 
     it('serves a revisited Session draft from its held replica and re-reads it only for a newer pushed revision', async () => {
-        const cipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => null, randomBytes: length => new Uint8Array(length) });
         const http = countTransportRequests(async (path: string) => {
             if (path.endsWith('/read')) return Response.json({ status: 'absent' });

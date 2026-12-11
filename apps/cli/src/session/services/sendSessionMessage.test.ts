@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import axios from 'axios';
@@ -1934,6 +1935,7 @@ describe('sendSessionMessage', () => {
             },
         });
         const ownerMetadataEnvelope = sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'dataKey', machineKey },
             ownerMetadata,
             randomBytes: (length) => new Uint8Array(length).fill(7),

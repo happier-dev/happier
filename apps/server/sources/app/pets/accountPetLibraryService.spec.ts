@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -326,7 +327,7 @@ describe("account pet library services", () => {
                 inspectAtlas: async () => ({ width: PET_ATLAS_V1.width, height: PET_ATLAS_V1.height, hasAlpha: true }),
             });
             if (!validated.ok) throw new Error(validated.reason);
-            const sealed = sealAccountPetPackageV1({ validated, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(5) },
+            const sealed = sealAccountPetPackageV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), validated, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(5) },
                 randomBytes: length => new Uint8Array(randomBytes(length)) });
             if (!sealed.ok) throw new Error(sealed.reason);
             const created = await services.createAccountPetForAccount({ accountId, accountEncryptionMode: 'e2ee',
@@ -1096,7 +1097,7 @@ describe("account pet library services", () => {
         tempDirs.push(rootDir);
         const privateFiles = createLocalPrivateFilesBackend({ rootDir });
         await privateFiles.init();
-        const material = { type: "dataKey", machineKey: new Uint8Array(32).fill(5) } as const;
+        const material = { type: "dataKey", machineKey: new Uint8Array(32).fill(5), contentRoot: new Uint8Array(32).fill(6) } as const;
         await db.account.create({ data: { id: "account-e2ee", encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
         const services = createAccountPetLibraryServices({
             privateFiles,
@@ -1106,7 +1107,7 @@ describe("account pet library services", () => {
             inspectAtlas: async () => ({ width: 1536, height: 1872, hasAlpha: true }),
         });
         if (!validated.ok) throw new Error(validated.reason);
-        const sealed = sealAccountPetPackageV1({ validated, material, randomBytes: (length) => new Uint8Array(randomBytes(length)) });
+        const sealed = sealAccountPetPackageV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), validated, material, randomBytes: (length) => new Uint8Array(randomBytes(length)) });
         if (!sealed.ok) throw new Error(sealed.reason);
 
         const limitedServices = createAccountPetLibraryServices({
@@ -1147,6 +1148,29 @@ describe("account pet library services", () => {
         // The Plain reader never discloses sealed rows.
         await expect(services.listAccountPetsForAccount({ accountId: "account-e2ee", accountEncryptionMode: "plain" }))
             .resolves.toMatchObject({ ok: false, errorCode: "custom_pet_sync_unavailable" });
+
+        const switchedAt = 5000;
+        const current = sealAccountPetPackageV1({
+            writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: switchedAt }),
+            validated, material, randomBytes: length => new Uint8Array(randomBytes(length)),
+        });
+        if (!current.ok) throw new Error(current.reason);
+        await db.account.update({ where: { id: "account-e2ee" }, data: { accountScopedWriteV2At: new Date(switchedAt) } });
+
+        const create = (request: typeof current.request) => services.createAccountPetForAccount({
+            accountId: "account-e2ee", accountEncryptionMode: "e2ee", storagePolicy: "optional", request,
+        });
+        await expect(create({ ...current.request, content: sealed.request.content }))
+            .resolves.toMatchObject({ ok: false, errorCode: "invalid_request" });
+        await expect(create({ ...current.request, spritesheet: sealed.request.spritesheet }))
+            .resolves.toMatchObject({ ok: false, errorCode: "invalid_request" });
+        expect(await db.accountPetPackage.count({ where: { accountId: "account-e2ee" } })).toBe(1);
+        await expect(services.listAccountPetsForAccount({ accountId: "account-e2ee", accountEncryptionMode: "e2ee" }))
+            .resolves.toMatchObject({ ok: true, pets: [{ content: sealed.request.content }] });
+        await expect(services.readAccountPetAssetForAccount({
+            accountId: "account-e2ee", accountEncryptionMode: "e2ee", petId: created.pet.accountPetId, assetId: null,
+        })).resolves.toMatchObject({ ok: true, bytes: asset.bytes });
+        await expect(create(current.request)).resolves.toMatchObject({ ok: true, pet: { content: current.request.content } });
     });
 
     it.each([
@@ -1168,7 +1192,7 @@ describe("account pet library services", () => {
                 inspectAtlas: async () => ({ width: 1536, height: 1872, hasAlpha: true }),
             });
             if (!validated.ok) throw new Error(validated.reason);
-            const result = sealAccountPetPackageV1({ validated, material: { type: "dataKey", machineKey: new Uint8Array(32).fill(5) },
+            const result = sealAccountPetPackageV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), validated, material: { type: "dataKey", machineKey: new Uint8Array(32).fill(5) },
                 randomBytes: (length) => new Uint8Array(randomBytes(length)) });
             if (!result.ok) throw new Error(result.reason);
             request = result.request;

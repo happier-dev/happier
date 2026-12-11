@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Prisma } from "@prisma/client";
 import { buildPluginDomainAccountChangeEntityId, sealPluginCollectionPrivatePayloadV1, openPluginCollectionPrivatePayloadV1 } from "@happier-dev/protocol";
@@ -86,6 +87,17 @@ const TARGET_MANIFEST = {
             }],
         }],
     },
+} as const;
+
+const NARROWER_TARGET_MANIFEST = {
+    ...TARGET_MANIFEST,
+    contributes: { accountCollections: [{
+        ...TARGET_MANIFEST.contributes.accountCollections[0],
+        schema: { ...TARGET_MANIFEST.contributes.accountCollections[0].schema, properties: {
+            ...TARGET_MANIFEST.contributes.accountCollections[0].schema.properties,
+            status: { type: "string", enum: ["closed"] },
+        } },
+    }] },
 } as const;
 
 const TARGET_MANIFEST_WITHOUT_ROW_MIGRATION = {
@@ -1337,26 +1349,18 @@ describe("plugin Collection candidate preparation", () => {
     });
 
     it("preserves shared E2EE row keys across candidate staging and promotion and refuses an Account-key target", async () => {
-        const targetManifest = { ...TARGET_MANIFEST, contributes: { accountCollections: [{
-            ...TARGET_MANIFEST.contributes.accountCollections[0],
-            schema: { ...TARGET_MANIFEST.contributes.accountCollections[0].schema, properties: {
-                ...TARGET_MANIFEST.contributes.accountCollections[0].schema.properties,
-                status: { type: 'string', enum: ['closed'] },
-            } },
-        }] } } as const;
         const [source] = await materialize(SOURCE_MANIFEST);
-        const [target] = await materialize(targetManifest);
+        const [target] = await materialize(NARROWER_TARGET_MANIFEST);
         if (!source || !target) throw new Error('Expected source and target contracts');
         const identities = [ACCOUNT_ID, OTHER_ACCOUNT_ID].map(accountId => ({ accountId, keys: tweetnacl.box.keyPair() }));
         for (const identity of identities) await db.account.create({ data: { id: identity.accountId,
             encryptionMode: 'e2ee', ...createSignedAccountContentBinding(identity.keys.publicKey) } });
         const sourceContract = await seedCurrentSource({ accountId: ACCOUNT_ID, source, enabled: true });
         await seedRelease({ accountId: ACCOUNT_ID, version: SOURCE_VERSION, manifest: SOURCE_MANIFEST, contracts: [source] });
-        await seedRelease({ accountId: ACCOUNT_ID, version: TARGET_VERSION, manifest: targetManifest, contracts: [target] });
+        await seedRelease({ accountId: ACCOUNT_ID, version: TARGET_VERSION, manifest: NARROWER_TARGET_MANIFEST, contracts: [target] });
         const row = await seedLiveSourceRow({ accountId: ACCOUNT_ID, contract: { ...sourceContract, ...source }, rowId: 'shared-candidate' });
         const dataKey = tweetnacl.randomBytes(32);
-        const material = { type: 'dataKey' as const, machineKey: dataKey };
-        const ciphertext = sealPluginCollectionPrivatePayloadV1({ writeRule: 'predecessor', material, payload: {}, randomBytes: tweetnacl.randomBytes });
+        const ciphertext = sealPluginCollectionPrivatePayloadV1({ resourceDataKey: dataKey, payload: {}, randomBytes: tweetnacl.randomBytes });
         const content = { t: 'encrypted' as const, c: ciphertext, k: 'collection' as const };
         await db.pluginCollectionRow.update({ where: { id: row.id }, data: { contentEnvelope: content } });
         await db.pluginCollectionGrant.create({ data: { principalKind: 'account', rowDbId: row.id, accountId: OTHER_ACCOUNT_ID,
@@ -1366,6 +1370,7 @@ describe("plugin Collection candidate preparation", () => {
             encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'collection', suite: 'legacy', dataKey, recipientPublicKey: identity.keys.publicKey, randomBytes: tweetnacl.randomBytes }) } });
         await inTx(tx => backfillPluginCollectionUsageTotalsInTx({ tx, accountId: ACCOUNT_ID }));
         const before = await db.pluginCollectionKeyEnvelope.findMany({ where: { rowDbId: row.id }, orderBy: { recipientAccountId: 'asc' } });
+        await db.account.update({ where: { id: ACCOUNT_ID }, data: { accountScopedWriteV2At: new Date() } });
         const binding = { source, target, candidate: { releaseVersion: TARGET_VERSION, artifactDigest: `sha256:${'a'.repeat(64)}` } } as const;
         const page = await pagePluginCollectionCandidatePreparationSource({ accountId: ACCOUNT_ID, request: { binding, limit: 10 } });
         const ownerEnvelope = before.find(envelope => envelope.recipientAccountId === ACCOUNT_ID)!;
@@ -1396,6 +1401,54 @@ describe("plugin Collection candidate preparation", () => {
             expect.objectContaining({ hint: expect.objectContaining({ rowIds: ['shared-candidate'], revision: 2 }) }),
         ]));
         await assertPluginCollectionUsageTotalsMatchRows(ACCOUNT_ID);
+    });
+
+    it("reconciles an Account-keyed Collection stage retained across the write switch", async () => {
+        const [source] = await materialize(SOURCE_MANIFEST);
+        const [target] = await materialize(NARROWER_TARGET_MANIFEST);
+        if (!source || !target) throw new Error("Expected source and target contracts.");
+        await db.account.create({ data: {
+            id: ACCOUNT_ID, encryptionMode: "e2ee", ...createSignedAccountContentBinding(),
+        } });
+        const sourceContract = await seedCurrentSource({ accountId: ACCOUNT_ID, source, enabled: true });
+        await seedRelease({ accountId: ACCOUNT_ID, version: SOURCE_VERSION, manifest: SOURCE_MANIFEST, contracts: [source] });
+        await seedRelease({ accountId: ACCOUNT_ID, version: TARGET_VERSION, manifest: NARROWER_TARGET_MANIFEST, contracts: [target] });
+        const rowId = "retained-stage";
+        const row = await seedLiveSourceRow({ accountId: ACCOUNT_ID, contract: { ...sourceContract, ...source }, rowId });
+        const material = { type: "dataKey" as const, machineKey: tweetnacl.randomBytes(32), contentRoot: tweetnacl.randomBytes(32) };
+        const seal = (accountScopedWriteV2At: number | null) => ({
+            t: "encrypted" as const,
+            c: sealPluginCollectionPrivatePayloadV1({
+                writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At }),
+                material, payload: {}, randomBytes: tweetnacl.randomBytes,
+            }),
+        });
+        const sourceContent = seal(null);
+        await db.pluginCollectionRow.update({ where: { id: row.id }, data: { contentEnvelope: sourceContent } });
+        await inTx(tx => backfillPluginCollectionUsageTotalsInTx({ tx, accountId: ACCOUNT_ID }));
+        const binding = { source, target, candidate: { releaseVersion: TARGET_VERSION, artifactDigest: `sha256:${"a".repeat(64)}` } } as const;
+        const stage = (content: ReturnType<typeof seal>) => stagePluginCollectionCandidatePreparation({
+            accountId: ACCOUNT_ID, request: { binding, items: [{
+                source: { rowId, revision: 1 },
+                target: { content, projection: { id: rowId, status: "closed", title: "Replacement" } },
+            }] },
+        });
+        await expect(stage(seal(null))).resolves.toEqual({ results: [{ status: "staged" }] });
+        const switchedAt = new Date();
+        await db.account.update({ where: { id: ACCOUNT_ID }, data: { accountScopedWriteV2At: switchedAt } });
+        const currentIntent = await db.accountPluginIntent.findUniqueOrThrow({ where: { accountId_pluginId: { accountId: ACCOUNT_ID, pluginId: PLUGIN_ID } } });
+        const promote = () => inTx(tx => promotePluginCollectionCandidatePreparationInTx({
+            tx, accountId: ACCOUNT_ID, pluginId: PLUGIN_ID, currentIntent, targetReleaseVersion: TARGET_VERSION, targetContracts: [target],
+        }));
+        await expect(promote()).rejects.toMatchObject({ code: "collection_writer_contract_not_ready" });
+        await expect(stage(seal(null))).rejects.toMatchObject({ code: "collection_candidate_preparation_content_mode_mismatch" });
+        await expect(pagePluginCollectionCandidatePreparationSource({ accountId: ACCOUNT_ID, request: { binding, limit: 10 } }))
+            .resolves.toMatchObject({ rows: [{ rowId, content: sourceContent, alreadyStaged: false }] });
+        const current = seal(switchedAt.getTime());
+        await expect(stage(current)).resolves.toEqual({ results: [{ status: "staged" }] });
+        await expect(promote()).resolves.toMatchObject({ contracts: [{ ref: target }], promoted: true });
+        await expect(db.pluginCollectionRow.findUniqueOrThrow({ where: { id: row.id } }))
+            .resolves.toMatchObject({ revision: 2, contentEnvelope: current });
     });
 
     it("counts the canonical source plus prospective target through the existing quota owner before staging", async () => {

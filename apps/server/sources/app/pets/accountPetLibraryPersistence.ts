@@ -5,9 +5,11 @@ import { AccountPetEncryptedLibraryEntryV1Schema, AccountPetOriginV1Schema, PetA
 import { PET_PACKAGE_FORMAT_CODEX_ATLAS_V1 } from '@happier-dev/protocol/pets/constants';
 import { PetPackageManifestV1Schema } from '@happier-dev/protocol/pets/manifest';
 import { PetCellBoundsV1Schema } from '@happier-dev/protocol/pets/atlasPixelInspection';
+import { ACCOUNT_PET_METADATA_BLOB_KIND_V1, ACCOUNT_PET_SPRITESHEET_BLOB_KIND_V1 } from '@happier-dev/protocol/pets/accountPetEncryptionV1';
 
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
-import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
+import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { readAccountScopedWritesRejectionInTx } from "@/app/encryption/accountScopedWritePolicy";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { inTx } from "@/storage/inTx";
 
@@ -27,6 +29,8 @@ export type PersistAccountPetParams = Readonly<{
     /** A plaintext entry persists for a Plain Account and a sealed entry for an E2EE Account. */
     entry: AccountPetStoredLibraryEntryV1;
     objectKey: string;
+    /** Canonical Account ciphertext view of the bytes written for a sealed spritesheet. */
+    spritesheetFrame?: string;
 }>;
 
 export type DeletePersistedAccountPetResult =
@@ -43,7 +47,7 @@ export type AccountPetQuotaLimits = Readonly<{
 
 export type PersistAccountPetResult =
     | Readonly<{ ok: true }>
-    | Readonly<{ ok: false; error: "mode-mismatch" | "quota-exceeded" | "internal" }>;
+    | Readonly<{ ok: false; error: "mode-mismatch" | "invalid-content" | "quota-exceeded" | "internal" }>;
 
 export type AccountPetLibraryPersistence = Readonly<{
     persistAccountPet(params: PersistAccountPetParams & { quotaLimits: AccountPetQuotaLimits }): Promise<PersistAccountPetResult>;
@@ -193,30 +197,24 @@ export function createPrismaAccountPetLibraryPersistence(
         async persistAccountPet(params) {
             try {
                 return await inTx(async (tx): Promise<PersistAccountPetResult> => {
-                    await acquireAccountSessionOwnerMetadataFenceInTx(tx, params.accountId, "serializing");
-                    const account = await tx.account.findUnique({
-                        where: { id: params.accountId },
-                        select: {
-                            encryptionMode: true,
-                            publicKey: true,
-                            contentPublicKey: true,
-                            contentPublicKeySig: true,
-                        },
-                    });
-                    const accountCurrentness = account
-                        ? deriveAccountEncryptionCurrentnessFromRow(account)
-                        : null;
+                    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "serializing");
+                    if (fence.status === "account_not_found") return { ok: false, error: "internal" };
                     // The write fence decides mode against the persisted Account inside this transaction.
                     const contentMode = accountPetContentModeForEntry(params.entry);
                     if (
-                        !accountCurrentness
-                        || accountCurrentness.status !== "ready"
-                        || accountCurrentness.currentness.encryptionMode !== (contentMode === "encrypted" ? "e2ee" : "plain")
+                        fence.status !== "ready"
+                        || fence.account.currentness.encryptionMode !== (contentMode === "encrypted" ? "e2ee" : "plain")
                     ) {
                         return { ok: false, error: "mode-mismatch" };
                     }
                     const entry = params.entry;
                     const sealed = isAccountPetEncryptedLibraryEntryV1(entry);
+                    if (sealed && (params.spritesheetFrame === undefined || await readAccountScopedWritesRejectionInTx(tx, params.accountId, [
+                        { kind: ACCOUNT_PET_METADATA_BLOB_KIND_V1, ciphertext: entry.content.c },
+                        { kind: ACCOUNT_PET_SPRITESHEET_BLOB_KIND_V1, ciphertext: params.spritesheetFrame },
+                    ], fence))) {
+                        return { ok: false, error: "invalid-content" };
+                    }
 
                     const aggregate = await tx.accountPetPackage.aggregate({
                         where: {

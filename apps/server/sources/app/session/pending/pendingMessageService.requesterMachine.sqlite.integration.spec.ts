@@ -5,7 +5,7 @@ import { decodeBase64 } from 'privacy-kit';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import tweetnacl from 'tweetnacl';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
-import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, API_TOKEN_FULL_GRANT_V1,
     SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema,
@@ -142,7 +142,7 @@ describe('requester Session input through the custodian Machine socket', () => {
         const receiver = { kind: 'session' as const, sessionId: destination.id };
         const authentication = createPresentUserSessionAccessAuthentication();
         const ruleId = 'private-retired-ready-rule';
-        const content = sealSessionFollowRuleContentV1({ mode: 'plain', receiver, ruleId, material: null,
+        const content = sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), mode: 'plain', receiver, ruleId, material: null,
             definition: { v: 1, enabled: true, filter: normalizeSessionListFilterV1(), policy: { preset: 'important' } } });
         expect(await setAccountFollowRule({ accountId: owner.id, authentication, ruleId,
             mutation: { receiver, content, expectedVersion: -1 } })).toMatchObject({ ok: true });
@@ -303,7 +303,7 @@ describe('requester Session input through the custodian Machine socket', () => {
             metadata: '{}', encryptionMode: 'plain' } });
         const receiver = { kind: 'session' as const, sessionId: destination.id };
         const authentication = createPresentUserSessionAccessAuthentication();
-        const content = sealSessionFollowRuleContentV1({ mode: 'plain', receiver, ruleId: 'inception-rule',
+        const content = sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), mode: 'plain', receiver, ruleId: 'inception-rule',
             material: null, definition: { v: 1, enabled: true, filter: normalizeSessionListFilterV1(),
                 policy: { preset: 'important' } } });
         const created = await setAccountFollowRule({ accountId: owner.id, authentication, ruleId: 'inception-rule',
@@ -356,7 +356,7 @@ describe('requester Session input through the custodian Machine socket', () => {
         expect(await setSessionFollowSource({ accountId: owner.id, sourceSessionId: source.id, destinationSessionId: destination.id,
             policy: { preset }, authentication })).toMatchObject({ ok: true });
         const receiver = { kind: 'session' as const, sessionId: destination.id };
-        const content = sealSessionFollowRuleContentV1({ mode, receiver, ruleId: 'private-rule-0',
+        const content = sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), mode, receiver, ruleId: 'private-rule-0',
             material: mode === 'plain' ? null : material,
             definition: { v: 1, enabled: true, filter: normalizeSessionListFilterV1(), policy: { preset: 'important' } } });
         const mutation = { receiver, content };
@@ -367,7 +367,7 @@ describe('requester Session input through the custodian Machine socket', () => {
         expect(await setAccountFollowRule({ accountId: owner.id, authentication, ruleId: 'private-rule-0',
             mutation: { ...mutation, expectedVersion: 0 } })).toMatchObject({ ok: true });
         expect(await setAccountFollowRule({ accountId: owner.id, authentication, ruleId: 'private-rule-1', mutation: {
-            receiver, expectedVersion: -1, content: sealSessionFollowRuleContentV1({ mode, receiver, ruleId: 'private-rule-1',
+            receiver, expectedVersion: -1, content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), mode, receiver, ruleId: 'private-rule-1',
                 material: mode === 'plain' ? null : material,
                 definition: { v: 1, enabled: true, filter: normalizeSessionListFilterV1(), policy: { preset: 'important' } } }),
         } })).toMatchObject({ ok: true });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { sealWorkflowFinalResultStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows";
-import { AutomationOccurrenceKeyV1Schema, createAccountScopedCryptoMaterialSnapshotV1, sealAutomationConversationReplyContextStoredEnvelopeV1 } from "@happier-dev/protocol";
+import { admitAccountWritePolicy, AutomationOccurrenceKeyV1Schema, createAccountScopedCryptoMaterialSnapshotV1, sealAutomationConversationReplyContextStoredEnvelopeV1 } from "@happier-dev/protocol";
 
 import {
     classifyAutomationReplyHandoffDispatchability,
@@ -64,7 +64,7 @@ describe("Automation reply-handoff dispatchability", () => {
         const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: "e2ee",
             material: { type: "legacy", secret: new Uint8Array(32).fill(9) } }).material;
         const replyContextEnvelope = mode === "plain" ? envelope("replyContext") : JSON.stringify(sealAutomationConversationReplyContextStoredEnvelopeV1({
-            mode, writeRule: 'predecessor', material, randomBytes: (length) => new Uint8Array(length).fill(7),
+            mode, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, randomBytes: (length) => new Uint8Array(length).fill(7),
             correspondence: { automationId: "automation-1", occurrenceKey: OCCURRENCE_KEY },
             opaqueContext: { conversationId: "conversation-1", messageId: "message-1" },
         }));

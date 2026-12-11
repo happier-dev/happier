@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto';
 import * as React from 'react';
@@ -56,7 +57,7 @@ it.each(['plain', 'e2ee', 'retired'] as const)('hydrates a never-opened scoped p
         if (!owner.ok) throw new Error('Cold Session owner metadata fixture was rejected');
         row = SessionCurrentProjectionRecordV1Schema.parse({ ...row, encryptionMode: 'e2ee',
             metadata: await codec.encryptRaw(projectSessionSharedMetadataV1({ metadata })), agentState: await codec.encryptRaw(state),
-            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret }, ownerMetadata: owner.ownerMetadata,
+            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret }, ownerMetadata: owner.ownerMetadata,
                 randomBytes: length => new Uint8Array(length).fill(31) }),
             dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' })) });
     }

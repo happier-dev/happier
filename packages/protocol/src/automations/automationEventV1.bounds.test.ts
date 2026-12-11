@@ -5,7 +5,7 @@ import { AutomationEventPositiveSafeIntegerV1Schema } from './automationColumnBo
 import { AutomationPluginEventTriggerSchema } from './automationApiV3.js';
 
 import { compilePluginJsonSchema } from '../plugins/actions/jsonSchemaValidation.js';
-import { sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
 import {
   buildAutomationPluginEventOccurrenceEvidenceV1,
   deriveAutomationOccurrenceKeyV1,
@@ -594,7 +594,7 @@ describe('Automation event V1 exact bounds', () => {
     const triggerEvidenceEnvelope = {
       t: 'encrypted',
       c: sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'automation_trigger_evidence',
         material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
         payload: { v: 1, padding: 'x'.repeat(34 * 1024) },

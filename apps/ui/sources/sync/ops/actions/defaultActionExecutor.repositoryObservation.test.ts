@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it } from 'vitest';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowMutationRequestV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -36,7 +37,7 @@ it.each(['plain', 'e2ee'] as const)('publishes accepted inspection facts through
         access: { ...plainMachine.access!, resourceMode: 'e2ee' as const } };
     homes.answer(serverId, '/v1/machines', { body: [machine] });
     homes.answer(serverId, 'GET /v1/machines/machine', { body: { machine } });
-    const cipher = createProjectAccountRowCipherV1({ mode, material: mode === 'plain' ? null : { type: 'legacy', secret },
+    const cipher = createProjectAccountRowCipherV1({ mode, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), material: mode === 'plain' ? null : { type: 'legacy', secret },
         randomBytes: length => new Uint8Array(length).fill(7) });
     const key = { kind: 'workspace-ref' as const, serverId, id: workspace.workspaceId };
     const ref = { id: key.id, serverId, machineId: workspace.machineId, rootPath: workspace.rootPath,

@@ -3,7 +3,7 @@ import { Session } from 'node:inspector/promises';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from './providerAccountUsagePrimitives.js';
 import { buildProviderAccountUsagePageProjectionV1, packProviderAccountUsagePageProjectionV1, unpackProviderAccountUsagePageProjectionV1, StoredProviderAccountUsagePageProjectionV1Schema, ProviderAccountUsagePageProjectionMetadataV1Schema, ProviderAccountUsagePageProjectionWriteV1Schema, PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING } from './providerAccountUsagePageProjection.js';
 import { openProviderAccountUsagePageProjectionV1, openProviderAccountUsagePageProjectionReadV1, sealProviderAccountUsagePageProjectionV1 } from './providerAccountUsagePageProjectionCrypto.js';
-import { sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
 import { deriveProviderAccountUsagePace, deriveProviderAccountUsageUnusedCapacity, deriveProviderAccountUsageEarlierWindowCurves, hasProviderAccountUsageWitnessedReset } from './deriveProviderAccountUsagePace.js';
 import { projectProviderAccountUsageQuotaReadV1 } from './providerAccountUsageHistory.js';
 import { buildProviderAccountUsageDaySummaryV1, openProviderAccountUsageDaySummaryV1, packProviderAccountUsageDaySummaryV1 } from './providerAccountUsageDaySummary.js';
@@ -22,8 +22,23 @@ const history = { entries: [sample(100, 10), sample(500, 50), sample(1000, 80), 
   .map((snapshot, index) => ({ id: String(index), observedAtMs: snapshot.fetchedAtMs, snapshot })), nextCursor: null };
 const range = { startAtMs: 0, endAtMs: 1200 };
 const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
+function projectionWriteScope(accountMode: 'plain' | 'e2ee') {
+  return accountMode === 'plain' ? { accountMode } : { accountMode, material,
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+    randomBytes: (length: number) => new Uint8Array(length).fill(9) };
+}
 
 describe('B page projection', () => {
+  it('seals and opens a projection using the admitted Account root', () => {
+    const root = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(8) };
+    const recordId = history.entries[0]!.snapshot.recordId;
+    const projection = buildProviderAccountUsagePageProjectionV1({ recordId, range, history });
+    const content = sealProviderAccountUsagePageProjectionV1({
+      projection, accountMode: 'e2ee', material: root, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      randomBytes: length => new Uint8Array(length).fill(3),
+    });
+    expect(openProviderAccountUsagePageProjectionV1({ recordId, accountMode: 'e2ee', material: root, content })).toEqual(projection);
+  });
   it.each([
     { labels: ['Pro', 'Basic', undefined], reason: 'entitlement_changed' },
     { labels: [undefined, 'Pro', 'Basic'], reason: 'entitlement_changed' },
@@ -264,8 +279,7 @@ describe('B page projection', () => {
   it.each(['plain', 'e2ee'] as const)('admits the HTTP %s read and refuses malformed envelopes and protected bodies', accountMode => {
     const projection = buildProviderAccountUsagePageProjectionV1({ recordId: history.entries[0]!.snapshot.recordId, range, history });
     const last = history.entries.at(-1)!;
-    const content = sealProviderAccountUsagePageProjectionV1({ accountMode, material, projection,
-      randomBytes: length => new Uint8Array(length).fill(9) });
+    const content = sealProviderAccountUsagePageProjectionV1({ projection, ...projectionWriteScope(accountMode) });
     const stored = { encoding: PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING, recordId: projection.recordId,
       demand: { range, resolution: projection.resolution }, observationCount: history.entries.length,
       frontier: { id: last.id, observedAtMs: last.observedAtMs }, content };
@@ -278,7 +292,7 @@ describe('B page projection', () => {
     if (packed.t !== 'plain') throw new Error('Expected plain test data');
     for (const malformed of [{ ...packed.v, unexpected: true }, { ...packed.v, observations: [[0, [999], null, [['id', 1, 0, null]]]] }]) {
       const content = accountMode === 'plain' ? { t: 'plain', v: malformed } : { t: 'encrypted',
-        c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_page_projection', material,
+        c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'provider_account_usage_page_projection', material,
           randomBytes: length => new Uint8Array(length).fill(9), payload: malformed }) };
       expect(() => open({ ...value, projection: { ...stored, content } })).toThrow();
     }
@@ -290,7 +304,7 @@ describe('B page projection', () => {
     const last = history.entries.at(-1)!;
     const stored = { recordId: projection.recordId, demand: { range, resolution: projection.resolution },
       frontier: { id: last.id, observedAtMs: last.observedAtMs }, observationCount: history.entries.length,
-      content: sealProviderAccountUsagePageProjectionV1({ accountMode, material, projection, randomBytes: length => new Uint8Array(length).fill(9) }) };
+      content: sealProviderAccountUsagePageProjectionV1({ projection, ...projectionWriteScope(accountMode) }) };
     const admitted = ProviderAccountUsagePageProjectionMetadataV1Schema.parse(stored);
     expect(admitted).toEqual(stored);
     expect(openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode, material, content: admitted!.content })).toEqual(projection);
@@ -298,7 +312,7 @@ describe('B page projection', () => {
   });
   it('rejects unpacked development bodies through the current schema and retains mode and corruption failures', () => {
     const projection = buildProviderAccountUsagePageProjectionV1({ recordId: history.entries[0]!.snapshot.recordId, range, history });
-    const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_page_projection',
+    const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'provider_account_usage_page_projection',
       material, randomBytes: length => new Uint8Array(length).fill(9), payload: { ...projection } }) };
     expect(() => openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode: 'e2ee', material, content }))
       .toThrowError(expect.objectContaining({ name: '$ZodError' }));
@@ -311,7 +325,7 @@ describe('B page projection', () => {
       .toThrow(expect.objectContaining({ code: 'provider_account_usage_content_mode_mismatch' }));
     expect(() => openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode: 'e2ee', material: { ...material, secret: new Uint8Array(32).fill(8) }, content }))
       .toThrow(expect.objectContaining({ code: 'provider_account_usage_content_unavailable' }));
-    const malformed = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_page_projection',
+    const malformed = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'provider_account_usage_page_projection',
       material, randomBytes: length => new Uint8Array(length).fill(9), payload: { v: 1, recordId: projection.recordId, encoding: PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING } }) };
     expect(() => openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode: 'e2ee', material, content: malformed }))
       .toThrowError(expect.objectContaining({ name: '$ZodError' }));
@@ -320,7 +334,7 @@ describe('B page projection', () => {
       .toThrowError(expect.objectContaining({ name: '$ZodError' }));
     const packed = sealProviderAccountUsagePageProjectionV1({ projection, accountMode: 'plain' });
     if (packed.t !== 'plain') throw new Error('Expected plain fixture');
-    const unknownBodyField = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_page_projection',
+    const unknownBodyField = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'provider_account_usage_page_projection',
       material, randomBytes: length => new Uint8Array(length).fill(9), payload: { ...packed.v, unexpected: true } }) };
     expect(() => openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode: 'e2ee', material, content: unknownBodyField }))
       .toThrowError(expect.objectContaining({ name: '$ZodError' }));
@@ -410,8 +424,7 @@ describe('B page projection', () => {
   });
   it.each(['plain', 'e2ee'] as const)('round trips every accepted fact and immutable witness in %s mode', accountMode => {
     const projection = buildProviderAccountUsagePageProjectionV1({ recordId: history.entries[0]!.snapshot.recordId, range, history });
-    const content = sealProviderAccountUsagePageProjectionV1({ projection, accountMode, material,
-      randomBytes: length => new Uint8Array(length).fill(9) });
+    const content = sealProviderAccountUsagePageProjectionV1({ projection, ...projectionWriteScope(accountMode) });
     const opened = openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode, material, content });
     expect(opened).toEqual(projection);
     const snapshots = opened.history.entries.map(entry => entry.snapshot);

@@ -3,6 +3,7 @@ import {
   PromptLibraryRowMutationV1Schema,
   assertPromptLibraryContentForModeV1, buildPromptLibraryPhysicalKeyV1, parsePromptLibraryPhysicalKeyV1,
   PROMPT_LIBRARY_ACCOUNT_ROW_PREFIX_V1, type PromptLibraryContentV1, type PromptLibraryCatalogKeyV1,
+  PROMPT_LIBRARY_ACCOUNT_CIPHER_KIND_V1,
 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { listSavedSecretReferenceCatalogRefsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { isDeepStrictEqual } from 'node:util';
@@ -12,14 +13,21 @@ import { transactionResult, type Tx } from '@/storage/inTx';
 import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from '@/app/encryption/accountEncryptionTransition';
 import { validateAccountSettingsVersionAtPublicationInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
-import { listReservedAccountScopedKvRowsInTx, mutateReservedAccountScopedKvRowInTx, mutateReservedAccountScopedKvRowsInTx, readReservedAccountScopedKvRowInSnapshot,
-  type ReservedAccountScopedKvRowDomain } from '@/app/kv/reservedAccountScopedKvRow';
+import {
+  listReservedAccountScopedKvRowsInTx,
+  mutateReservedAccountScopedKvRowInTx,
+  mutateReservedAccountScopedKvRowsInTx,
+  projectEncryptedReservedAccountScopedKvWrite,
+  readReservedAccountScopedKvRowInSnapshot,
+  type ReservedAccountScopedKvRowDomain,
+} from '@/app/kv/reservedAccountScopedKvRow';
 
 export const promptLibraryRowDomain: ReservedAccountScopedKvRowDomain<PromptLibraryContentV1> = {
   label: 'Prompt library catalog',
   parseStoredEnvelope(value) { const parsed = StoredPromptLibraryContentV1Schema.safeParse(value); return parsed.success ? parsed.data : null; },
   parseCandidateEnvelope(value) { const parsed = PromptLibraryContentV1Schema.safeParse(value); return parsed.success ? parsed.data : null; },
   assertEnvelopeForMode: assertPromptLibraryContentForModeV1,
+  readAccountScopedCiphertext: projectEncryptedReservedAccountScopedKvWrite(PROMPT_LIBRARY_ACCOUNT_CIPHER_KIND_V1),
 };
 
 export function markPromptLibraryRowChangedInTx(tx: Tx, input: Readonly<{ accountId: string; key: PromptLibraryCatalogKeyV1; revision: number }>): ReturnType<typeof markAccountChanged> {

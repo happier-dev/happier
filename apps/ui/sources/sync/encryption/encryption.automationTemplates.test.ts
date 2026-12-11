@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 import { encodeBase64 } from '@/encryption/base64';
 
@@ -27,7 +27,7 @@ describe('Encryption automation templates', () => {
         });
 
         const payload = { directory: '/tmp/project', prompt: 'Run template' };
-        const ciphertext = sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload', writeRule: 'predecessor',
+        const ciphertext = sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'dataKey', machineKey: legacyEncryption.getContentPrivateKey() },
             payload, randomBytes: tweetnacl.randomBytes });
 

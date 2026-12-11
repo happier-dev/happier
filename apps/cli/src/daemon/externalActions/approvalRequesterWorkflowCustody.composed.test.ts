@@ -11,7 +11,7 @@ import { admitRequesterAccountActionContext, prepareRequesterAccountActionContex
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { decodeStoredCredentials, encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -42,7 +42,7 @@ it.each([
     const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption };
     const features = registerAccountHomeHttp(app, { accountId, serverId: homeId, settings: {}, encryptionMode: mode });
     if (encryption) {
-      const content = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+      const content = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
         material: encryption, payload: {}, randomBytes: nacl.randomBytes }) };
       app.addHook('preSerialization', async (request, _reply, payload) => request.url === '/v2/account/settings'
         ? { content, version: 1 } : payload);

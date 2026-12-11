@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import * as z from 'zod/mini';
 import { afterEach, describe, expect, it } from 'vitest';
 import { execFile } from 'node:child_process';
@@ -87,7 +88,7 @@ async function createConnectedServiceProfile(params: Readonly<{
   });
   const machineKey = params.fixture.machineKey;
   const ciphertext = sealAccountScopedBlobCiphertext({
-    writeRule: 'predecessor',
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
     kind: 'connected_service_credential',
     material: machineKey
       ? { type: 'dataKey', machineKey }

@@ -54,6 +54,7 @@
     "suites/core-e2e/simulatorRelay.productPath.l6LiveQa.slow.e2e.test.ts",
     "suites/core-e2e/plugins.voicePackedInstalledArtifact.e2e.test.ts",
     "suites/core-e2e/voice.agentTranscriptPersistence.e2e.test.ts",
+    "suites/core-e2e/accountRecoveryRotation.machine.slow.e2e.test.ts",
     "suites/core-e2e/accountDirectory.homeEnrollment.composedCaller.slow.e2e.test.ts",
     "suites/core-e2e/accountDirectory.homeEnrollment.destinationBinding.slow.e2e.test.ts",
     "suites/core-e2e/accountService.sameServiceHomeBridge.slow.e2e.test.ts",

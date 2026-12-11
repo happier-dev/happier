@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol';
@@ -78,7 +79,7 @@ describe('workspace execution config reserved rows (SQLite)', () => {
         const stored = new TextEncoder().encode(JSON.stringify({ ...content, futureEnvelope: true, v: { ...content.v, futureSetting: true } }));
         await db.userKVStore.create({ data: { accountId: plain.id, key, version: 4, value: stored } });
         const opaque = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'workspace_execution_config', material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) },
             payload: { rowId, value: content.v }, randomBytes: length => new Uint8Array(length).fill(3),
         }) };
@@ -151,7 +152,8 @@ describe('workspace execution config reserved rows (SQLite)', () => {
             read: async input => (await app.inject({ method: 'POST', url: `${route}/read`, headers, payload: input })).json(),
             mutate: async input => (await app.inject({ method: 'POST', url: `${route}/mutate`, headers, payload: input })).json(),
         };
-        const options = { mode, material, randomBytes: (length: number) => new Uint8Array(length).fill(17), isCurrent: () => true };
+        const options = { mode, material, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+            randomBytes: (length: number) => new Uint8Array(length).fill(17), isCurrent: () => true };
         const serviceClient = createWorkspaceExecutionConfigClientV1({ ...options, transport });
         const placement = { runsOn: { kind: 'workers' as const, destination: { kind: 'machine' as const, machineId: 'service-worker' } }, unavailable: 'fail' as const };
         let serviceMaterialized = false;

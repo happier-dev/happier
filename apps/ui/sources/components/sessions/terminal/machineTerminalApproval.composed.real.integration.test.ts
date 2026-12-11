@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
@@ -352,7 +353,7 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         const session = await db.session.create({ data: { accountId: requester.id, tag: crypto.randomUUID(),
             ...(encryptedOwnerSession ? { encryptionMode: 'e2ee', metadataLayoutVersion: 1,
                 metadata: sessionCodec.encodeStored(projectSessionSharedMetadataV1({ metadata: sessionMetadata })),
-                ownerMetadata: JSON.stringify(sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret: ownerSecret },
+                ownerMetadata: JSON.stringify(sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret: ownerSecret },
                     ownerMetadata: ownerMetadata.ownerMetadata, randomBytes: nacl.randomBytes })) }
                 : { encryptionMode: 'plain', metadata: JSON.stringify(sessionMetadata) }) } });
         const app = Fastify({ logger: false }) as unknown as AppFastify;

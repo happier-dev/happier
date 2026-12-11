@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
 
@@ -13,6 +14,8 @@ import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
 import { fetchJson } from '../../src/testkit/http';
+
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -73,7 +76,7 @@ describe('core e2e: connected services quotas sealed snapshot round-trip', () =>
       ],
     });
 
-    const ciphertext = sealProviderAccountUsageSnapshotCiphertext({
+    const ciphertext = sealProviderAccountUsageSnapshotCiphertext({ writePolicy: predecessorUsageWritePolicy,
       material: { type: 'legacy', secret },
       payload: snapshot,
       randomBytes,

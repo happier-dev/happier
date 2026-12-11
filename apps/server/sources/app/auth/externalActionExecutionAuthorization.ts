@@ -3562,12 +3562,13 @@ function isProjectSourceSetupPreparationHttpPurpose(proof: ExternalActionExecuti
     return census ? isArtifactRecipientKeyPreparationHttpPurpose(unscoped) : readArtifactGetHttpPurpose(unscoped) !== null;
 }
 
-/** The requester's own execution-preference read: its Account mode and one config row. Never a mutation. */
+/** The requester's own execution-preference read: its Account currentness and one config row. */
 function isWorkspaceExecutionConfigReadHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
     const url = new URL(proof.path, 'http://home.invalid');
     if (url.search !== '' || url.hash !== '') return false;
     const method = proof.method.toUpperCase();
-    if (method === 'GET') return proof.body === undefined && url.pathname === '/v1/account/encryption';
+    if (method === 'GET') return isAccountEncryptionCurrentnessHttpRead(proof)
+        || proof.body === undefined && url.pathname === '/v1/account/encryption';
     return method === 'POST' && url.pathname === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`
         && WorkspaceExecutionConfigReadRequestV1Schema.safeParse(proof.body).success;
 }
@@ -3669,7 +3670,9 @@ function isProjectAccountMetadataHttpPurpose(verified: VerifiedExternalActionExe
     if (['projects.worker.preferences.get', 'projects.worker.preferences.set', 'projects.worker.preferences.reset',
         'projects.service.placement.get', 'projects.service.placement.set', 'projects.service.relocate'].includes(actionId)) {
         if (url.search !== '') return false;
-        if (method === 'GET' && proof.body === undefined) return url.pathname === '/v1/account/encryption';
+        if (method === 'GET' && proof.body === undefined) {
+            return isAccountEncryptionCurrentnessHttpRead(proof) || url.pathname === '/v1/account/encryption';
+        }
         if (method !== 'POST') return false;
         if (url.pathname === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) {
             return WorkspaceExecutionConfigReadRequestV1Schema.safeParse(proof.body).success;

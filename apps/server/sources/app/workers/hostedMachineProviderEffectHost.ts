@@ -3,7 +3,6 @@ import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { inTx } from '@/storage/inTx';
 import { readRuntimeWorkerWakeSecretInTx } from './hostedWorkerExecution';
 import { hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import type { PluginInvocationContext, PluginAccountApi } from '@happier-dev/plugin-sdk';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isJsonObject, sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -194,9 +193,7 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
     });
     const argv = input.requireRestrictedInstallation
         ? ['happier', 'machine', 'installation-public-key', '--format=installation']
-        : pqcWriterActivationEnabled
-            ? ['happier', 'machine', 'installation-public-key']
-            : ['sh', '-c', RELEASED_GUEST_INSTALLATION_KEY_COMMAND];
+        : ['happier', 'machine', 'installation-public-key'];
     const executed = await invoke(provisioner.bootstrapTransport.exec, { resource: nativeResource, argv, allowWake: false });
     let stdoutBase64: string;
     if (input.requireRestrictedInstallation) {

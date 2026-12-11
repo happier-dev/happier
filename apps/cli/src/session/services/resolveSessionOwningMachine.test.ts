@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it } from 'vitest';
 import {
   createPlainSessionOwnerMetadataEnvelopeV1,
@@ -11,7 +12,7 @@ describe('resolveSessionOwningMachineId', () => {
     const ownerMetadata = { v: 1 as const, workspace: { machineId: 'session-machine' } };
     const ownerEnvelope = accountEncryptionMode === 'plain'
       ? createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata)
-      : sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret }, ownerMetadata,
+      : sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret }, ownerMetadata,
         randomBytes: length => new Uint8Array(length).fill(11) });
     const input = {
       credentials: { token: 'test-token', encryption: accountEncryptionMode === 'plain'

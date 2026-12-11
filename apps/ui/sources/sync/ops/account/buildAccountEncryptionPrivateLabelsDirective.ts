@@ -5,7 +5,6 @@ import {
     type PrivateLabelStoredV1,
 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import type { AccountEncryptionMigratePrivateLabelsDirectiveV1, AccountEncryptionMigratePrivateLabelSourceV1 } from '@happier-dev/protocol/account/encryptionMigrate';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { encodeBase64 } from '@/encryption/base64';
@@ -128,7 +127,7 @@ export async function buildAccountEncryptionPrivateLabelsDirective(
         const dataKey = getRandomBytes(32);
         try {
             let envelope: PrivateLabelStoredV1['recipients'][number]['envelope'];
-            if (pqcWriterActivationEnabled) {
+            {
                 const target = params.targetAccountRecipient;
                 const sealed = await sealAccountRecipientDataKey({
                     recipient: target?.recipientAccountId === params.accountId ? { kind: 'other', recipient: target }
@@ -138,11 +137,6 @@ export async function buildAccountEncryptionPrivateLabelsDirective(
                 // Private labels carry the Account address alongside the two-field envelope.
                 envelope = { encryptedDataKey: sealed.encryptedDataKey,
                     recipientContentPublicKeyFingerprint: sealed.recipientContentPublicKeyFingerprint };
-            } else {
-                if (!params.targetEncryption) unavailable();
-                const encryptedDataKey = await params.targetEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'private-label' });
-                envelope = { encryptedDataKey: encodeBase64(encryptedDataKey, 'base64'),
-                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(params.targetEncryption.contentDataKey) };
             }
             assertAccountEncryptionMigrationScopeCurrent(params.scope);
             items.push(migrationItem(candidate, sealPrivateLabelV1({

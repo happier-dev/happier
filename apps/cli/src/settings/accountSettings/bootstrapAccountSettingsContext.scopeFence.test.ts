@@ -1,6 +1,6 @@
 import { accountSettingsParse, type AccountSettings } from '@happier-dev/protocol';
 import * as accountSettingsSchema from '@happier-dev/protocol/account/settings/accountSettings';
-import { deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -163,7 +163,7 @@ describe('bootstrapAccountSettingsContext active Account scope fence', () => {
         credentials, mode: 'blocking', refresh: 'force', expectedAccountEncryptionMode: 'e2ee',
         // Substitute only Home HTTP/cache I/O; opening, publication and custody stay real.
         deps: { readCache: async () => null, writeCache: async () => {}, fetchFromServer: async () => ({
-          settingsContent: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+          settingsContent: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
             material: { type: 'legacy', secret: recoverySecret }, payload: { themePreference: 'dark' },
             randomBytes: length => new Uint8Array(length).fill(1) }) }, settingsVersion,
         }) },
@@ -206,7 +206,7 @@ describe('bootstrapAccountSettingsContext active Account scope fence', () => {
       const base = await bootstrapAccountSettingsContext({
         credentials, mode: 'fast', refresh: 'force', expectedAccountEncryptionMode: 'e2ee',
         deps: { readCache: async () => null, writeCache: async () => {}, fetchFromServer: async () => ({
-          settingsContent: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+          settingsContent: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
             material: { type: 'legacy', secret: new Uint8Array(32).fill(secretByte) },
             payload: { themePreference: secretByte === 1 ? 'light' : 'dark' },
             randomBytes: length => new Uint8Array(length).fill(1) }) }, settingsVersion,
@@ -235,7 +235,7 @@ describe('bootstrapAccountSettingsContext active Account scope fence', () => {
     const credentialsB = encrypted ? createCredentials(accountToken('same-account', 2))
       : { token: accountToken('same-account', 2), encryption: null };
     const content = (themePreference: 'light' | 'dark') => encrypted
-      ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+      ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
         material: { type: 'legacy', secret: new Uint8Array(32).fill(1) }, payload: { themePreference },
         randomBytes: length => new Uint8Array(length).fill(1) }) }
       : { t: 'plain' as const, v: { themePreference } };
@@ -281,7 +281,7 @@ describe('bootstrapAccountSettingsContext active Account scope fence', () => {
     const credentialsA = createCredentials(accountToken('account-a', 1));
     const credentialsB = createCredentials(accountToken(change === 'account' ? 'account-b' : 'account-a', 2), change === 'keys' ? 2 : 1);
     const response = (credentials: Credentials, version: number) => ({ settingsVersion: version,
-      settingsContent: { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+      settingsContent: { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
         material: { type: 'legacy', secret: credentials.encryption.type === 'legacy' ? credentials.encryption.secret : credentials.encryption.machineKey },
         payload: { themePreference: 'dark' }, randomBytes: length => new Uint8Array(length).fill(version) }) } });
     await bootstrapAccountSettingsContext({ credentials: credentialsA, refresh: 'force',
@@ -312,7 +312,7 @@ describe('bootstrapAccountSettingsContext active Account scope fence', () => {
 
   it.each([2, 3])('accepts concurrent first encrypted live publications for the same Account and retains the version winner (pending=%i)', async pendingVersion => {
     const update = (version: number) => ({ version, content: { t: 'encrypted' as const,
-      c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+      c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
         material: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
         payload: { themePreference: version === 2 ? 'light' : 'dark' },
         randomBytes: length => new Uint8Array(length).fill(version) }) } });
@@ -362,7 +362,7 @@ describe('bootstrapAccountSettingsContext active Account scope fence', () => {
   it('does not mistake an independent catalog refresh for a competing key-material publication', async () => {
     const credentials = createCredentials(accountToken('material-refresh', 1));
     const nextCredentials = createCredentials(accountToken('material-refresh', 2), 2);
-    const ciphertext = (secretByte: number) => sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+    const ciphertext = (secretByte: number) => sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
       material: { type: 'legacy', secret: new Uint8Array(32).fill(secretByte) }, payload: {},
       randomBytes: length => new Uint8Array(length).fill(secretByte) });
     const initial = await bootstrapAccountSettingsContext({ credentials, refresh: 'force',
@@ -387,7 +387,7 @@ describe('bootstrapAccountSettingsContext active Account scope fence', () => {
     const credentialsA = createCredentials(accountToken('refresh-material', 1));
     const credentialsB = createCredentials(accountToken('refresh-material', 2), 2);
     const response = (secretByte: number, version: number) => ({ status: 200, data: { version,
-      content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+      content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
         material: { type: 'legacy', secret: new Uint8Array(32).fill(secretByte) }, payload: {},
         randomBytes: length => new Uint8Array(length).fill(version) }) } } });
     let release!: () => void;
@@ -417,7 +417,7 @@ describe('bootstrapAccountSettingsContext active Account scope fence', () => {
   it.each(['bootstrap', 'refresh', 'live'] as const)('does not reuse warm E2EE content with incompatible key material through %s', async reader => {
     const credentials = createCredentials(accountToken('warm-material', 1));
     const nextCredentials = createCredentials(accountToken('warm-material', 2), 2);
-    const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+    const ciphertext = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
       material: { type: 'legacy', secret: new Uint8Array(32).fill(1) }, payload: {},
       randomBytes: length => new Uint8Array(length).fill(1) });
     await bootstrapAccountSettingsContext({ credentials, refresh: 'force',

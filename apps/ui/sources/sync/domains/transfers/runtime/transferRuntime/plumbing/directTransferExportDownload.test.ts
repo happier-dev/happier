@@ -15,10 +15,6 @@ import { createTransferRecipientKeyPair } from './transferChunkEncryption';
 import { decryptEncryptedTransferChunkEnvelope } from './transferChunkEncryption';
 import { MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR, MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE } from './machineCarrierHttpLease';
 
-const writerActivation = vi.hoisted(() => ({ enabled: false }));
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
-    get pqcWriterActivationEnabled() { return writerActivation.enabled; },
-}));
 
 const callGuardedMachineRpcWithPolicyMock = vi.hoisted(() => vi.fn());
 const runtimeFetchMock = vi.hoisted(() => vi.fn());
@@ -67,11 +63,11 @@ async function createManifestHash(payloadBytes: Uint8Array): Promise<string> {
 
 describe('directTransferExportDownload', () => {
     afterEach(() => {
-        writerActivation.enabled = false;
+
     });
 
     it.each(['native_http', 'browser_stream', 'server_rpc'] as const)('opens the finite export format served over a %s lease', async kind => {
-        writerActivation.enabled = true;
+
         const transferId = 'finite-export';
         const admission = { homeId: 'home', accountId: 'account', grantId: 'verified-carrier-grant' };
         const payload = new TextEncoder().encode('{"finite":true}');
@@ -111,7 +107,7 @@ describe('directTransferExportDownload', () => {
         Platform.OS = platform;
         vi.stubGlobal('__DEV__', false);
         try {
-            writerActivation.enabled = true;
+
             const transferId = 'finite-export';
             const admission = { homeId: 'home', accountId: 'account', grantId: 'verified-carrier-grant' };
             const payload = new TextEncoder().encode('{"finite":true}');
@@ -162,7 +158,7 @@ describe('directTransferExportDownload', () => {
             endpointCandidates: [{ kind: 'http', url: 'http://127.0.0.1:46001/machine-transfers/direct/bWlzc2luZy1hZG1pc3Npb24',
                 authorizationToken: 'export-token', expiresAt }],
         });
-        writerActivation.enabled = true;
+
         await expect(downloadBulkJsonPayloadViaDirectExport({
             machineId: 'machine', request: { t: 'prompt_asset_download_v1', path: '/finite' },
             parsePayload: value => value,

@@ -2,6 +2,7 @@ import {
     ConnectedAccountCatalogRowMutationV1Schema, ConnectedAccountCatalogContentV1Schema, parseStoredConnectedAccountCatalogContentV1,
     StoredConnectedAccountCatalogContentV1Schema,
     assertConnectedAccountCatalogContentForModeV1, buildConnectedAccountCatalogPhysicalKeyV1,
+    connectedAccountCatalogCipherKindV1,
     listConnectedConfigurationCatalogSavedSecretRefsV1,
     type ConnectedAccountCatalogContentV1, type ConnectedAccountCatalogKeyV1, type ConnectedAccountCatalogRowMutationV1,
     type ConnectedAccountCatalogRowMutationResponseV1,
@@ -15,9 +16,13 @@ import { openPlainAccountSettingsDbValue } from '@/app/encryption/accountSetting
 import { AccountSettingsPublicationConflict, validateAccountSettingsVersionAtPublicationInTx, writeAccountSettingsInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
 import { inTx, transactionResult, type TransactionResult, type Tx } from '@/storage/inTx';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
-import { mutateReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowInSnapshot,
+import {
+    mutateReservedAccountScopedKvRowInTx,
+    projectEncryptedReservedAccountScopedKvWrite,
+    readReservedAccountScopedKvRowInSnapshot,
     readReservedAccountScopedKvRowMutationConflict,
-    type ReservedAccountScopedKvRowDomain } from '@/app/kv/reservedAccountScopedKvRow';
+    type ReservedAccountScopedKvRowDomain,
+} from '@/app/kv/reservedAccountScopedKvRow';
 
 export function connectedAccountCatalogRowDomain(key: ConnectedAccountCatalogKeyV1): ReservedAccountScopedKvRowDomain<ConnectedAccountCatalogContentV1> {
     return {
@@ -32,6 +37,7 @@ export function connectedAccountCatalogRowDomain(key: ConnectedAccountCatalogKey
                 && parseStoredConnectedAccountCatalogContentV1(parsed.data) ? parsed.data : null;
         },
         assertEnvelopeForMode(content, mode) { assertConnectedAccountCatalogContentForModeV1(content, mode, key); },
+        readAccountScopedCiphertext: projectEncryptedReservedAccountScopedKvWrite(connectedAccountCatalogCipherKindV1(key)),
     };
 }
 function connectedAccountCatalogRowReadDomain(key: ConnectedAccountCatalogKeyV1): ReservedAccountScopedKvRowDomain<StoredConnectedAccountCatalogContentV1> {

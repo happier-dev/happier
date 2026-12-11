@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -154,7 +153,7 @@ describe('signed-in Artifact links through authenticated HTTP', () => {
         const account = (accountMode = mode) => db.account.create({ data: { encryptionMode: accountMode,
             ...(accountMode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
         const owner = await account();
-        const rotated = pqcWriterActivationEnabled && mode === 'e2ee' ? await createRotatedE2eeAccount({ seed: kind === 'bot_template.v1' ? 183 : 184 }) : null;
+        const rotated = mode === 'e2ee' ? await createRotatedE2eeAccount({ seed: kind === 'bot_template.v1' ? 183 : 184 }) : null;
         const recipient = rotated ? await db.account.findUniqueOrThrow({ where: { id: rotated.accountId } }) : await account();
         const peer = await account();
         const plainRecipient = await account('plain');

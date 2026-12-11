@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { Expo } from 'expo-server-sdk';
@@ -166,6 +167,7 @@ describe('publishExternalAgentObservationField', () => {
             encryption: accountMode === 'e2ee' ? { type: 'legacy', secret: key } : null,
         };
         const fields = buildSessionMetadataEnvelopeFields({
+            writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: null }),
             credentials,
             accountEncryptionMode: accountMode,
             ...(accountMode === 'plain' ? { storedContentMode: 'plain' as const }

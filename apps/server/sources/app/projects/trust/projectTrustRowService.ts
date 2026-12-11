@@ -10,7 +10,7 @@ import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { PROJECT_TRUST_ACCOUNT_KV_PREFIX, PROJECT_WORKFLOW_TRUST_PHYSICAL_SUFFIX, buildProjectTrustPhysicalKey, parseProjectTrustPhysicalKey } from '@/app/kv/accountScopedKv';
 import {
     listReservedAccountScopedKvRowsInTx, mutateReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowInSnapshot,
-    readReservedAccountScopedKvRowMutationConflict,
+    projectEncryptedReservedAccountScopedKvWrite, readReservedAccountScopedKvRowMutationConflict,
     type ReservedAccountScopedKvRowDomain, type ReservedAccountScopedKvRowFailure,
     type ReservedAccountScopedKvRowReadResult, type ReservedAccountScopedKvRowMutationResult,
     type ReservedAccountScopedKvRowMutationInTxResult,
@@ -29,9 +29,7 @@ export const projectTrustDomain: ReservedAccountScopedKvRowDomain<ProjectTrustRo
     parseStoredEnvelope: value => { const parsed = StoredProjectTrustRowContentV1Schema.safeParse(value); return parsed.success ? parsed.data : null; },
     parseCandidateEnvelope: value => { const parsed = ProjectTrustRowContentV1Schema.safeParse(value); return parsed.success ? parsed.data : null; },
     assertEnvelopeForMode: (envelope, mode) => { assertProjectTrustRowContentForModeV1(envelope, mode); },
-    readAccountScopedCiphertext: envelope => envelope.t === 'encrypted'
-        ? { kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, ciphertext: envelope.c }
-        : null,
+    readAccountScopedCiphertext: projectEncryptedReservedAccountScopedKvWrite(PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1),
 });
 
 function domainForProject(scope: ProjectTrustRowScopeV1): ReservedAccountScopedKvRowDomain<ProjectTrustRowContentV1> {

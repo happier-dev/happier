@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import {
+import { admitAccountWritePolicy,
     createAccountScopedCryptoMaterialSnapshotV1,
     openAccountScopedBlobCiphertext,
     resolveAccountContentSecretKey,
@@ -45,10 +45,10 @@ describe('current Account material admission', () => {
         });
         if (!snapshot) throw new Error('Expected authenticated historical material');
         const input = { kind: 'account_settings' as const, payload: { retained: true }, randomBytes: tweetnacl.randomBytes };
-        const stored = sealAccountScopedBlobCiphertext({ ...input, material: legacySnapshot.material, writeRule: 'predecessor' });
+        const stored = sealAccountScopedBlobCiphertext({ ...input, material: legacySnapshot.material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) });
         expect(openAccountScopedBlobCiphertext({ kind: input.kind, ciphertext: stored, material: snapshot.material })?.value)
             .toEqual(input.payload);
-        expect(() => sealAccountScopedBlobCiphertext({ ...input, material: snapshot.material, writeRule: 'predecessor' }))
+        expect(() => sealAccountScopedBlobCiphertext({ ...input, material: snapshot.material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }))
             .toThrow(expect.objectContaining({ code: 're_link_required' }));
     });
 

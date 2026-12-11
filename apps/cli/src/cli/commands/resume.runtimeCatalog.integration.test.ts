@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import tweetnacl from 'tweetnacl';
@@ -837,7 +838,7 @@ describe('happier resume', () => {
       },
     });
     const credentialCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: credentialRecord,

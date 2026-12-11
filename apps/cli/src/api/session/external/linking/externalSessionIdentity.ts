@@ -3,6 +3,7 @@ import {
   resolveExternalHistoryImportV1FromMetadata,
 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { ExternalSessionsAgentId, ExternalSessionsSource } from '@happier-dev/protocol';
+import { externalSessionIdentityBackfillKvKey } from '@happier-dev/protocol/account/accountJsonKv';
 import { SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2 } from '@happier-dev/protocol/sessions/control/contract';
 
 import { createCliAccountKvJsonTransport } from '@/api/client/accountKvJsonTransport';
@@ -223,10 +224,6 @@ export async function recordHostedExternalSessionIdentity(params: Readonly<{
 }
 
 /** Per-Account KV record naming the Machines whose released rows are indexed. */
-export function externalSessionIdentityBackfillKvKey(machineId: string): string {
-  return `external-session-identity-backfill:v2:${machineId}`;
-}
-
 type BackfillMarkerV1 = Readonly<{ v: 1; completedAtMs: number }>;
 
 function isBackfillMarker(value: unknown): value is BackfillMarkerV1 {

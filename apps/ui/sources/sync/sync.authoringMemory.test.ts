@@ -12,7 +12,7 @@ import {
 } from '@happier-dev/protocol/account/authoringMemory';
 import {
     LastUsedProfileSchema} from '@happier-dev/protocol/account/authoringMemory';
-import {
+import { admitAccountWritePolicy,
     openAccountScopedBlobCiphertext,
     sealAccountScopedBlobCiphertext} from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@/encryption/base64';
@@ -444,7 +444,7 @@ describe('Sync authoring-memory runtime', () => {
         const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
         const material = { type: 'dataKey', machineKey } as const;
         const sealSettings = (raw: Record<string, unknown>) => ({ t: 'encrypted' as const,
-            c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: raw,
+            c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material, payload: raw,
                 randomBytes: (length) => new Uint8Array(length).fill(9) }) });
         const unrelatedSecretBag = { secret: { _isSecretValue: true, value: 'must-remain-exactly-raw' },
             futureOpaque: [false, { future: 'unchanged' }] };

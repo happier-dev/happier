@@ -12,7 +12,7 @@ import {
     encodePluginCollectionLogicalValueV1} from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import {
     isValidPluginJsonSchemaValue} from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
-import {
+import { admitAccountWritePolicy,
     createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -997,7 +997,7 @@ describe('active Account Collection direct client', () => {
             content: {
                 t: 'encrypted' as const,
                 c: sealPluginCollectionPrivatePayloadV1({
-                    writeRule: 'predecessor',
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     material: e2eeMaterial,
                     payload: { pendingMachineReconciliation: true, privateNote: 'encrypted' },
                     randomBytes: (length) => new Uint8Array(length).fill(3),

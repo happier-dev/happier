@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { callExactMachineRpc } from '../../../../apps/cli/src/session/transport/rpc/machineRpc';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -381,7 +382,7 @@ describe('Team setup A: published Project setup', () => {
     const { account, enrolled, home } = sharedSetupHome;
     const accountId = readAccountIdFromToken(account.credentials.token);
     const { encryption } = requireAccountSettingsEncryptionCredentials(account.credentials);
-    const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee',
+    const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: encryption.type === 'legacy' ? { type: 'legacy', secret: encryption.secret }
         : { type: 'dataKey', machineKey: encryption.machineKey }, randomBytes });
     const size = { sources: 2_000, projects: 1_000, machines: 100 };

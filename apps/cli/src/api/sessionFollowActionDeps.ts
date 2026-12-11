@@ -14,9 +14,11 @@ import { equalFollowRuleReceiverV1, GetSessionFollowRuleResponseV1Schema, ListSe
   SessionFollowRuleDefinitionV1Schema, SetSessionFollowRuleResponseV1Schema, SESSION_FOLLOW_RULES_ROUTE_V1,
   type SessionFollowRuleV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { openSessionFollowRuleContentV1, sealSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleContentCodecV1';
+import { SESSION_FOLLOW_RULE_CIPHER_KIND_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
+import { createAccountScopedStoredContentHistoryReader, openAccountScopedStoredContentWithHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { SessionFollowSourceKeyPreparationResultV1, ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
-import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus } from '@/api/client/httpStatusError';
@@ -94,14 +96,16 @@ export function createSessionFollowActionDeps(input: Readonly<{
       }
       const authorization = authorize({ method: 'GET', path: '/v1/account/encryption/currentness' });
       if (!authorization.ok) throw createExternalActionHeaderRefusalError(authorization);
-      const admitted = await resolveCliAccountStorageContext({ credentials, serverBaseUrl: serverHttpBaseUrl,
-        usage, authorizationHeaders: authorization.headers, ...(activeSignal ? { signal: activeSignal } : {}) });
+      const admitted = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: serverHttpBaseUrl,
+        usage, predecessor: 'read', authorizationHeaders: authorization.headers, ...(activeSignal ? { signal: activeSignal } : {}) });
       await assertCurrent(activeSignal);
       return admitted;
     };
-    const openRule = ({ content, ...rule }: SessionFollowRuleV1, admitted: Awaited<ReturnType<typeof captureRuleStorage>>) => {
-      const opened = openSessionFollowRuleContentV1({ ruleId: rule.ruleId, receiver: rule.receiver,
-        content, mode: admitted.mode, material: admitted.material });
+    const openRule = async ({ content, ...rule }: SessionFollowRuleV1, admitted: Awaited<ReturnType<typeof captureRuleStorage>>,
+      open = openAccountScopedStoredContentWithHistory) => {
+      const opened = await open({ ...admitted, kind: SESSION_FOLLOW_RULE_CIPHER_KIND_V1, content },
+        predecessorHistory => openSessionFollowRuleContentV1({ ruleId: rule.ruleId, receiver: rule.receiver,
+          content, mode: admitted.mode, material: admitted.material, predecessorHistory }));
       if (opened.status !== 'opened') throw Object.assign(new Error(opened.reason), { code: opened.reason });
       return { ...rule, definition: opened.definition };
     };
@@ -115,7 +119,14 @@ export function createSessionFollowActionDeps(input: Readonly<{
       await assertCurrent(activeSignal);
       if (response.status < 200 || response.status >= 300) throw createHttpStatusError(response.status, 'Follow rule list failed');
       const parsed = ListSessionFollowRulesResponseV1Schema.parse(response.data);
-      const rules = parsed.rules.map(rule => openRule(rule, admitted));
+      const history = createAccountScopedStoredContentHistoryReader(admitted.readPredecessorHistory);
+      const rules = [];
+      try {
+        for (const rule of parsed.rules) rules.push(await openRule(rule, admitted, history.open));
+      } finally {
+        history.dispose();
+      }
+      await assertCurrent(activeSignal);
       if (parsed.encryptionMode !== undefined) {
         if (parsed.encryptionMode !== admitted.mode) throw Object.assign(new Error('account-mode-mismatch'), { code: 'account-mode-mismatch' });
       } else {
@@ -183,7 +194,7 @@ export function createSessionFollowActionDeps(input: Readonly<{
       const ruleContent = ruleSet && storage
         ? sealSessionFollowRuleContentV1({ ruleId: ruleSet.source.ruleId, receiver: FollowReceiverRefV1Schema.parse(ruleSet.receiver),
           definition: SessionFollowRuleDefinitionV1Schema.parse({ ...ruleSet.ruleDefinition, policy: ruleSet.policy }),
-          mode: storage.mode, material: storage.material }) : undefined;
+          mode: storage.mode, material: storage.material, writePolicy: storage.admittedWritePolicy }) : undefined;
       const request = resolveSessionFollowActionRequest(actionId, actionInput, { ...(ruleContent ? { ruleContent } : {}) });
       const authorization = authorize(request);
       if (!authorization.ok) return externalActionHeaderRefusalFailure(authorization);
@@ -231,7 +242,9 @@ export function createSessionFollowActionDeps(input: Readonly<{
           : SetSessionFollowRuleResponseV1Schema.parse(response.data).rule;
         if (rule && (rule.ruleId !== ruleTarget.ruleId
           || !equalFollowRuleReceiverV1(rule.receiver, ruleTarget.receiver))) throw new Error('session_follow_response_target_mismatch');
-        return parseSessionFollowActionResponse(actionId, actionInput, { rule: rule ? openRule(rule, storage) : null });
+        const opened = rule ? await openRule(rule, storage) : null;
+        await assertCurrent();
+        return parseSessionFollowActionResponse(actionId, actionInput, { rule: opened });
       }
       if (listInput?.direction === 'following') {
         try {

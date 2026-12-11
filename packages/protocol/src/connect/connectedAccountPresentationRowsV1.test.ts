@@ -10,7 +10,7 @@ import { openConnectedPresentationContentV1, sealConnectedPresentationContentV1,
     type QualifiedConnectedEntityRef,
     CONNECTED_PRESENTATION_ACCOUNT_CIPHER_KIND_V1, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_CIPHER_KIND_V1,
 } from './connectedAccountPresentationRowsV1.js';
-import { sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
 
 const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
 const account: QualifiedConnectedEntityRef = { kind: 'account', account: { service, accountId: 'default' } };
@@ -33,11 +33,11 @@ describe('connected Account presentation and acknowledgement authority', () => {
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
         for (const mode of ['plain', 'e2ee'] as const) {
             const key = mode === 'plain' ? null : material;
-            const content = sealConnectedPresentationContentV1({ mode, material: key, record });
+            const content = sealConnectedPresentationContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode, material: key, record });
             expect(openConnectedPresentationContentV1({ mode, material: key, content })).toEqual({ status: 'opened', record });
             expect(openConnectedPresentationContentV1({ mode: mode === 'plain' ? 'e2ee' : 'plain', material: key, content }).status).toBe('unavailable');
         }
-        const content = sealConnectedPresentationContentV1({ mode: 'e2ee', material, record });
+        const content = sealConnectedPresentationContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record });
         expect(openConnectedPresentationContentV1({ mode: 'e2ee', material: null, content }).status).toBe('unavailable');
     });
     it('refuses visible credential carriers before stored metadata projection in both Account modes', () => {
@@ -47,9 +47,9 @@ describe('connected Account presentation and acknowledgement authority', () => {
             const key = mode === 'plain' ? null : material;
             const cases = [
                 { schema: StoredConnectedPresentationContentV1Schema, open: openConnectedPresentationContentV1,
-                    content: sealConnectedPresentationContentV1({ mode, material: key, record }) },
+                    content: sealConnectedPresentationContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode, material: key, record }) },
                 { schema: StoredConnectedAcknowledgementsContentV1Schema, open: openConnectedAcknowledgementsContentV1,
-                    content: sealConnectedAcknowledgementsContentV1({ mode, material: key, record }) },
+                    content: sealConnectedAcknowledgementsContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode, material: key, record }) },
             ];
             for (const domain of cases) {
                 const harmless = { ...domain.content, futureDisplay: { color: 'warm' } };
@@ -73,7 +73,7 @@ describe('connected Account presentation and acknowledgement authority', () => {
         ]) {
             expect(domain.schema.safeParse({ v: 1, entries: [], futureDisplay: { color: 'warm' } }).success).toBe(true);
             expect(domain.schema.safeParse(payload).success).toBe(false);
-            const c = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: domain.kind, material, payload,
+            const c = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: domain.kind, material, payload,
                 randomBytes: length => new Uint8Array(length).fill(1) });
             expect(domain.open({ mode: 'e2ee', material, content: { t: 'encrypted', c } }))
                 .toEqual({ status: 'unavailable', reason: 'invalid-stored-content' });
@@ -166,11 +166,11 @@ describe('connected Account presentation and acknowledgement authority', () => {
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(9) };
         for (const mode of ['plain', 'e2ee'] as const) {
             const key = mode === 'plain' ? null : material;
-            const content = sealConnectedPresentationContentV1({ mode, material: key, record });
+            const content = sealConnectedPresentationContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode, material: key, record });
             expect(openConnectedPresentationContentV1({ mode, material: key, content })).toEqual({ status: 'opened', record });
             expect(openConnectedPresentationContentV1({ mode: mode === 'plain' ? 'e2ee' : 'plain', material: null, content }))
                 .toEqual({ status: 'unavailable', reason: 'account-mode-mismatch' });
-            const ackContent = sealConnectedAcknowledgementsContentV1({ mode, material: key, record: acks });
+            const ackContent = sealConnectedAcknowledgementsContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode, material: key, record: acks });
             expect(openConnectedAcknowledgementsContentV1({ mode, material: key, content: ackContent }))
                 .toEqual({ status: 'opened', record: acks });
             if (mode === 'e2ee') expect(openConnectedPresentationContentV1({ mode, material: null, content }))

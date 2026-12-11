@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, standardCleanup, waitForTestEvent } from '@/dev/testkit';
@@ -159,7 +160,7 @@ it.each(['existing', 'attach', 'create', 'create-new', 'resume'] as const)('revi
         const { createSessionDraftCipher } = await import('@/sync/encryption/sessionDraftEncryption');
         let row: SessionDraftRecordV2 | null = null;
         configureSessionDraftRepository({ scope, syncEnabled: true,
-            cipher: createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+            cipher: createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
                 getSessionContext: () => { throw new Error('No Session'); }, randomBytes: size => new Uint8Array(size) }),
             transport: { read: async () => row ? { status: 'present', record: row } : { status: 'absent' },
                 list: async () => ({ items: row ? [row] : [] }), mutate: async request => {

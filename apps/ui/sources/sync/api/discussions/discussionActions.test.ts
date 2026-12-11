@@ -17,7 +17,6 @@ import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/acc
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
@@ -59,7 +58,7 @@ function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false) {
     const messages: DiscussionCreateResponseV1['firstMessage'][] = [];
     const request = async (path: string, init?: RequestInit): Promise<Response> => {
         const url = new URL(path, 'https://home.invalid');
-        if (url.pathname === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 && mode === 'e2ee' && pqcWriterActivationEnabled) {
+        if (url.pathname === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 && mode === 'e2ee') {
             return json({ mode, version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
                 ...(await (recipientResponse ??= signOwnerRecipient())) });
         }
@@ -1056,7 +1055,7 @@ describe('Discussion UI Action adapter', () => {
         const first = await adapter('e2ee', transport);
         expect(await first({ actionId: 'discussion.create', input, context })).toMatchObject({ errorCode: 'outcome_unknown' });
         expect(readEncryptedDataKeyEnvelopeV1Base64Tag(transport.creates[0]?.dataEncryptionKey ?? ''))
-            .toBe(pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG);
+            .toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
         const second = await adapter('e2ee', transport);
         const created = await second({ actionId: 'discussion.create', input, context });
         expect(created).toMatchObject({ discussion: { id: 'discussion-a', title: input.title }, firstMessage: { content } });

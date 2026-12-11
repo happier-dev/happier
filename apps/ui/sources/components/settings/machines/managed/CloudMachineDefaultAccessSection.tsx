@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import {
     ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1,
     CloudMachineDefaultAccessV1Schema,
@@ -35,7 +34,6 @@ type View = Readonly<{
 
 /** The Home's Account preference selects access for eligible new cloud Machine enrollments. */
 export function CloudMachineDefaultAccessSection() {
-    const preferenceEnabled = pqcWriterActivationEnabled;
     const presented = useLayoutPresentationActive();
     const account = useActiveServerAccountScopeLifetime();
     usePreferredLanguage();
@@ -101,7 +99,7 @@ export function CloudMachineDefaultAccessSection() {
     }, [account, presented]);
 
     React.useEffect(() => {
-        if (!preferenceEnabled || !presented || !account) return;
+        if (!presented || !account) return;
         const cancel = () => {
             request.current?.abort();
             request.current = null;
@@ -112,7 +110,7 @@ export function CloudMachineDefaultAccessSection() {
             retirement.dispose();
             cancel();
         };
-    }, [account, preferenceEnabled, presented, update]);
+    }, [account, presented, update]);
 
     const select = useEventCallback((id: string) => {
         if (!view || view.account !== account) return;
@@ -123,7 +121,7 @@ export function CloudMachineDefaultAccessSection() {
     });
     const retry = useEventCallback(() => { void update(); });
 
-    if (preferenceEnabled) {
+    {
         if (!account || view?.account !== account || view.status === 'unavailable') return null;
         if (view.status === 'pending' && view.value === null) return null;
     }
@@ -133,15 +131,7 @@ export function CloudMachineDefaultAccessSection() {
     return (
         <SettingSection section={MACHINES_DEFAULTS_SETTINGS.sectionRefs.access}>
             <ItemGroup>
-                {!preferenceEnabled ? (
-                    <SettingRow
-                        testID={ROW_ID}
-                        setting={setting}
-                        mode="info"
-                        subtitleLines={0}
-                        detail={fullDefaultLabel}
-                    />
-                ) : value ? (
+                {value ? (
                     <SettingRow
                         testID={ROW_ID}
                         setting={setting}

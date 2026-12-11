@@ -1,8 +1,9 @@
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { describe, expect, it } from 'vitest';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol/connect/build-connected-service-credential-record';
-import { deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openRemoteHostCatalogContentV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { openNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { CONNECTED_PRESENTATION_SOURCE_ROOTS_V1, CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1,
@@ -133,7 +134,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     const candidates = Object.fromEntries(records.map(record => {
       const payload = { ...record, retainedWrapper: { color: 'blue' }, value: { ...record.value, retainedCatalog: { color: 'green' } } };
       const content = { t: 'encrypted' as const, retainedEnvelope,
-        c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: connectedAccountCatalogCipherKindV1(record.key), material,
+        c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: connectedAccountCatalogCipherKindV1(record.key), material,
           payload, randomBytes: length => new Uint8Array(length).fill(36) }) };
       const input = { key: record.key, mode: 'e2ee' as const, material, content, admission: 'migration' as const };
       const opened = openConnectedAccountCatalogContentV1(input);
@@ -195,7 +196,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     const material = resolveAccountScopedCryptoMaterialFromCredentials(createLegacyCredentials());
     const candidates = Object.fromEntries(D10_CATALOGS.map(({ field, kind, record, open }) => [field,
       { revision: 7, opened: state === 'deleted' ? null : open({ mode: 'e2ee', material,
-        content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload: record,
+        content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind, material, payload: record,
           randomBytes: length => new Uint8Array(length).fill(36) }) } }) }]));
     const request = await buildAccountEncryptionMigrateToPlainRequest({
       credentials: { token: 'plain-target-token' }, storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS,
@@ -211,7 +212,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
   it.each(D10_CATALOGS)('refuses partial encrypted $field census before creating a Plain migration', async ({ field, kind, record, open, collection }) => {
     const material = resolveAccountScopedCryptoMaterialFromCredentials(createLegacyCredentials());
     const opened = open({ mode: 'e2ee', material, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind, material, payload: { ...record, [collection]: [{ malformed: true }] }, randomBytes: length => new Uint8Array(length).fill(36),
     }) } });
     expect(opened.status).toBe('partial');
@@ -234,12 +235,12 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
       inventory: records.map(({ record, revision }) => ({ kind: 'account_row' as const, id: record.id, revision })),
     };
     const transferControl = { status: 'present' as const, revision: 6,
-      content: sealProfileTransferContentV1({ mode: 'e2ee', material, record: control,
+      content: sealProfileTransferContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'e2ee', material, record: control,
         randomBytes: length => new Uint8Array(length).fill(8) }),
     };
     const profileRows = await loadProfileCatalogV1({ mode: 'e2ee', material,
       readPage: async () => ({ status: 'listed', rows: records.map(({ revision, record }) => ({
-        id: record.id, revision, content: sealProfileRecordContentV1({ mode: 'e2ee', material, record,
+        id: record.id, revision, content: sealProfileRecordContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'e2ee', material, record,
           randomBytes: length => new Uint8Array(length).fill(7) }),
       })), nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 519,
         transferControl }),
@@ -291,7 +292,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     const envelopeMetadata = { note: 'Retained envelope' };
     const openedAcp = openAcpCatalogContentV1({ mode: 'e2ee', admission: 'migration',
       material: resolveAccountScopedCryptoMaterialFromCredentials(credentials), content: { t: 'encrypted', envelopeMetadata,
-        c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_acp_catalog', material: resolveAccountScopedCryptoMaterialFromCredentials(credentials),
+        c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_acp_catalog', material: resolveAccountScopedCryptoMaterialFromCredentials(credentials),
           payload: acpPayload, randomBytes: length => new Uint8Array(length).fill(7) }) } });
     if (openedAcp.status !== 'opened') throw new Error('expected complete ACP migration source');
     const address = {
@@ -491,6 +492,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
 
     const sealedCiphertext = sealConnectedServiceCredentialCiphertext({
       material,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       payload: record,
       randomBytes: () => new Uint8Array(24).fill(2),
     });
@@ -593,6 +595,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     });
     const sealedCiphertext = sealConnectedServiceCredentialCiphertext({
       material,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       payload: misboundRecord,
       randomBytes: () => new Uint8Array(24).fill(2),
     });

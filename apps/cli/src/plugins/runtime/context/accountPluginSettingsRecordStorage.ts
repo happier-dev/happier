@@ -2,12 +2,14 @@ import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCrypt
 import axios from '@/api/client/credentialAxios';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1, PluginAccountSettingsMutationResponseV1Schema, PluginAccountSettingsReadResponseV1Schema, PluginAccountSettingsStorageUnavailableV1Schema, PluginAccountSettingsValuesV1Schema, PluginAccountSettingsValuesV1StoredSchema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
 import { isPluginError, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import {
     getActiveAccountSettingsSnapshot,
@@ -93,12 +95,13 @@ function parseValues(value: unknown): Readonly<Record<string, JsonValue>> | null
     return parsed.success ? parsed.data.values as Readonly<Record<string, JsonValue>> : null;
 }
 
-function parseAccountRecordResponse(
+async function parseAccountRecordResponse(
     value: unknown,
     credentials: StoredCredentials,
     mode: 'plain' | 'e2ee',
     httpStatus: number,
-): PluginAccountSettingsRecordRead {
+    readPredecessorHistory: Parameters<typeof openAccountScopedBlobCiphertextWithHistory>[0]['readPredecessorHistory'],
+): Promise<PluginAccountSettingsRecordRead> {
     const parsed = PluginAccountSettingsReadResponseV1Schema.safeParse(value);
     if (!parsed.success) return unavailableRead(persistenceFailure('plugin_settings_record_invalid', 'record read', httpStatus));
     if (parsed.data.status === 'absent' || parsed.data.status === 'deleted') return parsed.data;
@@ -115,10 +118,11 @@ function parseAccountRecordResponse(
             });
     }
     if (content.t !== 'encrypted') return unavailableRead(persistenceFailure('plugin_settings_mode_envelope_mismatch', 'record read', httpStatus));
-    const opened = openAccountScopedBlobCiphertext({
+    const opened = await openAccountScopedBlobCiphertextWithHistory({
         kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1,
         material: resolveCliAccountScopedCryptoMaterial(requireAccountSettingsEncryptionCredentials(credentials)),
         ciphertext: content.c,
+        readPredecessorHistory,
     });
     if (!opened) return unavailableRead(persistenceFailure('plugin_settings_record_decryption_failed', 'record read', httpStatus));
     const values = parseValues(opened.value);
@@ -193,6 +197,13 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
     const holdsReads = () => params.holdReads
         ?? (params.readCredentials === undefined && params.subscribeChanges === undefined && isPluginAccountSettingsChangeFeedRunning());
 
+    const resolveContentStorage = (credentials: StoredCredentials, baseUrl: string, signal?: AbortSignal) =>
+        resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: baseUrl, signal,
+            ...(params.http ? { request: () => http.get(
+                `${baseUrl}${ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1}`, requestConfig(credentials, signal),
+            ) } : {}),
+        });
+
     async function bindOperation(options?: Readonly<{ signal?: AbortSignal }>): Promise<PluginAccountSettingsRecordAccess> {
         options?.signal?.throwIfAborted();
         const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
@@ -256,7 +267,13 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
                 if (!await isStillCurrent(options?.signal)) return unavailableRead(persistenceFailure('plugin_settings_account_context_changed', phase));
                 if (mode.kind !== 'resolved') return unavailableRead(persistenceFailure(`plugin_settings_mode_${mode.kind}`, phase, mode.status));
                 phase = 'record decode';
-                return parseAccountRecordResponse(response.data, credentials, mode.mode, response.status);
+                const read = await parseAccountRecordResponse(response.data, credentials, mode.mode, response.status, async () => {
+                    if (!await isStillCurrent(options?.signal)) return null;
+                    const storage = await resolveContentStorage(credentials, baseUrl, options?.signal);
+                    return storage.mode === 'e2ee' ? await storage.readPredecessorHistory?.() ?? null : null;
+                });
+                if (!await isStillCurrent(options?.signal)) return unavailableRead(persistenceFailure('plugin_settings_account_context_changed', phase));
+                return read;
             } catch (error) {
                 options?.signal?.throwIfAborted();
                 return unavailableRead(boundaryFailure(error, phase));
@@ -314,18 +331,26 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
                 });
                 if (!await isStillCurrent(options?.signal)) return unavailableWrite(persistenceFailure('plugin_settings_account_context_changed', 'encryption mode read'));
                 if (mode.kind !== 'resolved') return unavailableWrite(persistenceFailure(`plugin_settings_mode_${mode.kind}`, 'encryption mode read', mode.status));
-                const content = mode.mode === 'plain'
-                    ? { t: 'plain' as const, v: values }
-                    : {
+                let content;
+                if (mode.mode === 'plain') {
+                    content = { t: 'plain' as const, v: values };
+                } else {
+                    // This record's operation pinned its bearer and exact Home in bindOperation.
+                    const storage = await resolveContentStorage(credentials, baseUrl, options?.signal);
+                    if (storage.mode !== 'e2ee' || !await isStillCurrent(options?.signal)) {
+                        return unavailableWrite(persistenceFailure('plugin_settings_account_context_changed', 'encryption mode read'));
+                    }
+                    content = {
                         t: 'encrypted' as const,
                         c: sealAccountScopedBlobCiphertext({
-                            writeRule: 'predecessor',
+                            writePolicy: storage.admittedWritePolicy,
                             kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1,
-                            material: resolveCliAccountScopedCryptoMaterial(requireAccountSettingsEncryptionCredentials(credentials)),
+                            material: storage.material,
                             payload: values,
                             randomBytes,
                         }),
                     };
+                }
                 issued = true;
                 const response = await http.post(
                     `${baseUrl}/v1/account/plugin-settings/${encodePluginId(model.identity.pluginId)}`,

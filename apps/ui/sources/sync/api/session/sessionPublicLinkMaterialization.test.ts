@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -64,6 +65,7 @@ describe.each(['plain', 'e2ee'] as const)('Session public-link physical material
         const currentSession = createPlainSessionCurrentProjectionRecordFixture({ id: 'same', metadata });
         if (currentSession.ownerMetadata?.t !== 'plain') throw new Error('Expected canonical owner metadata fixture');
         const ownerMetadata = mode === 'e2ee' ? sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'dataKey', machineKey: contentKeys.secretKey },
             ownerMetadata: currentSession.ownerMetadata.v, randomBytes: tweetnacl.randomBytes,
         }) : currentSession.ownerMetadata;

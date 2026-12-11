@@ -4,7 +4,7 @@ import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/a
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { HomeMonitorPlacementSetInputV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AutomationRunExecutionRecipeV1ReadSchema, materializeAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { formatPluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
@@ -213,7 +213,7 @@ it.each(['plain', 'e2ee'] as const)('parks quietly and admits one durable Run pe
         executionRecipe: { v: 1, templateVersion: 1, triggerEvidence: null,
             target: { kind: 'contributedAction', action: { pluginId: 'com.example.jobs', localId: 'investigate' } },
             template: encryptionMode === 'e2ee' ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 kind: 'automation_template_payload', material,
                 payload: template, randomBytes,
             }) } : { t: 'plain', v: template } },

@@ -17,7 +17,6 @@ import {
   type MachinePublishedRowV1,
 } from './machineContentKeyTransitionV1.js';
 
-vi.mock('../crypto/pqcWriterActivation.js', () => ({ pqcWriterActivationEnabled: true }));
 
 const seed = new Uint8Array(32).fill(21);
 const contentRoot = deriveAccountContentRootV2(seed);

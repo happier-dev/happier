@@ -35,6 +35,9 @@ import { SESSION_SERVER_START_INGRESS_EVENT_V1, type SessionServerStartIngressRe
 import { MachineUpdateMetadataRequestSchema, type MachineUpdateMetadataResponse } from '@happier-dev/protocol/machines/metadataUpdate';
 import { decodePlainMachineStoredContent, machineStoredContentMatchesAccountMode } from '@happier-dev/protocol/machines/machineStoredContent';
 import { projectActionOperationSnapshotPush } from './actionOperationSnapshotPush';
+import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
+import { areAccountScopedWritesAllowedForFencedRow } from '@/app/encryption/accountScopedWritePolicy';
+import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { enqueuePendingMessageByAuthenticatedMachine, updatePendingRequestedAction } from "@/app/session/pending/pendingMessageService";
 import { accessPendingRequesterBootstrap } from '@/app/session/pending/pendingRequesterBootstrap';
@@ -708,13 +711,22 @@ export function machineUpdateHandler(
         let admitted = false;
         try {
             if (!socket.connected) return;
-            const account = await db.account.findUnique({ where: { id: userId }, select: { encryptionMode: true } });
-            if (!account) return;
-            const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(account);
-            if (mode.status !== 'ready') return;
-            const payload = projectActionOperationSnapshotPush(raw, readAuthenticatedMachineId(socket), {
-                accountId: userId, encryptionMode: mode.mode,
-            });
+            const machineId = readAuthenticatedMachineId(socket);
+            if (!machineId) return;
+            const payload = await inTx(async tx => {
+                await acquireAccountSessionOwnerMetadataFenceInTx(tx, userId, 'content');
+                const account = await tx.account.findUnique({ where: { id: userId }, select: {
+                    status: true, tokenEpoch: true, encryptionMode: true, accountScopedWriteV2At: true,
+                } });
+                if (!account || !isActiveHomeAccountStatus(account.status) || socket.data.tokenEpoch !== account.tokenEpoch) return null;
+                const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(account);
+                if (mode.status !== 'ready') return null;
+                const projected = projectActionOperationSnapshotPush(raw, machineId, { accountId: userId, encryptionMode: mode.mode });
+                if (projected?.content.t === 'encrypted' && !areAccountScopedWritesAllowedForFencedRow(account, [{
+                    kind: 'action_operation_snapshot', ciphertext: projected.content.c,
+                }])) return null;
+                return projected;
+            }, { transactionClass: 'action-operation.snapshot-publish' });
             if (!payload || !socket.connected) return;
             eventRouter.emitEphemeral({ userId, payload, recipientFilter: { type: 'user-scoped-only' } });
             admitted = true;

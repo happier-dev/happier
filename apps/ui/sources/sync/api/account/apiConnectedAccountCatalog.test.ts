@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installConnectedServicesCommonModuleMocks } from '@/components/settings/connectedServices/connectedServicesTestHelpers';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { ConnectedAccountCatalogRowMutationV1Schema, ConnectedAccountCatalogRowReadResponseV1Schema, sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { encodeBase64 } from '@/encryption/base64';
@@ -79,7 +79,7 @@ describe('Connected configuration Account transport', () => {
         const credentials = { token: createAccountTokenForTests(accountId),
             ...(accountMode === 'e2ee' ? { secret: encodeBase64(secret, 'base64url') } : {}) };
         let row = ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 3,
-            content: sealConnectedAccountCatalogContentV1({ mode: accountMode,
+            content: sealConnectedAccountCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: accountMode,
                 material: accountMode === 'e2ee' ? { type: 'legacy', secret } : null, record: {
             key: 'configurations', value: { v: 1, entries: [{ service, modeId: mode.id, revision: 'before', values: {}, secretRefs: {} }] },
         } }) });

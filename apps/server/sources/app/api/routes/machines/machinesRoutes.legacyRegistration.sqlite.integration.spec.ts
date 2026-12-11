@@ -36,9 +36,6 @@ import { createAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { registerAccountSignInRoutes } from "../auth/registerAccountSignInRoutes";
 import { machinesRoutes } from "./machinesRoutes";
 
-vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({
-    pqcWriterActivationEnabled: true,
-}));
 
 describe("Machine installation registration at the 0.3 cutover", () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;

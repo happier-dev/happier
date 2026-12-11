@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { mkdir, readFile, rmdir } from 'node:fs/promises';
@@ -218,7 +219,7 @@ describe('ApiSessionClient socket write readiness', () => {
     const credentials = { token: 'tok', encryption: null };
     daemonPost.mockImplementation(async () => {
       if (runner === 'replacement') {
-        const tuple = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+        const tuple = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
           metadata: { ...metadata, hostPid: process.pid + 1, hostProcessStartTimeMs: 20 }, agentState: {} });
         row.metadataLayoutVersion = 1;
         row.metadata = tuple.sharedMetadata.ciphertext;
@@ -524,7 +525,7 @@ describe('ApiSessionClient socket write readiness', () => {
 
   function createEncryptedOwnerSession(id: string, accountEncryptionMode: 'plain' | 'e2ee' = 'e2ee') {
     const legacy = createPlainSessionFixture({ id });
-    const tuple = buildSessionMetadataEnvelopeFields({ credentials: ownerCredentials, accountEncryptionMode: 'e2ee',
+    const tuple = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: ownerCredentials, accountEncryptionMode: 'e2ee',
       metadata: legacy.metadata, agentState: legacy.agentState, storedContentMode: 'e2ee',
       encryptionKey: ownerCredentials.encryption.secret, encryptionVariant: 'legacy' });
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: ownerCredentials.encryption });
@@ -1280,7 +1281,7 @@ describe('ApiSessionClient socket write readiness', () => {
         title: 'Retained objective', agentId: 'custom-acp', tokenBudget: null, updatedAt: 1 }],
       primaryItemId: itemId,
     });
-    const tuple = buildSessionMetadataEnvelopeFields({ credentials: { token: 'tok', encryption: null },
+    const tuple = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token: 'tok', encryption: null },
       accountEncryptionMode: 'plain', metadata: retained, agentState: session.agentState, storedContentMode: 'plain' });
     const row = createSessionRecordFixture({ id: session.id, encryptionMode: 'plain', metadataLayoutVersion: layout,
       metadata: layout === 0 ? JSON.stringify(retained) : tuple.sharedMetadata.ciphertext,
@@ -1301,7 +1302,7 @@ describe('ApiSessionClient socket write readiness', () => {
         if (!work) throw new Error('Expected the retained Goal');
         // Another writer advances Home while this unchanged-Goal timestamp write
         // awaits its ACK. The normal snapshot reader admits that newer tuple.
-        const advanced = buildSessionMetadataEnvelopeFields({ credentials: { token: 'tok', encryption: null },
+        const advanced = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token: 'tok', encryption: null },
           accountEncryptionMode: 'plain', agentState: session.agentState, storedContentMode: 'plain',
           metadata: writeSessionWorkStateV1ToMetadata(retained, { ...work, updatedAt: 3,
             items: work.items.map(item => ({ ...item, title: 'Concurrent objective', updatedAt: 3 })) }) });

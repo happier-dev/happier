@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import {
@@ -82,6 +83,7 @@ describe('core e2e: e2ee direct share requires encryptedDataKey', () => {
         metadataLayoutVersion: 1,
         sharedMetadata: { ciphertext: encryptDataKeyBase64(sharedMetadata, sessionKey) },
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
           material: { type: 'dataKey', machineKey: owner.accountMachineKey },
           ownerMetadata: ownerProjection.ownerMetadata,
           randomBytes,

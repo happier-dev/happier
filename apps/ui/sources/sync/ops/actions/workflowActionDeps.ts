@@ -35,7 +35,8 @@ import type { SessionGoalGetRequestV1 } from '@happier-dev/protocol/sessions/wor
 import { isWorkflowHostAdmittedChildActionIdV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { ExternalActionTargetV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { readRpcRequestDisposition } from '@happier-dev/sync-client';
+import { projectAccountEncryptionIdentity, readRpcRequestDisposition } from '@happier-dev/sync-client';
+import { createAccountScopedCryptoMaterialSnapshotV1, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ActionExecuteFailureSchema, type ActionExecuteFailure, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -60,6 +61,7 @@ import {
     runAutomationDefinitionNow,
 } from '@/sync/api/automations/apiAutomations';
 import { deriveAccountScopedCryptoMaterialSnapshot, resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
@@ -244,6 +246,7 @@ export function createUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflo
 
 function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction {
     const account = params.account;
+    const ordinaryAccountCredential = account.credentialAuthorityKind === 'account' || account.credentialAuthorityKind === 'terminal';
     const executeRelay = createUiAccountAction(params);
     const resolveOriginSessionProject = async ({ context, input, signal }: WorkflowActionExecuteArgs<'workflow.run.start'>) => {
         // Signed invocations, approved replays, Discussion starts and Run-again have their own placement.
@@ -419,22 +422,42 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             }
         },
     });
-    const resolveMaterial = () => deriveAccountScopedCryptoMaterialSnapshot(account.credentials, account.serverId, true);
     const readExactEncryptionCurrentness = (signal?: AbortSignal) =>
         fetchAccountEncryptionCurrentness(account.credentials, { request: account.request, signal });
     const resolveEncryption = async (signal?: AbortSignal, read = readExactEncryptionCurrentness) => {
         account.assertCurrent();
+        const currentnessSignal = signal ?? new AbortController().signal;
+        const currentness = read(currentnessSignal);
+        let readPredecessorHistory: ReadAccountScopedPredecessorHistory | undefined;
         const resolved = await resolveValidatedAutomationAccountEncryptionV1({
-            signal: signal ?? new AbortController().signal,
-            resolveAccountEncryptionCurrentness: read,
-            resolveAccountEncryptionMaterial: async () => resolveMaterial(),
+            signal: currentnessSignal,
+            resolveAccountEncryptionCurrentness: () => currentness,
+            resolveAccountEncryptionMaterial: async () => {
+                const observed = await currentness;
+                const fingerprint = observed.rotatedContentKeyFingerprint;
+                if (!fingerprint) return deriveAccountScopedCryptoMaterialSnapshot(account.credentials, account.serverId, true);
+                const encryption = await resolveScopedAccountEncryption({ serverId: account.serverId, serverUrl: account.endpointUrl,
+                    credentials: account.credentials, observedIdentity: projectAccountEncryptionIdentity(observed) });
+                if (!encryption) return null;
+                const contentRoot = await encryption.borrowAdmittedRotatedContentRoot(fingerprint);
+                if (!contentRoot) return null;
+                if (ordinaryAccountCredential && !account.prepareRequest) {
+                    readPredecessorHistory = () => withActionAccountRequestSignal(account, signal, historySignal => {
+                        account.assertCurrent();
+                        return encryption.readAdmittedAccountResealHistory(fingerprint, historySignal);
+                    });
+                }
+                return createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+                    material: { type: 'contentRoot', contentRoot } });
+            },
         });
         account.assertCurrent();
         if (resolved.kind === 'unavailable' && 'cause' in resolved && isExplicitlyRetryableError(resolved.cause)) throw resolved.cause;
         if (resolved.kind !== 'available') {
             throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
         }
-        return resolved;
+        return isAvailableE2eeAutomationAccountEncryptionV1(resolved) && readPredecessorHistory
+            ? { ...resolved, readPredecessorHistory } : resolved;
     };
     const runStorage = createWorkflowRunAccountStorage(account);
     const readRunSummary = async (runId: string, signal?: AbortSignal) => {
@@ -732,7 +755,6 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             || context.runtimeAccountId !== account.accountId) return null;
         return context.serverId === account.serverId ? context : { ...context, serverId: account.serverId };
     };
-    const ordinaryAccountCredential = account.credentialAuthorityKind === 'account' || account.credentialAuthorityKind === 'terminal';
     const resolveExecutionPlacement = (args: WorkflowActionExecuteArgs) => {
         const restrictedResource = args.context.externalActionTarget && args.context.externalActionTarget.kind !== 'machine';
         const directMachineInvocationGet = args.actionId === 'workflow.run.invocations.get'

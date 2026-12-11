@@ -1,7 +1,6 @@
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId, AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol';
-import { openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ActionApprovalRequestCreatedResultSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { materializeAutomationRunExecutionRecipeV1, parseAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import {
@@ -16,6 +15,7 @@ import type { AutomationClaimClient, AutomationLeaseRenewalProgress } from './au
 import { logAutomationWarn } from './automationTelemetry';
 import type { AutomationClaimedRunPayload, AutomationV3ClaimedAutomation } from './automationTypes';
 import type { createProductionWorkflowRunCoordinator, WorkflowClaimCoordinationResult } from '@/daemon/workflows/production';
+import { createAutomationStoredContentReader } from '@/daemon/workflows/openAutomationStoredContent';
 
 export type ClaimableRunPayload = AutomationClaimedRunPayload;
 
@@ -112,7 +112,7 @@ function createV3RunFailureSettlement(params: Readonly<{
           detail: params.errorMessage,
           ...(params.failureCause === undefined ? {} : { failureCause: params.failureCause }),
           material: params.accountEncryption.material.material,
-          writeRule: params.accountEncryption.writePolicy.writeRule,
+          writePolicy: params.accountEncryption.writePolicy,
           randomBytes: getRandomBytes,
         })
         : null;
@@ -304,16 +304,20 @@ export async function executeClaimedRun(params: {
           return { custodySettled: isCurrent() };
         }
         const recipe = parsed.recipe;
-        const openedContent = isAvailableE2eeAutomationAccountEncryptionV1(encryption)
-          && recipe.template.t === 'encrypted'
-          ? {
-            template: openAccountScopedBlobCiphertext({ kind: 'automation_template_payload', source: 'trusted_stored_field',
-              material: encryption.material.material, ciphertext: recipe.template.c })?.value,
-            triggerEvidence: recipe.triggerEvidence?.t === 'encrypted'
-              ? openAccountScopedBlobCiphertext({ kind: 'automation_trigger_evidence',
-                material: encryption.material.material, ciphertext: recipe.triggerEvidence.c })?.value
-              : null,
-          } : undefined;
+        let openedContent: Readonly<{ template: unknown; triggerEvidence: unknown }> | undefined;
+        if (isAvailableE2eeAutomationAccountEncryptionV1(encryption) && recipe.template.t === 'encrypted') {
+          const reader = createAutomationStoredContentReader(encryption, executionController.signal);
+          try {
+            openedContent = {
+              template: await reader.openEnvelope(recipe.template, 'automation_template_payload', 'trusted_stored_field'),
+              triggerEvidence: recipe.triggerEvidence?.t === 'encrypted'
+                ? await reader.openEnvelope(recipe.triggerEvidence, 'automation_trigger_evidence') : null,
+            };
+          } finally {
+            reader.dispose();
+          }
+        }
+        if (!isCurrent()) return { custodySettled: false };
         const materialized = materializeAutomationRunExecutionRecipeV1({ recipe,
           cause: claimed.run.cause, accountCurrentness: encryption.witness, runId: claimed.run.id, openedContent });
         if (materialized.kind !== 'available' || materialized.target.kind !== 'contributedAction') {

@@ -4,11 +4,9 @@ import {
   sealSavedSecretResourceStoredContentV1,
 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { sealLegacyOwnerSavedSecretResourceEnvelope } from '@/sync/encryption/savedSecretOwnerEnvelope';
 
 type HealthyMaterial = Extract<
   SavedSecretResourceMaterialV1,
@@ -98,15 +96,12 @@ export async function buildAccountEncryptionSavedSecretResourcesDirective(
       });
       const target = params.targetAccountRecipient;
       let ownerKeyEnvelope: NonNullable<AccountEncryptionMigrateSavedSecretResourcesDirectiveV1['items'][number]['ownerKeyEnvelope']>;
-      if (pqcWriterActivationEnabled) {
+      {
         ownerKeyEnvelope = await sealAccountRecipientDataKey({
           recipient: target?.recipientAccountId === params.accountId ? { kind: 'other', recipient: target }
             : { kind: 'unavailable', reason: 'encryption_setup_required' },
           purpose: 'saved-secret', dataKey: targetDataKey, randomBytes: getRandomBytes,
         });
-      } else {
-        if (!params.targetContentPublicKey) throw new Error('saved_secret_migration_unavailable');
-        ownerKeyEnvelope = sealLegacyOwnerSavedSecretResourceEnvelope(params.accountId, targetDataKey, params.targetContentPublicKey);
       }
       items.push({
         resourceId: row.resourceId,

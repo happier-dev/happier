@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -174,7 +175,7 @@ describe('signed Account Session Run RPC admission', () => {
             const f = await relayFixture(false, actionId, async (issued, packet) => {
                 const credentials = { token: await auth.createToken(issued.account.id, undefined,
                     { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }), encryption: null };
-                const settings = prepareAccountSettingsV2Content({ credentials, raw: {}, envelopeKind: 'plain' });
+                const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {}, envelopeKind: 'plain' });
                 // HTTP and socket transport are the only substituted boundaries. Keep custody opening,
                 // Account identity/settings admission and the executor factory real beneath them.
                 get.mockImplementation(async url => {

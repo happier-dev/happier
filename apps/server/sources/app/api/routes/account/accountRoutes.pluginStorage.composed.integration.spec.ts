@@ -3,6 +3,7 @@ import {
     ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION,
     AccountEncryptionCurrentnessResponseSchema,
 } from "@happier-dev/protocol";
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
 
 import { createAccountPluginDataStorageHost } from "../../../../../../cli/src/plugins/runtime/context/accountPluginDataStorage";
 import { administerTriageSavedView, readTriageSavedViewsForSurface } from "../../../../../../../packages/plugins/triage/src/actions/savedViews";
@@ -13,6 +14,7 @@ import { TRIAGE_LIST_NO_FILTERS_V1 } from "../../../../../../../packages/plugins
 
 import { db } from "@/storage/db";
 import { buildPluginAccountStoragePhysicalKey } from "@/app/kv/accountScopedKv";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import {
     createLightSqliteHarness,
     type LightSqliteHarness,
@@ -52,6 +54,49 @@ describe("accountRoutes (plugin Account-KV record)", () => {
             () => db.userKVStore.deleteMany(),
             () => db.account.deleteMany(),
         ]);
+    });
+
+    it.each([
+        { path: "plugin-settings", kind: "plugin_declarative_settings", firstRevision: 1 },
+        { path: "plugin-storage", kind: "plugin_account_kv_private_payload", firstRevision: 0 },
+    ] as const)("keeps predecessor $path readable after rotating and refuses a new predecessor write", async ({ path, kind, firstRevision }) => {
+        const owner = await db.account.create({
+            data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" },
+            select: { id: true },
+        });
+        const switchedAt = new Date();
+        const seal = (accountScopedWriteV2At: number | null, revision: number) => ({
+            t: "encrypted" as const,
+            c: sealAccountScopedBlobCiphertext({
+                kind,
+                writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At }),
+                material: { type: "dataKey", machineKey: new Uint8Array(32).fill(5), contentRoot: new Uint8Array(32).fill(6) },
+                randomBytes: length => new Uint8Array(length).fill(revision),
+                payload: { v: 1, values: {} },
+            }),
+        });
+        const url = `/v1/account/${path}/example.tasks`;
+        await withAuthenticatedTestApp(accountRoutes, async app => {
+            const headers = { "x-test-user-id": owner.id, ...DATA_PROTOCOL_HEADERS };
+            const post = (expectedRevision: "absent" | number, content: ReturnType<typeof seal>) => app.inject({
+                method: "POST", url, headers, payload: { expectedRevision, content },
+            });
+            const original = seal(null, 1);
+            const seed = await post("absent", original);
+            expect(seed.statusCode, seed.body).toBe(200);
+            expect(seed.json()).toEqual({ status: "updated", revision: firstRevision });
+
+            await db.account.update({ where: { id: owner.id }, data: { accountScopedWriteV2At: switchedAt } });
+            const refused = await post(firstRevision, seal(null, 2));
+            expect(refused.statusCode, refused.body).toBe(503);
+            const read = await app.inject({ method: "GET", url, headers });
+            expect(read.statusCode, read.body).toBe(200);
+            expect(read.json()).toEqual({ status: "present", revision: firstRevision, content: original });
+
+            const current = await post(firstRevision, seal(switchedAt.getTime(), 3));
+            expect(current.statusCode, current.body).toBe(200);
+            expect(current.json()).toEqual({ status: "updated", revision: firstRevision + 1 });
+        });
     });
 
     it("tolerates a legacy non-UUID saved-view record and preserves it across refused mutations", async () => {

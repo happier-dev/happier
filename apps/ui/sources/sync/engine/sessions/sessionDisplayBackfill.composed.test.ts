@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it, vi } from 'vitest';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -277,7 +278,7 @@ it.each(['success', 'refused', 'unopenable-owner', 'read-only-principal'] as con
         const projected = projectSessionDisplayV1({ sharedMetadata: SessionSharedMetadataV1Schema.parse(JSON.parse(source.metadata)) });
         const shared = await sealSessionSharedDisplayEnvelopeV1({ sessionMode: 'plain', display: projected.shared });
         if (!shared.ok) throw new Error('Expected actual shared display leaf');
-        const owner = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee',
+        const owner = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountMode: 'e2ee',
             material: { type: 'legacy', secret: new Uint8Array(32).fill(19) },
             display: { v: 1, name: 'Old encrypted owner title' }, randomBytes: getRandomBytes });
         if (!owner.ok) throw new Error('Expected actual old owner display leaf');

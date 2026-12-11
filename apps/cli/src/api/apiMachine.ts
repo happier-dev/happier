@@ -124,7 +124,6 @@ import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/act
 import { fetchAccountProfile } from './accountProfile';
 import { fetchAccountEncryptionCurrentness, AccountEncryptionCurrentnessUnavailableError } from './client/connectedServiceCredentialApi';
 import { acquireRequesterAccountEncryptionCurrentness, peekObservedAccountEncryptionCurrentness, waitForObservation } from './client/accountEncryptionCurrentnessObservation';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { logger } from '@/ui/logger';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { configuration } from '@/configuration';
@@ -7450,7 +7449,7 @@ export class ApiMachineClient {
                 // This catch-up already reads every follow-relevant kind of this Account feed per wake;
                 // the shared observation consumes its pages instead of a second read per wake.
                 if (isV2ChangesSyncEnabled(process.env.HAPPY_ENABLE_V2_CHANGES)) observation.attachFeedOwner();
-                if (pqcWriterActivationEnabled) {
+                {
                     // This authenticated publication can arrive while Machine feed catch-up is still pending.
                     const lifetime = new AbortController();
                     let enrolled = false;
@@ -7463,7 +7462,7 @@ export class ApiMachineClient {
                 }
                 try {
                     const currentness = await observation.read(signal);
-                    if (pqcWriterActivationEnabled && currentness.mode === 'e2ee' && !currentness.pqEnrollmentAvailable) {
+                    if (currentness.mode === 'e2ee' && !currentness.pqEnrollmentAvailable) {
                         const homeId = this.lifecycleDependencies.resolveCurrentServerIdentityId?.();
                         if (homeId) {
                             const token = this.token;
@@ -7944,7 +7943,7 @@ export class ApiMachineClient {
                 const pluginAccountCollectionInvalidations = readPluginAccountCollectionWatchInvalidations(changes);
 
                 const ownMachineChanges = changes.filter(c => c.kind === 'machine' && c.entityId === this.machine.id);
-                const enrollmentWake = pqcWriterActivationEnabled && changes.some(change => change.kind === 'account' && change.entityId === 'self'
+                const enrollmentWake = changes.some(change => change.kind === 'account' && change.entityId === 'self'
                     && asRecord(change.hint)?.pqEnrollmentAvailable === true);
                 const deliveryWake = ownMachineChanges.some(change => asRecord(change.hint)?.contentRootUpgradePhase === 'delivered');
                 if (deliveryWake) this.wakeMachineContentRootUpgrades('delivered', signal);

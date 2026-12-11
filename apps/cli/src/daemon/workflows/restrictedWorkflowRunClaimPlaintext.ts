@@ -3,8 +3,8 @@ import {
   serializeRestrictedWorkflowRunClaimPlaintext, type RestrictedWorkflowFirstStart,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import {
-  sameAutomationAccountContentIdentityV1, type AutomationAccountCurrentnessWitnessV1,
-  type AvailableE2eeAutomationAccountEncryptionV1,
+  sameAutomationAccountContentIdentityV1,
+  type AutomationAccountCurrentnessWitnessV1,
 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import {
   type AccountArmedWorkflowGrantV1, type AutomationTeamArmedWorkflowStartV1,
@@ -23,9 +23,10 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import {
   readWorkflowMaterializationAccountSettings,
 } from '@/session/actions/workflowMaterializationHost';
-import { createAutomationAccountEncryptionMaterialSnapshotV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
+import { createAutomationAccountEncryptionMaterialSnapshotV1, isAvailableE2eeAutomationAccountEncryptionV1,
+  resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 
-import { openAutomationStoredContent } from './openAutomationStoredContent';
+import { createAutomationStoredContentReader } from './openAutomationStoredContent';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 
 export type RestrictedWorkflowRunFrozenInputs = Readonly<{
@@ -119,21 +120,37 @@ export async function prepareRestrictedWorkflowRunClaimPlaintext(input: Readonly
         && resource.credentialRevision !== content.credentialRevision))) throw rearmRequired();
 
   const material = createAutomationAccountEncryptionMaterialSnapshotV1(input.credentials);
-  if (!material || convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint)
-    !== accountCurrentness.contentKeyFingerprint) throw rearmRequired();
+  if (!material?.contentPublicKeyFingerprint
+    || convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint)
+      !== accountCurrentness.contentKeyFingerprint) throw rearmRequired();
   const witness = { ...accountCurrentness, mode: 'e2ee' as const, contentKeyFingerprint: accountCurrentness.contentKeyFingerprint };
-  const encryption: AvailableE2eeAutomationAccountEncryptionV1 = { kind: 'available', witness, material };
-  const definition = AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(openAutomationStoredContent({
-    serialized: frozenInputs.definitionEnvelope,
-    kind: 'automation_template_payload',
-    encryption,
-  }));
-  const triggerEvidence = frozenInputs.triggerEvidenceEnvelope === null ? null : openAutomationStoredContent({
-    serialized: frozenInputs.triggerEvidenceEnvelope, kind: 'automation_trigger_evidence', encryption,
-  });
-  const triggerDefinition = frozenInputs.triggerDefinitionEnvelope === null ? null : openAutomationStoredContent({
-    serialized: frozenInputs.triggerDefinitionEnvelope, kind: 'automation_trigger_definition', encryption,
-  });
+  const credentials = input.credentials;
+  const encryption = { kind: 'available' as const, witness, material,
+    ...(credentials.encryption?.type === 'legacy' && credentials.encryption.recoveryLocator ? {
+      readPredecessorHistory: async () => {
+        const admitted = await resolveAutomationWorkerAccountEncryption({ token: credentials.token,
+          credentials, serverBaseUrl: input.serverHttpBaseUrl, signal: input.signal });
+        if (admitted.kind !== 'available' || !isAvailableE2eeAutomationAccountEncryptionV1(admitted)
+          || !sameAutomationAccountContentIdentityV1(admitted.witness, witness)) return null;
+        return await admitted.readPredecessorHistory?.() ?? null;
+      },
+    } : {}),
+  };
+  const reader = createAutomationStoredContentReader(encryption, input.signal);
+  const { definition, triggerEvidence, triggerDefinition } = await (async () => {
+    try {
+      return {
+        definition: AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(
+          await reader.open(frozenInputs.definitionEnvelope, 'automation_template_payload')),
+        triggerEvidence: frozenInputs.triggerEvidenceEnvelope === null ? null
+          : await reader.open(frozenInputs.triggerEvidenceEnvelope, 'automation_trigger_evidence'),
+        triggerDefinition: frozenInputs.triggerDefinitionEnvelope === null ? null
+          : await reader.open(frozenInputs.triggerDefinitionEnvelope, 'automation_trigger_definition'),
+      };
+    } finally {
+      reader.dispose();
+    }
+  })();
   if (!definition.success || definition.data.visibleTeamId != null
     || (frozenInputs.triggerEvidenceEnvelope !== null && triggerEvidence === null)
     || (frozenInputs.triggerDefinitionEnvelope !== null && triggerDefinition === null)) throw rearmRequired();

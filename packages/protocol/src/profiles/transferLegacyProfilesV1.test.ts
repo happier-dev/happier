@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 import { cleanupTransferredProfileSourcesV1, transferLegacyProfilesV1, type LegacyProfileTransferInputV1, type ProfileTransferSourceCleanupInputV1 } from './transferLegacyProfilesV1.js';
 import { loadProfileCatalogV1, type ProfileCatalogSnapshotV1 } from './profileCatalogV1.js';
@@ -16,6 +17,7 @@ function harness(raw: Readonly<Record<string, unknown>>, mode: 'plain' | 'e2ee' 
   const material = mode === 'plain' ? null : { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
   // Persistence/HTTP boundary: execute the real client preparation, codecs and schemas.
   const input: LegacyProfileTransferInputV1 = { source: { raw, version: 12 }, catalog, artifactsById: new Map(), providerContributions: [], homeServerId: 'home', mode, material,
+    writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
     assertCurrent: () => undefined, randomBytes: length => new Uint8Array(length).fill(3),
     readSavedSecretRevisions: async refs => ({ status: 'ready', resourcesByRef: new Map(refs.flatMap(ref => {
       const parsed = parseSavedSecretCatalogReferenceV1(ref);

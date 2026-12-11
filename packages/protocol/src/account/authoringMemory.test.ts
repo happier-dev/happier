@@ -8,7 +8,7 @@ import {
   buildProjectLastOpenedMemoryKeyV1,
   parseProjectLastOpenedMemoryKeyV1,
 } from './authoringMemory.js';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
 
 describe('authoring-memory envelopes', () => {
   it('projects retained Workflow values only after plain or authenticated E2EE opening', () => {
@@ -18,7 +18,7 @@ describe('authoring-memory envelopes', () => {
     expect(assertAuthoringMemoryContentForModeV1({ t: 'plain', v: retained }, 'plain', key))
       .toEqual({ t: 'plain', v: value });
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
-    const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'authoring_memory', material,
+    const ciphertext = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'authoring_memory', material,
       payload: { key, value: retained, retired: true }, randomBytes: length => new Uint8Array(length).fill(8) });
     const opened = openAccountScopedBlobCiphertext({ kind: 'authoring_memory', material, ciphertext });
     expect(StoredAuthoringMemoryPrivatePayloadV1Schema.parse(opened?.value)).toEqual({ key, value });
@@ -80,11 +80,11 @@ describe('authoring-memory envelopes', () => {
   it('requires the persisted Account mode and exact cipher purpose', () => {
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
     const randomBytes = (length: number) => new Uint8Array(length).fill(8);
-    const encrypted = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'authoring_memory', material, payload: { key: 'lastUsedProfile', value: 'profile' }, randomBytes }) };
+    const encrypted = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'authoring_memory', material, payload: { key: 'lastUsedProfile', value: 'profile' }, randomBytes }) };
     expect(assertAuthoringMemoryContentForModeV1(encrypted, 'e2ee')).toEqual(encrypted);
     expect(() => assertAuthoringMemoryContentForModeV1(encrypted, 'plain')).toThrow();
     expect(() => assertAuthoringMemoryContentForModeV1({ t: 'plain', v: 'profile' }, 'e2ee')).toThrow();
-    expect(() => assertAuthoringMemoryContentForModeV1({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: {}, randomBytes }) }, 'e2ee')).toThrow();
+    expect(() => assertAuthoringMemoryContentForModeV1({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material, payload: {}, randomBytes }) }, 'e2ee')).toThrow();
   });
 
   it('drops additive persisted envelope fields while mutation content remains strict', () => {

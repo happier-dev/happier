@@ -1146,7 +1146,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient': () => import('../../crypto/homeEnrollmentTokenRecipient.js'),
     '@happier-dev/protocol/crypto/keyDerivation': () => import('../../crypto/keyDerivation.js'),
     '@happier-dev/protocol/crypto/pairingProvisioning': () => import('../../crypto/pairingProvisioning.js'),
-    '@happier-dev/protocol/crypto/pqcWriterActivation': () => import('../../crypto/pqcWriterActivation.js'),
     '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1': () => import('../../crypto/privateLabelRecipientCensusV1.js'),
     '@happier-dev/protocol/crypto/privateLabelSchemaV1': () => import('../../crypto/privateLabelSchemaV1.js'),
     '@happier-dev/protocol/crypto/privateLabelV1': () => import('../../crypto/privateLabelV1.js'),

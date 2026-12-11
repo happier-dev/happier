@@ -58,10 +58,6 @@ import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
-const writerSelection = vi.hoisted(() => ({ enabled: false }));
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
-    get pqcWriterActivationEnabled() { return writerSelection.enabled; },
-}));
 
 describe('Machine current access (real SQLite)', () => {
     let harness: LightSqliteHarness;
@@ -1944,7 +1940,7 @@ describe('Machine current access (real SQLite)', () => {
 
     it('seals and reads a Machine key for a rotated Account through the exact current binding', async () => {
         const f = await fixture('e2ee');
-        writerSelection.enabled = true;
+
         try {
             const recipient = await createRotatedE2eeAccount({ seed: 53 });
             expect(await grant(f.owner.id, f.machine.id, recipient.accountId, 'admin')).toMatchObject({ kind: 'saved' });
@@ -1977,10 +1973,10 @@ describe('Machine current access (real SQLite)', () => {
                 envelope: decodeBase64(tuple.encryptedDataKey), purpose: 'machine',
                 recipient: recipient.currentRecipient, kem: await loadXWingDraft11(),
             })).toEqual(f.key);
-            writerSelection.enabled = false;
+
             expect(await readCensus(recipient.accountId)).toMatchObject({ callerDataEncryptionKey: tuple.encryptedDataKey });
         } finally {
-            writerSelection.enabled = false;
+
         }
     });
 

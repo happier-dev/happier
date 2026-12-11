@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { openSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleContentCodecV1';
 import { fetchAccountEncryptionSessionFollowRulesMigrationCandidates } from './fetchAccountEncryptionSessionFollowRulesMigrationCandidates';
@@ -17,7 +18,7 @@ describe('Account mode transition Follow rule census', () => {
         });
         const material = resolveAccountScopedCryptoMaterialFromCredentials(credentials);
         const encrypted = buildAccountEncryptionSessionFollowRulesDirective({ candidates: captured,
-            target: { mode: 'e2ee', material, randomBytes: length => new Uint8Array(length).fill(7) } });
+            target: { mode: 'e2ee', material, writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, randomBytes: length => new Uint8Array(length).fill(7) } });
         const item = encrypted!.items[0]!;
         expect(item).toMatchObject({ ruleId: row.ruleId, receiver: row.receiver, expectedVersion: 3, content: { t: 'encrypted' } });
         expect(openSessionFollowRuleContentV1({ ...item, mode: 'e2ee', material })).toEqual({ status: 'opened', definition });

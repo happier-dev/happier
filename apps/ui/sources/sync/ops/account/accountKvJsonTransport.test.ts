@@ -6,6 +6,7 @@ import { createAccountKvJsonTransport } from './accountKvJsonTransport';
 import { Encryption } from '@/sync/encryption/encryption';
 import { createUiAccountKvCipher } from '@/sync/encryption/accountKvCipher';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { encodeBase64 } from '@/encryption/base64';
@@ -244,7 +245,7 @@ describe('Account KV JSON transport', () => {
         const previousRoot = deriveAccountContentRootV2(previousSecret);
         const previousCipher = createUiAccountKvCipher('e2ee', {
             type: 'legacy', secret: previousSecret, contentRoot: previousRoot,
-        }, { accountScopedWriteV2At: 12 });
+        }, { writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 12 }) });
         const previousIndex = { undoneOrder: ['task-a'], completedOrder: [] };
         const nextIndex = { undoneOrder: ['task-a', 'task-b'], completedOrder: [] };
         const beforeRotation = await previousCipher.seal(previousIndex);

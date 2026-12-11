@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
@@ -171,7 +172,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
         if (!identity) throw new Error('Owned test process identity unavailable');
         const metadata = { machineId: machine.id, path: database.baseDir, hostPid: pid, permissionMode: 'default',
             hostProcessStartTimeMs: identity.processStartTimeMs, startedBy: 'daemon', sessionDirectoryV1: { v: 1, kind: 'managed' } };
-        const metadataFields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: accountMode, metadata,
+        const metadataFields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: accountMode, metadata,
             agentState: null, ...(sessionKey.mode === 'plain' ? { storedContentMode: 'plain' as const }
                 : { storedContentMode: 'e2ee' as const, encryptionKey: sessionKey.dataKey, encryptionVariant: 'dataKey' as const }) });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: accountMode, metadataLayoutVersion: 1,

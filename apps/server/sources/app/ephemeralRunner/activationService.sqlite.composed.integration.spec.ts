@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { openXWingBoxV1WithPortableKem, sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
@@ -26,7 +26,7 @@ import { signRunnerActivationProgressUpdateV1 } from '@happier-dev/protocol/ephe
 import type { RunnerActivationProgressPhaseV1 } from '@happier-dev/protocol/ephemeralRunner/progress';
 import { claimEphemeralRunnerActivation } from './activationClaim';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, computeContentPublicKeyFingerprint, decodeBase64, encodeBase64, encodePlainMachineStoredContent, openBoxBundleWithSecretKey, sealBoxBundle, sealEncryptedDataKeyEnvelopeV1, signAccountContentKeyBindingV1, signMachineInstallationProof } from '@happier-dev/protocol';
-import { computeRunnerMachineContentKeyFingerprintV1, signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
+import { computeRunnerMachineContentKeyFingerprintV1, sealRunnerMachineContentKeyVerifierFactV1, signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
 import zipVector from '../../../../../packages/release-runtime/tests/fixtures/runnerZipMinisign.json';
 import {
     mutateSessionDraft as mutateSessionDraftWithAuthentication,
@@ -354,6 +354,7 @@ function sealedDataKeyEnvelopeBase64(dataKey: Uint8Array, recipientPublicKey: Ui
 async function materializationFixture(
     mode: 'plain' | 'e2ee' = 'plain',
     authorizeRestrictedTeamAccess = false,
+    verifyVerifierWritePolicy = false,
 ) {
     const { account, draftId, draft, request: activationRequest, options, activationKey, accountSigningKey, contentPublicKey } = await activationFixture(mode);
     const created = await createEphemeralRunnerActivation({
@@ -492,8 +493,34 @@ async function materializationFixture(
         credentialSelectionBinding: review.credentialSelectionBinding,
         displayFacts: review.displayFacts,
     });
-    expect(await storeRunnerActivationReview({ creatorAccountId: account.id, activationId: activationRequest.activationId, review }))
-        .toMatchObject({ status: 'stored' });
+    const storeReview = (value: typeof review) => storeRunnerActivationReview({
+        creatorAccountId: account.id, activationId: activationRequest.activationId, review: value,
+    });
+    if (verifyVerifierWritePolicy) {
+        const stamp = new Date();
+        await db.account.update({ where: { id: account.id }, data: { accountScopedWriteV2At: stamp } });
+        const bindingFor = (writeStamp: number | null) => ({
+            ...signRunnerMachineContentKeyBindingV1({
+                payload: machineContentKeyBindingPayload, activationSigningSecretKey: activationKey.secretKey,
+            }),
+            creatorVerifierFactCiphertext: sealRunnerMachineContentKeyVerifierFactV1({
+                payload: {
+                    v: 1, activationId: activationRequest.activationId, machineId: created.activation.machineId,
+                    activationSigningPublicKey: encodeBase64(activationKey.publicKey, 'base64url'),
+                },
+                material: writeStamp === null ? { type: 'dataKey', machineKey: new Uint8Array(32).fill(11) }
+                    : { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(12) },
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: writeStamp }),
+                randomBytes: tweetnacl.randomBytes,
+            }),
+        });
+        expect(await storeReview({ ...review, machineContentKeyBinding: bindingFor(null) })).toEqual({ status: 'invalid_proof' });
+        await expect(db.ephemeralRunnerActivation.findUnique({
+            where: { id: activationRequest.activationId }, select: { review: true },
+        })).resolves.toEqual({ review: null });
+        review.machineContentKeyBinding = bindingFor(stamp.getTime());
+    }
+    expect(await storeReview(review)).toMatchObject({ status: 'stored' });
     const consent = signRunnerConsentV1({
         payload: { v: 1, purpose: 'happier.ephemeral-session-runner.consent', allow: true, claim: claim.payload, launchManifestCommitment: review.launchManifestCommitment },
         activationSecretKey: activationKey.secretKey,
@@ -593,7 +620,7 @@ describe('Runner activation and draft lifecycle', () => {
     const initialEnv = snapshotEnv();
     beforeAll(async () => {
         const env = {
-            ...(pqcWriterActivationEnabled ? { HAPPIER_SERVER_IDENTITY_ID: 'srv_activation_service' } : {}),
+            ...({ HAPPIER_SERVER_IDENTITY_ID: 'srv_activation_service' }),
             HAPPIER_FEATURE_SESSIONS_EPHEMERAL_RUNNER__ENABLED: '1',
             HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
@@ -626,7 +653,7 @@ describe('Runner activation and draft lifecycle', () => {
         const ownerMetadata = { v: 1 as const, workspace: { name: 'Runner owner display', path: '/private/runner' } };
         const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
         const shared = sealSessionSharedDisplayEnvelopeV1Sync({ sessionMode: 'plain', display: display.shared });
-        const owner = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', display: display.owner! });
+        const owner = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), accountMode: 'plain', display: display.owner! });
         if (!shared.ok || !owner.ok) throw new Error('Canonical plain display producer failed');
         const displayProjectionV1 = { v: 1 as const, sourceMetadataVersion: 0, metadataLayoutVersion: 1 as const,
             shared: shared.envelope, owner: owner.envelope };
@@ -1497,7 +1524,7 @@ describe('Runner activation and draft lifecycle', () => {
         }
     });
 
-    it.runIf(pqcWriterActivationEnabled)('admits only the rotated creator recipient when creating a Runner activation', async () => {
+    it('admits only the rotated creator recipient when creating a Runner activation', async () => {
         const fixture = await activationFixture('e2ee');
         const rotated = await createRotatedE2eeAccount({ existingAccountId: fixture.account.id });
         const other = await createRotatedE2eeAccount({ seed: 56 });
@@ -1617,7 +1644,7 @@ describe('Runner activation and draft lifecycle', () => {
     }
 
     async function materializationRequestForCurrentWriter(fixture: Awaited<ReturnType<typeof materializationFixture>>) {
-        return pqcWriterActivationEnabled && fixture.mode === 'e2ee'
+        return fixture.mode === 'e2ee'
             ? (await protectedBirth(fixture)).request
             : materializationRequest(fixture);
     }
@@ -1633,8 +1660,8 @@ describe('Runner activation and draft lifecycle', () => {
         ['AccessKey tuple', 'AFTER INSERT ON "AccessKey"'],
         ['activation transition', 'AFTER UPDATE OF "state" ON "EphemeralRunnerActivation" WHEN NEW."state" = \'materialized\''],
     ] as const)('rolls the complete materialization tuple back after an injected %s mutation failure', async (boundary, triggerTarget) => {
-        const teamAudience = !pqcWriterActivationEnabled || boundary === 'required Team access';
-        const fixture = await materializationFixture(pqcWriterActivationEnabled && teamAudience ? 'plain' : 'e2ee');
+        const teamAudience = boundary === 'required Team access';
+        const fixture = await materializationFixture(teamAudience ? 'plain' : 'e2ee');
         const baseRequest = await materializationRequestForCurrentWriter(fixture);
         const request = teamAudience ? {
             ...baseRequest,
@@ -1668,6 +1695,10 @@ describe('Runner activation and draft lifecycle', () => {
         await expect(db.accessKey.count({ where: binding })).resolves.toBe(0);
         await expect(db.ephemeralRunnerActivation.findUnique({ where: { id: request.activationId } }))
             .resolves.toMatchObject({ state: 'consented', sealedBootstrap: null });
+    });
+
+    it('will only persist a current Account-keyed activation verifier after rotation', async () => {
+        await materializationFixture('e2ee', false, true);
     });
 
     it('refuses an E2EE materialization with no Session owner envelope, before any row exists', async () => {
@@ -1735,7 +1766,7 @@ describe('Runner activation and draft lifecycle', () => {
     });
 
     it('materializes the canonical team_required edit grant without permission delegation', async () => {
-        const fixture = await materializationFixture(pqcWriterActivationEnabled ? 'plain' : 'e2ee');
+        const fixture = await materializationFixture('plain');
         await db.team.update({
             where: { id: fixture.team.id },
             data: { sessionCreationPolicy: 'team_required' },
@@ -1951,7 +1982,7 @@ describe('Runner activation and draft lifecycle', () => {
             .resolves.toMatchObject({ state: 'consented', sealedBootstrap: null });
     });
 
-    describe.skipIf(!pqcWriterActivationEnabled)('protected Runner birth', () => {
+    describe('protected Runner birth', () => {
         it('materializes an activation with its current Account recipient as the only initial DEK recipient', async () => {
             const { accountId, activation, enrolled, request, submit, xWing, sessionKey } = await protectedBirth(await materializationFixture('e2ee'));
             await expect(readEphemeralRunnerActivation({ creatorAccountId: accountId, activationId: activation.activationId }))
@@ -2649,9 +2680,9 @@ describe('Runner activation and draft lifecycle', () => {
         const lookup = `/v1/ephemeral-runners/activations?draftId=${draftId}`;
         const headers = { authorization: `Bearer ${token}` };
         try {
-            expect((await gatedApp.inject({ method: 'GET', url: lookup, headers })).statusCode).toBe(404);
-            expect((await gatedApp.inject({ method: 'DELETE', url, headers })).statusCode).toBe(404);
-            const recovered = await app.inject({ method: 'GET', url: lookup, headers });
+            expect((await gatedApp.inject({ method: 'POST', url: '/v1/ephemeral-runners/activations', headers,
+                payload: { ...request, activationId: randomUUID() } })).statusCode).toBe(404);
+            const recovered = await gatedApp.inject({ method: 'GET', url: lookup, headers });
             expect(recovered.statusCode).toBe(200);
             expect(recovered.json()).toMatchObject({ activationId: request.activationId, draftId, state: 'pending' });
             expect(recovered.headers['cache-control']).toBe('no-store');
@@ -2663,7 +2694,7 @@ describe('Runner activation and draft lifecycle', () => {
             expect((await app.inject({ method: 'DELETE', url })).statusCode).toBe(401);
             expect((await app.inject({ method: 'DELETE', url, headers: { authorization: `Bearer ${otherToken}` } })).statusCode).toBe(404);
             expect((await app.inject({ method: 'DELETE', url: `/v1/ephemeral-runners/activations/${randomUUID()}`, headers })).statusCode).toBe(404);
-            const canceled = await app.inject({ method: 'DELETE', url, headers });
+            const canceled = await gatedApp.inject({ method: 'DELETE', url, headers });
             expect(canceled.statusCode).toBe(200);
             expect(canceled.json()).toMatchObject({ activationId: request.activationId, state: 'closed', closeReason: 'canceled' });
             expect(canceled.headers['cache-control']).toBe('no-store');

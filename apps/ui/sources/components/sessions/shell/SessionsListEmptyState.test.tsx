@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import * as React from 'react';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -145,7 +146,7 @@ describe('SessionsListEmptyState', () => {
         const { createSessionDraftCipher } = await import('@/sync/encryption/sessionDraftEncryption');
         resetSessionDraftRepositoryForTests();
         configureSessionDraftRepository({ scope: { serverId: 'server-1', accountId: 'account-1' }, syncEnabled: false,
-            cipher: createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+            cipher: createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
                 getSessionContext: () => { throw new Error('A new-session draft has no Session'); }, randomBytes: size => new Uint8Array(size) }) });
     });
 

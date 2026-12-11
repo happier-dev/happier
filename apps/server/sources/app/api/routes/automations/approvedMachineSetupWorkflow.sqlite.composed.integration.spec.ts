@@ -125,7 +125,7 @@ it.each(['admission replay', 'stale Run key'] as const)('starts an encrypted Wai
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, active: true,
         installationId: identity.installationId, installationPublicKey: new Uint8Array(keys.publicKey), metadata: '{}' } });
     const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-    const encryption = { kind: 'available' as const, writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material, witness: { mode: 'e2ee' as const, version: account.seq,
+    const encryption = { kind: 'available' as const, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, witness: { mode: 'e2ee' as const, version: account.seq,
         contentKeyFingerprint: deriveAccountEncryptionMigrationKeyFingerprints(account).contentKeyFingerprint! } };
     const requests: string[] = [];
     const preparedGets: unknown[] = [];

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { randomUUID } from 'node:crypto';
 import { readFile, readdir, stat } from 'node:fs/promises';
@@ -95,7 +96,7 @@ it.each(['plain', 'e2ee'] as const)('issues a capability from a cold %s daemon A
     if (mode === 'plain') return sealQualifiedConnectedAccountContentEnvelope({ kind, accountMode: 'plain', payload,
       randomBytes: length => new Uint8Array(length).fill(7) });
     if (!material) throw new Error('E2EE fixture material is missing');
-    return sealQualifiedConnectedAccountContentEnvelope({ kind, accountMode: 'e2ee', material, payload,
+    return sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind, accountMode: 'e2ee', material, payload,
       randomBytes: length => new Uint8Array(length).fill(7) });
   };
   vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -107,7 +108,7 @@ it.each(['plain', 'e2ee'] as const)('issues a capability from a cold %s daemon A
       ...(mode === 'e2ee' ? { recipientEnvelopeReadiness: { status: 'available' } } : {}),
     } };
     if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return { status: 200, data: { status: 'present', revision: 3,
-      content: sealMcpServerCatalogContentV1({ mode, material, catalog }) } };
+      content: sealMcpServerCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode, material, catalog }) } };
     if (path === '/v4/connect/qualified/credential') {
       if (grant === 'absent') return { status: 404, data: {} };
       if (grant === 'unreachable') return { status: 503, data: {} };
@@ -363,7 +364,7 @@ it('admits an OAuth server from the Session requester catalog and supplies reque
     }
     if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) {
       return { status: catalogReadable ? 200 : 403, data: catalogReadable ? { status: 'present', revision: 1,
-        content: sealMcpServerCatalogContentV1({ mode: 'plain', material: null, catalog }) } : { error: 'forbidden' } };
+        content: sealMcpServerCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, catalog }) } : { error: 'forbidden' } };
     }
     if (path === '/v4/connect/qualified/accounts') return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({
       service: ref.service, accounts: grantAvailable ? [{ ref, status: 'connected', authenticationModeId: 'oauth',

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import {
@@ -27,6 +28,8 @@ import {
 import {
     createLegacyCredentialFixtureIdentity,
 } from "./testkit/qualifiedConnectedAccountFixtureIdentity";
+
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 function createQualifiedLegacyRef() {
     return {
@@ -159,7 +162,7 @@ describe("connectRoutes provider-account usage source-of-truth phase 4 contract"
                 expectedConfigurationRevision: basis.configurationRevision,
                 recordId: snapshot.recordId, recordKey: snapshot.recordKey,
                 payloadMode: mode === 'e2ee' ? 'sealed_account_scoped_v1' : 'plain_json_v1', status,
-                ...(mode === 'e2ee' ? { sealedPayload: sealProviderAccountUsageSnapshot({ snapshot, material,
+                ...(mode === 'e2ee' ? { sealedPayload: sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot, material,
                     randomBytes: length => new Uint8Array(length).fill(9) }) } : { snapshot }),
                 fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs,
                 ...(mode === 'plain-without-fingerprint' ? {} : { metadata: {

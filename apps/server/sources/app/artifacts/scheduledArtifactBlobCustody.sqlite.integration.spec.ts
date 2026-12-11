@@ -3,7 +3,6 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeScheduledArtifactBindingTag, type ScheduledMediaWorkerRecipientTag } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
@@ -63,7 +62,7 @@ it('admits only an exact encrypted Artifact and opens its key for the bound work
     const workerKeys = tweetnacl.box.keyPair();
     const otherWorkerKeys = tweetnacl.box.keyPair();
     const seed = tweetnacl.randomBytes(32);
-    const xWingWorker = pqcWriterActivationEnabled ? await createXWingDraft11Recipient(seed) : null;
+    const xWingWorker = await createXWingDraft11Recipient(seed);
     const dataKey = tweetnacl.randomBytes(32);
     vi.stubEnv('HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY', encodeBase64(workerKeys.publicKey));
     vi.stubEnv('HAPPIER_GROWTH_WORKER_RECIPIENT_SECRET_KEY', encodeBase64(workerKeys.secretKey));

@@ -4,6 +4,7 @@ import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/tea
 import * as privacyKit from "privacy-kit";
 
 import type { Tx } from "@/storage/inTx";
+import { readAccountScopedTargetWritesRejectionInTx, type AccountScopedWrite } from '@/app/encryption/accountScopedWritePolicy';
 import { readTaskAccountEncryptionMigrationRowsInTx, validateTaskAccountEncryptionMigrationKeysInTx,
     applyTaskAccountEncryptionMigrationKeysInTx, matchTaskAccountEncryptionMigrationKeysInTx,
     type TaskAccountEncryptionMigrationRow } from '@/app/todos/accountEncryptionMigration';
@@ -15,8 +16,10 @@ import {
     type KVMutateResult,
 } from "./kvMutate";
 import {
-    assertAccountJsonKvStoredContentMatchesAccountMode,
+    assertAndClassifyAccountJsonKvStoredContentMatchesAccountMode,
     classifyAccountJsonKvStoredContent,
+    projectRawAccountJsonKvCiphertext,
+    type AccountJsonKvStoredContentClassificationWithDecoded,
 } from "./accountJsonKvStoredContent";
 
 type AccountJsonKvMigrationMutationOwner = (
@@ -90,30 +93,26 @@ function bytesEqual(
         && left.every((value, index) => value === right[index]);
 }
 
-function valueMatchesMode(
+function classifyModeMatchingValue(
     key: string,
-    value: string,
+    value: Uint8Array,
     mode: "plain" | "e2ee",
     taskResource = false,
-): boolean {
+): AccountJsonKvStoredContentClassificationWithDecoded | null {
     try {
-        const decoded = privacyKit.decodeBase64(value);
-        const classification = classifyAccountJsonKvStoredContent({
+        const classified = assertAndClassifyAccountJsonKvStoredContentMatchesAccountMode({
             key,
-            value: decoded,
-        });
-        if (classification.domain === "generic") return false;
-        if (taskResource && (classification.domain !== 'todo' || classification.keyKind !== 'item'
-            || classification.representation !== (mode === 'e2ee' ? 'current_resource_encrypted' : 'current_plain'))) return false;
-        assertAccountJsonKvStoredContentMatchesAccountMode({
-            key,
-            value: decoded,
+            value,
             accountMode: mode,
             ...(taskResource ? { usage: 'task_resource' as const } : {}),
         });
-        return true;
+        const { classification } = classified;
+        if (classification.domain === "generic") return null;
+        if (taskResource && (classification.domain !== 'todo' || classification.keyKind !== 'item'
+            || classification.representation !== (mode === 'e2ee' ? 'current_resource_encrypted' : 'current_plain'))) return null;
+        return classified;
     } catch {
-        return false;
+        return null;
     }
 }
 
@@ -169,9 +168,9 @@ export async function matchAccountJsonKvEncryptionMigrationPostStateInTx(
         if (
             row.version !== item.expectedVersion + 1
             || !bytesEqual(row.value, expectedValue)
-            || !valueMatchesMode(
+            || !classifyModeMatchingValue(
                 row.key,
-                item.value,
+                expectedValue,
                 params.toMode,
                 envelopes !== undefined,
             )
@@ -215,6 +214,7 @@ export async function migrateAccountJsonKvEncryptionInTx(params: Readonly<{
     ) {
         return { status: "migration_incomplete" };
     }
+    const accountScopedWrites: AccountScopedWrite[] = [];
     for (const row of rows) {
         const item = itemsByKey.get(row.key);
         if (!item || item.expectedVersion !== row.version) {
@@ -224,23 +224,33 @@ export async function migrateAccountJsonKvEncryptionInTx(params: Readonly<{
         const envelopes = 'recipientKeyEnvelopes' in item ? item.recipientKeyEnvelopes : undefined;
         if (!managed && envelopes !== undefined) return { status: 'invalid_content' };
         if (
-            !valueMatchesMode(
+            !classifyModeMatchingValue(
                 row.key,
-                privacyKit.encodeBase64(new Uint8Array(row.value)),
+                row.value,
                 params.fromMode,
                 managed,
             )
         ) {
             return { status: "invalid_content" };
         }
-        if (!valueMatchesMode(item.key, item.value, params.toMode, managed)) {
+        let targetValue: Uint8Array;
+        try {
+            targetValue = privacyKit.decodeBase64(item.value);
+        } catch {
             return { status: "invalid_content" };
         }
+        const target = classifyModeMatchingValue(item.key, targetValue, params.toMode, managed);
+        if (!target) return { status: "invalid_content" };
+        const ciphertext = projectRawAccountJsonKvCiphertext(target, targetValue);
+        if (ciphertext !== null) accountScopedWrites.push({ kind: 'raw_kv', ciphertext });
         if (managed && row.task && !await validateTaskAccountEncryptionMigrationKeysInTx(params.tx, {
             accountId: params.accountId, row: row.task, toMode: params.toMode,
             ownerContentPublicKeyFingerprint: params.ownerContentPublicKeyFingerprint,
             targetRecipient: params.targetRecipient, recipientKeyEnvelopes: envelopes,
         })) return { status: 'migration_incomplete' };
+    }
+    if (await readAccountScopedTargetWritesRejectionInTx(params.tx, params.accountId, params.toMode, accountScopedWrites)) {
+        return { status: 'invalid_content' };
     }
 
     const managedRows = rows.filter(row => row.task?.managed);

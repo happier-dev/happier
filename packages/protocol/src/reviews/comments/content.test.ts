@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
-import { sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import {
   createReviewCommentLinkedIssueIdV1,
@@ -36,6 +36,17 @@ const OTHER_MATERIAL: AccountScopedCryptoMaterial = {
 };
 
 describe('canonical confidential structural indexes', () => {
+  it('seals and opens Review Comment content using the admitted Account root', () => {
+    const root = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(8) };
+    const original = comment();
+    const split = splitReviewCommentV1(original);
+    const envelope = sealReviewCommentSensitiveEnvelopeV1({
+      ...split, mode: 'e2ee', material: root, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      randomBytes: length => new Uint8Array(length).fill(3),
+    });
+    expect(openReviewCommentSensitiveEnvelopeV1({ structural: split.structural, envelope, mode: 'e2ee', material: root }))
+      .toEqual({ status: 'available', comment: original });
+  });
   it('refuses mismatched anchor kind, edit history, transition history and tombstone before disclosure', () => {
     const split = splitReviewCommentV1(comment({ edits: [{ editId: 'edit', editedAt: 1, editedBy: comment().author,
       previousBody: 'Before', nextBody: 'After' }], tombstone: { deletedAt: 1, deletedBy: comment().author, redacted: true } }));
@@ -67,8 +78,8 @@ describe('canonical confidential structural indexes', () => {
     const withBackref = { ...finding, comment: { id: 'previous-comment', state: 'open', serverRevision: 1, projectId: 'project-1' } };
     const split = splitReviewCommentV1({ ...comment(), finding: withBackref });
     expect(split.structural).not.toHaveProperty('finding');
-    const envelope = sealReviewCommentSensitiveEnvelopeV1({ ...split, mode,
-      ...(mode === 'e2ee' ? { material: MATERIAL, randomBytes: (size: number) => new Uint8Array(size).fill(2) } : {}) });
+    const envelope = sealReviewCommentSensitiveEnvelopeV1({ ...split, ...(mode === 'plain' ? { mode } : { mode, material: MATERIAL,
+      writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), randomBytes: (size: number) => new Uint8Array(size).fill(2) }) });
     const opened = openReviewCommentSensitiveEnvelopeV1({ structural: split.structural, envelope, mode,
       ...(mode === 'e2ee' ? { material: MATERIAL } : {}) });
     expect(opened).toMatchObject({ status: 'available', comment: { finding } });
@@ -80,7 +91,7 @@ describe('canonical confidential structural indexes', () => {
     const split = splitReviewCommentV1(finding);
     expect(split.structural).not.toHaveProperty('scopeAttribution');
     expect(split.structural).not.toHaveProperty('extensions');
-    const envelope = sealReviewCommentSensitiveEnvelopeV1({ ...split, mode: 'e2ee', material: MATERIAL,
+    const envelope = sealReviewCommentSensitiveEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ...split, mode: 'e2ee', material: MATERIAL,
       randomBytes: size => new Uint8Array(size).fill(2) });
     const opened = openReviewCommentSensitiveEnvelopeV1({ structural: split.structural, envelope, mode: 'e2ee', material: MATERIAL });
     expect(opened).toMatchObject({ status: 'available', comment: { scopeAttribution: finding.scopeAttribution, extensions: finding.extensions } });
@@ -213,6 +224,7 @@ describe('workspace-scoped Review Comment encryption binding', () => {
     });
     const split = splitReviewCommentV1(source);
     const envelope = sealReviewCommentSensitiveEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       structural: split.structural,
       sensitive: split.sensitive,
       mode: 'e2ee',
@@ -251,7 +263,7 @@ describe('Review Comment structural/sensitive content', () => {
     const extended = { ...payload, future: true, content: { ...payload.content, future: true,
       anchor: { ...payload.content.anchor, future: true } } };
     const envelope = mode === 'plain' ? { t: 'plain' as const, v: extended }
-      : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'review_comment_sensitive', material: MATERIAL, payload: extended,
+      : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'review_comment_sensitive', material: MATERIAL, payload: extended,
         randomBytes: (length) => new Uint8Array(length).fill(14) }) };
     expect(openReviewCommentSensitiveEnvelopeV1({ structural: split.structural, envelope, mode, material: mode === 'e2ee' ? MATERIAL : undefined }))
       .toEqual({ status: 'available', comment: source });
@@ -401,6 +413,7 @@ describe('Review Comment structural/sensitive content', () => {
       mode: 'plain',
     });
     const encrypted = sealReviewCommentSensitiveEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       structural: split.structural,
       sensitive: split.sensitive,
       mode: 'e2ee',
@@ -426,6 +439,7 @@ describe('Review Comment structural/sensitive content', () => {
   it('preserves ciphertext and structural position when material is missing or wrong', () => {
     const split = splitReviewCommentV1(comment());
     const encrypted = sealReviewCommentSensitiveEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       structural: split.structural,
       sensitive: split.sensitive,
       mode: 'e2ee',
@@ -459,6 +473,7 @@ describe('Review Comment structural/sensitive content', () => {
   it('opens one stored projection or preserves a typed locked row without losing list position', () => {
     const split = splitReviewCommentV1(comment());
     const encrypted = sealReviewCommentSensitiveEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       structural: split.structural,
       sensitive: split.sensitive,
       mode: 'e2ee',
@@ -490,6 +505,7 @@ describe('Review Comment structural/sensitive content', () => {
   it('rejects transplanting a comment payload under another structural identity', () => {
     const split = splitReviewCommentV1(comment());
     const encrypted = sealReviewCommentSensitiveEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       structural: split.structural,
       sensitive: split.sensitive,
       mode: 'e2ee',
@@ -517,6 +533,24 @@ describe('Review Comment structural/sensitive content', () => {
 });
 
 describe('Review Comment event-sensitive binding', () => {
+  it('seals mutation intent using the admitted Account root', () => {
+    const root = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(8) };
+    const envelope = buildReviewCommentMutationEventEnvelopeV1({
+      accountId: 'account-1',
+      actor: { kind: 'user', userId: 'account-1' },
+      actionId: 'reviews.comments.edit',
+      input: {
+        projectId: 'project-1', commentId: 'comment-1', expectedServerRevision: 4, expectedBodyVersion: 2,
+        nextBody: 'updated body', clientMutationId: 'mutation-1',
+      },
+      mode: 'e2ee', material: root, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      randomBytes: length => new Uint8Array(length).fill(3),
+    });
+    expect(envelope.t).toBe('encrypted');
+    if (envelope.t !== 'encrypted') throw new Error('Expected encrypted mutation intent');
+    expect(openAccountScopedBlobCiphertext({ kind: 'review_comment_event_sensitive', material: root, ciphertext: envelope.c })?.value)
+      .toMatchObject({ details: { nextBody: 'updated body' } });
+  });
   it('builds the canonical one-roundtrip mutation envelope without server-generated facts', () => {
     const eventEnvelope = buildReviewCommentMutationEventEnvelopeV1({
       accountId: 'account-1',
@@ -586,7 +620,7 @@ describe('Review Comment event-sensitive binding', () => {
     expect(JSON.parse(createCanonicalJsonSigningInput(requestBinding)))
       .toEqual(requestBinding);
     const sensitive = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'review_comment_event_sensitive', material: MATERIAL,
       payload: { v: 1, requestBinding, details: source.event, future: true },
       randomBytes: (length) => new Uint8Array(length).fill(14),

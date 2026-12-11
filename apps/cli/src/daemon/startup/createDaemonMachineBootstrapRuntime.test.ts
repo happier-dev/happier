@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createServer } from 'node:http';
 import axios from 'axios';
@@ -1223,7 +1224,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       discussion: { discussionId: 'discussion', messageId: 'question', throughSeq: 1, participantSessionId: sessionId },
       acceptedTurnId: `turn-${invocationRecordId}`, disposition: 'observing', outcome: { kind: 'terminal_no_result' },
     }]));
-    const sessionMetadata = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+    const sessionMetadata = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
       storedContentMode: 'plain', metadata: createTestMetadata({ machineId, path: '/repo' }), agentState: null });
     const returned = new Set<string>();
     const artifacts = new Map<string, Record<string, unknown>>();

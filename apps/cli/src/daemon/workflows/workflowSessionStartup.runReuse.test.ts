@@ -31,7 +31,7 @@ import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture }
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { configuration } from '@/configuration';
 import { resolveAccountSettingsCachePath, writeAccountSettingsCacheAtomic } from '@/settings/accountSettings/accountSettingsCache';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -1101,7 +1101,7 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
     const claudeTargetKey = buildBackendTargetKeyV2(claudeTarget);
     const cachePath = resolveAccountSettingsCachePath(credentials);
     const permissiveCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'account_settings',
       material: { type: 'legacy', secret },
       payload: { sessionDefaultPermissionModeByTargetKey: { [claudeTargetKey]: 'yolo' } },

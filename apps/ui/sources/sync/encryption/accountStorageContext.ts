@@ -1,16 +1,18 @@
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
-import { fetchAccountEncryptionIdentity, type AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
-import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { fetchAccountEncryptionIdentity, fetchAccountEncryptionMode, type AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
+import { resolveAccountScopedCryptoMaterialFromCredentials, resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import type { ServerFetch } from '@/sync/http/client';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
-import type { AccountScopedContentCryptoMaterial, AccountScopedCryptoMaterial, AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial,
+    type AccountScopedWritePolicy, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { createAccountKvCipher } from '@happier-dev/protocol/crypto/accountKvCipher';
 
 import type { Encryption } from './encryption';
+import { resolveScopedAccountEncryption } from './scopedAccountEncryption';
 import {
     AccountStorageCurrentnessUnavailableError,
     classifyAccountStorageReadFailure,
@@ -34,6 +36,7 @@ export type AccountStorageContext = Readonly<{
     mode: 'plain' | 'e2ee';
     encryption: RawAccountStorageDecryption | null;
     rotatedAccountMaterial?: AccountScopedContentCryptoMaterial;
+    accountScopedMaterial?: AccountScopedContentCryptoMaterial;
 }> & AccountScopedWritePolicy & Pick<Parameters<typeof createAccountKvCipher>[0], 'readPredecessorHistory'>;
 
 type AccountStorageReadOptions = Readonly<{
@@ -41,8 +44,55 @@ type AccountStorageReadOptions = Readonly<{
     request?: ServerFetch;
     readTransport?: CapturedServerReadTransport;
     serverId?: string | null;
+    serverUrl?: string;
     signal?: AbortSignal;
 }>;
+
+type AccountStorageResolutionOptions = AccountStorageReadOptions & Readonly<{
+    /** Required: identity borrows the admitted observation; fresh-authority is an HTTP authority point. */
+    usage: AccountEncryptionReadUsage;
+    /** A containing finite read may supply its canonical Account identity. Writes still admit fresh authority. */
+    readIdentity?: () => Promise<AccountEncryptionIdentity>;
+}>;
+
+export type AccountScopedStorageContext = Readonly<{ writePolicy: AdmittedAccountWritePolicy }> & (
+    | Readonly<{ mode: 'plain'; material: null; readPredecessorHistory?: undefined }>
+    | (Readonly<{ mode: 'e2ee'; material: AccountScopedContentCryptoMaterial }>
+        & Pick<AccountStorageContext, 'readPredecessorHistory'>)
+);
+
+/** Ordinary Account blob codecs borrow the authenticated current material and Home's exact write rule. */
+export async function resolveAccountScopedStorageContext(
+    credentials: AuthCredentials,
+    options: AccountStorageResolutionOptions & Readonly<{ allowPredecessorHome?: true }>,
+): Promise<AccountScopedStorageContext> {
+    let context: AccountStorageContext;
+    try {
+        context = await resolveAccountStorageContext(credentials, {
+            ...options, acceptsRotatedContentRoot: true, includeAccountScopedMaterial: true,
+        });
+    } catch (error) {
+        if (!options.allowPredecessorHome || classifyAccountStorageReadFailure(error, options.signal) !== 'unsupported') throw error;
+        // Predecessor Homes can serve the released modes but did not expose a write-format stamp.
+        const { mode } = await fetchAccountEncryptionMode(credentials, { ...options, usage: 'fresh-authority' });
+        const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: null });
+        if (mode === 'plain') return { mode, material: null, writePolicy };
+        try {
+            const material = resolveAccountScopedCryptoMaterialFromCredentials(credentials);
+            if ((material.type === 'dataKey' && material.predecessorReadOnly) || readAccountE2eeCustody(credentials) !== 'active') {
+                throw new Error('Predecessor Account encryption material is unavailable');
+            }
+            return { mode, material, writePolicy };
+        } catch (error) {
+            throw new AccountStorageCurrentnessUnavailableError(error, 'encryption-material-unavailable');
+        }
+    }
+    const writePolicy = admitAccountWritePolicy({ mode: context.mode, accountScopedWriteV2At: context.accountScopedWriteV2At ?? null });
+    if (context.mode === 'plain') return { mode: 'plain', material: null, writePolicy };
+    const material = context.rotatedAccountMaterial ?? context.accountScopedMaterial;
+    if (!material) throw new AccountStorageCurrentnessUnavailableError(undefined, 'encryption-material-unavailable');
+    return { mode: 'e2ee', material, writePolicy, readPredecessorHistory: context.readPredecessorHistory };
+}
 
 export function isRawAccountStorageEncryption(
     value: RawAccountStorageDecryption | null,
@@ -69,18 +119,15 @@ export function resolveAccountStorageContextForDisclosure(
 /** Capture the cipher before reading identity; effect callers request fresh authority explicitly. */
 export async function resolveAccountStorageContext(
     credentials: AuthCredentials,
-    options: AccountStorageReadOptions & Readonly<{
-        /** Required: identity borrows the admitted observation; fresh-authority is an HTTP authority point. */
-        usage: AccountEncryptionReadUsage;
-        /** A containing finite read may supply its canonical Account identity. Writes still admit fresh authority. */
-        readIdentity?: () => Promise<AccountEncryptionIdentity>;
+    options: AccountStorageResolutionOptions & Readonly<{
         /** The caller's codec supports current Account content roots without predecessor custody. */
         acceptsRotatedContentRoot?: true;
+        includeAccountScopedMaterial?: true;
     }>,
 ): Promise<AccountStorageContext> {
     const sync = options.encryption === undefined ? getSyncSingleton() : null;
-    const encryption = sync ? sync.encryption : options.encryption;
-    const mountedCredentials = sync && encryption ? sync.getCredentials() : null;
+    const mountedEncryption = sync ? sync.encryption : options.encryption;
+    const mountedCredentials = sync && mountedEncryption ? sync.getCredentials() : null;
     try {
         const currentness = await fetchAccountEncryptionIdentity(credentials, {
             request: options.request,
@@ -90,21 +137,28 @@ export async function resolveAccountStorageContext(
             usage: options.usage,
         });
         if (currentness.mode === 'plain') return { mode: 'plain', encryption: null };
-        if (!encryption) {
-            throw new AccountStorageCurrentnessUnavailableError(
-                new Error('Account content-key material is unavailable'), 'encryption-material-unavailable',
-            );
-        }
-        if (sync && (!mountedCredentials
-            || resolveAuthCredentialsScopeKey(mountedCredentials) !== resolveAuthCredentialsScopeKey(credentials))) {
-            throw new AccountStorageCurrentnessUnavailableError(
-                new Error('The mounted Account cipher belongs to another credential scope'), 'scope-retired',
-            );
-        }
         const cacheServerId = options.serverId ?? options.readTransport?.serverId ?? (sync ? getActiveServerSnapshot().serverId : undefined);
         const writePolicy = currentness.accountScopedWriteV2At === undefined
             ? {} : { accountScopedWriteV2At: currentness.accountScopedWriteV2At };
         const rotatedFingerprint = currentness.rotatedContentKeyFingerprint;
+        const matchesMountedScope = !sync || Boolean(mountedCredentials
+            && resolveAuthCredentialsScopeKey(mountedCredentials) === resolveAuthCredentialsScopeKey(credentials));
+        let encryption = matchesMountedScope ? mountedEncryption : null;
+        if (options.includeAccountScopedMaterial && !rotatedFingerprint) {
+            // Typed Account blobs verify their own credential material against this exact Home's currentness.
+            const material = requireAccountStorageMaterial(credentials, currentness, cacheServerId ?? undefined, true);
+            return { mode: 'e2ee', encryption: encryption ?? null, ...writePolicy, accountScopedMaterial: material };
+        }
+        if (options.includeAccountScopedMaterial && rotatedFingerprint && options.encryption === undefined
+            && options.serverId && options.serverUrl) {
+            encryption = await resolveScopedAccountEncryption({ serverId: options.serverId, serverUrl: options.serverUrl,
+                credentials, observedIdentity: currentness });
+        }
+        if (!encryption) {
+            throw !matchesMountedScope && mountedEncryption
+                ? new AccountStorageCurrentnessUnavailableError(new Error('The mounted Account cipher belongs to another credential scope'), 'scope-retired')
+                : new AccountStorageCurrentnessUnavailableError(new Error('Account content-key material is unavailable'), 'encryption-material-unavailable');
+        }
         if (options.acceptsRotatedContentRoot && rotatedFingerprint) {
             const contentRoot = await encryption.borrowAdmittedRotatedContentRoot?.(rotatedFingerprint);
             if (!contentRoot) {
@@ -119,8 +173,9 @@ export async function resolveAccountStorageContext(
                 readPredecessorHistory: async () => await encryption.readAdmittedAccountResealHistory?.(rotatedFingerprint, options.signal) ?? null,
             };
         }
-        requireAccountStorageMaterial(credentials, currentness, cacheServerId ?? undefined);
-        return { mode: 'e2ee', encryption, ...writePolicy };
+        const material = requireAccountStorageMaterial(credentials, currentness, cacheServerId ?? undefined, options.includeAccountScopedMaterial);
+        return { mode: 'e2ee', encryption, ...writePolicy,
+            ...(options.includeAccountScopedMaterial ? { accountScopedMaterial: material } : {}) };
     } catch (error) {
         throw toAccountStorageCurrentnessError(error);
     }
@@ -141,8 +196,8 @@ export async function resolveAccountStorageOpeningMaterial(
     }
 }
 
-function requireAccountStorageMaterial(credentials: AuthCredentials, accountCurrentness: AccountEncryptionIdentity, serverId?: string) {
-    const snapshot = resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials, accountCurrentness, serverId });
+function requireAccountStorageMaterial(credentials: AuthCredentials, accountCurrentness: AccountEncryptionIdentity, serverId?: string, includeContentRoot?: true) {
+    const snapshot = resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials, accountCurrentness, serverId, includeContentRoot });
     if (!snapshot) {
         throw new AccountStorageCurrentnessUnavailableError(
             new Error('Account encryption material does not match current Account state'), 'encryption-material-unavailable',

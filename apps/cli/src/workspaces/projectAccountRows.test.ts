@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -889,7 +890,7 @@ describe('Project Account row transport', () => {
   it('uses admitted requester HTTP and cipher ports for private row acceptance without replacing the daemon snapshot', async () => {
     boundary([]);
     const daemonSnapshot = await readProjectAccountRows({ credentials, publication: 'installed' });
-    const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(8) },
+    const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret: new Uint8Array(32).fill(8) },
       randomBytes: n => new Uint8Array(n).fill(2) });
     let current = true;
     const requests: unknown[] = [];
@@ -1114,7 +1115,7 @@ describe('Project Account row transport', () => {
 
   it('refuses E2EE ciphertext bound to another physical ref and mode mismatches instead of projecting empty state', async () => {
     const secret = new Uint8Array(32).fill(7);
-    const c = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'project_account_row', material: { type: 'legacy', secret },
+    const c = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'project_account_row', material: { type: 'legacy', secret },
       payload: { key: { ...key, id: 'ref-b' }, value: { ...ref, id: 'ref-b' } }, randomBytes: n => new Uint8Array(n).fill(3) });
     const post = boundary([{ key, revision: 0, content: { t: 'encrypted', c } }]);
     await expect(readProjectAccountRows({ credentials, selection: { kinds: ['workspace-ref'] } })).rejects.toMatchObject({ code: 'project_account_mode_mismatch' });

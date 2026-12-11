@@ -1,4 +1,4 @@
-import { resolveAccountScopedWriteRule, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial, type AccountScopedWritePolicy, type AccountScopedWriteRule } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial, type AdmittedAccountWritePolicy, type AccountScopedWriteRule } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 
 import { withResourceContentRoot } from '@/api/encryption/resourceDataKey';
@@ -9,9 +9,9 @@ type SessionOwnerContentScope = 'plain' | AccountScopedWriteRule;
 
 export function resolveSessionOwnerContentWriteScope(
   mode: SessionOwnerContentMode,
-  policy: AccountScopedWritePolicy,
+  policy: AdmittedAccountWritePolicy,
 ): SessionOwnerContentScope {
-  return mode === 'plain' ? 'plain' : resolveAccountScopedWriteRule(policy);
+  return mode === 'plain' ? 'plain' : policy.writeRule;
 }
 
 export function resolveSessionOwnerContentReadScope(

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { beforeEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { AxiosHeaders, type AxiosRequestConfig } from 'axios';
 import tweetnacl from 'tweetnacl';
@@ -586,6 +587,7 @@ describe('plugin install approval Artifact rejoin', () => {
     const accountGet = http.get.getMockImplementation()!;
     const accountPost = http.post.getMockImplementation()!;
     const settingsContent = sealAccountSettingsV2RawContent({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials: storedCredentials, raw: {}, envelopeKind: encryption ? 'encrypted' : 'plain',
       randomBytes: length => new Uint8Array(length).fill(9),
     });
@@ -863,6 +865,7 @@ describe('plugin install approval Artifact rejoin', () => {
     const resolveOrigin = async () => ({ machineId: 'machine-1', serverIdentityId: 'home-identity' });
     const storedCredentials = credentials();
     const settingsContent = sealAccountSettingsV2RawContent({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials: storedCredentials, raw: {}, envelopeKind: 'encrypted',
       randomBytes: length => new Uint8Array(length).fill(9),
     });

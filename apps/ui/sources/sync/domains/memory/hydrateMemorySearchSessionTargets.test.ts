@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
@@ -109,6 +110,7 @@ describe('hydrateMemorySearchSessionTargets', () => {
             metadata: await writer.getSessionEncryption(seed.id)!.encryptRaw(layout === 1
                 ? projectSessionSharedMetadataV1({ metadata: seed.metadata }) : seed.metadata),
             ...(layout === 1 ? { ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: { type: 'legacy', secret }, ownerMetadata: owner.ownerMetadata,
                 randomBytes: length => new Uint8Array(length).fill(4),
             }) } : {}),

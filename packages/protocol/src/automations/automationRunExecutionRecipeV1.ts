@@ -1,3 +1,4 @@
+import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { AutomationStoredContentEnvelopeV1Schema } from './automationStoredContentEnvelopeV1.js';
@@ -31,6 +32,7 @@ export type AutomationStoredActionDefinitionTemplateOpenResultV1 =
 export function openAutomationStoredActionDefinitionTemplateV1(params: Readonly<{
   template: unknown;
   encryption: AvailableAutomationAccountEncryptionV1;
+  predecessorHistory?: RecoverySelectedResealHistory;
 }>): AutomationStoredActionDefinitionTemplateOpenResultV1 {
   const envelope = createStoredReadSchema(AutomationStoredContentEnvelopeV1Schema).safeParse(params.template);
   if (!envelope.success) return { kind: 'contentInvalid' };
@@ -41,6 +43,7 @@ export function openAutomationStoredActionDefinitionTemplateV1(params: Readonly<
       kind: 'automation_template_payload',
       material: params.encryption.material.material,
       ciphertext: envelope.data.c,
+      predecessorHistory: params.predecessorHistory,
     });
     if (!opened) return { kind: 'contentInvalid' };
     raw = opened.value;
@@ -67,7 +70,7 @@ export function sealAutomationStoredActionDefinitionTemplateV1(params: Readonly<
   return AutomationStoredContentEnvelopeV1Schema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
-      writeRule: params.encryption.writePolicy.writeRule,
+      writePolicy: params.encryption.writePolicy,
       kind: 'automation_template_payload',
       material: params.encryption.material.material,
       payload: template,

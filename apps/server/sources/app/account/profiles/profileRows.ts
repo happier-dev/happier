@@ -1,6 +1,7 @@
 import {
     assertProfileRecordContentForModeV1, ProfileRecordContentV1Schema, parseStoredProfileRecordContentV1,
     ProfileRowMutationV1Schema, type ProfileRecordContentV1, type ProfileRowMutationV1, type ProfileRowV1,
+    PROFILE_RECORD_ACCOUNT_SCOPED_BLOB_KIND_V1,
     type ProfileRowsListResponseV1,
     ProfileProviderConversionMutationV1Schema, type ProfileProviderConversionMutationV1, type ProfileProviderConversionResponseV1,
     assertProfileRecordSecretMaterialPromotedV1, ProfileSecretPromotionRequiredError,
@@ -25,7 +26,7 @@ import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContex
 import { PROFILE_ACCOUNT_KV_PREFIX, PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, PROFILE_TRANSFER_ACCOUNT_KV_KEY, buildProfilePhysicalKey, parseProfilePhysicalKey } from '@/app/kv/accountScopedKv';
 import {
     readReservedAccountScopedKvRowInSnapshot, readReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowWithModeInTx,
-    readReservedAccountScopedKvRowsWithModeInTx, listReservedAccountScopedKvRowsInTx,
+    readReservedAccountScopedKvRowsWithModeInTx, listReservedAccountScopedKvRowsInTx, projectEncryptedReservedAccountScopedKvWrite,
     mutateReservedAccountScopedKvRowInTx, mutateReservedAccountScopedKvRowsInTx,
     readReservedAccountScopedKvRowMutationConflict,
     type ReservedAccountScopedKvRowDomain, type ReservedAccountScopedKvRowFailure, type ReservedAccountScopedKvRowReadResult,
@@ -42,6 +43,7 @@ export const profileRecordDomain: ReservedAccountScopedKvRowDomain<ProfileRecord
     parseStoredEnvelope: parseStoredProfileRecordContentV1,
     parseCandidateEnvelope(value) { const parsed = ProfileRecordContentV1Schema.safeParse(value); return parsed.success ? parsed.data : null; },
     assertEnvelopeForMode: assertProfileRecordContentForModeV1,
+    readAccountScopedCiphertext: projectEncryptedReservedAccountScopedKvWrite(PROFILE_RECORD_ACCOUNT_SCOPED_BLOB_KIND_V1),
 };
 
 /** A reference guard has no payload in either Account mode. Only its tombstone revision exists. */

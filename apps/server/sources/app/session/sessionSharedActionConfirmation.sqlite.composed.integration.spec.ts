@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -44,7 +45,7 @@ describe('shared-editor Action confirmation → cold viewer → Next (SQLite)', 
             : { mode, ctx: { encryptionKey: randomBytes(32), encryptionVariant: 'dataKey' } };
         const seal = (payload: unknown) => encryptStoredSessionPayload({ ...crypto, payload });
         const ownerEnvelope = mode === 'plain' ? createPlainSessionOwnerMetadataEnvelopeV1({ v: 1 })
-            : sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1 }, material: { type: 'legacy', secret: randomBytes(32) }, randomBytes });
+            : sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata: { v: 1 }, material: { type: 'legacy', secret: randomBytes(32) }, randomBytes });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode: mode,
             active: true, metadataLayoutVersion: 1, metadata: seal({ v: 1 }),
             ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(ownerEnvelope), agentState: seal({}) } });

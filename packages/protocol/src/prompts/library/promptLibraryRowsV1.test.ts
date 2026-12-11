@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 import { PromptLibraryRecordV1Schema, PromptLibraryRowMutationV1Schema, PromptLibraryRowMutationResponseV1Schema, StoredPromptLibraryRecordV1Schema, openPromptLibraryContentV1, sealPromptLibraryContentV1 } from './promptLibraryRowsV1.js';
 import { PromptFoldersV1WriteSchema } from './promptFoldersV1.js';
@@ -16,7 +17,7 @@ describe('Prompt library Account catalog rows', () => {
     const value = migrateStackSkillRulesV1({ v: 1, rules: [] }, [entry], { kind: 'account' },
       { skillIds: new Set(['review']), nowMs: 8 });
     const record = PromptLibraryRecordV1Schema.parse({ key: 'skill-rules', value });
-    const content = sealPromptLibraryContentV1({ record, mode: 'plain', material: null });
+    const content = sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), record, mode: 'plain', material: null });
     expect(value.consumedLegacyEntryIds).toEqual(['migrated-stack:account:legacy-skill']);
     // A stored producer may add fields; only the persisted record is open, never the HTTP envelope.
     const stored = { t: 'plain', v: { ...record, futureRecord: true, value: { ...value, futureValue: true,
@@ -47,7 +48,7 @@ describe('Prompt library Account catalog rows', () => {
     expect(value.links[0]?.syncMode).toBe('manual');
     const record = PromptLibraryRecordV1Schema.parse({ key: 'external-links', value });
     const material = mode === 'plain' ? null : { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(21) };
-    const content = sealPromptLibraryContentV1({ record, mode, material });
+    const content = sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), record, mode, material });
     const mutation = PromptLibraryRowMutationV1Schema.parse({ expectedRevision: 4, content });
     const wireRecord = mutation.content?.t === 'plain' ? mutation.content.v
       : mutation.content?.t === 'encrypted' && material
@@ -69,7 +70,7 @@ describe('Prompt library Account catalog rows', () => {
     expect(opened).toEqual({ status: 'opened', record: { key: 'external-links', value: { v: 1,
       links: [{ ...link, syncMode: 'manual' }] } } });
     if (opened.status !== 'opened') throw new Error('Expected retained receipt to open');
-    const written = sealPromptLibraryContentV1({ record: opened.record, mode: 'plain', material: null });
+    const written = sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), record: opened.record, mode: 'plain', material: null });
     expect(written).not.toHaveProperty('v.value.links.0.syncMode');
   });
 
@@ -83,7 +84,7 @@ describe('Prompt library Account catalog rows', () => {
     const record = PromptLibraryRecordV1Schema.parse({ key: 'skill-rules', value: { v: 1,
       rules: rules.map(rule => ({ ...rule, skillId: 'lint' })) } });
     const material = mode === 'plain' ? null : { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(23) };
-    const content = sealPromptLibraryContentV1({ record, mode, material });
+    const content = sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), record, mode, material });
     expect(PromptLibraryRowMutationV1Schema.parse({ expectedRevision: 4, content })).toEqual({ expectedRevision: 4, content });
     const row = PromptLibraryRowReadResponseV1Schema.parse({ status: 'present', revision: 5, content });
     if (row.status !== 'present') throw new Error('Expected produced row to be present');
@@ -131,7 +132,7 @@ describe('Prompt library Account catalog rows', () => {
     const parsed = PromptLibraryRecordV1Schema.parse(record);
     const material = mode === 'plain' ? null : { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
     expect(openPromptLibraryContentV1({ key: 'folders', mode, material,
-      content: sealPromptLibraryContentV1({ record: parsed, mode, material,
+      content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), record: parsed, mode, material,
         randomBytes: length => new Uint8Array(length).fill(2) }) })).toEqual({ status: 'opened', record });
     expect(StoredPromptLibraryRecordV1Schema.parse({ ...record, future: true,
       value: { ...record.value, future: true, artifactHeadersById: {
@@ -143,7 +144,7 @@ describe('Prompt library Account catalog rows', () => {
     const retained = { key: 'folders', value: { v: 1, folders: [{ id: 'orphan', name: 'Retained', parentId: 'missing' }] } };
     expect(StoredPromptLibraryRecordV1Schema.parse(retained)).toEqual(retained);
     expect(openPromptLibraryContentV1({ key: 'folders', mode: 'plain', material: null,
-      content: sealPromptLibraryContentV1({ record: PromptLibraryRecordV1Schema.parse(retained), mode: 'plain', material: null }),
+      content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), record: PromptLibraryRecordV1Schema.parse(retained), mode: 'plain', material: null }),
     })).toEqual({ status: 'opened', record: retained });
     expect(PromptFoldersV1WriteSchema.safeParse(retained.value).success).toBe(false);
     const cyclic = { key: 'folders', value: { v: 1, folders: [
@@ -169,10 +170,10 @@ describe('Prompt library Account catalog rows', () => {
   it('keeps Plain keyless, binds encrypted content to the catalog address and refuses unavailable material', () => {
     const record = PromptLibraryRecordV1Schema.parse({ key: 'role-overrides', value: { v: 1,
       overrides: { reviewer: { roleId: 'reviewer', workspaceWrites: 'deny', instructionsOverride: 'Keep deny' } } } });
-    const plain = sealPromptLibraryContentV1({ record, mode: 'plain', material: null });
+    const plain = sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), record, mode: 'plain', material: null });
     expect(openPromptLibraryContentV1({ key: 'role-overrides', mode: 'plain', material: null, content: plain })).toEqual({ status: 'opened', record });
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(4) };
-    const encrypted = sealPromptLibraryContentV1({ record, mode: 'e2ee', material, randomBytes: length => new Uint8Array(length).fill(7) });
+    const encrypted = sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), record, mode: 'e2ee', material, randomBytes: length => new Uint8Array(length).fill(7) });
     expect(openPromptLibraryContentV1({ key: 'role-overrides', mode: 'e2ee', material, content: encrypted })).toEqual({ status: 'opened', record });
     expect(openPromptLibraryContentV1({ key: 'coding', mode: 'e2ee', material, content: encrypted })).toMatchObject({ status: 'unavailable', reason: 'invalid-stored-content' });
     expect(openPromptLibraryContentV1({ key: 'role-overrides', mode: 'e2ee', material: null, content: encrypted })).toMatchObject({ status: 'unavailable', reason: 'encryption-material-unavailable' });

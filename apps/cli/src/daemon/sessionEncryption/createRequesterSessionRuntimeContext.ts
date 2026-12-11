@@ -3,6 +3,7 @@ import type { ActiveAccountSettingsKeys } from '@/settings/accountSettings/activ
 import { randomBytes } from 'node:crypto';
 import { ApiClient } from '@/api/api';
 import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { writeQualifiedProviderAccountUsageV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -176,16 +177,17 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
   let coordinators: Awaited<ReturnType<typeof startDaemonConnectedServiceRuntime>> | null = null;
   const providerAccountUsageStore = input.providerAccountUsageStore;
   const providerAccountUsagePersistence = createProviderAccountUsagePersistenceScheduler({
-    api: { getAccountEncryptionMode: async options => {
-      return await withHome(() => api.getAccountEncryptionMode(options));
-    } }, credentials: bootstrap.credentials, now: () => Date.now(), randomBytes,
+    resolveAccountStorage: request => withHome(() => resolveCliAccountContentStorageContext({
+      ...request, signal: lifetime.signal, shouldContinue: () => !disposed && savedSecrets.readSnapshot() !== null,
+    }), lifetime.signal),
+    credentials: bootstrap.credentials, now: () => Date.now(), randomBytes,
     serverScope: bootstrap.attribution.serverId, accountScope: bootstrap.attribution.accountId,
     resolveDaySummaryMaintenance: () => {
       const maintain = coordinators?.connectedServiceQuotasCoordinator?.usageDaySummaryAdmission?.maintain;
-      return maintain ? input => withHome(() => maintain(input)) : undefined;
+      return maintain ? input => withHome(() => maintain({ ...input, signal: lifetime.signal }), lifetime.signal) : undefined;
     },
     writeQualifiedProviderAccountUsage: async request => {
-      return await withHome(() => writeQualifiedProviderAccountUsageV4(request));
+      return await withHome(() => writeQualifiedProviderAccountUsageV4({ ...request, signal: lifetime.signal }), lifetime.signal);
     },
   });
   const connectedServiceRuntimeQuotaSnapshots = new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore();

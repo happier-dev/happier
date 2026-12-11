@@ -11,7 +11,6 @@ import {
     RecordedAccountSignInRequiredSchema,
     RevokeLegacyAccountSignInsInputSchema,
 } from "@happier-dev/protocol/auth/accountSignIns";
-import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import { type Fastify } from "../../types";
 import { auth } from "@/app/auth/auth";
 import { z } from "zod/mini";
@@ -47,7 +46,7 @@ export function registerAccountSignInRoutes(app: Fastify): void {
     }, async (request, reply) => {
         const result = await listAccountSignIns(request.userId, request.authSignInId);
         const needsBlockers = request.body.includeUpgradeBlockers || request.query.includeUpgradeBlockers === "1";
-        if (!pqcWriterActivationEnabled || !needsBlockers) return reply.send(result);
+        if (!needsBlockers) return reply.send(result);
         const upgradeBlockingMachineIds = await inReadSnapshot(tx => readAccountUpgradeBlockingMachineIdsInTx(tx, request.userId));
         return reply.send({ ...result, upgradeBlockingMachineIds });
     });

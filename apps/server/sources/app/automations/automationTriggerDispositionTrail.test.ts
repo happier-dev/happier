@@ -971,9 +971,9 @@ describe("bounded 5-state trigger disposition trail", () => {
         const triggerDefaultId = "tr_d1_r6_enc_default";
         const sourceSelectorId = "33333333-3333-4333-8333-333333333333";
         const now = 1_700_000_200_000;
-        const { sealAccountScopedBlobCiphertext } = await import("@happier-dev/protocol");
+        const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import("@happier-dev/protocol");
         const encryptedCiphertext = sealAccountScopedBlobCiphertext({
-            writeRule: "predecessor",
+            writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
             kind: "automation_trigger_evidence",
             material: { type: "dataKey", machineKey: new Uint8Array(32).fill(7) },
             payload: { v: 1 },
@@ -982,7 +982,7 @@ describe("bounded 5-state trigger disposition trail", () => {
         const definitionEnvelope = JSON.stringify({
             t: "encrypted",
             c: sealAccountScopedBlobCiphertext({
-                writeRule: "predecessor",
+                writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
                 kind: "automation_trigger_definition",
                 material: { type: "dataKey", machineKey: new Uint8Array(32).fill(7) },
                 payload: { v: 1 },

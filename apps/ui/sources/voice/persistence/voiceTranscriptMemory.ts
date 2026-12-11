@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { VOICE_TRANSCRIPT_MEMORY_KV_KEY as VOICE_TRANSCRIPT_MEMORY_KEY } from '@happier-dev/protocol/account/accountJsonKv';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readLegacyVoiceTranscriptEpoch } from '@happier-dev/protocol/voice/settings/voiceSettingsPersistence';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -9,7 +10,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 
 // Forget applies across carriers in the captured Home/Account, as the 0.2 epoch did.
 // The existing Account KV owner supplies encryption, currentness and revision CAS.
-export const VOICE_TRANSCRIPT_MEMORY_KEY = 'voice:transcript-memory:v1';
+export { VOICE_TRANSCRIPT_MEMORY_KEY };
 const memorySchema = z.strictObject({ v: z.literal(1), epoch: z.number().check(z.int(), z.nonnegative()) });
 const storedMemorySchema = createStoredReadSchema(memorySchema);
 

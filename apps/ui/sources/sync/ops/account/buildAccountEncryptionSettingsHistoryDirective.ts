@@ -1,5 +1,5 @@
 import type { AccountEncryptionMigrateSettingsHistoryDirective, AccountEncryptionMigrateSettingsHistoryInventoryPage } from '@happier-dev/protocol/account/encryptionMigrate';
-import { sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openAccountSettingsStoredContent } from '@/sync/domains/settings/accountSettingsNormalization';
 import { deriveSettingsSecretsKeySet, unsealSecretsDeepWithKeysForPlainStorage } from '@/sync/encryption/secretSettings';
 import { HappyError } from '@/utils/errors/errors';
@@ -16,7 +16,7 @@ export function accountEncryptionSettingsHistoryUnavailable(): HappyError {
 export function buildAccountEncryptionSettingsHistoryDirective(params: Readonly<{
     candidates: readonly AccountEncryptionSettingsHistoryMigrationCandidate[];
     target: Readonly<{ mode: 'plain'; material: AccountScopedCryptoMaterial | null }>
-        | Readonly<{ mode: 'e2ee'; material: AccountScopedCryptoMaterial; randomBytes(length: number): Uint8Array }>;
+        | Readonly<{ mode: 'e2ee'; material: AccountScopedCryptoMaterial; writePolicy: AdmittedAccountWritePolicy; randomBytes(length: number): Uint8Array }>;
 }>): AccountEncryptionMigrateSettingsHistoryDirective | undefined {
     if (params.candidates.length === 0) return undefined;
     const target = params.target;
@@ -31,7 +31,7 @@ export function buildAccountEncryptionSettingsHistoryDirective(params: Readonly<
             return { version: row.version, expectedContent: row.content,
                 content: opened.raw === null ? null : target.mode === 'plain'
                     ? { t: 'plain' as const, v: unsealSecretsDeepWithKeysForPlainStorage(opened.raw, readKeys) }
-                    : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+                    : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: target.writePolicy, kind: 'account_settings',
                         material: target.material, payload: opened.raw, randomBytes: target.randomBytes }) } };
         }) };
     } catch {

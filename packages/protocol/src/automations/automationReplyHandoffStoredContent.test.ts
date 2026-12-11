@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
 import {
   AutomationConversationReplyContextStoredV1Schema,
   MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES,
@@ -162,7 +162,7 @@ describe('Automation reply-handoff stored content', () => {
     const encryptedNoHandoffResultEnvelope = {
       t: 'encrypted' as const,
       c: sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'automation_run_result',
         material,
         payload: { v: 1, correspondence: noHandoffCorrespondence, result },
@@ -190,14 +190,14 @@ describe('Automation reply-handoff stored content', () => {
       mode: 'e2ee',
       correspondence,
       result,
-      writeRule: 'predecessor', material,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material,
       randomBytes: deterministicRandomBytes,
     });
     const contextEnvelope = sealAutomationConversationReplyContextStoredEnvelopeV1({
       mode: 'e2ee',
       correspondence: replyContextOccurrenceCorrespondence,
       opaqueContext,
-      writeRule: 'predecessor', material,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material,
       randomBytes: deterministicRandomBytes,
     });
 

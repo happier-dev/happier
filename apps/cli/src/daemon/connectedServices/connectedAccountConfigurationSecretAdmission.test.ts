@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -146,7 +147,7 @@ function mockHomeGet(resources: readonly SavedSecretResourceMaterialV1[], record
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
     if (path === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/configurations`) return { status: 200, data: {
       status: 'present', revision: 1,
-      content: sealConnectedAccountCatalogContentV1({ mode: 'plain', material: null, record }),
+      content: sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record }),
     } };
     if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
     if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };

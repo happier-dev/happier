@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
   EXTERNAL_SESSION_OPERATION_PRESENTATION_METADATA_KEY,
   EXTERNAL_SESSION_OPERATION_TIMELINES_V1,
@@ -476,6 +477,7 @@ describe('external-session operation progress producer selection', () => {
       });
       await writeExternalSessionOperationRecord(activeServerDir, record, { accountScope });
       const fields = buildSessionMetadataEnvelopeFields({
+        writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }),
         credentials: credentialsA, accountEncryptionMode: mode, metadata: {}, agentState: null,
         ...(encryption
           ? { storedContentMode: 'e2ee' as const, encryptionKey: encryption.secret, encryptionVariant: 'legacy' as const }

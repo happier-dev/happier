@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { describe, expect, it, vi } from 'vitest';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from './providerAccountUsagePrimitives.js';
 import { sealProviderAccountUsageSnapshot } from './accountUsage.js';
@@ -191,7 +192,7 @@ describe('opened accepted provider history', () => {
         }) };
       });
       const entries = expectedEntries.map(({ id, observedAtMs, snapshot }) => {
-        const sealed = sealProviderAccountUsageSnapshot({ material: sealingMaterial, snapshot,
+        const sealed = sealProviderAccountUsageSnapshot({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: sealingMaterial, snapshot,
           randomBytes: length => new Uint8Array(length).fill(++nonce) });
         return { id, observedAtMs, record: { metadata: { ...metadata, fetchedAt: observedAtMs }, sources: [],
           content: { t: 'encrypted' as const, c: sealed.ciphertext, subscription: sealed.subscription,
@@ -247,7 +248,7 @@ describe('opened accepted provider history', () => {
   it.each(['plain', 'e2ee'] as const)('retains a user price without inventing provider subscription evidence in %s mode', accountMode => {
     const { subscription: _subscription, ...withoutSubscription } = snapshot;
     const price = { amount: 1.23, currency: 'USD', enteredAtMs: 100 };
-    const sealed = sealProviderAccountUsageSnapshot({ material, snapshot: withoutSubscription, randomBytes: n => new Uint8Array(n).fill(3) });
+    const sealed = sealProviderAccountUsageSnapshot({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, snapshot: withoutSubscription, randomBytes: n => new Uint8Array(n).fill(3) });
     const content = accountMode === 'plain' ? { t: 'plain' as const, v: withoutSubscription }
       : { t: 'encrypted' as const, c: sealed.ciphertext, subscription: sealed.subscription, recoveryCreditDetails: sealed.recoveryCreditDetails };
     const record = { content, metadata, sources: [] };
@@ -369,13 +370,13 @@ describe('opened accepted provider history', () => {
         { kind: 'list', amount: 20, currency: 'USD', period: { startAtMs: 0, endAtMs: 200 }, source: { kind: 'published', id: 'https://example.test/pricing', version: 'test-vector-v1' }, effectiveAtMs: 0, asOfMs: 100 },
       ] } });
     expect(openProviderAccountUsageRecordV4({ recordId: priced.recordId, accountMode: 'plain', record: { content: { t: 'plain', v: priced }, metadata, sources: [] } })).toEqual(priced);
-    const sealed = sealProviderAccountUsageSnapshot({ snapshot: priced, material, randomBytes: length => new Uint8Array(length).fill(2) });
+    const sealed = sealProviderAccountUsageSnapshot({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), snapshot: priced, material, randomBytes: length => new Uint8Array(length).fill(2) });
     expect(openProviderAccountUsageRecordV4({ recordId: priced.recordId, accountMode: 'e2ee', material, record: { content: { t: 'encrypted', c: sealed.ciphertext, subscription: sealed.subscription, recoveryCreditDetails: sealed.recoveryCreditDetails }, metadata, sources: [] } })).toEqual(priced);
   });
   it('refuses mode mismatch, wrong-key and tampered subscription rather than returning empty history', () => {
     const plain = { content: { t: 'plain' as const, v: snapshot }, metadata, sources: [] };
     expect(() => openProviderAccountUsageRecordV4({ recordId: snapshot.recordId, accountMode: 'e2ee', material, record: plain })).toThrow();
-    const sealed = sealProviderAccountUsageSnapshot({ snapshot, material, randomBytes: length => new Uint8Array(length).fill(2) });
+    const sealed = sealProviderAccountUsageSnapshot({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), snapshot, material, randomBytes: length => new Uint8Array(length).fill(2) });
     const record = { content: { t: 'encrypted' as const, c: sealed.ciphertext, subscription: sealed.subscription }, metadata, sources: [] };
     expect(() => openProviderAccountUsageRecordV4({ recordId: snapshot.recordId, accountMode: 'plain', record })).toThrow();
     expect(() => openProviderAccountUsageRecordV4({ recordId: snapshot.recordId, accountMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(8) }, record })).toThrow();

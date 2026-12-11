@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { DeploymentEnvironmentCreateActionResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { installCopyDataProvider } from './copyEnvironment.installedHost.testkit';
@@ -1197,7 +1198,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             const material = credentials.encryption;
             if (!material) throw new Error('Duplicate fixture requires E2EE Account material');
             const seal = (kind: 'credential' | 'configuration', payload: unknown) =>
-                sealQualifiedConnectedAccountContentEnvelope({ kind, payload, material, accountMode: 'e2ee',
+                sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind, payload, material, accountMode: 'e2ee',
                     randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) });
             await runWithServerHttpBaseUrl(home.baseUrl, async () => {
                 await mutateQualifiedConnectedAccountCredentialV4({ token: home.token, mutation: {

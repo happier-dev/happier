@@ -17,6 +17,7 @@ import {
   ProviderConnectionIdSchema,
 } from '@happier-dev/protocol';
 import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 const HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY =
   'HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_V1_JSON';
@@ -1306,10 +1307,7 @@ describe('sessionRunnerRespawnDescriptor', () => {
       machineKey: new Uint8Array(32).fill(7),
     };
 
-    const descriptor = (buildSessionRunnerRespawnDescriptorV1FromSpawnOptions as unknown as (
-      spawnOptions: SpawnSessionOptions,
-      options?: { encryptionMaterial?: typeof credentials },
-    ) => ReturnType<typeof buildSessionRunnerRespawnDescriptorV1FromSpawnOptions>)(
+    const descriptor = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
       {
         directory: '/tmp/repo',
         backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
@@ -1327,7 +1325,10 @@ describe('sessionRunnerRespawnDescriptor', () => {
         },
       } satisfies SpawnSessionOptions,
       {
-        encryptionMaterial: credentials,
+        accountContent: {
+          material: credentials,
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        },
       },
     );
 
@@ -1351,10 +1352,7 @@ describe('sessionRunnerRespawnDescriptor', () => {
     });
     expect(descriptor?.environmentVariables).not.toHaveProperty('OPENAI_API_KEY');
 
-    const restored = (buildSpawnSessionOptionsFromRespawnDescriptorV1 as unknown as (
-      descriptor: NonNullable<ReturnType<typeof buildSessionRunnerRespawnDescriptorV1FromSpawnOptions>>,
-      options?: { encryptionMaterial?: typeof credentials },
-    ) => SpawnSessionOptions)(descriptor!, {
+    const restored = buildSpawnSessionOptionsFromRespawnDescriptorV1(descriptor!, {
       encryptionMaterial: credentials,
     });
     expect(restored).toMatchObject({

@@ -1,12 +1,11 @@
-import { assertProviderAccountUsagePageProjectionIdentityV1, ConnectedServiceQuotaGetInputV1Schema, openProviderAccountUsageRecordV4, openProviderAccountUsageHistoryPageV4, projectProviderAccountUsageQuotaReadV1, ProviderAccountUsageReadErrorV1, selectProviderAccountUsageHistoryEntriesV1, type ConnectedServiceQuotaGetInputV1, type ConnectedServiceQuotaGetResultV1, type ProviderAccountUsageHistoryWitnessV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
+import { assertProviderAccountUsagePageProjectionIdentityV1, ConnectedServiceQuotaGetInputV1Schema, createProviderAccountUsageRecoveryReader, openProviderAccountUsageRecordV4, openProviderAccountUsageHistoryPageV4, projectProviderAccountUsageQuotaReadV1, ProviderAccountUsageReadErrorV1, selectProviderAccountUsageHistoryEntriesV1, type ConnectedServiceQuotaGetInputV1, type ConnectedServiceQuotaGetResultV1, type ProviderAccountUsageHistoryWitnessV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { openProviderAccountUsagePageProjectionReadV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjectionCrypto';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { StoredCredentials } from '@/persistence';
 import type { UsagePacingTargetsV1 } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
 import { resolveQualifiedProviderAccountUsageSourceV4, readQualifiedProviderAccountUsageRecordV4, readQualifiedProviderAccountUsageHistoryV4, requestQualifiedProviderAccountUsageHistoryV4, type QualifiedProviderAccountUsageHeadV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
-import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import type { PendingResetStartsReadInputV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { evaluatePendingResetStartReadinessV1 } from '@happier-dev/protocol/sessions/pending/pendingResetStartReadinessV1';
@@ -20,6 +19,9 @@ import { readQualifiedProviderAccountUsageDaySummariesV4 } from '@/api/client/qu
 export type ProviderAccountUsageReadOptions = Readonly<{
   credentials: StoredCredentials;
   accountMode: 'plain' | 'e2ee';
+  material?: AccountScopedContentCryptoMaterial;
+  readPredecessorHistory?: Parameters<typeof createProviderAccountUsageRecoveryReader>[0];
+  recoveryReader?: UsageRecoveryReader;
   readEnteredMonthlyPrice?: () => Promise<import('@happier-dev/protocol/connect/accountSubscription').ProviderAccountSubscriptionMonthlyPriceV1 | undefined>;
   signal?: AbortSignal;
   nowMs?: number;
@@ -37,14 +39,28 @@ export type ProviderAccountUsageReadOptions = Readonly<{
   authorizePendingReadRequest?: (request: Readonly<{ method: 'POST'; path: string; body: PendingResetStartsReadInputV1 }>) => Readonly<Record<string, string>> | null;
 }>;
 
-function resolveQuotaReadMaterial({ accountMode, credentials }: ProviderAccountUsageReadOptions): AccountScopedCryptoMaterial | undefined {
-  if (accountMode === 'plain') return undefined;
-  const material = resolveCliAccountScopedPredecessorMaterial(credentials);
+function resolveQuotaReadMaterial(options: ProviderAccountUsageReadOptions): AccountScopedContentCryptoMaterial | undefined {
+  if (options.accountMode === 'plain') return undefined;
+  const material = options.material;
   if (!material) throw new AccountEncryptionMaterialUnavailableError();
   return material;
 }
 
+type UsageRecoveryReader = ReturnType<typeof createProviderAccountUsageRecoveryReader>;
+type UsageReadScope = ProviderAccountUsageReadOptions & Readonly<{ recoveryReader: UsageRecoveryReader }>;
+
+async function withUsageRecovery<T>(options: ProviderAccountUsageReadOptions, run: (scope: UsageReadScope) => Promise<T>): Promise<T> {
+  if (options.recoveryReader) return await run({ ...options, recoveryReader: options.recoveryReader });
+  const recoveryReader = createProviderAccountUsageRecoveryReader(options.readPredecessorHistory);
+  try { return await run({ ...options, recoveryReader }); }
+  finally { recoveryReader.dispose(); }
+}
+
 export async function readProviderAccountUsageQuotaV4(input: ConnectedServiceQuotaGetInputV1, options: ProviderAccountUsageReadOptions): Promise<ConnectedServiceQuotaGetResultV1> {
+  return await withUsageRecovery(options, scope => readProviderAccountUsageQuota(input, scope));
+}
+
+async function readProviderAccountUsageQuota(input: ConnectedServiceQuotaGetInputV1, options: UsageReadScope): Promise<ConnectedServiceQuotaGetResultV1> {
   const request = ConnectedServiceQuotaGetInputV1Schema.parse(input);
   await options.assertCurrent?.();
   const transport = { token: options.credentials.token, signal: options.signal, authorizeRequest: options.authorizeRequest,
@@ -65,15 +81,17 @@ export async function readProviderAccountUsageQuotaV4(input: ConnectedServiceQuo
         const page = await readQualifiedProviderAccountUsageHistoryV4({ ...transport, query: { recordId, history } });
         await options.assertCurrent?.();
         if (!page) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
-        return openProviderAccountUsageHistoryPageV4({ recordId, accountMode: options.accountMode, material, page });
+        return await options.recoveryReader.open(predecessorHistory =>
+          openProviderAccountUsageHistoryPageV4({ recordId, accountMode: options.accountMode, material, page, predecessorHistory }));
       };
       if (request.history) return readPage(request.history);
       const projection = request.projection!;
       const response = await requestQualifiedProviderAccountUsageHistoryV4({ ...transport, query: { recordId, projection } });
       await options.assertCurrent?.();
       if (!response) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
-      const stored = openProviderAccountUsagePageProjectionReadV1({ recordId, accountMode: options.accountMode, material, value: response.data,
-        completeOnly: true });
+      const stored = await options.recoveryReader.open(predecessorHistory => openProviderAccountUsagePageProjectionReadV1({
+        recordId, accountMode: options.accountMode, material, value: response.data, completeOnly: true, predecessorHistory,
+      }));
       if (stored.projection && stored.opened) {
         assertProviderAccountUsagePageProjectionIdentityV1({ recordId, stored: stored.projection, opened: stored.opened });
         if (stored.opened.range.startAtMs <= range.startAtMs) {
@@ -101,7 +119,9 @@ export async function readProviderAccountUsageQuotaV4(input: ConnectedServiceQuo
   await options.assertCurrent?.();
   const enteredMonthlyPrice = record ? await options.readEnteredMonthlyPrice?.() : undefined;
   await options.assertCurrent?.();
-  const current = record && resolution ? openProviderAccountUsageRecordV4({ recordId: resolution.recordId, enteredMonthlyPrice, accountMode: options.accountMode, material, record }) : null;
+  const current = record && resolution ? await options.recoveryReader.open(predecessorHistory => openProviderAccountUsageRecordV4({
+    recordId: resolution.recordId, enteredMonthlyPrice, accountMode: options.accountMode, material, record, predecessorHistory,
+  })) : null;
   if (current && resolution && current.recordKey.accountSubjectId !== resolution.providerAccountId) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
   const history = await historyRead;
   if (history?.ok === false) throw history.error;
@@ -110,8 +130,10 @@ export async function readProviderAccountUsageQuotaV4(input: ConnectedServiceQuo
   const { nowMs, waitingWork } = pendingRead
     ? await readWaitingWork(await pendingRead, current, options)
     : { nowMs: options.nowMs ?? Date.now(), waitingWork: undefined };
-  const daySummaries = range && resolution ? summaryRead.map(summary => openProviderAccountUsageDaySummaryV1({ recordId: resolution.recordId,
-    dayStartAtMs: summary.dayStartAtMs, accountMode: options.accountMode, material, content: summary.content })) : undefined;
+  const daySummaries = range && resolution ? await options.recoveryReader.open(predecessorHistory => summaryRead.map(summary =>
+    openProviderAccountUsageDaySummaryV1({ recordId: resolution.recordId, dayStartAtMs: summary.dayStartAtMs,
+      accountMode: options.accountMode, material, content: summary.content, predecessorHistory }))) : undefined;
+  await options.assertCurrent?.();
   return projectProviderAccountUsageQuotaReadV1({ input: request, current, daySummaries,
     history: page ?? (request.history ? { entries: [], nextCursor: null } : undefined),
     nowMs, targets: options.targets, waitingWork });
@@ -169,7 +191,10 @@ export async function readProviderAccountUsageHistoryWitnessV4(input: Readonly<{
     requestPurpose: 'connected-accounts:quota-qualification' });
   await options.assertCurrent?.();
   if (!page) return null;
-  const opened = openProviderAccountUsageHistoryPageV4({ recordId: input.recordId, accountMode: options.accountMode, material: resolveQuotaReadMaterial(options), page });
+  const opened = await withUsageRecovery(options, scope => scope.recoveryReader.open(predecessorHistory => openProviderAccountUsageHistoryPageV4({
+    recordId: input.recordId, accountMode: options.accountMode, material: resolveQuotaReadMaterial(options), page, predecessorHistory,
+  })));
+  await options.assertCurrent?.();
   const entry = opened.entries.find(entry => entry.id === input.witness.id && entry.observedAtMs === input.witness.observedAtMs);
   if (!entry && opened.entries.length) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
   return entry?.snapshot ?? null;

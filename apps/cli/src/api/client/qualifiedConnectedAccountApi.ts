@@ -4,12 +4,13 @@ import axios from '@/api/client/credentialAxios';
 import { readTracedExternalActionRootRequestId } from '@/daemon/externalActions/externalActionPhase';
 import { classifyActionTransportFailure } from './classifyServerEndpointError';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { buildQualifiedProviderAccountUsageHistoryPathV4, type QualifiedProviderAccountUsageHistoryRequestV4Schema, QualifiedProviderAccountUsageHistoryResponseV4Schema, openProviderAccountUsageRecordV4 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
+import { createProviderAccountUsageRecoveryReader, buildQualifiedProviderAccountUsageHistoryPathV4, type QualifiedProviderAccountUsageHistoryRequestV4Schema, QualifiedProviderAccountUsageHistoryResponseV4Schema, openProviderAccountUsageRecordV4 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { openSealedProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
 import { serializeProviderAccountUsageSnapshotMaterialV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { mergeProviderAccountSubscription } from '@happier-dev/protocol/connect/accountSubscription';
 import { ProviderAccountUsageDaySummaryReadV1Schema, ProviderAccountUsageDaySummaryResponseV1Schema, ProviderAccountUsageDaySummaryWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { QualifiedConnectedAccountCredentialDeleteResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ManagedResourceDependencyV1 } from '@happier-dev/protocol';
 import type { QualifiedConnectedAccountLegacyPeerClass } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -1032,7 +1033,9 @@ export async function writeQualifiedProviderAccountUsageV4(
         write: unknown;
         signal?: AbortSignal;
         /** Local opening material only; never part of the HTTP write. */
-        material?: AccountScopedCryptoMaterial;
+        material?: AccountScopedContentCryptoMaterial;
+        readPredecessorHistory?: () => Promise<RecoverySelectedResealHistory | null>;
+        recoveryReader?: ReturnType<typeof createProviderAccountUsageRecoveryReader>;
     }>,
 ) {
     const write = QualifiedProviderAccountUsageWriteV4Schema.parse(
@@ -1070,8 +1073,13 @@ export async function writeQualifiedProviderAccountUsageV4(
         const snapshot = write.snapshot ?? (write.sealedPayload && params.material
             ? openSealedProviderAccountUsageSnapshot({ material: params.material, sealed: write.sealedPayload }) : null);
         if (!snapshot) throw error;
-        const current = openProviderAccountUsageRecordV4({ recordId: write.recordId, record,
-            accountMode: write.payloadMode === 'plain_json_v1' ? 'plain' : 'e2ee', material: params.material });
+        const recovery = params.recoveryReader ?? createProviderAccountUsageRecoveryReader(params.readPredecessorHistory);
+        const current = await recovery.open(predecessorHistory => openProviderAccountUsageRecordV4({ recordId: write.recordId,
+            record, accountMode: write.payloadMode === 'plain_json_v1' ? 'plain' : 'e2ee', material: params.material, predecessorHistory,
+        })).catch(() => {
+            params.signal?.throwIfAborted();
+            throw error;
+        }).finally(() => { if (!params.recoveryReader) recovery.dispose(); });
         if (!current || record.metadata.status !== write.status || current.fetchedAtMs < (write.fetchedAt ?? snapshot.fetchedAtMs)
             || serializeProviderAccountUsageSnapshotMaterialV1(current) !== serializeProviderAccountUsageSnapshotMaterialV1(snapshot)
             || JSON.stringify(mergeProviderAccountSubscription(current.subscription, snapshot.subscription)) !== JSON.stringify(current.subscription)) throw error;

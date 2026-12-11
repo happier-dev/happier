@@ -33,7 +33,10 @@ import {
   promoteSessionMarkerPid,
   writeSessionMarker,
 } from '../sessionRegistry';
-import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } from '../processSupervision/sessionRunnerRespawnDescriptor';
+import {
+  buildSessionRunnerRespawnDescriptorV1FromSpawnOptions,
+  resolveSessionRunnerRespawnAccountContent,
+} from '../processSupervision/sessionRunnerRespawnDescriptor';
 import { promoteTrackedSessionPidCustody } from './promoteTrackedSessionPidCustody';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import {
@@ -862,24 +865,26 @@ export function createOnHappySessionWebhook(params: Readonly<{
       }
 
       const storedCredentials =
-        trackedForPid?.startedBy === 'daemon' && trackedForPid.spawnOptions
+        !params.deviceLocalSecretStorage && trackedForPid?.startedBy === 'daemon' && trackedForPid.spawnOptions?.environmentVariables
           ? await readCredentialsFn().catch(() => null)
           : null;
       await awaitTrackedMarkerPromotion();
       const knownVendorResumeId =
         await inferKnownVendorResumeId(currentSessionMarkerPid);
       await awaitTrackedMarkerPromotion();
+      const spawnOptions = trackedForPid?.startedBy === 'daemon' ? trackedForPid.spawnOptions : undefined;
+      const accountContent = spawnOptions
+        ? await resolveSessionRunnerRespawnAccountContent(spawnOptions, storedCredentials, params.deviceLocalSecretStorage)
+        : undefined;
       const respawn =
-        trackedForPid?.startedBy === 'daemon' && trackedForPid.spawnOptions
+        spawnOptions
           ? buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
-              trackedForPid.spawnOptions,
+              spawnOptions,
               {
                 ...(params.deviceLocalSecretStorage
                   ? { deviceLocalSecretStorage: params.deviceLocalSecretStorage }
                   : {}),
-                ...(storedCredentials?.encryption
-                  ? { encryptionMaterial: storedCredentials.encryption }
-                  : {}),
+                ...(accountContent ? { accountContent } : {}),
                 ...(knownVendorResumeId ? { vendorResumeId: knownVendorResumeId } : {}),
               },
             )

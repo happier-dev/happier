@@ -4,12 +4,12 @@ import { AccountPetCreateResponseV1Schema, AccountPetDeleteResponseV1Schema, Acc
     PetAssetMediaTypeV1Schema, type AccountPetCreateRequestV1,
     type AccountPetLibraryEntryV1, type PetAssetMediaTypeV1 } from '@happier-dev/protocol/pets/accountLibrary';
 import { validateAccountPetCreateRequestV1 } from '@happier-dev/protocol/pets/accountPetCreateValidation';
-import { openAccountPetSpritesheetV1, openAccountPetStoredEntryForModeV1, sealAccountPetPackageV1,
-    type AccountPetEntryOpenModeV1 } from '@happier-dev/protocol/pets/accountPetEncryptionV1';
+import { createAccountPetLibraryReaderV1, sealAccountPetPackageV1 } from '@happier-dev/protocol/pets/accountPetEncryptionV1';
 import { findMatchingAccountPetV1 } from '@happier-dev/protocol/pets/portablePetV1';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { inspectPetAtlasImage } from '@/sync/domains/pets/inspectPetAtlasImage';
-import { resolveAccountPetReadAdmission } from '@/sync/domains/pets/resolveAccountPetReadAdmission';
+import { resolveAccountPetReadAdmission, type AccountPetReadOptions } from '@/sync/domains/pets/resolveAccountPetReadAdmission';
 
 import {
     AccountPetsListResponseSchema,
@@ -29,17 +29,17 @@ const UNAVAILABLE = { ok: false, errorCode: 'custom_pet_sync_unavailable', error
 
 export async function listAccountPets(
     credentials: AuthCredentials,
-    options: Readonly<{ request?: ServerFetch }> = {},
+    options: AccountPetReadOptions = {},
 ): Promise<OpenedAccountPetsListResponse> {
     const request = options.request ?? serverFetch;
-    const admission = await resolveAccountPetReadAdmission(credentials, options.request ? { request: options.request } : {});
+    const admission = await resolveAccountPetReadAdmission(credentials, options);
     if (admission.status === 'unavailable') return UNAVAILABLE;
-    return readOpenedAccountPets(credentials, admission.account, request);
+    return readOpenedAccountPets(credentials, admission.account, request, options.signal);
 }
 
 async function readOpenedAccountPets(
     credentials: AuthCredentials,
-    account: AccountPetEntryOpenModeV1,
+    account: AccountScopedStorageContext,
     request: ServerFetch,
     signal?: AbortSignal,
 ): Promise<OpenedAccountPetsListResponse> {
@@ -57,8 +57,12 @@ async function readOpenedAccountPets(
     }
     if (!parsed.ok) return parsed;
     // A mode mismatch or an entry that fails to open settles missing, so faces keep their seeded fallback.
-    const pets = parsed.pets.flatMap(entry => openAccountPetStoredEntryForModeV1(entry, account) ?? []);
-    return { ok: true, pets };
+    const reader = createAccountPetLibraryReaderV1(account, account.readPredecessorHistory);
+    try {
+        const opened = await Promise.all(parsed.pets.map(entry => reader.openEntry(entry)));
+        signal?.throwIfAborted();
+        return { ok: true, pets: opened.filter(pet => pet !== null) };
+    } finally { reader.dispose(); }
 }
 
 /**
@@ -67,8 +71,8 @@ async function readOpenedAccountPets(
  * the Account envelope, because the Home sees only ciphertext.
  */
 export async function createAccountPet(credentials: AuthCredentials, input: AccountPetCreateRequestV1,
-    options: Readonly<{ request: ServerFetch; signal?: AbortSignal }>): Promise<AccountPetCreateResult> {
-    const admission = await resolveAccountPetReadAdmission(credentials, { request: options.request, usage: 'fresh-authority' });
+    options: AccountPetReadOptions & Readonly<{ request: ServerFetch }>): Promise<AccountPetCreateResult> {
+    const admission = await resolveAccountPetReadAdmission(credentials, { ...options, usage: 'fresh-authority' });
     options.signal?.throwIfAborted();
     if (admission.status === 'unavailable') return UNAVAILABLE;
     let body: unknown = input;
@@ -84,7 +88,7 @@ export async function createAccountPet(credentials: AuthCredentials, input: Acco
             const existing = findMatchingAccountPetV1(library.pets, { kind: 'digest', digest: validated.packageDigest });
             if (existing) return { ok: true, pet: existing, reused: true };
         }
-        const sealed = sealAccountPetPackageV1({ validated, material: admission.account.material, randomBytes: getRandomBytes });
+        const sealed = sealAccountPetPackageV1({ validated, material: admission.account.material, writePolicy: admission.account.writePolicy, randomBytes: getRandomBytes });
         if (!sealed.ok) return { ok: false, errorCode: sealed.errorCode, error: sealed.error, details: { reason: sealed.reason } };
         body = sealed.request;
     }
@@ -94,16 +98,19 @@ export async function createAccountPet(credentials: AuthCredentials, input: Acco
     }, { includeAuth: false, retry: 'none' });
     const result = AccountPetCreateResponseV1Schema.parse(await response.json());
     if (!result.ok) return result;
-    const pet = openAccountPetStoredEntryForModeV1(result.pet, admission.account);
-    if (!pet) return { ok: false, errorCode: 'internal_error', error: 'account_pet_unopenable' };
-    return { ok: true, pet, ...(result.reused ? { reused: true as const } : {}) };
+    const reader = createAccountPetLibraryReaderV1(admission.account, admission.account.readPredecessorHistory);
+    try {
+        const pet = await reader.openEntry(result.pet);
+        options.signal?.throwIfAborted();
+        if (!pet) return { ok: false, errorCode: 'internal_error', error: 'account_pet_unopenable' };
+        return { ok: true, pet, ...(result.reused ? { reused: true as const } : {}) };
+    } finally { reader.dispose(); }
 }
 
 /** Renderer and template authoring read the same authenticated Account asset. */
 export async function readAccountPetSpritesheet(credentials: AuthCredentials, accountPetId: string,
-    options: Readonly<{
+    options: AccountPetReadOptions & Readonly<{
         request: ServerFetch;
-        signal?: AbortSignal;
         /** The opened entry's spritesheet; E2EE Accounts bind the decrypted bytes to it. */
         expected?: Readonly<{ mediaType: PetAssetMediaTypeV1; digest: string }>;
     }>): Promise<
@@ -111,7 +118,7 @@ export async function readAccountPetSpritesheet(credentials: AuthCredentials, ac
         | Readonly<{ ok: false; errorCode: string; error: string }>
     > {
     const request: ServerFetch = (path, init, requestOptions) => options.request(path, { ...init, signal: options.signal }, requestOptions);
-    const admission = await resolveAccountPetReadAdmission(credentials, { request });
+    const admission = await resolveAccountPetReadAdmission(credentials, { ...options, request });
     options.signal?.throwIfAborted();
     if (admission.status === 'unavailable') return { ok: false, errorCode: admission.reason, error: admission.reason };
     if (admission.account.mode === 'e2ee' && !options.expected) return UNAVAILABLE;
@@ -124,10 +131,12 @@ export async function readAccountPetSpritesheet(credentials: AuthCredentials, ac
         return { ok: false, errorCode: 'invalid_result', error: 'invalid_result' };
     }
     if (admission.account.mode === 'e2ee' && options.expected) {
-        const bytes = openAccountPetSpritesheetV1({
-            ciphertext: new Uint8Array(await response.arrayBuffer()), material: admission.account.material, expected: options.expected,
-        });
-        return bytes ? { ok: true, mediaType: options.expected.mediaType, bytes } : UNAVAILABLE;
+        const reader = createAccountPetLibraryReaderV1(admission.account, admission.account.readPredecessorHistory);
+        try {
+            const bytes = await reader.openSpritesheet({ ciphertext: new Uint8Array(await response.arrayBuffer()), expected: options.expected });
+            options.signal?.throwIfAborted();
+            return bytes ? { ok: true, mediaType: options.expected.mediaType, bytes } : UNAVAILABLE;
+        } finally { reader.dispose(); }
     }
     const mediaType = PetAssetMediaTypeV1Schema.safeParse(response.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase());
     if (!mediaType.success) return { ok: false, errorCode: 'invalid_result', error: 'invalid_result' };

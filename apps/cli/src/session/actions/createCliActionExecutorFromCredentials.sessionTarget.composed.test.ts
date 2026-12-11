@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios, { AxiosError } from 'axios';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -98,6 +99,7 @@ describe('original CLI Session Action delivery', () => {
                     randomBytes: length => new Uint8Array(length).fill(22) })).toString('base64'),
                 ...(owner ? { share: null, machineId: 'alice-machine',
                     ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                         material: credentials.encryption, ownerMetadata: { v: 1 },
                         randomBytes: length => new Uint8Array(length).fill(23),
                     }) }

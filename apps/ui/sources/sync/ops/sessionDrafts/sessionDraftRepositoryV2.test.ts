@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import { describe, expect, it, vi } from 'vitest';
 import {
     canonicalSessionDraftAddressV2,
@@ -83,7 +84,7 @@ function createRemote(address: SessionDraftAddressV2) {
 describe('session draft repository V2 addresses', () => {
     it.each(['plain', 'e2ee'] as const)('opens only changed records when refreshing a 95-draft collection in the same cipher lifetime (%s)', async (accountMode) => {
         const cipher = createSessionDraftCipher({
-            accountMode, accountCryptoMaterial: accountMode === 'plain' ? null : { type: 'dataKey', machineKey: new Uint8Array(32).fill(42) },
+            accountStorage: createSessionDraftAccountStorageFixture(accountMode, { type: 'dataKey', machineKey: new Uint8Array(32).fill(42) }),
             getSessionContext: () => null, randomBytes: length => new Uint8Array(length),
         });
         const author = createSessionDraftRepository({ storage: createMemoryStorage(), scope, cipher, syncEnabled: false });
@@ -125,7 +126,7 @@ describe('session draft repository V2 addresses', () => {
         expect(opens).toBe(96);
         expect(repository.listNewSessionDraftProjections(scope)[1]).toBe(before[1]);
         // A replacement cipher must revalidate even an unchanged server revision.
-        const replacement = createSessionDraftCipher({ accountMode: 'e2ee', accountCryptoMaterial: null,
+        const replacement = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('e2ee'),
             getSessionContext: () => null, randomBytes: length => new Uint8Array(length) });
         repository.configure({ scope, cipher: replacement, transport, syncEnabled: true });
         await expect(repository.ensureSessionDraftRepositoryHydrated(scope)).rejects.toThrow('Unable to open');
@@ -135,7 +136,7 @@ describe('session draft repository V2 addresses', () => {
         const address = { kind: 'newSession' as const, draftId: '00000000-0000-4000-8000-000000000991' };
         const remote = createRemote(address);
         const cipher = createSessionDraftCipher({
-            accountMode: 'plain', accountCryptoMaterial: null,
+            accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => null, randomBytes: length => new Uint8Array(length),
         });
         const author = createSessionDraftRepository({ storage: createMemoryStorage(), scope, transport: remote.transport, cipher, syncEnabled: true });
@@ -684,7 +685,7 @@ describe('session draft repository V2 addresses', () => {
             scope,
             transport: remote.transport,
             cipher: createSessionDraftCipher({
-                accountMode: 'plain', accountCryptoMaterial: null, getSessionContext: () => null,
+                accountStorage: createSessionDraftAccountStorageFixture('plain'), getSessionContext: () => null,
                 randomBytes: (length) => new Uint8Array(length),
             }),
             syncEnabled: true,
@@ -753,7 +754,7 @@ describe('session draft repository V2 addresses', () => {
         const address = { kind: 'newSession', draftId: '00000000-0000-4000-8000-000000000010' } as const;
         const remote = createRemote(address);
         const cipher = createSessionDraftCipher({
-            accountMode: 'plain', accountCryptoMaterial: null, getSessionContext: () => null,
+            accountStorage: createSessionDraftAccountStorageFixture('plain'), getSessionContext: () => null,
             randomBytes: (length) => new Uint8Array(length),
         });
         const create = () => createSessionDraftRepository({
@@ -798,7 +799,7 @@ describe('session draft repository V2 addresses', () => {
             storage: createMemoryStorage(), scope,
             transport: { ...remote.transport, mutate: async () => { throw new SessionDraftEpochUnavailableError(); } },
             cipher: createSessionDraftCipher({
-                accountMode: 'plain', accountCryptoMaterial: null, getSessionContext: () => null,
+                accountStorage: createSessionDraftAccountStorageFixture('plain'), getSessionContext: () => null,
                 randomBytes: (length) => new Uint8Array(length),
             }),
             syncEnabled: true,

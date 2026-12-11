@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 import { loadPromptLibraryCatalogV1 } from './promptLibraryCatalogV1.js';
 import { PromptLibraryRowMutationV1Schema, PromptLibraryRowMutationResponseV1Schema,
@@ -43,7 +44,7 @@ function harness(options: { unreadableRules?: boolean; interruptVoice?: boolean;
   const writeRecord = async (input: { record: PromptLibraryRecordV1; expectedRevision: number | 'absent'; sourceSettingsVersion?: number }) => {
     // Real mutation producer is consumed by the exact closed wire schema.
     const wire = PromptLibraryRowMutationV1Schema.parse({ expectedRevision: input.expectedRevision,
-      content: sealPromptLibraryContentV1({ mode: 'plain', material: null, record: input.record }),
+      content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record: input.record }),
       ...(input.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: input.sourceSettingsVersion }) });
     const index = rows.findIndex(row => row.key === input.record.key);
     const current = index < 0 ? 'absent' : rows[index]!.revision;
@@ -85,7 +86,7 @@ describe('predecessor stack → canonical skill destinations', () => {
     });
     async function writeRecord(input: { record: PromptLibraryRecordV1; expectedRevision: number | 'absent'; sourceSettingsVersion?: number }) {
       const mutation = PromptLibraryRowMutationV1Schema.parse({ expectedRevision: input.expectedRevision,
-        content: sealPromptLibraryContentV1({ mode: 'plain', material: null, record: input.record }),
+        content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record: input.record }),
         ...(input.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: input.sourceSettingsVersion }) });
       const index = rows.findIndex(row => row.key === input.record.key);
       const previous = index < 0 ? 'absent' : rows[index]!.revision;
@@ -159,9 +160,9 @@ describe('predecessor stack → canonical skill destinations', () => {
   it('consumes an entry already covered by a user Off rule in the same destination CAS', async () => {
     const h = harness();
     const rule = { id: 'user-off', skillId: 'lint', target: { t: 'allMachines' as const }, enabled: false, createdAt: 1, updatedAt: 2 };
-    h.rows.push({ key: 'skill-rules', revision: 4, content: sealPromptLibraryContentV1({ mode: 'plain', material: null,
+    h.rows.push({ key: 'skill-rules', revision: 4, content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null,
       record: { key: 'skill-rules', value: { v: 1, rules: [rule] } } }) });
-    h.rows.push({ key: 'coding', revision: 2, content: sealPromptLibraryContentV1({ mode: 'plain', material: null,
+    h.rows.push({ key: 'coding', revision: 2, content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null,
       record: { key: 'coding', value: { v: 1, scope: { kind: 'coding' }, entries: [
         { id: 'instructions', ref: { kind: 'bundle', artifactId: 'lint' }, enabled: true, placement: 'skill_instructions' },
       ] } } }) });

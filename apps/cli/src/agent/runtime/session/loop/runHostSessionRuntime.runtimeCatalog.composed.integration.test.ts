@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AgentSessionRuntimeEventV1 } from '@happier-dev/protocol/runtime';
 import { captureProcessBirthWitness } from '@/daemon/processIdentity';
 import { randomUUID } from 'node:crypto';
@@ -2435,7 +2436,7 @@ describe('runHostSessionRuntime', () => {
           bindings: [{ id: 'rule-mcp-machine', serverId: 'rule-mcp', target: { t: 'machine', machineId: 'machine-1' },
             enabled: !startOff, createdAt: 1, updatedAt: 1 }] });
         await db.userKVStore.create({ data: { accountId: account.id, key: MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, version: 1,
-          value: new TextEncoder().encode(JSON.stringify(sealMcpServerCatalogContentV1({ mode: 'plain', material: null, catalog }))) } });
+          value: new TextEncoder().encode(JSON.stringify(sealMcpServerCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, catalog }))) } });
         delete harness.deps.resolveRunnerMcpServersFn;
       }
       let startupDocumentId: string | undefined;
@@ -2488,7 +2489,7 @@ describe('runHostSessionRuntime', () => {
             change: { kind: 'write', write: { place: { t: 'machine', machineId: 'machine-1' }, state } } },
             { nowMs: Date.now(), newId: () => 'rule-mcp-machine' });
           const mutation = McpServerCatalogRowMutationV1Schema.parse({ expectedRevision: row.revision,
-            content: sealMcpServerCatalogContentV1({ catalog, mode: 'plain', material: null }) });
+            content: sealMcpServerCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), catalog, mode: 'plain', material: null }) });
           expect(McpServerCatalogRowMutationResponseV1Schema.parse((await axios.post(`${url}${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`, mutation, { headers })).data))
             .toMatchObject({ status: 'updated' });
           sockets.to(getAccountStoredContentV3SocketRoom(account.id)).emit('update', recordedAccountChange);
@@ -2504,7 +2505,7 @@ describe('runHostSessionRuntime', () => {
               ? { t: 'machine', machineId: 'machine-1' } : { t: 'allMachines' }, state } },
             { nowMs: Date.now(), newId: () => 'socket-rule' }).map(rule => ({ ...rule, skillId: item.skillId }))];
         const mutation = PromptLibraryRowMutationV1Schema.parse({ expectedRevision: row.revision,
-          content: sealPromptLibraryContentV1({ record: { ...opened.record, value: { ...opened.record.value, rules } }, mode: 'plain', material: null }) });
+          content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), record: { ...opened.record, value: { ...opened.record.value, rules } }, mode: 'plain', material: null }) });
         expect(PromptLibraryRowMutationResponseV1Schema.parse((await axios.post(`${url}${PROMPT_LIBRARY_ROWS_ROUTE_V1}/skill-rules`, mutation, { headers })).data))
           .toMatchObject({ status: 'updated' });
         // Replay the recorded vector as well as the current real producer. Their
@@ -2553,7 +2554,7 @@ describe('runHostSessionRuntime', () => {
         // The production MCP loader admits rows before its source/history
         // maintenance finishes. Fresh startup proceeds with that read in flight.
         await db.userKVStore.create({ data: { accountId: account.id, key: MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, version: 1,
-          value: new TextEncoder().encode(JSON.stringify(sealMcpServerCatalogContentV1({ mode: 'plain', material: null,
+          value: new TextEncoder().encode(JSON.stringify(sealMcpServerCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null,
             catalog: emptyMcpServerCatalogV1() }))) } });
         holdMaintenance = true;
         await runWithServerHttpBaseUrl(url, () => refreshActiveMcpServerCatalog({ credentials }));

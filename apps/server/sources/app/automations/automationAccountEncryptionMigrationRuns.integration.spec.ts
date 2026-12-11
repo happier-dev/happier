@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+    admitAccountWritePolicy,
     ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS,
     AccountEncryptionMigrateAutomationsDirectiveSchema,
     AutomationOccurrenceEvidenceEqualityTagV1Schema,
@@ -93,7 +94,7 @@ function buildTriggerDefinitionEnvelope(params: Readonly<{
             mode: "e2ee",
             binding,
             definition,
-            writeRule: 'predecessor', material: TRIGGER_DEFINITION_MATERIAL,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: TRIGGER_DEFINITION_MATERIAL,
             randomBytes: (length) => new Uint8Array(length).fill(6),
         }));
 }
@@ -282,7 +283,7 @@ function workflowTransitionSealMode(mode: "plain" | "e2ee") {
         ? { mode } as const
         : {
             mode,
-            writeRule: 'predecessor' as const,
+            writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
             material: WORKFLOW_TRANSITION_MATERIAL,
             randomBytes: workflowTransitionRandomBytes,
         } as const;
@@ -1394,7 +1395,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
                 mode: "e2ee",
                 correspondence: { automationId: automation.id, runId },
                 detail: "source encrypted failure detail",
-                writeRule: 'predecessor', material: TRIGGER_DEFINITION_MATERIAL,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: TRIGGER_DEFINITION_MATERIAL,
                 randomBytes: (length) => new Uint8Array(length).fill(4),
             }),
         );
@@ -1426,7 +1427,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
                 mode: "e2ee",
                 correspondence: { automationId: automation.id, runId: run.id },
                 detail: "rekeyed encrypted failure detail",
-                writeRule: 'predecessor', material: TRIGGER_DEFINITION_MATERIAL,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: TRIGGER_DEFINITION_MATERIAL,
                 randomBytes: (length) => new Uint8Array(length).fill(5),
             }),
         );
@@ -2520,7 +2521,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
                     runId: "run-current-page-event-witness",
                 },
                 detail: "exact current-page failure detail",
-                writeRule: 'predecessor', material: TRIGGER_DEFINITION_MATERIAL,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: TRIGGER_DEFINITION_MATERIAL,
                 randomBytes: (length) => new Uint8Array(length).fill(8),
             }),
         );
@@ -2695,7 +2696,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
                     runId: "run-current-page-event-witness",
                 },
                 detail: "rekeyed current-page failure detail",
-                writeRule: 'predecessor', material: TRIGGER_DEFINITION_MATERIAL,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: TRIGGER_DEFINITION_MATERIAL,
                 randomBytes: (length) => new Uint8Array(length).fill(9),
             }),
         );

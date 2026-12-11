@@ -1,17 +1,15 @@
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { AutomationRunTriggerEvidenceEnvelopeV1ReadSchema, AutomationRunTriggerEvidenceV1Schema, inspectAutomationRunExecutionRecipeOuterV1, materializeAutomationRunExecutionRecipeV1, parseAutomationRunExecutionRecipeV1, type AutomationRunExecutionRecipeMaterializationResultV1, type AutomationRunTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { openAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedStoredContentHistoryReader, openAccountScopedBlobCiphertext, type AccountScopedBlobKind, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { openAutomationRunFailureDetailStoredEnvelopeV1, parseAutomationRunFailureDetailStoredEnvelopeV1, type AutomationRunFailureDetailCorrespondenceV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
+import { AUTOMATION_RUN_FAILURE_DETAIL_ACCOUNT_SCOPED_BLOB_KIND_V1, openAutomationRunFailureDetailStoredEnvelopeV1, parseAutomationRunFailureDetailStoredEnvelopeV1, type AutomationRunFailureDetailCorrespondenceV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { openAutomationRunResultStoredEnvelopeV1, parseAutomationRunResultStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { AutomationRunResultCorrespondenceV1, AutomationRunResultV1 } from '@happier-dev/protocol/automations/event';
 import type { AutomationV3RunDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
-
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 
 function toAutomationAccountCurrentnessWitness(
     currentness: AccountEncryptionCurrentnessResponse,
@@ -27,29 +25,6 @@ type AutomationRunDetailMaterializedTarget = Extract<
     AutomationRunExecutionRecipeMaterializationResultV1,
     Readonly<{ kind: 'available' }>
 >['target'];
-
-export type AutomationRunDetailAccountMaterialResolution =
-    | Readonly<{ kind: 'available'; material?: AccountScopedCryptoMaterial }>
-    | Readonly<{ kind: 'unavailable' }>;
-
-/**
- * Resolves only the current Account material needed by this routed private
- * read. Account mode/currentness remains supplied by the canonical endpoint;
- * a missing or mismatched E2EE key is unavailable rather than plaintext.
- */
-export function resolveAutomationRunDetailAccountMaterial(params: Readonly<{
-    credentials: AuthCredentials;
-    accountCurrentness: AccountEncryptionCurrentnessResponse;
-}>): AutomationRunDetailAccountMaterialResolution {
-    if (params.accountCurrentness.mode === 'plain') {
-        return { kind: 'available' };
-    }
-    if (!params.accountCurrentness.contentKeyFingerprint) {
-        return { kind: 'unavailable' };
-    }
-    const snapshot = resolveCurrentAccountScopedCryptoMaterialSnapshot(params);
-    return snapshot ? { kind: 'available', material: snapshot.material } : { kind: 'unavailable' };
-}
 
 export type AutomationRunDetailRecipeInspection =
     | Readonly<{
@@ -108,11 +83,22 @@ function contentInvalidFailureDetail(): AutomationRunDetailFailureDetailInspecti
     return { kind: 'invalid', reason: 'contentInvalid' };
 }
 
-function inspectRecipe(params: Readonly<{
+type OpenRunDetailAccountContent = <T extends Readonly<{ kind: string }>>(
+    kind: AccountScopedBlobKind,
+    content: unknown,
+    decode: (predecessorHistory?: RecoverySelectedResealHistory) => T,
+) => Promise<T>;
+
+type AutomationRunDetailInspectionInput = Readonly<{
     detail: AutomationV3RunDetail;
     accountCurrentness: AccountEncryptionCurrentnessResponse;
-    material?: AccountScopedCryptoMaterial;
-}>): AutomationRunDetailRecipeInspection {
+    material?: AccountScopedContentCryptoMaterial;
+}>;
+
+async function inspectRecipe(
+    params: AutomationRunDetailInspectionInput,
+    openContent: OpenRunDetailAccountContent,
+): Promise<AutomationRunDetailRecipeInspection> {
     if (params.detail.executionInputEnvelope === null) {
         return params.detail.triggerEvidenceEnvelope === null
             ? { kind: 'absent' }
@@ -154,27 +140,25 @@ function inspectRecipe(params: Readonly<{
     const triggerEvidenceEnvelope = recipe.triggerEvidence;
     let openedContent: Readonly<{ template: unknown; triggerEvidence: unknown | null }> | undefined;
     if (templateEnvelope.t === 'encrypted') {
-        if (!params.material) {
+        const material = params.material;
+        if (!material) {
             return { kind: 'unavailable', reason: 'materialUnavailable' };
         }
-        const template = openAccountScopedBlobCiphertext({
-            kind: 'automation_template_payload',
-            material: params.material,
-            ciphertext: templateEnvelope.c,
-        });
+        const open = (kind: AccountScopedBlobKind, envelope: Readonly<{ t: 'encrypted'; c: string }>) =>
+            openContent(kind, envelope, predecessorHistory => {
+                const opened = openAccountScopedBlobCiphertext({ kind, material, ciphertext: envelope.c, predecessorHistory });
+                return opened ? { kind: 'available' as const, value: opened.value } : { kind: 'contentInvalid' as const };
+            });
+        const template = await open('automation_template_payload', templateEnvelope);
         const triggerEvidence = triggerEvidenceEnvelope?.t === 'encrypted'
-            ? openAccountScopedBlobCiphertext({
-                kind: 'automation_trigger_evidence',
-                material: params.material,
-                ciphertext: triggerEvidenceEnvelope.c,
-            })
+            ? await open('automation_trigger_evidence', triggerEvidenceEnvelope)
             : null;
-        if (!template || (triggerEvidenceEnvelope !== null && !triggerEvidence)) {
+        if (template.kind !== 'available' || (triggerEvidenceEnvelope !== null && triggerEvidence?.kind !== 'available')) {
             return contentInvalidRecipe();
         }
         openedContent = {
             template: template.value,
-            triggerEvidence: triggerEvidence?.value ?? null,
+            triggerEvidence: triggerEvidence?.kind === 'available' ? triggerEvidence.value : null,
         };
     }
 
@@ -206,11 +190,10 @@ function inspectRecipe(params: Readonly<{
     };
 }
 
-function inspectResult(params: Readonly<{
-    detail: AutomationV3RunDetail;
-    accountCurrentness: AccountEncryptionCurrentnessResponse;
-    material?: AccountScopedCryptoMaterial;
-}>): AutomationRunDetailResultInspection {
+async function inspectResult(
+    params: AutomationRunDetailInspectionInput,
+    openContent: OpenRunDetailAccountContent,
+): Promise<AutomationRunDetailResultInspection> {
     if (params.detail.resultEnvelope === null) {
         return params.detail.legacySummaryCiphertext === null
             ? { kind: 'absent' }
@@ -218,11 +201,12 @@ function inspectResult(params: Readonly<{
     }
     const envelope = parseAutomationRunResultStoredEnvelopeV1(params.detail.resultEnvelope);
     if (envelope === null) return contentInvalidResult();
-    const opened = openAutomationRunResultStoredEnvelopeV1({
+    const opened = await openContent('automation_run_result', envelope, predecessorHistory => openAutomationRunResultStoredEnvelopeV1({
         mode: params.accountCurrentness.mode,
-        ...(params.material ? { material: params.material } : {}),
+        material: params.material,
+        predecessorHistory,
         envelope,
-    });
+    }));
     if (opened.kind === 'modeMismatch') {
         return { kind: 'invalid', reason: 'modeMismatch' };
     }
@@ -243,20 +227,22 @@ function inspectResult(params: Readonly<{
     };
 }
 
-function inspectFailureDetail(params: Readonly<{
-    detail: AutomationV3RunDetail;
-    accountCurrentness: AccountEncryptionCurrentnessResponse;
-    material?: AccountScopedCryptoMaterial;
-}>): AutomationRunDetailFailureDetailInspection {
+async function inspectFailureDetail(
+    params: AutomationRunDetailInspectionInput,
+    openContent: OpenRunDetailAccountContent,
+): Promise<AutomationRunDetailFailureDetailInspection> {
     const serialized = params.detail.errorDetailEnvelope;
     if (serialized === null || serialized === undefined) return { kind: 'absent' };
     const envelope = parseAutomationRunFailureDetailStoredEnvelopeV1(serialized);
     if (envelope === null) return contentInvalidFailureDetail();
-    const opened = openAutomationRunFailureDetailStoredEnvelopeV1({
-        mode: params.accountCurrentness.mode,
-        ...(params.material ? { material: params.material } : {}),
-        envelope,
-    });
+    const opened = await openContent(AUTOMATION_RUN_FAILURE_DETAIL_ACCOUNT_SCOPED_BLOB_KIND_V1, envelope,
+        predecessorHistory => openAutomationRunFailureDetailStoredEnvelopeV1({
+            mode: params.accountCurrentness.mode,
+            material: params.material,
+            predecessorHistory,
+            envelope,
+        }),
+    );
     if (opened.kind === 'modeMismatch') {
         return { kind: 'invalid', reason: 'modeMismatch' };
     }
@@ -283,35 +269,45 @@ function inspectFailureDetail(params: Readonly<{
  * The caller owns currentness acquisition and never persists this projection in
  * the bounded Automation Run cache.
  */
-export function inspectAutomationRunDetailPrivateContent(params: Readonly<{
-    detail: AutomationV3RunDetail;
-    accountCurrentness: AccountEncryptionCurrentnessResponse;
-    material?: AccountScopedCryptoMaterial;
+export async function inspectAutomationRunDetailPrivateContent(params: AutomationRunDetailInspectionInput & Readonly<{
+    readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
     /** Already opened by workflow.run.get under the captured Account's Run key. */
     workflowResult?: Readonly<{ accountId: string; detail: WorkflowRunGetResultV1 }>;
-}>): AutomationRunDetailPrivateContentInspection {
-    if (params.detail.workflowRun) {
-        const opened = params.workflowResult;
-        const origin = opened?.detail.run.origin;
-        const matches = opened?.detail.run.id === params.detail.id && origin?.kind === 'automation'
-            && origin.automationId === params.detail.automationId;
-        const value = opened?.detail.result;
-        return {
-            recipe: { kind: 'absent' },
-            result: params.detail.resultEnvelope === null ? { kind: 'absent' }
-                : !opened ? { kind: 'unavailable', reason: 'materialUnavailable' }
-                : !matches || value === undefined ? contentInvalidResult()
-                : { kind: 'available',
-                    correspondence: { accountId: opened.accountId, automationId: params.detail.automationId, runId: params.detail.id },
-                    result: { v: 1, kind: 'text', text: typeof value === 'string' ? value : createCanonicalJsonSigningInput(value) } },
-            failureDetail: inspectFailureDetail(params),
-        };
-    }
-    return {
-        recipe: inspectRecipe(params),
-        result: inspectResult(params),
-        failureDetail: inspectFailureDetail(params),
+}>): Promise<AutomationRunDetailPrivateContentInspection> {
+    const history = createAccountScopedStoredContentHistoryReader(params.readPredecessorHistory);
+    const openContent: OpenRunDetailAccountContent = async (kind, content, decode) => {
+        const { opened } = await history.open({ kind, mode: params.accountCurrentness.mode, content }, predecessorHistory => {
+            const opened = decode(predecessorHistory);
+            return { status: opened.kind === 'contentInvalid' ? 'unavailable' : 'settled', opened };
+        });
+        return opened;
     };
+    try {
+        if (params.detail.workflowRun) {
+            const opened = params.workflowResult;
+            const origin = opened?.detail.run.origin;
+            const matches = opened?.detail.run.id === params.detail.id && origin?.kind === 'automation'
+                && origin.automationId === params.detail.automationId;
+            const value = opened?.detail.result;
+            return {
+                recipe: { kind: 'absent' },
+                result: params.detail.resultEnvelope === null ? { kind: 'absent' }
+                    : !opened ? { kind: 'unavailable', reason: 'materialUnavailable' }
+                    : !matches || value === undefined ? contentInvalidResult()
+                    : { kind: 'available',
+                        correspondence: { accountId: opened.accountId, automationId: params.detail.automationId, runId: params.detail.id },
+                        result: { v: 1, kind: 'text', text: typeof value === 'string' ? value : createCanonicalJsonSigningInput(value) } },
+                failureDetail: await inspectFailureDetail(params, openContent),
+            };
+        }
+        return {
+            recipe: await inspectRecipe(params, openContent),
+            result: await inspectResult(params, openContent),
+            failureDetail: await inspectFailureDetail(params, openContent),
+        };
+    } finally {
+        history.dispose();
+    }
 }
 
 export function createAutomationRunDetailPrivateContentCurrentnessUnavailable(): AutomationRunDetailPrivateContentInspection {

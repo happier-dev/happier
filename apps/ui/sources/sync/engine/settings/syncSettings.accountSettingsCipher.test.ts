@@ -18,7 +18,7 @@ import {
     decryptSecretValueForAccount,
     deriveSettingsSecretsKeyV1,
     encryptSecretStringV1} from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
-import {
+import { admitAccountWritePolicy,
     deriveAccountMachineKeyFromRecoverySecret,
     openAccountScopedBlobCiphertext,
     sealAccountScopedBlobCiphertext} from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -625,7 +625,7 @@ describe('syncSettings account settings ciphertext', () => {
     it('reapplies an immutable account-settings mutation after a CAS conflict', async () => {
         const encryptionStub = await createEncryption();
         const initialCiphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
             payload: {
@@ -638,7 +638,7 @@ describe('syncSettings account settings ciphertext', () => {
             randomBytes: mocks.getRandomBytes,
         });
         const concurrentCiphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
             payload: {
@@ -725,7 +725,7 @@ describe('syncSettings account settings ciphertext', () => {
                 return Response.json({ success: true, version: ++version });
             }
             const ciphertext = sealAccountScopedBlobCiphertext({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 kind: 'account_settings',
                 material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
                 payload: raw,
@@ -806,7 +806,7 @@ describe('syncSettings account settings ciphertext', () => {
             },
         } as const;
         const initialCiphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
             payload: {
@@ -817,7 +817,7 @@ describe('syncSettings account settings ciphertext', () => {
             randomBytes: mocks.getRandomBytes,
         });
         const concurrentCiphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
             payload: {
@@ -891,7 +891,7 @@ describe('syncSettings account settings ciphertext', () => {
         };
         const encryptionStub = await createEncryption(TEST_MACHINE_KEY, contentRoot);
         const serverCiphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
             payload: {
@@ -989,7 +989,7 @@ describe('syncSettings account settings ciphertext', () => {
         const material = { type: 'dataKey' as const, machineKey: TEST_MACHINE_KEY, contentRoot };
         const version = 9;
         const ciphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings', material, payload: { analyticsOptOut: false }, randomBytes: mocks.getRandomBytes,
         });
         const currentDocument = () => Response.json({ content: { t: 'encrypted', c: ciphertext }, version });
@@ -1020,7 +1020,7 @@ describe('syncSettings account settings ciphertext', () => {
     it('preserves raw server fields not touched by a pending setting', async () => {
         const encryptionStub = await createEncryption();
         const serverCiphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
             payload: {
@@ -1073,7 +1073,7 @@ describe('syncSettings account settings ciphertext', () => {
         const encryptionStub = await createEncryption();
 
         const ciphertext = (await import('@happier-dev/protocol/crypto/accountScopedCipher')).sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
             payload: { analyticsOptOut: true },
@@ -1149,7 +1149,7 @@ describe('syncSettings account settings ciphertext', () => {
         expect(await TokenStorage.setCredentialsForServerUrl('http://localhost:52753', { serverId: 'srv_identity' }, credentials)).toBe(true);
         const encryptionStub = await createEncryption();
         const fetchedCiphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
             payload: {
@@ -1357,7 +1357,7 @@ describe('syncSettings account settings ciphertext', () => {
     it('preserves other-server legacy organization settings while cleaning the imported scope', async () => {
         const encryptionStub = await createEncryption();
         const fetchedCiphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
             payload: {
@@ -1530,7 +1530,7 @@ describe('syncSettings account settings ciphertext', () => {
         expect(await TokenStorage.setCredentialsForServerUrl('http://localhost:52753', { serverId: 'srv_identity' }, credentials)).toBe(true);
         const encryptionStub = await createEncryption();
         const fetchedCiphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
             payload: {
@@ -1614,7 +1614,7 @@ describe('syncSettings account settings ciphertext', () => {
     it('does not rewrite payload-discovered aliases when the active scope is still host-derived', async () => {
         const encryptionStub = await createEncryption();
         const fetchedCiphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
             payload: {
@@ -1681,7 +1681,7 @@ describe('syncSettings account settings ciphertext', () => {
             mocks.getRandomBytes,
         );
         const fetchedCiphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey },
             payload: {

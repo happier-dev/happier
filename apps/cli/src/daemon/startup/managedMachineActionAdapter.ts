@@ -3,7 +3,6 @@ import { ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1 } from '@
 import { completeSpawnActionResult, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { isManagedPresetAcquireInputV1, ManagedAcquireInputV1Schema, ManagedCredentialInstallInputV1Schema, ManagedMachineActionOutputSchemasV1, ManagedGetOutputV1Schema, unwrapManagedMachineReadV1, type ManagedAcquireInputV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { resolveAccountExecutionRuntime, type AccountExecutionRuntime } from '@/plugins/runtime/accountExecutionRuntime';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
@@ -813,12 +812,11 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                         const { resolveCliAccountContentStorageContext } = await import('@/api/client/accountKvJsonTransport');
                         const { prepareExternalActionRequesterAccountAuthorizationResult } = await import('@/api/externalActionExecutionAuthorization');
                         const { projectExternalActionAccountMaterialV2 } = await import('@happier-dev/protocol/actions/externalActionEncryption');
-                        const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
                         const account = await resolveCliAccountContentStorageContext({ credentials: boundCredentials,
                             serverBaseUrl: params.serverBaseUrl, signal: lifetime });
                         const actionCrypto = account.mode === 'e2ee' ? {
                             material: projectExternalActionAccountMaterialV2(account.material),
-                            writePolicy: admitAccountWritePolicy({ mode: account.mode, ...account.writePolicy }),
+                            writePolicy: account.admittedWritePolicy,
                         } : undefined;
                         const target = { kind: 'machine' as const, machineId: wake.controller.machineId };
                         const issued = await prepareExternalActionRequesterAccountAuthorizationResult({
@@ -842,7 +840,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                             originalActionEnvelope: issued.envelope };
                         return { ok: true, result: await driver.execute(MANAGED_ACQUIRE_ACTION_ID_V1, acquisition, {
                             requestId, signal: lifetime, context, configuredPreset,
-                            ...(pqcWriterActivationEnabled && 'runId' in wake ? { workflowEnrollmentCredentials: boundCredentials } : {}),
+                            ...('runId' in wake ? { workflowEnrollmentCredentials: boundCredentials } : {}),
                         }) };
                     },
                 }).catch(reportTypedFailureAndRethrow);

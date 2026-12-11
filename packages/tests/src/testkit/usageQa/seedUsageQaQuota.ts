@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes } from 'node:crypto';
 
 import { buildQualifiedPluginContributionKey, sealProviderAccountUsageSnapshot } from '@happier-dev/protocol';
@@ -23,6 +24,8 @@ import {
 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+
 const USAGE_QA_QUOTA_PATH = '/v4/connect/qualified/provider-account-usage';
 
 const HOUR = 3_600_000;
@@ -46,7 +49,7 @@ export async function seedUsageQaQuota(input: Readonly<{
     const organizationId = `usage-qa-org-${index}`;
     const payload = { v: 1 as const, values: { token: 'synthetic-usage-qa-no-provider-access' } };
     const content = material
-      ? sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', material, randomBytes, payload })
+      ? sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee', material, randomBytes, payload })
       : { t: 'plain' as const, v: payload };
     const credential = QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(await request(
       '/v4/connect/qualified/credential', 'POST', QualifiedConnectedAccountCredentialWriteV4Schema.parse({
@@ -89,7 +92,7 @@ export async function seedUsageQaQuota(input: Readonly<{
           expectedCredentialRevision: credential.credentialRevision,
           expectedConfigurationRevision: credential.configurationRevision ?? null,
           ...(material ? { payloadMode: 'sealed_account_scoped_v1',
-            sealedPayload: sealProviderAccountUsageSnapshot({ material, snapshot, randomBytes }) }
+            sealedPayload: sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, material, snapshot, randomBytes }) }
             : { payloadMode: 'plain_json_v1', snapshot }),
         }),
       ));
@@ -109,7 +112,7 @@ export async function seedUsageQaQuota(input: Readonly<{
       recordId, dayStartAtMs, payload: {
         v: 1, clockBoundsVersion: 1, coverage,
         ...(material ? { encoding: PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING,
-          content: sealProviderAccountUsageDaySummaryV1({ summary, material, randomBytes }) }
+          content: sealProviderAccountUsageDaySummaryV1({ writePolicy: predecessorUsageWritePolicy, summary, material, randomBytes }) }
           : { content: { t: 'plain', v: summary } }),
       },
     }));

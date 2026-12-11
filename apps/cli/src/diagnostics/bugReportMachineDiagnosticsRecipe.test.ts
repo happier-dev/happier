@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { mkdir, writeFile, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -25,7 +26,7 @@ describe('selected bug report machine diagnostics', () => {
       const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1,
         workspace: { machineId: 'machine-a' }, runtime: { sessionLogPath: selected } });
       const ownerEnvelope = mode === 'plain' ? { t: 'plain' as const, v: ownerMetadata }
-        : sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret }, ownerMetadata,
+        : sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret }, ownerMetadata,
           randomBytes: length => new Uint8Array(length).fill(9) });
       const sessionId = 'c123456789012345678901234';
       // Only HTTP is substituted: the admitted layout, owner crypto, locality and file reads stay real.

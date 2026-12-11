@@ -6,7 +6,6 @@ import { projectSessionDisplayV1, addSessionInitialAccessTeamShareStatement,
     materializeSessionInitialAccessCreateFields, resolveVerifiedSessionRecipientContentPublicKey,
     SessionInitialAccessEnvelopeHostError, type SessionDisplayProjectionV1,
     type SessionInitialAccessMaterializedV1, type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions';
-import type { AccountScopedContentCryptoMaterial, AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodeHex } from '@/encryption/hex';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectUsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -16,11 +15,10 @@ import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, SESSION_LAUNCH_HEADER_V1 } f
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
 import { encodeBase64 } from '@/encryption/base64';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
 import type { Encryptor } from '@/sync/encryption/encryptor';
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
-import { createSessionDisplayCrypto, resolveSessionOwnerContentForWrite } from '@/sync/encryption/sessionDisplayCrypto';
+import { createSessionDisplayCrypto, resolveSessionOwnerContentForWrite, type SessionOwnerWriteContent } from '@/sync/encryption/sessionDisplayCrypto';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type {
     ServerAccountRequestAuthority,
@@ -37,7 +35,7 @@ export type SessionCreateOrLoadInput = Readonly<{
     accountMode: 'plain' | 'e2ee';
     encryption: HostedSystemSessionEncryption | null;
     selfBirthTarget?: Readonly<{ machineId: string; installationId: string }>;
-    accountOwnerContent?: Readonly<{ material: AccountScopedContentCryptoMaterial; writePolicy: AccountScopedWritePolicy }>;
+    accountOwnerContent: SessionOwnerWriteContent;
     tag: string;
     recordAssociationKey?: SessionSpawnNewInputV2['recordAssociationKey'];
     metadata: Readonly<Record<string, unknown>>;
@@ -214,7 +212,8 @@ async function buildCreateBody(
     }
 
     const encryption = input.encryption;
-    if (!encryption) {
+    const { material, writePolicy } = input.accountOwnerContent;
+    if (!encryption || !material) {
         throw new Error('Account encryption material is required to create an E2EE hosted system session');
     }
     const resourceKey = await createResourceDataKey({
@@ -239,8 +238,8 @@ async function buildCreateBody(
             ciphertext: encodeBase64(encryptedSharedMetadata, 'base64'),
         },
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
-            material: input.accountOwnerContent?.material ?? resolveAccountScopedCryptoMaterialFromCredentials(input.credentials),
-            ...input.accountOwnerContent?.writePolicy,
+            material,
+            writePolicy,
             ownerMetadata: ownerMetadata.ownerMetadata,
             randomBytes: input.randomBytes,
         }),
@@ -312,8 +311,8 @@ export function createHostedSystemSessionEnsurer(deps: HostedSystemSessionEnsure
         const created = await createSessionCreateOrLoad({
             ...input, accountMode: identity.mode, randomBytes: deps.randomBytes, assertCurrent,
             request: (path, init) => deps.request(path, init, { expectedActiveServer: input.serverBasis }),
-            ...(accountOwnerContent ? { accountOwnerContent } : {}),
-        }).finally(() => accountOwnerContent?.release());
+            accountOwnerContent,
+        }).finally(() => accountOwnerContent.release?.());
         const sessionId = created.session.id;
         const hydration = await deps.hydrate(sessionId, input.authority);
         if (

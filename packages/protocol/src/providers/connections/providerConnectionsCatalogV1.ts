@@ -1,6 +1,6 @@
-import type { AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
+import { openAccountScopedStoredContentWithHistory, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '../../crypto/accountScopedCipher.js';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema, composeProviderSettingsV1, splitProviderSettingsV1,
-  listProviderConnectionsCatalogSavedSecretRefsV1, openProviderConnectionsContentV1, readRetainedProviderConnectionsCatalogV1,
+  listProviderConnectionsCatalogSavedSecretRefsV1, openProviderConnectionsContentV1, PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1, readRetainedProviderConnectionsCatalogV1,
   type ProviderConnectionsCatalogV1, type ProviderConnectionsCatalogSnapshotV1,
   type ProviderConnectionsCatalogRowReadResultV1, type ProviderConnectionsRowMutationResponseV1Schema,
 } from './connectionRowsV1.js';
@@ -40,7 +40,7 @@ export type ProviderConnectionsSourceTransferV1 = Readonly<{
 }>;
 type ProviderConnectionsSourceSnapshotV1 = Readonly<{ raw: Readonly<Record<string, unknown>>; version: number }>;
 type LoadInput = Readonly<{
-  mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; signal?: AbortSignal;
+  mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; readPredecessorHistory?: ReadAccountScopedPredecessorHistory; signal?: AbortSignal;
   readRow(): Promise<ProviderConnectionsCatalogRowReadResultV1>;
   transfer?: ProviderConnectionsSourceTransferV1;
   beforeActivation?: (catalog: Extract<ProviderConnectionsCatalogSnapshotV1, { status: 'partial' }>) => Promise<boolean>;
@@ -162,7 +162,9 @@ async function readCatalog(input: LoadInput): Promise<ProviderConnectionsCatalog
   if (row.status === 'absent') return { status: 'unavailable', reason: 'authority-not-confirmed' };
   if (row.status === 'deleted') return { status: 'ready', revision: row.revision, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 };
   if (row.status !== 'present') return { status: 'unavailable', reason: row.status };
-  const opened = openProviderConnectionsContentV1({ ...input, content: row.content });
+  const opened = await openAccountScopedStoredContentWithHistory({ ...input, kind: PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1, content: row.content },
+    predecessorHistory => openProviderConnectionsContentV1({ ...input, content: row.content, predecessorHistory }));
+  if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
   return opened.status === 'opened' ? { status: 'ready', revision: row.revision, catalog: opened.catalog }
     : opened.status === 'partial' ? { ...opened, revision: row.revision } : opened;
 }

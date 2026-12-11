@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { bundledUsageModelPriceCatalog } from '../usage/usageModelPriceCatalog.js';
 import { describe, expect, it } from 'vitest';
 
@@ -113,7 +114,7 @@ it('carries the complete observed config catalog through the runtime, preflight 
   const material = { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) } as const;
   for (const accountMode of ['plain', 'e2ee'] as const) {
     const envelope = accountMode === 'plain' ? createPlainSessionOwnerMetadataEnvelopeV1(created.ownerMetadata)
-      : sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: created.ownerMetadata, material, randomBytes: length => new Uint8Array(length).fill(3) });
+      : sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata: created.ownerMetadata, material, randomBytes: length => new Uint8Array(length).fill(3) });
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode, material,
       envelope: parseSessionOwnerMetadataEnvelopeV1(encodeSessionOwnerMetadataEnvelopeV1(envelope)) });
     expect(opened.ok).toBe(true);

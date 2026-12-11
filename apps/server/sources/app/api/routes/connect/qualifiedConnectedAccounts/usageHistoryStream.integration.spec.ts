@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { QualifiedProviderAccountUsageHistoryResponseV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
@@ -14,6 +15,8 @@ import { readQualifiedProviderAccountUsageHistory, writeQualifiedProviderAccount
 import { streamQualifiedProviderAccountUsageHistory } from './usageHistoryStream';
 import { ProviderAccountUsagePayloadInvariantError } from '../providerAccountUsage/types';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from './registerQualifiedConnectedAccountCredentialRoutesV4';
+
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 describe('qualified provider usage finite history stream', () => {
     let harness: LightSqliteHarness;
@@ -41,7 +44,7 @@ describe('qualified provider usage finite history stream', () => {
                 expectedCredentialRevision: credential.credentialRevision, expectedConfigurationRevision: null,
                 recordId: snapshot.recordId, recordKey: snapshot.recordKey, status: 'ok',
                 fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs,
-                ...(encrypted ? { payloadMode: 'sealed_account_scoped_v1', sealedPayload: sealProviderAccountUsageSnapshot({
+                ...(encrypted ? { payloadMode: 'sealed_account_scoped_v1', sealedPayload: sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy,
                     material: { type: 'legacy', secret: new Uint8Array(32).fill(7) }, snapshot,
                     randomBytes: length => new Uint8Array(length).fill(3),
                 }) } : { payloadMode: 'plain_json_v1', snapshot }),

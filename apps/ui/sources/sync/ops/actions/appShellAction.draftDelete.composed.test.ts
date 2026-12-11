@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios, { type AxiosAdapter } from 'axios';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -88,8 +89,7 @@ async function setup(mode: 'plain' | 'e2ee', connected = true, synchronized = tr
         metadata: machineCodec.encodeStored(createMachineFixture({ id: machine.id }).metadata) };
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     const address = { kind: 'newSession' as const, draftId };
-    const cipher = createSessionDraftCipher({ accountMode: mode,
-        accountCryptoMaterial: mode === 'e2ee' ? resolveAccountScopedCryptoMaterialFromCredentials(owner.credentials) : null,
+    const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture(mode, mode === 'e2ee' ? resolveAccountScopedCryptoMaterialFromCredentials(owner.credentials) : null),
         getSessionContext: () => null, randomBytes: length => new Uint8Array(length).fill(3) });
     // A different app produced the persisted draft; the approving app has no replica or configured Sync runtime.
     const values = new Map<string, string>();

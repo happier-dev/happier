@@ -8,7 +8,6 @@ import { RunnerMachineContentKeyBindingV1Schema } from '../ephemeralRunner/machi
 import { MachineOperationProtocolCapabilitiesV1Schema } from './operationProtocolCapabilitiesV1.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import type { AccountScopedContentCryptoMaterial } from '../crypto/accountScopedCipher.js';
-import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
 import { deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { AccountRecipientKeyUnavailableError, requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey } from '../teams/resourceRecipientKeyPreparationV1.js';
@@ -189,7 +188,7 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
     const produce = (create: () => ReturnType<typeof createMachineDataEncryptionKeyV1>) => {
       try { return create(); } catch { throw refusal(); }
     };
-    if (pqcWriterActivationEnabled) {
+    {
       const { contentRoot } = material;
       const input = params.accountRecipient;
       if (!contentRoot || !input) throw refusal();
@@ -207,11 +206,6 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
       });
       recipientContentPublicKeyFingerprint = envelope.recipientContentPublicKeyFingerprint;
       proposed = { encryptionVariant: 'dataKey', encryptionKey, dataEncryptionKey: decodeBase64(envelope.encryptedDataKey) };
-    } else if (material.type === 'contentRoot') {
-      throw refusal();
-    } else {
-      proposed = produce(() => createMachineDataEncryptionKeyV1({ material,
-        ...(params.dataKeyPublicKey ? { dataKeyPublicKey: params.dataKeyPublicKey } : {}), randomBytes: params.randomBytes }));
     }
   }
   const metadata = await params.decodeStored(machine, raw.metadata);

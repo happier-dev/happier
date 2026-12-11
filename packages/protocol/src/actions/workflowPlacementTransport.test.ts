@@ -67,7 +67,7 @@ describe('Workflow preset preparation transport', () => {
       const receivedBinding = { ...binding, target: reviewedTarget };
       const payload = { v: 2, direction: 'request', ...receivedBinding, input, workflowPreparation };
       const envelope = { v: 2 as const, requestId: 'start', target: reviewedTarget,
-        payload: { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'external_action_transport',
+        payload: { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'external_action_transport',
           payload, material, randomBytes }) } };
       return openExternalActionRequestV2({ envelope, binding: receivedBinding, material,
         projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 }) !== null;

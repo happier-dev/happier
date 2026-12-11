@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import * as React from 'react';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest';
@@ -140,7 +141,7 @@ describe('DiscussionRouteScreen', () => {
         const pendingClear = createDeferred<void>();
         let clearStarted = false;
         configureSessionDraftRepository({ scope, syncEnabled: true,
-            cipher: createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null, getSessionContext: () => null, randomBytes: length => new Uint8Array(length) }),
+            cipher: createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'), getSessionContext: () => null, randomBytes: length => new Uint8Array(length) }),
             transport: {
                 read: async () => ({ status: 'absent' }),
                 list: async () => ({ items: [] }),

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { validateAccountPetCreateRequestV1 } from '@happier-dev/protocol/pets/accountPetCreateValidation';
 import { sealAccountPetPackageV1 } from '@happier-dev/protocol/pets/accountPetEncryptionV1';
@@ -49,7 +50,7 @@ async function sealedEntry(accountPetId: string, secret: Uint8Array) {
         mediaType: 'image/png', spritesheetBytes: PNG, origin: { kind: 'registry', sourceId: 'petdex', itemId: 'tide' },
     }), { inspectAtlas: async () => ({ width: 1536, height: 1872, hasAlpha: true }) });
     if (!validated.ok) throw new Error(validated.reason);
-    const sealed = sealAccountPetPackageV1({ validated, material: { type: 'legacy', secret },
+    const sealed = sealAccountPetPackageV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), validated, material: { type: 'legacy', secret },
         randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) });
     if (!sealed.ok) throw new Error(sealed.reason);
     return { accountPetId, packageFormat: 'codex-compatible-atlas-v1', content: sealed.request.content,

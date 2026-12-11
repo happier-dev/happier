@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -296,6 +297,7 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
             ownerMetadata: {
                 t: "encrypted",
                 c: sealSessionOwnerMetadataV1({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     material: { type: "legacy", secret: tweetnacl.randomBytes(32) },
                     ownerMetadata: { v: 1 },
                     randomBytes: (length) => tweetnacl.randomBytes(length),

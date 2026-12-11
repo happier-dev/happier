@@ -1,7 +1,6 @@
 import type { AccountEncryptionMigrateTodosDirective, AccountEncryptionMigrateTodosInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, sealAccountRecipientDataKey,
     type AdmittedAccountSealRecipient, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { TaskResourceContentV1Schema, type TaskResourceV1 } from '@happier-dev/protocol/actions/internalTaskActions';
@@ -13,6 +12,7 @@ import { decodeTodoStoredContent, encodeTodoStoredContent } from '@/sync/domains
 import { assertAccountEncryptionMigrationScopeCurrent, type AccountEncryptionMigrationScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { createUiTaskResourceCrypto } from '@/sync/encryption/taskResourceCrypto';
 import type { Encryption } from '@/sync/encryption/encryption';
+import type { RawAccountStorageEncryption } from '@/sync/encryption/accountStorageContext';
 
 export type TaskDiscussionMigrationDataKeys = Readonly<{ source: Uint8Array | null; target: Uint8Array | null }>;
 
@@ -23,6 +23,8 @@ export async function buildAccountEncryptionTodosDirective(input: Readonly<{
     rows: readonly AccountEncryptionMigrateTodosInventoryResponse['items'][number][];
     sourceEncryption: Encryption | null;
     targetEncryption: Encryption | null;
+    sourceRawEncryption: Pick<RawAccountStorageEncryption, 'decryptRaw'> | null;
+    targetRawEncryption: RawAccountStorageEncryption | null;
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
     scope: AccountEncryptionMigrationScope;
     withTaskDataKeys?: (key: string, keys: TaskDiscussionMigrationDataKeys) => void;
@@ -31,15 +33,16 @@ export async function buildAccountEncryptionTodosDirective(input: Readonly<{
     const items: Extract<AccountEncryptionMigrateTodosDirective, { action: 'migrate' }>['items'] = [];
     const requireCurrent = () => assertAccountEncryptionMigrationScopeCurrent(input.scope);
     const sourceCrypto = createUiTaskResourceCrypto(input.sourceEncryption, input.scope.scope);
+    const sourceRawEncryption = input.sourceRawEncryption;
     const targetCrypto = createUiTaskResourceCrypto(input.targetEncryption, input.scope.scope);
     for (const row of input.rows) {
         requireCurrent();
         if (!row.resource) {
             const content = await decodeTodoStoredContent({ key: row.key, encoded: row.value,
-                expectedMode: input.fromMode, encryption: input.sourceEncryption });
+                expectedMode: input.fromMode, encryption: input.sourceRawEncryption });
             items.push({ key: row.key, expectedVersion: row.version,
                 value: await encodeTodoStoredContent({ key: row.key, mode: input.toMode,
-                    value: content.value, encryption: input.targetEncryption }) });
+                    value: content.value, encryption: input.targetRawEncryption }) });
             continue;
         }
         if (row.key === 'todo.index' || !row.key.startsWith('todo.')
@@ -49,23 +52,21 @@ export async function buildAccountEncryptionTodosDirective(input: Readonly<{
             version: row.version, access: 'owner', encryptionMode: input.fromMode,
             content: TaskResourceContentV1Schema.parse(JSON.parse(new TextDecoder().decode(decodeBase64(row.value, 'base64')))),
             encryptedDataKey: row.resource.callerDataEncryptionKey };
-        const opened = await openTaskResourceContentV1(resource, { accountId: input.scope.scope.accountId, requireCurrent, crypto: sourceCrypto });
+        const opened = await openTaskResourceContentV1(resource, { accountId: input.scope.scope.accountId, requireCurrent,
+            crypto: sourceRawEncryption ? { ...sourceCrypto, openAccount: async ciphertext => ({
+                value: await sourceRawEncryption.decryptRaw(ciphertext),
+            }) } : sourceCrypto });
         let targetDataKey: Uint8Array | null = null;
         try {
             const recipientKeyEnvelopes: NonNullable<(typeof items)[number]['recipientKeyEnvelopes']> = [];
             if (input.toMode === 'e2ee') {
                 let recipient: AdmittedAccountSealRecipient;
-                if (pqcWriterActivationEnabled) {
+                {
                     const target = input.targetAccountRecipient;
                     if (target?.recipientAccountId !== resource.ownerAccountId) {
                         throw new AccountRecipientKeyUnavailableError('update_required');
                     }
                     recipient = { kind: 'other', recipient: target };
-                } else {
-                    const contentPublicKey = input.targetEncryption?.contentDataKey;
-                    if (!contentPublicKey) throw new Error('Task migration target key unavailable');
-                    recipient = { kind: 'legacy', recipientAccountId: resource.ownerAccountId, contentPublicKey,
-                        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublicKey) };
                 }
                 const recipients = row.resource.recipients.filter(item => item.recipientAccountId !== resource.ownerAccountId);
                 targetDataKey = getRandomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
@@ -73,8 +74,7 @@ export async function buildAccountEncryptionTodosDirective(input: Readonly<{
                     dataKey: targetDataKey, randomBytes: getRandomBytes }));
                 recipientKeyEnvelopes.push(...await sealResourceRecipientKeyEnvelopesV1({ purpose: 'task', dataKey: targetDataKey,
                     recipients, randomBytes: getRandomBytes, replaceExisting: true,
-                    homeId: pqcWriterActivationEnabled
-                        ? resolvePortableServerIdentityForRoutingId(input.scope.scope.serverId) ?? undefined : undefined }));
+                    homeId: resolvePortableServerIdentityForRoutingId(input.scope.scope.serverId) ?? undefined }));
             }
             const content = await sealTaskResourceContentV1({ resource: { ...resource, encryptionMode: input.toMode,
                 encryptedDataKey: recipientKeyEnvelopes[0]?.encryptedDataKey ?? null }, dataKey: targetDataKey }, opened.todo, targetCrypto);

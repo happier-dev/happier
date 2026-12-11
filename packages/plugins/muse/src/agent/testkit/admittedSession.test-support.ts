@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { beforeAll } from 'vitest';
 import type { LoggerService } from '@happier-dev/plugin-sdk';
 import type { AgentSessionOpenRequest, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -87,7 +88,7 @@ export async function createAdmittedMuseSessionFixture(options: Readonly<{
   const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.sig`;
   const credentials = { token, encryption: null };
   const initialSession = createPlainSessionFixture({ id: sessionId });
-  const tuple = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+  const tuple = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
     metadata: initialSession.metadata, agentState: initialSession.agentState, storedContentMode: 'plain' });
   const row = createSessionRecordFixture({ id: sessionId, metadataLayoutVersion: 1,
     metadata: tuple.sharedMetadata.ciphertext, metadataVersion: initialSession.metadataVersion,

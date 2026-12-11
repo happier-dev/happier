@@ -392,7 +392,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     protectedMoveContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(
       tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey);
     const plain = createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: tweetnacl.randomBytes });
-    const encrypted = createProjectAccountRowCipherV1({ mode: 'e2ee', material, randomBytes: tweetnacl.randomBytes });
+    const encrypted = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, randomBytes: tweetnacl.randomBytes });
     protectedMoveRows = rows.map(row => ({ ...row, content: row.content
       ? encrypted.seal(plain.open(row.key, row.content)) : row.content }));
     encryptionVersion++;
@@ -465,7 +465,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: accountCurrentness().mode, updatedAt: encryptionVersion } };
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: accountCurrentness() };
     if (path === '/v2/account/settings') return { status: 200, data: { content: protectedMoveCredentials
-      ? prepareAccountSettingsV2Content({ credentials: protectedMoveCredentials, raw: accountSettings, envelopeKind: 'encrypted' })
+      ? prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: protectedMoveCredentials, raw: accountSettings, envelopeKind: 'encrypted' })
       : { t: 'plain', v: accountSettings }, version: 1 } };
     if (path === '/v2/changes') return { status: 200, data: { changes: [], nextCursor: 0 } };
     if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200,

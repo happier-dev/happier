@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
 import {
+    admitAccountWritePolicy,
     AutomationRunExecutionInputV1Schema,
     AutomationDefinitionDetailSchema,
     AutomationStoredDefinitionExecutionRecipeV1Schema,
@@ -269,7 +270,8 @@ describe("automationCrudService (integration)", () => {
         } });
         const before = await db.automation.findUniqueOrThrow({ where: { id: automation.id } });
         const scheduleBefore = await db.automationTrigger.findUniqueOrThrow({ where: { id: automation.triggers[0]!.id } });
-        const encryption = mode === "plain" ? { mode: "plain" as const } : { mode: "e2ee" as const, writeRule: 'predecessor' as const,
+        const encryption = mode === "plain" ? { mode: "plain" as const } : { mode: "e2ee" as const,
+            writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
             material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: "e2ee",
                 material: { type: "legacy", secret: new Uint8Array(32).fill(7) } }).material,
             randomBytes: (length: number) => new Uint8Array(length).fill(1) };
@@ -887,7 +889,7 @@ describe("automationCrudService (integration)", () => {
         const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: "e2ee",
             material: { type: "legacy", secret: new Uint8Array(32).fill(7) } }).material;
         const envelope = (triggerRevision: number) => sealAutomationTriggerDefinitionStoredEnvelopeV1({
-            mode: "e2ee", writeRule: 'predecessor', material, randomBytes: (length) => new Uint8Array(length).fill(1),
+            mode: "e2ee", writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, randomBytes: (length) => new Uint8Array(length).fill(1),
             binding: { v: 1, automationId: automation.id, triggerId, triggerRevision, triggerKind: "prComment" },
             definition: { kind: "prComment", pullRequest: { repository: "private/repo", number: 42 } },
         });

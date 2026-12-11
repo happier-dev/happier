@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
@@ -332,7 +333,7 @@ async function answerApprovalSessionPublication(writer: ReturnType<typeof requir
         const [metadata] = await codec.encrypt([JSON.parse(sessionRow.metadata)]);
         sessionRow = SessionCurrentProjectionRecordV1Schema.parse({ ...sessionRow, encryptionMode: 'e2ee',
             metadata: encodeBase64(metadata!, 'base64'), dataEncryptionKey: null,
-            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
+            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret },
                 ownerMetadata: sessionRow.ownerMetadata.v, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }),
         });
     }

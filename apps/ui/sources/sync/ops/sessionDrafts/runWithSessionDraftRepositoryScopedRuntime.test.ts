@@ -6,7 +6,6 @@ const mocks = vi.hoisted(() => ({
     fetchMode: vi.fn(),
     createTransport: vi.fn(),
     createCipher: vi.fn(),
-    resolveMaterial: vi.fn(),
 }));
 
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope', () => ({
@@ -21,9 +20,6 @@ vi.mock('@/sync/api/account/apiAccountEncryptionMode', async (importOriginal) =>
 }));
 vi.mock('@/sync/api/account/apiSessionDrafts', () => ({ createApiSessionDraftsTransport: mocks.createTransport }));
 vi.mock('@/sync/encryption/sessionDraftEncryption', () => ({ createSessionDraftCipher: mocks.createCipher }));
-vi.mock('@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials', () => ({
-    resolveAccountScopedCryptoMaterialFromCredentials: mocks.resolveMaterial,
-}));
 vi.mock('@/platform/cryptoRandom', () => ({ getRandomBytes: (length: number) => new Uint8Array(length) }));
 
 import { runWithSessionDraftRepositoryScopedRuntime } from './runWithSessionDraftRepositoryScopedRuntime';
@@ -50,7 +46,6 @@ describe('runWithSessionDraftRepositoryScopedRuntime', () => {
         mocks.fetchMode.mockReset();
         mocks.createTransport.mockReset();
         mocks.createCipher.mockReset();
-        mocks.resolveMaterial.mockReset();
         mocks.getServerFeaturesSnapshot.mockResolvedValue({
             status: 'ready',
             features: createRootLayoutFeaturesResponse({
@@ -58,7 +53,6 @@ describe('runWithSessionDraftRepositoryScopedRuntime', () => {
             }),
         });
         mocks.fetchMode.mockResolvedValue({ mode: 'e2ee', updatedAt: 1 });
-        mocks.resolveMaterial.mockReturnValue({ type: 'legacy', secret: new Uint8Array(32) });
         mocks.createTransport.mockReturnValue({ kind: 'transport-b' });
         mocks.createCipher.mockReturnValue({ kind: 'cipher-b' });
         mocks.runWithAuthority.mockImplementation(async (params, operation) => operation({
@@ -89,8 +83,7 @@ describe('runWithSessionDraftRepositoryScopedRuntime', () => {
         });
         expect(mocks.createTransport).toHaveBeenCalledWith({ request: expect.any(Function) });
         expect(mocks.createCipher).toHaveBeenCalledWith(expect.objectContaining({
-            accountMode: 'e2ee',
-            accountCryptoMaterial: { type: 'legacy', secret: expect.any(Uint8Array) },
+            accountStorage: expect.any(Function),
         }));
         expect(operation).toHaveBeenCalledWith(expect.objectContaining({
             scope,

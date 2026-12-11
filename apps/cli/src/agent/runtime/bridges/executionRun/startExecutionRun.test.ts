@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The publication fixture imports fs; load it before replacing that OS boundary.
@@ -435,7 +436,7 @@ describe('startExecutionRun', () => {
       if (path.endsWith('/currentness')) return { status: 200, data: {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       if (path.endsWith('/entity-rows/profiles')) return { status: 200, data: { status: 'listed',
-        rows: [{ id: record.id, revision: 1, content: sealProfileRecordContentV1({ mode: 'plain', material: null, record }) }],
+        rows: [{ id: record.id, revision: 1, content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record }) }],
         nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } } };
       if (path.endsWith('/reference-guard')) return { status: 200, data: { status: 'ready', revision: 1 } };
       if (path.endsWith('/transfer')) return { status: 200, data: { status: 'absent' } };

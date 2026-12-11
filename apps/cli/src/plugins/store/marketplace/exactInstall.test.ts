@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {join} from 'node:path';
 import * as undici from 'undici';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
@@ -82,7 +83,7 @@ async function marketplaceActionComposition(happyHomeDir:string){
   const app=fastify({logger:false});
   app.addHook('preHandler',async request=>{expect(request.headers.authorization).toBe(`Bearer ${credentials.token}`);});
   app.get('/v1/account/encryption/currentness',async()=>AccountEncryptionCurrentnessResponseSchema.parse({mode:'plain',version:1,signingKeyFingerprint:null,contentKeyFingerprint:null,updatedAt:1}));
-  app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1,async()=>PromptLibraryRowsListResponseV1Schema.parse({status:'listed',rows:PromptLibraryCatalogKeyV1Schema.options.map(key=>({key,revision:1,content:sealPromptLibraryContentV1({mode:'plain',material:null,record:key==='registry-sources'?registryRow.record:emptyPromptLibraryRecordV1(key)})}))}));
+  app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1,async()=>PromptLibraryRowsListResponseV1Schema.parse({status:'listed',rows:PromptLibraryCatalogKeyV1Schema.options.map(key=>({key,revision:1,content:sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }),mode:'plain',material:null,record:key==='registry-sources'?registryRow.record:emptyPromptLibraryRecordV1(key)})}))}));
   await app.ready();accountHttp.push({app,restore:installAxiosFastifyAdapter({app,origin})});
   return runWithServerHttpBaseUrl(origin,()=>{
     setActiveAccountSettingsSnapshot({...active,settings,scopeKey:resolveAccountSettingsScopeKey(credentials)});

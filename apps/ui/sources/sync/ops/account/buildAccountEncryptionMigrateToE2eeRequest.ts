@@ -17,7 +17,7 @@ import {
 } from '@happier-dev/protocol/account/encryptionMigrate';
 import type { KeyChallengeContinuationV1 } from '@happier-dev/protocol/auth/keyChallenge';
 import { assertConnectedServiceCredentialRecordBinding } from '@happier-dev/protocol/connect/connectedServiceCredentialBinding';
-import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealAccountScopedBlobCiphertext, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealConnectedServiceCredentialCiphertext } from '@happier-dev/protocol/connect/connectedServiceCipher';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { QualifiedConnectedAccountConfigurationSnapshotV4, QualifiedConnectedAccountCredentialSnapshotV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -106,7 +106,7 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
   mcpServerCatalog?: AccountEncryptionMcpServerCatalogMigrationCandidate;
   storageDirectives: AccountEncryptionMigrationStorageDirectives;
   recipientProof?: MigrationRecipientProof;
-  targetWritePolicy?: AdmittedAccountWritePolicy;
+  targetWritePolicy: AdmittedAccountWritePolicy;
   passwordCredential?: AccountEncryptionMigrateTransitionPasswordCredential;
   fetchConnectedServiceCredentialPlain: (args: Readonly<{ serviceId: ConnectedServiceId; profileId: string }>) => Promise<Readonly<{
     content: Readonly<{ t: 'plain'; v: unknown }>;
@@ -128,20 +128,20 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
     throw new Error('Legacy crypto material is required to migrate to e2ee');
   }
 
+  const target = { mode: 'e2ee' as const, material, writePolicy: params.targetWritePolicy, randomBytes: getRandomBytes };
   const rawSettings = params.rawSettings ?? {};
   const settingsForServer = restoreAccountEncryptionAcpCatalogSettingsSource({ settings: restoreAccountEncryptionMcpServerCatalogSettingsSource({ settings: restoreAccountEncryptionPromptLibrarySettingsSources({
     settings: normalizeVoiceSettingsServerDelta(stripLocalOnlyAccountSettings(params.settings), rawSettings),
     rawSettings,
   }), rawSettings }), rawSettings });
   const settingsCiphertext = params.rawSettings === null ? null : sealAccountScopedBlobCiphertext({
-    writeRule: 'predecessor',
+    writePolicy: target.writePolicy,
     kind: 'account_settings',
     material,
     payload: settingsForServer,
     randomBytes: getRandomBytes,
   });
-  const settingsHistory = buildAccountEncryptionSettingsHistoryDirective({ candidates: params.settingsHistory ?? [],
-    target: { mode: 'e2ee', material, randomBytes: getRandomBytes } });
+  const settingsHistory = buildAccountEncryptionSettingsHistoryDirective({ candidates: params.settingsHistory ?? [], target });
 
   const connectedServices = await (async () => {
     const qualifiedAccounts = params.qualifiedConnectedAccounts ?? [];
@@ -187,9 +187,8 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
         record: recordParsed.data,
       });
       const sealedCiphertext = sealConnectedServiceCredentialCiphertext({
-        material,
+        ...target,
         payload: record,
-        randomBytes: getRandomBytes,
       });
       const providerEmail =
         record.kind === 'oauth' ? record.oauth?.providerEmail ?? null : record.token?.providerEmail ?? null;
@@ -199,7 +198,7 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
         serviceId: profile.serviceId,
         profileId: profile.profileId,
         kind: 'sealed',
-        sealed: { format: 'account_scoped_v1', ciphertext: sealedCiphertext },
+        sealed: { format: target.writePolicy.writeRule === 'current' ? 'account_scoped_v2' : 'account_scoped_v1', ciphertext: sealedCiphertext },
         expectedCredentialRevision: fetched.credentialRevision,
         metadata: {
           kind: record.kind,
@@ -226,6 +225,7 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
       qualifiedCredentials =
         await resealQualifiedConnectedAccountMigrationCredentials({
           toMode: 'e2ee',
+          writePolicy: params.targetWritePolicy,
           material,
           accounts: qualifiedAccounts,
           fetchCredential:
@@ -247,7 +247,6 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
       return { action: 'assert_empty' as const };
     }
 
-    const writePolicy = params.targetWritePolicy ?? admitAccountWritePolicy({ mode: 'plain' });
     const templates = [];
     for (const automation of params.automations) {
       templates.push({
@@ -255,37 +254,35 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
         expectedTemplateVersion: automation.templateVersion,
         triggerDefinitionEnvelopes: [],
         templateCiphertext: await convertAccountEncryptionMigrationTemplate({
-          id: automation.id, templateCiphertext: automation.templateCiphertext, toMode: 'e2ee', target: { material, writePolicy },
+          id: automation.id, templateCiphertext: automation.templateCiphertext, toMode: 'e2ee', target,
         }),
       });
     }
     return { action: 'migrate' as const, templates, runs: [] };
   })();
   const sessionDrafts = buildAccountEncryptionSessionDraftsDirective({
-    candidates: params.sessionDrafts ?? [],
-    target: { mode: 'e2ee', material, randomBytes: getRandomBytes },
+    candidates: params.sessionDrafts ?? [], target,
   });
   const authoringMemory = buildAccountEncryptionAuthoringMemoryDirective({
-    candidates: params.authoringMemory ?? [], target: { mode: 'e2ee', material, randomBytes: getRandomBytes },
+    candidates: params.authoringMemory ?? [], target,
   });
-  const sessionFollowRules = buildAccountEncryptionSessionFollowRulesDirective({ candidates: params.sessionFollowRules ?? [], target: { mode: 'e2ee', material, randomBytes: getRandomBytes } });
+  const sessionFollowRules = buildAccountEncryptionSessionFollowRulesDirective({ candidates: params.sessionFollowRules ?? [], target });
   const projectRows = buildAccountEncryptionProjectRowsDirective({
-    candidates: params.projectRows ?? [], target: { mode: 'e2ee', material, randomBytes: getRandomBytes },
+    candidates: params.projectRows ?? [], target,
   });
   const workspaceExecutionConfig = buildAccountEncryptionWorkspaceExecutionConfigDirective({
-    candidates: params.workspaceExecutionConfig ?? [], target: { mode: 'e2ee', material, randomBytes: getRandomBytes },
+    candidates: params.workspaceExecutionConfig ?? [], target,
   });
-  const projectTrust = buildAccountEncryptionProjectTrustDirective({ candidates: params.projectTrust ?? [], target: { mode: 'e2ee', material, randomBytes: getRandomBytes } });
+  const projectTrust = buildAccountEncryptionProjectTrustDirective({ candidates: params.projectTrust ?? [], target });
   const profileRows = buildAccountEncryptionProfileRowsDirective({
-    snapshot: params.profileRows, target: { mode: 'e2ee', material, randomBytes: getRandomBytes },
+    snapshot: params.profileRows, target,
   });
-  const promptLibrary = buildAccountEncryptionPromptLibraryDirective({ candidates: params.promptLibrary ?? [], target: { mode: 'e2ee', material, randomBytes: getRandomBytes } });
-  const acpCatalog = buildAccountEncryptionAcpCatalogDirective({ candidate: params.acpCatalog, target: { mode: 'e2ee', material, randomBytes: getRandomBytes } });
-  const providerConnections = buildAccountEncryptionProviderConnectionsDirective({ candidate: params.providerConnections, target: { mode: 'e2ee', material, randomBytes: getRandomBytes } });
-  const mcpServerCatalog = buildAccountEncryptionMcpServerCatalogDirective({ candidate: params.mcpServerCatalog,
-    target: { mode: 'e2ee', material, randomBytes: getRandomBytes } });
-  const entityCatalogs = buildAccountEncryptionEntityCatalogDirectives(params, { mode: 'e2ee', material, randomBytes: getRandomBytes });
-  const connectedCatalogs = buildAccountEncryptionConnectedAccountCatalogDirectives(params, { mode: 'e2ee', material, randomBytes: getRandomBytes });
+  const promptLibrary = buildAccountEncryptionPromptLibraryDirective({ candidates: params.promptLibrary ?? [], target });
+  const acpCatalog = buildAccountEncryptionAcpCatalogDirective({ candidate: params.acpCatalog, target });
+  const providerConnections = buildAccountEncryptionProviderConnectionsDirective({ candidate: params.providerConnections, target });
+  const mcpServerCatalog = buildAccountEncryptionMcpServerCatalogDirective({ candidate: params.mcpServerCatalog, target });
+  const entityCatalogs = buildAccountEncryptionEntityCatalogDirectives(params, target);
+  const connectedCatalogs = buildAccountEncryptionConnectedAccountCatalogDirectives(params, target);
   const unsignedRequest =
     AccountEncryptionMigrateUnsignedRequestSchema.parse({
       toMode: 'e2ee',

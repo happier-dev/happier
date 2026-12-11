@@ -191,3 +191,13 @@ export function serializeProviderAccountUsageSnapshotMaterialV1(snapshot: Provid
   return JSON.stringify(material, (_key: string, value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
     ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right))) : value);
 }
+
+export class ProviderAccountUsageReadErrorV1 extends Error {
+  constructor(
+    readonly code: 'provider_account_usage_content_mode_mismatch' | 'provider_account_usage_content_unavailable' | 'provider_account_usage_identity_mismatch',
+    readonly predecessorHistoryCandidate = false,
+  ) {
+    super(code);
+    this.name = 'ProviderAccountUsageReadErrorV1';
+  }
+}

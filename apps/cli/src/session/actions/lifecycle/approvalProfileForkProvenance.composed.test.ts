@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -75,7 +76,7 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
     const credentials: persistence.StoredCredentials = { token, encryption: null, credentialProvenance: 'stored_session' };
     const parentSessionId = 'c1234567890123456789012345';
     const machineId = 'machine-1';
-    const fields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: mode,
+    const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode,
       metadata: { path: '/host/project', host: 'fixture-host', machineId, flavor: 'claude',
         approvalProfileId: profileId, approvalProfileTeamOrGroupDerived: true,
         ...projectCurrentAgentSessionView({

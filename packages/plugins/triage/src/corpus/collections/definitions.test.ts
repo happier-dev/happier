@@ -196,7 +196,7 @@ describe('durable Collection declarations', () => {
             expect(isValidPluginJsonSchemaValue(validate, value),
                 `${definition.id}: ${JSON.stringify(describePluginJsonSchemaValueIssues(validate))}`).toBe(true);
             const material = encryptionMode === 'e2ee' ? testkitAccountMaterial(1) : null;
-            const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: admitAccountWritePolicy({ mode: encryptionMode }), contract, value, encryptionMode, material,
+            const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: admitAccountWritePolicy({ mode: encryptionMode, accountScopedWriteV2At: null }), contract, value, encryptionMode, material,
                 isValidLogicalValue: candidate => isValidPluginJsonSchemaValue(validate, candidate),
                 randomBytes: length => new Uint8Array(length).fill(3) });
             expect(encoded.status).toBe('encoded');

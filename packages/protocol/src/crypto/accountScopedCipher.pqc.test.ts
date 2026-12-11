@@ -11,7 +11,6 @@ import {
   readAccountScopedCiphertextKindByte,
   resolveAccountContentSecretKey,
   sealAccountScopedBlobCiphertext,
-  resolveAccountScopedWriteRule,
 } from './accountScopedCipher.js';
 import { encodeBase64 } from './base64.js';
 import { ACCOUNT_SCOPED_KIND_BYTE, type AccountScopedBlobKind } from './accountScopedCipherEnvelope.js';
@@ -45,19 +44,19 @@ describe('Account-scoped ciphertext dispatch', () => {
     for (const kind of Object.keys(ACCOUNT_SCOPED_KIND_BYTE) as AccountScopedBlobKind[]) {
       if (kind === 'connected_service_quota_snapshot') continue;
       const input = { kind, payload, randomBytes };
-      const stored = sealAccountScopedBlobCiphertext({ ...input, material: legacy, writeRule: 'predecessor' });
+      const stored = sealAccountScopedBlobCiphertext({ ...input, material: legacy, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) });
       expect(openAccountScopedBlobCiphertext({ kind, ciphertext: stored, material: rotated })?.value).toEqual(payload);
-      const current = sealAccountScopedBlobCiphertext({ ...input, material: rotated, writeRule: 'current' });
+      const current = sealAccountScopedBlobCiphertext({ ...input, material: rotated, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) });
       expect(openAccountScopedBlobCiphertext({
         kind, ciphertext: current, material: { type: 'contentRoot', contentRoot },
       })).toMatchObject({ format: 'account_scoped_v2', value: payload });
       expect(openAccountScopedBlobCiphertext({ kind, ciphertext: current, material })).toBeNull();
       expect.soft(() => sealAccountScopedBlobCiphertext({
-        ...input, material: rotated, writeRule: 'predecessor',
+        ...input, material: rotated, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       }), kind).toThrow(expect.objectContaining({ code: 're_link_required' }));
     }
     expect.soft(() => encryptSecretStringForAccount('current', {
-      material: rotated, accountScopedWriteV2At: null, randomBytes,
+      material: rotated, randomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
     })).toThrow(expect.objectContaining({ code: 're_link_required' }));
   });
 
@@ -86,11 +85,11 @@ describe('Account-scoped ciphertext dispatch', () => {
   it('seals current Settings with C2-only custody and refuses predecessor writes', () => {
     const currentOnly = { type: 'contentRoot', contentRoot: material.contentRoot } as const;
     const input = { kind: 'account_settings' as const, material: currentOnly, payload, randomBytes };
-    expect(sealAccountScopedBlobCiphertext({ ...input, writeRule: 'current' })).toBe(settingsV2);
+    expect(sealAccountScopedBlobCiphertext({ ...input, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) })).toBe(settingsV2);
     expect(openAccountScopedBlobCiphertext({ ...input, ciphertext: settingsV2 })).toMatchObject({ value: payload });
-    expect(() => sealAccountScopedBlobCiphertext({ ...input, writeRule: 'predecessor' })).toThrow(expect.objectContaining({ code: 're_link_required' }));
+    expect(() => sealAccountScopedBlobCiphertext({ ...input, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) })).toThrow(expect.objectContaining({ code: 're_link_required' }));
     expect(openAccountScopedBlobCiphertext({
-      ...input, ciphertext: sealAccountScopedBlobCiphertext({ ...input, writeRule: 'predecessor', material: legacy }),
+      ...input, ciphertext: sealAccountScopedBlobCiphertext({ ...input, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: legacy }),
     })).toBeNull();
   });
 
@@ -99,17 +98,20 @@ describe('Account-scoped ciphertext dispatch', () => {
     const history = { legacyContentKey: resolveAccountContentSecretKey(legacy), predecessorContentRoots: [material.contentRoot] };
     const previous = {
       current: true,
-      released: { _isSecretValue: true as const, encryptedValue: encryptSecretStringForAccount('released', { material, randomBytes }) },
+      released: { _isSecretValue: true as const, encryptedValue: encryptSecretStringForAccount('released', { material, randomBytes,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      }) },
       outgoing: { _isSecretValue: true as const, encryptedValue: encryptSecretStringForAccount('outgoing', {
-        material, randomBytes, accountScopedWriteV2At: 1,
+        material, randomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
       }) },
     };
     const ciphertext = sealAccountScopedBlobCiphertext({
-      kind: 'account_settings', material, payload: previous, randomBytes, writeRule: 'current',
+      kind: 'account_settings', material, payload: previous, randomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
     });
     const selection = {
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 12 }),
       snapshot: { version: 5, content: { t: 'encrypted' as const, c: ciphertext } },
-      material: current, randomBytes, accountScopedWriteV2At: 1,
+      material: current, randomBytes,
     };
     expect(prepareAccountSettingsReseal(selection)).toEqual({ status: 'unreadable' });
     const replacement = prepareAccountSettingsReseal({ ...selection, history });
@@ -129,11 +131,12 @@ describe('Account-scoped ciphertext dispatch', () => {
   it('reseals released raw Settings only with the separately authenticated recovery secretbox key', () => {
     const current = { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(0x43) } as const;
     const selection = {
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 12 }),
       snapshot: { version: 5, content: {
         t: 'encrypted' as const,
         c: 'ogECAwQFBgcICQoLDA0ODxAREhMUFRYXpaOeso2+fVt2pYSto8FEj4v2/XsrX5YZV2jWDQRTUAs=',
       } },
-      material: current, randomBytes, accountScopedWriteV2At: 1,
+      material: current, randomBytes,
     };
     const history = { legacyContentKey: resolveAccountContentSecretKey(legacy), predecessorContentRoots: [material.contentRoot] };
     expect(prepareAccountSettingsReseal({ ...selection, history })).toEqual({ status: 'unreadable' });
@@ -141,9 +144,12 @@ describe('Account-scoped ciphertext dispatch', () => {
       .toMatchObject({ status: 'replace', expectedVersion: 5, document: payload });
   });
 
-  it('refuses an Account-scoped seal that does not state its write rule', () => {
+  it('refuses an Account-scoped seal without an admitted write policy', () => {
     const input = { kind: 'account_settings' as const, material, payload, randomBytes };
     expect(() => sealAccountScopedBlobCiphertext(input as Parameters<typeof sealAccountScopedBlobCiphertext>[0]))
+      .toThrow(TypeError);
+    const callerChosenPolicy: unknown = { ...input, writeRule: 'predecessor' };
+    expect(() => sealAccountScopedBlobCiphertext(callerChosenPolicy as Parameters<typeof sealAccountScopedBlobCiphertext>[0]))
       .toThrow(TypeError);
   });
 
@@ -153,16 +159,18 @@ describe('Account-scoped ciphertext dispatch', () => {
     const unswitched = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
     const plain = admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: 1 });
 
-    expect(sealAccountScopedBlobCiphertext({ ...input, ...switched })).toBe(settingsV2);
-    expect(sealAccountScopedBlobCiphertext({ ...input, ...unswitched })).not.toMatch(/^pqc2:/);
+    expect(sealAccountScopedBlobCiphertext({ ...input, writePolicy: switched })).toBe(settingsV2);
+    expect(sealAccountScopedBlobCiphertext({ ...input, writePolicy: unswitched })).not.toMatch(/^pqc2:/);
     expect(plain.writeRule).toBe('predecessor');
   });
 
   it('keeps the predecessor writer until the Account policy switches', () => {
     const input = { kind: 'account_settings' as const, material, payload, randomBytes };
-    expect(sealAccountScopedBlobCiphertext({ ...input, writeRule: resolveAccountScopedWriteRule({}) })).not.toMatch(/^pqc2:/);
-    expect(sealAccountScopedBlobCiphertext({ ...input, writeRule: 'current' })).toBe(settingsV2);
-    expect(() => sealAccountScopedBlobCiphertext({ ...input, material: legacy, writeRule: 'current' }))
+    const predecessor = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+    const current = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+    expect(sealAccountScopedBlobCiphertext({ ...input, writePolicy: predecessor })).not.toMatch(/^pqc2:/);
+    expect(sealAccountScopedBlobCiphertext({ ...input, writePolicy: current })).toBe(settingsV2);
+    expect(() => sealAccountScopedBlobCiphertext({ ...input, material: legacy, writePolicy: current }))
       .toThrow(expect.objectContaining({ code: 're_link_required' }));
   });
 

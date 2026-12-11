@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -22,7 +23,7 @@ describe('committed Session pre-admission failure', () => {
     const sessionId = 'c1234567890123456789012345';
     const credentials = { token: 'fixture-token', encryption: null } as const;
     const currentness = createAccountEncryptionCurrentnessFixture();
-    const fields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
       storedContentMode: 'plain', metadata: { path: home, host: 'fixture-host', flavor: 'codex' }, agentState: null });
     const row = createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture(sessionId),
       encryptionMode: 'plain', share: null, active: false, archivedAt: null,

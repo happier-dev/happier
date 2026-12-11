@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it, vi } from 'vitest';
 import { emptyPromptLibraryRecordV1, loadPromptLibraryCatalogV1, readPromptLibraryCatalogRecordV1, readRetainedPromptLibraryInventoryV1 } from './promptLibraryCatalogV1.js';
 import { PromptLibraryCatalogKeyV1Schema, sealPromptLibraryContentV1, type PromptLibraryRowsListResponseV1Schema } from './promptLibraryRowsV1.js';
@@ -29,7 +30,7 @@ describe('Prompt library destination authority', () => {
         initializeRecords: initializeEach(async input => {
           expect(input.sourceSettingsVersion).toBe(7);
           rows.push({ key: input.record.key, revision: 1,
-            content: sealPromptLibraryContentV1({ record: input.record, mode: 'plain', material: null }) });
+            content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), record: input.record, mode: 'plain', material: null }) });
           return { status: 'updated', revision: 1, cursor: 1 };
         }),
         replaceSource: async () => { throw new Error('Finite read must leave source cleanup to hydration'); },
@@ -69,7 +70,7 @@ describe('Prompt library destination authority', () => {
       promptFoldersV1: { v: 1, folders: [{ id: 'unrelated', name: 'Unrelated' }] },
     } }));
     const initializeRecords = vi.fn(initializeEach(async ({ record }) => {
-      rows.push({ key: record.key, revision: 1, content: sealPromptLibraryContentV1({ record, mode: 'plain', material: null }) });
+      rows.push({ key: record.key, revision: 1, content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), record, mode: 'plain', material: null }) });
       return { status: 'updated', revision: 1, cursor: 1 };
     }));
     const load = () => loadPromptLibraryCatalogV1({ mode: 'plain', material: null, transferKeys: ['registry-sources'],
@@ -185,7 +186,7 @@ describe('Prompt library destination authority', () => {
       transfer: {
         readSourceSnapshot: async () => ({ raw: { promptFoldersV1: retained }, version: 7 }),
         initializeRecords: initializeEach(async input => {
-          const content = sealPromptLibraryContentV1({ record: input.record, mode: 'plain', material: null });
+          const content = sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), record: input.record, mode: 'plain', material: null });
           response.rows.push({ key: input.record.key, revision: 1, content });
           return { status: 'updated', revision: 1, cursor: 1 };
         }),
@@ -370,7 +371,7 @@ describe('Prompt library destination authority', () => {
         readRows: async () => ({ status: 'listed', rows }), transfer: {
           readSourceSnapshot: async () => ({ raw, version: 7 }),
           initializeRecords: initializeEach(async ({ record }) => {
-            rows.push({ key: record.key, revision: 1, content: sealPromptLibraryContentV1({ record, mode: 'plain', material: null }) });
+            rows.push({ key: record.key, revision: 1, content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), record, mode: 'plain', material: null }) });
             return { status: 'updated', revision: 1, cursor: 1 };
           }),
           replaceSource: async input => { raw = input.raw; return { status: 'applied', settingsVersion: 8 }; },

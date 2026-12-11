@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -226,7 +227,7 @@ describe('native accounting Account Project resolution', () => {
             const result = await resolve({ rootPath: '/private/native', label: 'Private repository' }, new AbortController().signal);
             expect(rows).toHaveLength(1);
             expect(rows[0].content).toMatchObject({ t: 'encrypted', c: expect.any(String) });
-            const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', material: { type: 'legacy', secret }, randomBytes: size => new Uint8Array(size) });
+            const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret }, randomBytes: size => new Uint8Array(size) });
             const opened = cipher.open(rows[0].key, rows[0].content!);
             expect(opened).toEqual({
                 key: { kind: 'project-organization', serverId: 'home', projectKey: result.projectKey },

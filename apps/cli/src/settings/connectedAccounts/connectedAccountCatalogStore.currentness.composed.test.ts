@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -26,7 +27,7 @@ it.each([
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: `purpose-current-${state}` })).toString('base64url')}.signature`, encryption: null };
   const record = emptyConnectedAccountCatalogRecordV1('purposes');
   let row = ConnectedAccountCatalogRowReadResponseV1Schema.parse(state === 'absent' ? { status: 'absent' }
-    : { status: 'present', revision: 2, content: sealConnectedAccountCatalogContentV1({ mode: 'plain', material: null, record }) });
+    : { status: 'present', revision: 2, content: sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record }) });
   const requests: string[] = [];
   const mutations: ReturnType<typeof ConnectedAccountCatalogRowMutationV1Schema.parse>[] = [];
   let boundaryError: unknown;
@@ -125,7 +126,7 @@ async function catalogAuthorityFixture() {
     service: { pluginId: 'happier.connected-account.test', localId: 'api' }, modeId: 'api-key', revision: 'configured',
     values: { endpoint: 'https://private.example.test' }, secretRefs: {},
   }] } };
-  const row = { status: 'present', revision: 4, content: sealConnectedAccountCatalogContentV1({ mode: 'e2ee', material, record }) };
+  const row = { status: 'present', revision: 4, content: sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record }) };
   let revoked = false;
   let reads = 0;
   let holdRow = false;

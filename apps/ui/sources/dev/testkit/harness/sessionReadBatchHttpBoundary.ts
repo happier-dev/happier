@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/messages/sessionTranscriptPageLimits';
@@ -32,7 +33,7 @@ function compactSessionListRow(record: V2SessionRecord) {
         const display = projectSessionDisplayV1({ sharedMetadata: JSON.parse(record.metadata),
             ...(!shared && record.ownerMetadata?.t === 'plain' ? { ownerMetadata: record.ownerMetadata.v } : {}) });
         const sharedDisplay = sealSessionSharedDisplayEnvelopeV1Sync({ sessionMode: 'plain', display: display.shared });
-        const ownerDisplay = display.owner ? sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', display: display.owner }) : undefined;
+        const ownerDisplay = display.owner ? sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), accountMode: 'plain', display: display.owner }) : undefined;
         if (!sharedDisplay.ok || ownerDisplay && !ownerDisplay.ok) throw new Error('[testkit] Could not seal plaintext Session display fixture');
         displayProjectionV1 = { v: 1, sourceMetadataVersion: record.metadataVersion, metadataLayoutVersion: 1,
             shared: sharedDisplay.envelope, ...(ownerDisplay?.ok ? { owner: ownerDisplay.envelope } : {}) };

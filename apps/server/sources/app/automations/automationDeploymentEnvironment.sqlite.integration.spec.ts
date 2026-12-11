@@ -2,7 +2,7 @@ import { readIndexedBundledDeclarationManifest } from '../../../../cli/src/plugi
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealAutomationTriggerDefinitionStoredEnvelopeV1, AutomationTriggerIdSchema, AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol';
+import { admitAccountWritePolicy, ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealAutomationTriggerDefinitionStoredEnvelopeV1, AutomationTriggerIdSchema, AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol';
 import { readDeploymentSavedCheckChangeTargetsV1 } from '@happier-dev/protocol/changes';
 import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
@@ -490,7 +490,7 @@ describe('Environment-owned Automation controller assignment', () => {
         const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(crypto.randomUUID());
         const eventRef = { pluginId: 'happier.machine.services', localId: 'health-status' };
         const sealed = sealAutomationTriggerDefinitionStoredEnvelopeV1({
-            ...(encryptionMode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const, writeRule: 'predecessor' as const,
+            ...(encryptionMode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) },
                 randomBytes: length => new Uint8Array(length).fill(9) }),
             binding: { v: 1, automationId: observation.id, triggerId, triggerRevision: 0,

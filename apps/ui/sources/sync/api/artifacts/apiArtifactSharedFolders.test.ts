@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { makeClassicalAccountResourceRecipient, makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -103,9 +102,9 @@ describe('apiArtifactSharedFolders', () => {
 
   it('seals and commits E2EE key envelopes ONLY for the changed pairs returned by server prepare', async () => {
     const homeId = 'srv_artifact_shared_folder';
-    const bob = pqcWriterActivationEnabled ? await makeSignedAccountResourceRecipient({
+    const bob = await makeSignedAccountResourceRecipient({
       homeId, accountId: 'acct-bob', recoverySecret: new Uint8Array(32).fill(63),
-    }) : null;
+    });
     const bobKeys = nacl.box.keyPair();
     const carolKeys = nacl.box.keyPair();
     const ownerKeys = nacl.box.keyPair();
@@ -307,9 +306,9 @@ describe('apiArtifactSharedFolders', () => {
 
   it('prepares E2EE recipient key envelopes across multiple artifacts concurrently', async () => {
     const homeId = 'srv_artifact_shared_folder_concurrent';
-    const bob = pqcWriterActivationEnabled ? await makeSignedAccountResourceRecipient({
+    const bob = await makeSignedAccountResourceRecipient({
       homeId, accountId: 'acct-bob', recoverySecret: new Uint8Array(32).fill(71),
-    }) : null;
+    });
     const bobKeys = nacl.box.keyPair();
     const ownerKeys = nacl.box.keyPair();
     const dataKey = new Uint8Array(32).fill(51);

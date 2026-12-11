@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import type { SessionFolderV1, SessionFoldersV1 } from '@/sync/domains/session/folders';
 import { storage as hydratedStorage } from '@/sync/domains/state/storage';
 import { buildSessionOrganizationLabelKey } from '@/sync/domains/session/organization/keys';
@@ -8,7 +9,6 @@ import { writeSessionOrganizationWorkspaceDisplay as writeHydratedWorkspaceDispl
 const mocks = vi.hoisted(() => ({
     deleteSessionOrganizationFolder: vi.fn(),
     deleteSessionOrganizationLabel: vi.fn(),
-    fetchAccountEncryptionMode: vi.fn(),
     getCredentialsForServerUrl: vi.fn(),
     setSessionOrganizationPin: vi.fn(),
     upsertSessionOrganizationFolder: vi.fn(),
@@ -26,12 +26,13 @@ vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
     });
 });
 
-vi.mock('@/sync/api/account/apiAccountEncryptionMode', async (importOriginal) => {
-    const { createAccountEncryptionModeModuleMock } = await import('@/dev/testkit/mocks/accountEncryptionMode');
-    return await createAccountEncryptionModeModuleMock({
-        importOriginal,
-        overrides: { fetchAccountEncryptionMode: mocks.fetchAccountEncryptionMode },
-    });
+vi.mock('@/utils/system/runtimeFetch', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/utils/system/runtimeFetch')>();
+    const readCurrentness: typeof actual.runtimeFetch = async input => {
+        expect(new URL(String(input)).pathname).toBe('/v1/account/encryption/currentness');
+        return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+    };
+    return { ...actual, runtimeFetch: readCurrentness, runtimeFetchManualResponse: readCurrentness };
 });
 
 vi.mock('@/sync/api/session/sessionOrganizationApi', async (importOriginal) => {
@@ -51,7 +52,7 @@ vi.mock('@/sync/api/session/sessionOrganizationApi', async (importOriginal) => {
     };
 });
 
-const credentials = { token: 'token-a', secret: 'secret-a' };
+const credentials = { token: 'token-a' };
 
 function folder(params: Readonly<{
     id: string;
@@ -177,8 +178,6 @@ describe('sessionOrganizationMutationOwner', () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `session-organization-owner-${Math.random()}`;
         mocks.deleteSessionOrganizationFolder.mockReset();
         mocks.deleteSessionOrganizationLabel.mockReset();
-        mocks.fetchAccountEncryptionMode.mockReset();
-        mocks.fetchAccountEncryptionMode.mockResolvedValue({ mode: 'plain', updatedAt: 0 });
         mocks.getCredentialsForServerUrl.mockReset();
         mocks.setSessionOrganizationPin.mockReset();
         mocks.upsertSessionOrganizationFolder.mockReset();

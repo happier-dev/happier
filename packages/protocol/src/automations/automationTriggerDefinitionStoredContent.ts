@@ -1,3 +1,4 @@
+import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { projectAutomationSubjectStructuralV1 } from './automationSubjectV1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -10,7 +11,7 @@ import {
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
   type AccountScopedContentCryptoMaterial,
-  type AccountScopedWriteRule,
+  type AdmittedAccountWritePolicy,
 } from '../crypto/accountScopedCipher.js';
 import {
   PluginJsonValueV2Schema,
@@ -152,7 +153,7 @@ type AutomationTriggerDefinitionStoredEnvelopeSealModeV1 =
   | Readonly<{
       mode: 'e2ee';
       material: AccountScopedContentCryptoMaterial;
-      writeRule: AccountScopedWriteRule;
+      writePolicy: AdmittedAccountWritePolicy;
       randomBytes: (length: number) => Uint8Array;
     }>;
 
@@ -235,7 +236,7 @@ export function sealAutomationTriggerDefinitionStoredEnvelopeV1(params: Readonly
   return AutomationStoredContentEnvelopeV1Schema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
-      writeRule: params.writeRule,
+      writePolicy: params.writePolicy,
       kind: AUTOMATION_TRIGGER_DEFINITION_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material: params.material,
       payload,
@@ -253,6 +254,7 @@ export function openAutomationTriggerDefinitionStoredEnvelopeV1(params: Readonly
   binding: AutomationTriggerDefinitionBindingV1;
   envelope: unknown;
   material?: AccountScopedContentCryptoMaterial;
+  predecessorHistory?: RecoverySelectedResealHistory;
 }>): AutomationTriggerDefinitionStoredContentOpenResultV1 {
   const binding = AutomationTriggerDefinitionBindingV1Schema.safeParse(params.binding);
   if (!binding.success) return { kind: 'contentInvalid' };
@@ -272,6 +274,7 @@ export function openAutomationTriggerDefinitionStoredEnvelopeV1(params: Readonly
       kind: AUTOMATION_TRIGGER_DEFINITION_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material: params.material,
       ciphertext: outer.envelope.c,
+      predecessorHistory: params.predecessorHistory,
     });
     if (!opened) return { kind: 'contentInvalid' };
     rawPayload = opened.value;

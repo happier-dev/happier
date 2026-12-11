@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createStoppedTakeoverQuiescenceFixture } from '@/testkit/backends/externalSessionFixtures';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -965,6 +966,7 @@ describe('materialize semantic currentness after operation progress publication'
       const initialA = validatingMaterializeRecord();
       await writeExternalSessionOperationRecord(activeServerDir, initialA);
       const layout1Fields = buildSessionMetadataEnvelopeFields({
+        writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
         credentials,
         accountEncryptionMode: 'plain',
         metadata: {},

@@ -17,7 +17,6 @@ export {
 
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
-import { pqcWriterActivationEnabled } from '../../crypto/pqcWriterActivation.js';
 import {
   AccountRecipientKeyUnavailableError,
   requireOwnAccountSealRecipientV1,
@@ -133,7 +132,6 @@ export async function sealSavedSecretResourceRecipientEnvelopesV1(params: Readon
   freshKey?: boolean;
   actor: AccountResourceSealActorV1 | null;
 }>): Promise<readonly Readonly<{ recipientAccountId: string; encryptedDataKey: string; recipientContentPublicKeyFingerprint: string }>[]> {
-  if (!pqcWriterActivationEnabled) return prepareSavedSecretResourceRecipientEnvelopesV1(params);
   const prepared = [];
   for (const row of params.recipients) {
     if (!params.freshKey && row.envelopeStatus === 'prepared') continue;

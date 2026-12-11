@@ -22,7 +22,7 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecution
   type ExternalActionExecutionAuthorizationV1,
   type ExternalActionExecutionAuthorizationBindingV1,
   type ExternalActionRequesterAccountProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { createProjectAccountRowCipherV1, createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { acquireRequesterAccountEncryptionCurrentness, readRequesterAccountEncryptionCurrentness, sameRequesterAccountEncryptionCurrentness, isRequesterAccountEncryptionCurrentnessObserved } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
@@ -36,7 +36,7 @@ import { assertAccountEncryptionModeAllowedByEffectiveClientRequirement } from '
 import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
 import { bootstrapAccountSettingsContext, type AccountSettingsContext } from "@/settings/accountSettings/bootstrapAccountSettingsContext";
 import { MachineContentKeyUnavailableError, resolvePublishedMachineEncryptionContext } from '@/api/machine/machineDataEncryptionKey';
-import { createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedCryptoMaterial,
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedCryptoMaterial,
   type AccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
@@ -46,7 +46,7 @@ import { isReviewedMachineSetupCodecV1, openExternalActionRequesterAccountContex
   type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createCliAccountScopedCryptoMaterialSnapshot, resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
-import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext, resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import type { PrepareExternalActionRequesterAccountContext } from '../externalActions/executeExternalAction';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
@@ -204,8 +204,7 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
       } });
     const projection: TokenProjection = {
       accountId: root.accountId, serverId: http.serverId, accountEncryptionMode: mode, isCurrent,
-      projectAccountRowCipher: createProjectAccountRowCipherV1({ mode, material,
-        randomBytes: length => new Uint8Array(randomBytes(length)) }),
+      projectAccountRowCipher: createProjectAccountRowReaderV1({ mode, material }),
       resolveMachineContentEncryptionContext: async row => {
         if (!live || !await isCurrent()) throw new MachineContentKeyUnavailableError(row.id);
         const context = await resolvePublishedMachineEncryptionContext({
@@ -390,13 +389,14 @@ async function projectAdmittedAccountCustody(
     // custody holding only predecessor material (an API-token grant) keeps that material.
     const rotatedContent = currentness.mode === 'e2ee' && currentness.rotatedContentKeyFingerprint
       ? await admitRotatedAccountContent(currentness, bootstrap.credentials, 'read', input.signal) : null;
-    const material = rotatedContent?.material ?? materialSnapshot?.material ?? null;
+    const material = currentness.rotatedContentKeyFingerprint ? rotatedContent?.material ?? null : materialSnapshot?.material ?? null;
     if (currentness.mode === 'e2ee' && !material) return refused('requester_projection_material');
     if (!await isPreparationCurrent()) return refused('requester_projection_custody');
     if (input.signal?.aborted) return refused('requester_projection_cancelled');
     phase = 'requester_projection_cipher';
     const cipher = createProjectAccountRowCipherV1({ mode: currentness.mode,
       material,
+      writePolicy: admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null }),
       randomBytes: length => new Uint8Array(randomBytes(length)) });
     const isCurrent = async (): Promise<boolean> => {
       const diagnose = (phase: 'requester_projection_cancelled' | 'requester_projection_custody'
@@ -454,9 +454,17 @@ async function projectAdmittedAccountCustody(
         const admitted = await resolveCliAccountContentStorageForIdentity({ currentness, credentials: bootstrap.credentials,
           signal: input.signal, shouldContinue: isCustodyLive, predecessor: 'read' });
         return createProjectSetupTrustRowCipher({ mode: admitted.mode, material: admitted.material,
-          accountScopedWriteV2At: admitted.mode === 'e2ee' ? admitted.writePolicy.accountScopedWriteV2At : null });
+          writePolicy: admitted.admittedWritePolicy });
       },
-      authoringMemoryRowCipher: createAuthoringMemoryRowCipher({ accountMode: currentness.mode, material }),
+      authoringMemoryRowCipher: currentness.mode === 'plain'
+        ? createAuthoringMemoryRowCipher({ accountMode: 'plain', material: null })
+        : material ? createAuthoringMemoryRowCipher({
+          accountMode: 'e2ee', material,
+          resolveStorage: () => resolveCliAccountContentStorageContext({
+            credentials: bootstrap.credentials, serverBaseUrl: bootstrap.serverHttpBaseUrl,
+            signal: input.signal, shouldContinue: isCustodyLive,
+          }),
+        }) : undefined,
       sealRequesterAccountContext: async request => {
         if (request.authorization.binding.accountId !== stamp.accountId
           || request.authorization.binding.serverIdentityId !== input.serverIdentityId || !await isCurrent()) return null;

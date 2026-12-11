@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createCipheriv, randomBytes } from 'node:crypto';
@@ -315,6 +316,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
         const key = randomBytes(32);
         const metadata = encodeBase64(await sealSessionDataKeyBundleV0({ v: 1 }, key));
         const ownerMetadata = encodeSessionOwnerMetadataEnvelopeV1(sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'dataKey', machineKey: content.secretKey, publicKey: content.publicKey },
             ownerMetadata: { v: 1 }, randomBytes,
         }));
@@ -680,7 +682,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
         const plain = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
         const content = tweetnacl.box.keyPair();
         const encrypted = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(content.publicKey) } });
-        const ownerEnvelope = sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1,
+        const ownerEnvelope = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata: { v: 1,
             workspace: { path: '/encrypted/workspace' }, cursors: { externalSessionAttentionV1: { v: 1, observedProgressToken: 'opaque' } } },
             material: { type: 'dataKey', machineKey: content.secretKey }, randomBytes });
         const sealed = encodeSessionOwnerMetadataEnvelopeV1(ownerEnvelope);
@@ -796,12 +798,12 @@ describe('Session id-batched reads (SQLite integration)', () => {
         const semantic = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
         const shared = await sealSessionSharedDisplayEnvelopeV1({ sessionMode: 'e2ee', display: semantic.shared,
             encryptPayload: async payload => encodeBase64(await sealSessionDataKeyBundleV0(payload, sessionKey), 'base64') });
-        const privateDisplay = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', display: semantic.owner!,
+        const privateDisplay = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountMode: 'e2ee', display: semantic.owner!,
             material, randomBytes: random });
         if (!shared.ok || !privateDisplay.ok || !owner.contentPublicKey) throw new Error('Canonical before-id display producer failed');
         const displayProjectionV1 = { v: 1, metadataLayoutVersion: 1, sourceMetadataVersion: 0,
             shared: shared.envelope, owner: privateDisplay.envelope };
-        const metadataEnvelope = sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata, material, randomBytes: random });
+        const metadataEnvelope = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata, material, randomBytes: random });
         const body = { tag: crypto.randomUUID(), metadataLayoutVersion: 1, encryptionMode: 'e2ee',
             sharedMetadata: { ciphertext: encodeBase64(await sealSessionDataKeyBundleV0(sharedMetadata, sessionKey), 'base64') },
             ownerMetadata: metadataEnvelope, agentState: null, displayProjectionV1,
@@ -849,7 +851,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
         const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { name: 'Private display title', path: '/private/repository' } });
         const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
         const shared = sealSessionSharedDisplayEnvelopeV1Sync({ sessionMode: 'plain', display: display.shared });
-        const privateDisplay = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', display: display.owner! });
+        const privateDisplay = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), accountMode: 'plain', display: display.owner! });
         if (!shared.ok || !privateDisplay.ok) throw new Error('Canonical plain display producer failed');
         const displayProjectionV1 = { v: 1, sourceMetadataVersion: 1, metadataLayoutVersion: 1,
             shared: shared.envelope, owner: privateDisplay.envelope };
@@ -876,7 +878,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
             const ownerRetry = await app.inject({ method: 'PATCH', url: `/v2/sessions/${session.id}`, headers, payload });
             expect(ownerRetry.statusCode, ownerRetry.body).toBe(200);
             expect((await db.session.findUniqueOrThrow({ where: { id: session.id } })).metadataVersion).toBe(1);
-            const wrongAccountMode = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', display: display.owner!,
+            const wrongAccountMode = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountMode: 'e2ee', display: display.owner!,
                 material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) }, randomBytes: length => new Uint8Array(length).fill(4) });
             if (!wrongAccountMode.ok) throw new Error('Canonical encrypted display producer failed');
             const incompatibleOwner = await app.inject({ method: 'PATCH', url: `/v2/sessions/${session.id}`, headers,
@@ -981,7 +983,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
         const display = projectSessionDisplayV1({ sharedMetadata: SessionSharedMetadataV1Schema.parse(JSON.parse(sharedRoot)),
             ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { name: 'owner-only display' } }) });
         const sharedDisplay = sealSessionSharedDisplayEnvelopeV1Sync({ sessionMode: 'plain', display: display.shared });
-        const ownerDisplay = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', display: display.owner! });
+        const ownerDisplay = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), accountMode: 'plain', display: display.owner! });
         if (!sharedDisplay.ok || !ownerDisplay.ok) throw new Error('Canonical runtime display producer failed');
         const displayProjectionV1 = { v: 1 as const, sourceMetadataVersion: 0, metadataLayoutVersion: 1 as const,
             shared: sharedDisplay.envelope, owner: ownerDisplay.envelope };
@@ -1550,6 +1552,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
             const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue({ v: 1 })), cipher.final()]);
             const metadata = encodeBase64(new Uint8Array(packSessionDataKeyBundleV0({ nonce, ciphertext, authTag: cipher.getAuthTag() })));
             const ownerMetadata = encodeSessionOwnerMetadataEnvelopeV1(sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material, randomBytes,
                 ownerMetadata: { v: 1, cursors: { externalSessionAttentionV1: {
                     v: 1, observedProgressToken: 'p'.repeat(14000),

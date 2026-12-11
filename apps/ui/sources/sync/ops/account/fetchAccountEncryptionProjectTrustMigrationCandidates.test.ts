@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { fetchAccountEncryptionProjectTrustMigrationCandidates } from './fetchAccountEncryptionProjectTrustMigrationCandidates';
 import { buildAccountEncryptionProjectTrustDirective } from './buildAccountEncryptionProjectTrustDirective';
@@ -9,7 +9,7 @@ const material = resolveAccountScopedCryptoMaterialFromCredentials(credentials);
 const randomBytes = (length: number) => new Uint8Array(length);
 const project = { serverId: 'home', projectId: 'project' };
 const value = { project, reviewedEffectDigest: 'private-effect', approvedAtMs: 1 };
-const encrypted = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'project_setup_trust', material, payload: value, randomBytes }) };
+const encrypted = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'project_setup_trust', material, payload: value, randomBytes }) };
 
 describe('Project Trust Account-mode conversion', () => {
   it.each(['plain', 'e2ee'] as const)('opens the captured Home census, ignores tombstones and preserves qualified identity/revision (%s)', async mode => {
@@ -45,7 +45,7 @@ describe('Project Trust Account-mode conversion', () => {
       ] }),
     });
     expect(candidates).toEqual([{ project, revision: 4, value }, { project, purpose: 'workflows', revision: 2, value: workflow }]);
-    const e2ee = buildAccountEncryptionProjectTrustDirective({ candidates, target: { mode: 'e2ee', material, randomBytes } });
+    const e2ee = buildAccountEncryptionProjectTrustDirective({ candidates, target: { mode: 'e2ee', material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), randomBytes } });
     expect(JSON.stringify(e2ee)).not.toContain('.happier/workflows/private-build.yaml');
     expect(e2ee?.items.map(({ content }) => content.t === 'encrypted'
       ? openAccountScopedBlobCiphertext({ kind: 'project_setup_trust', material, ciphertext: content.c })?.value : undefined)).toEqual([value, workflow]);

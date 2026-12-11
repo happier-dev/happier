@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { z } from 'zod/mini';
@@ -730,7 +731,7 @@ describe('ApiMachineClient updates', () => {
     const servedRow = serveSessionRow(key);
     const openedOwnerMetadata = createSessionOwnerMetadataV1({ metadata: { path: '/work', host: 'alice' } });
     if (!openedOwnerMetadata.ok) throw new Error('Expected owner metadata fixture');
-    const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'dataKey', machineKey: owner.secretKey },
+    const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: owner.secretKey },
       ownerMetadata: openedOwnerMetadata.ownerMetadata, randomBytes: getRandomBytes });
     const owedItem = { recipientAccountId: 'later-team-member', envelopeState: 'missing', contentKey: { status: 'available',
       accountSigningPublicKey: Buffer.from(signing.publicKey).toString('hex'), contentPublicKey: encodeBase64(recipient.publicKey),

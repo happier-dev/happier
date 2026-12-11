@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { dirname, join } from 'node:path';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
@@ -127,7 +128,7 @@ it('delivers public and private authentication completions through CLI, Home and
   const settings = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] },
     [rootActionId]: { approvalRequiredSurfaces: ['cli'] }, [consentActionId]: { approvalRequiredSurfaces: ['cli'] } } });
   const policy = { getActionsSettings: () => settings, getAccountSettings: () => accountSettingsParse({ actionsSettingsV1: settings }) };
-  const content = prepareAccountSettingsV2Content({ credentials, raw: { actionsSettingsV1: settings }, envelopeKind: 'encrypted' });
+  const content = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: { actionsSettingsV1: settings }, envelopeKind: 'encrypted' });
   await axios.post(`${home.baseUrl}/v2/account/settings`, { expectedVersion: 0, content },
     { headers: { Authorization: `Bearer ${home.token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() } });
   const api = await runWithServerHttpBaseUrl(home.baseUrl, () => ApiClient.create(credentials));

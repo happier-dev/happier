@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { Encryption } from '@/sync/encryption/encryption';
 import { getActionOperation, type ActionOperationRpc } from '@/sync/ops/actionOperations';
 
 import { createActionOperationStore } from './actionOperationStore';
@@ -30,6 +32,36 @@ const readSnapshot = (operationId: string) => getActionOperation({
 });
 
 describe('consumeActionOperationSnapshotPush', () => {
+    it('authenticates current and predecessor Account snapshots after rotation', async () => {
+        const contentRoot = new Uint8Array(32).fill(17);
+        const predecessorRoot = new Uint8Array(32).fill(7);
+        const legacyContentKey = new Uint8Array(32).fill(9);
+        const encryption = Encryption.createForRotatedAccount({
+            readContentRoot: async () => contentRoot.slice(),
+            contentKeyFingerprint: 'rotated-recipient',
+            readHistory: { readContent: async () => ({ legacyContentKey: legacyContentKey.slice(),
+                predecessorContentRoots: [predecessorRoot.slice()] }) },
+        });
+        try {
+            const store = createActionOperationStore();
+            const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 12 });
+            for (const [revision, root] of [[2, predecessorRoot], [3, contentRoot]] as const) {
+                const operation = { ...snapshot, revision };
+                const ciphertext = sealAccountScopedBlobCiphertext({ kind: 'action_operation_snapshot',
+                    material: { type: 'contentRoot', contentRoot: root }, payload: operation,
+                    randomBytes: length => new Uint8Array(length), writePolicy });
+                await consumeActionOperationSnapshotPush({
+                    update: { type: 'action-operation-updated', machineId: 'machine-1', content: { t: 'encrypted', c: ciphertext } },
+                    accountEncryptionMode: 'e2ee', accountId: 'account-1', sourceServerId: 'home-1',
+                    openSnapshot: value => encryption.openActionOperationSnapshotRaw(value), store,
+                    readSnapshot: async () => ({ kind: 'found', operation }),
+                });
+                expect(actionOperationSelectors.selectById(store.getSnapshot(), { serverId: 'home-1', operationId: snapshot.operationId })?.snapshot)
+                    .toEqual(operation);
+            }
+        } finally { encryption.retireAccountMaterial(); }
+    });
+
     it.each(['succeeded', 'failed'] as const)('updates an acknowledged uncertain Setup to %s without returning it to Inbox', async state => {
         const store = createActionOperationStore();
         const address = { serverId: 'home-1', operationId: snapshot.operationId };

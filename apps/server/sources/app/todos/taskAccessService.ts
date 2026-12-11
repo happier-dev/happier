@@ -1,7 +1,5 @@
 import type { Prisma } from '@prisma/client';
 import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
-import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import * as privacyKit from 'privacy-kit';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
@@ -15,7 +13,7 @@ import { applyUserKvMutationsInTx } from '@/app/kv/kvMutate';
 import { assertAccountJsonKvMutationStoredContent,
     AccountJsonKvStoredContentModeMismatchError,
     type AccountJsonKvStoredContentClassification } from '@/app/kv/accountJsonKvStoredContent';
-import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { backgroundDeliveryAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
@@ -67,7 +65,7 @@ async function readTaskRecipientFactsInTx(tx: Tx, taskId: string, audience: read
         accounts.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
     }
     const envelopes = await tx.taskKeyEnvelope.findMany({ where: { taskId } });
-    const projectedAccounts = await projectTaskRecipientAccountsInTx(tx, accounts, envelopes);
+    const projectedAccounts = await projectTaskRecipientAccountsInTx(tx, accounts);
     return { projectedAccounts, envelopes };
 }
 
@@ -78,41 +76,22 @@ type TaskKeyEnvelopeRow = Readonly<{
     recipientContentPublicKeyFingerprint: string;
 }>;
 
-function collectOtherTagRecipientAccountIds(
-    envelopes: readonly Readonly<{ recipientAccountId: string; encryptedDataKey: Uint8Array }>[],
-): ReadonlySet<string> {
-    const accountIds = new Set<string>();
-    for (const envelope of envelopes) {
-        if (envelope.encryptedDataKey[0] === ENCRYPTED_DATA_KEY_OTHER_TAG) {
-            accountIds.add(envelope.recipientAccountId);
-        }
-    }
-    return accountIds;
-}
-
 function projectTaskRecipientAccountsFromLoaded(
     accounts: readonly RecipientReadinessRow[],
-    envelopes: readonly Readonly<{ recipientAccountId: string; encryptedDataKey: Uint8Array }>[],
     readinessByAccountId: ReadonlyMap<string, ReturnType<typeof deriveAccountRecipientEnvelopeReadinessFromRow>>,
-    currentRecipients: ReadonlyMap<string, CurrentAccountResourceRecipient> | undefined,
+    currentRecipients: ReadonlyMap<string, CurrentAccountResourceRecipient>,
 ) {
-    const currentEnvelopeAccounts = pqcWriterActivationEnabled ? null : collectOtherTagRecipientAccountIds(envelopes);
     return accounts.map(account => ({
         account,
         readiness: readinessByAccountId.get(account.id) ?? deriveAccountRecipientEnvelopeReadinessFromRow(account),
-        currentRecipient: (pqcWriterActivationEnabled || currentEnvelopeAccounts!.has(account.id))
-            ? currentRecipients?.get(account.id)
-            : undefined,
+        currentRecipient: currentRecipients.get(account.id),
     }));
 }
 
-async function projectTaskRecipientAccountsInTx(tx: Tx, accounts: readonly RecipientReadinessRow[],
-    envelopes: readonly Readonly<{ recipientAccountId: string; encryptedDataKey: Uint8Array }>[]) {
-    const currentEnvelopeAccounts = collectOtherTagRecipientAccountIds(envelopes);
-    const accountIds = accounts.filter(account => pqcWriterActivationEnabled || currentEnvelopeAccounts.has(account.id)).map(account => account.id);
-    const currentRecipients = accountIds.length ? await readCurrentAccountResourceRecipientsInTx(tx, accountIds) : undefined;
+async function projectTaskRecipientAccountsInTx(tx: Tx, accounts: readonly RecipientReadinessRow[]) {
+    const currentRecipients = await readCurrentAccountResourceRecipientsInTx(tx, accounts.map(account => account.id));
     const readinessByAccountId = new Map(accounts.map(account => [account.id, deriveAccountRecipientEnvelopeReadinessFromRow(account)]));
-    return projectTaskRecipientAccountsFromLoaded(accounts, envelopes, readinessByAccountId, currentRecipients);
+    return projectTaskRecipientAccountsFromLoaded(accounts, readinessByAccountId, currentRecipients);
 }
 
 /** An admitted caller may inspect the explicit grant roster without receiving any content keys. */
@@ -246,14 +225,13 @@ async function validatePromotionInTx(tx: Tx, context: TaskPromotionContext, prom
     if (promotion.ownerKeyEnvelope.recipientAccountId !== context.access.ownerAccountId) return { ok: false, error: 'task_invalid_recipient_envelope' };
     const inputs = [promotion.ownerKeyEnvelope, ...promotion.recipientKeyEnvelopes];
     if (new Set(inputs.map(envelope => envelope.recipientAccountId)).size !== inputs.length
-        || (pqcWriterActivationEnabled && !validateResourceRecipientKeyEnvelopes(inputs))) {
+        || !validateResourceRecipientKeyEnvelopes(inputs)) {
         return { ok: false, error: 'task_invalid_recipient_envelope' };
     }
     const accountId = context.access.ownerAccountId;
-    const account = await tx.account.findUnique({ where: { id: accountId,
-        ...(!pqcWriterActivationEnabled && classicalRecipientEnvelopeWriteFilter()) }, select: RECIPIENT_READINESS_SELECT });
-    const currentRecipient = pqcWriterActivationEnabled ? (await readCurrentAccountResourceRecipientsInTx(tx, [accountId])).get(accountId) : undefined;
-    if (!account || (pqcWriterActivationEnabled && !currentRecipient)
+    const account = await tx.account.findUnique({ where: { id: accountId }, select: RECIPIENT_READINESS_SELECT });
+    const currentRecipient = (await readCurrentAccountResourceRecipientsInTx(tx, [accountId])).get(accountId);
+    if (!account || !currentRecipient
         || !projectCurrentResourceRecipientEnvelope(account, { ...promotion.ownerKeyEnvelope,
             encryptedDataKey: privacyKit.decodeBase64(promotion.ownerKeyEnvelope.encryptedDataKey) }, undefined, currentRecipient)) {
         return { ok: false, error: 'task_invalid_recipient_envelope' };
@@ -498,13 +476,7 @@ async function readTaskRecipientCensusesForRowsInTx(
         }));
     }
 
-    const batchOtherTagAccounts = collectOtherTagRecipientAccountIds(allEnvelopes);
-    const currentRecipientAccountIds = accounts
-        .filter(account => pqcWriterActivationEnabled || batchOtherTagAccounts.has(account.id))
-        .map(account => account.id);
-    const currentRecipients = currentRecipientAccountIds.length
-        ? await readCurrentAccountResourceRecipientsInTx(tx, currentRecipientAccountIds)
-        : undefined;
+    const currentRecipients = await readCurrentAccountResourceRecipientsInTx(tx, accounts.map(account => account.id));
 
     const accountsById = new Map(accounts.map(account => [account.id, account]));
     const readinessByAccountId = new Map(accounts.map(account => [account.id, deriveAccountRecipientEnvelopeReadinessFromRow(account)]));
@@ -522,7 +494,6 @@ async function readTaskRecipientCensusesForRowsInTx(
         const taskEnvelopes = envelopesByTaskId.get(row.id) ?? [];
         const projectedAccounts = projectTaskRecipientAccountsFromLoaded(
             taskAccounts,
-            taskEnvelopes,
             readinessByAccountId,
             currentRecipients,
         );

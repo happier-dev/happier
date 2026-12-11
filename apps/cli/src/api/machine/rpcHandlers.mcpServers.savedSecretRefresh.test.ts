@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -41,7 +42,7 @@ describe('rpcHandlers.mcpServers (saved secret refresh)', () => {
       mode === 'plain' ? null : { type: 'legacy', secret } };
     const sealSettings = (settings: ReturnType<typeof accountSettingsParse>) => mode === 'plain'
       ? { t: 'plain' as const, v: settings }
-      : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+      : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
         material: { type: 'legacy', secret }, payload: settings, randomBytes }) };
     let settings = accountSettingsParse({});
     let version = 1;

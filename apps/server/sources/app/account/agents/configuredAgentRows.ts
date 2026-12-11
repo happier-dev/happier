@@ -1,5 +1,6 @@
 import {
     ACP_CATALOG_ACCOUNT_ROW_KEY_V1, AcpCatalogContentV1Schema, StoredAcpCatalogContentV1Schema,
+    ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1,
     AcpCatalogRowMutationV1Schema, AcpCatalogRowMutationResponseV1Schema, AcpCatalogRowReadResponseV1Schema,
     assertAcpCatalogContentForModeV1, openAcpCatalogContentV1, isFreshAcpCatalogSourceV1,
     listAcpCatalogSavedSecretRefsV1, listAcpCatalogEnvelopeSavedSecretDiagnosticsV1,
@@ -17,7 +18,7 @@ import { openPlainAccountSettingsDbValue, PlainAccountSettingsStorageUnavailable
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { inTx, type TransactionResult, type Tx } from '@/storage/inTx';
 import { mutateReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowInSnapshot,
-    readReservedAccountScopedKvRowMutationConflict,
+    readReservedAccountScopedKvRowMutationConflict, projectEncryptedReservedAccountScopedKvWrite,
     type ReservedAccountScopedKvRowDomain } from '@/app/kv/reservedAccountScopedKvRow';
 import { decodeAccountScopedKvJson } from '@/app/kv/accountScopedKv';
 
@@ -33,6 +34,7 @@ export const configuredAgentCatalogRowDomain: ReservedAccountScopedKvRowDomain<S
         return parsed.success ? parsed.data : null;
     },
     assertEnvelopeForMode: assertAcpCatalogContentForModeV1,
+    readAccountScopedCiphertext: projectEncryptedReservedAccountScopedKvWrite(ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1),
 };
 
 export function markConfiguredAgentCatalogRowChangedInTx(tx: Tx, input: Readonly<{ accountId: string; revision: number }>): ReturnType<typeof markAccountChanged> {

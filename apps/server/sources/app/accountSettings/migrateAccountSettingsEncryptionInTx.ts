@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/protocol/account/encryptionMigrate';
 
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
+import { readAccountScopedTargetWritesRejectionInTx, type AccountScopedWrite } from "@/app/encryption/accountScopedWritePolicy";
 import {
     openPlainAccountSettingsDbValue,
     storePlainAccountSettingsDbValue,
@@ -224,6 +225,17 @@ export async function migrateAccountSettingsEncryptionInTx(params: Readonly<{
             || (replacement.content !== null && replacement.content.t !== (params.toMode === 'plain' ? 'plain' : 'encrypted'))) {
             return { status: 'inventory_changed' };
         }
+    }
+
+    const accountScopedWrites: AccountScopedWrite[] = [];
+    if (params.replacementContent?.t === 'encrypted') {
+        accountScopedWrites.push({ kind: 'account_settings', ciphertext: params.replacementContent.c });
+    }
+    for (const { content } of replacements.values()) {
+        if (content?.t === 'encrypted') accountScopedWrites.push({ kind: 'account_settings', ciphertext: content.c });
+    }
+    if (await readAccountScopedTargetWritesRejectionInTx(params.tx, params.accountId, params.toMode, accountScopedWrites)) {
+        return { status: 'inventory_changed' };
     }
 
     const nextSettings =

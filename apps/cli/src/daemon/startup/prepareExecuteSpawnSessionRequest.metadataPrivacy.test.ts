@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -125,6 +126,7 @@ describe('prepareExecuteSpawnSessionRequest metadata privacy authority', () => {
       nativeSession: { runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } } },
     });
     mocks.fetchSessionByIdCompat.mockResolvedValueOnce(buildSplitSession(sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: credentials.encryption, ownerMetadata, randomBytes: (length) => new Uint8Array(length).fill(7),
     })));
     const result = await prepareExecuteSpawnSessionRequest({
@@ -147,6 +149,7 @@ describe('prepareExecuteSpawnSessionRequest metadata privacy authority', () => {
       nativeSession: { runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } } },
     });
     mocks.fetchSessionByIdCompat.mockResolvedValueOnce(buildSplitSession(sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: credentials.encryption, ownerMetadata, randomBytes: (length) => new Uint8Array(length).fill(7),
     })));
     const result = await prepareExecuteSpawnSessionRequest({
@@ -228,6 +231,7 @@ describe('prepareExecuteSpawnSessionRequest metadata privacy authority', () => {
       },
     });
     const ownerEnvelope = sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: {
         type: 'legacy',
         secret: credentials.encryption.secret,

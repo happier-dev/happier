@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, expect, onTestFinished, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -904,7 +905,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       ? writeSessionCapabilitySelectionToMetadataV1(parentMetadata, options.parentCapabilitySelection, { sessionActive: false })
       : parentMetadata,
   }), ...parentTurn };
-  const parentTuple = options?.parentRuntime || options?.replayTranscript ? buildSessionMetadataEnvelopeFields({ credentials,
+  const parentTuple = options?.parentRuntime || options?.replayTranscript ? buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials,
     accountEncryptionMode: 'plain', metadata: initialParentSession.metadata,
     agentState: initialParentSession.agentState, storedContentMode: 'plain' }) : null;
   if (parentTuple) parentSessionRow = createSessionRecordFixture({ id: initialParentSession.id,

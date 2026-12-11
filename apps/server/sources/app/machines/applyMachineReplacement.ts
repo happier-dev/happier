@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { MachineContentRootUpgradeSlotV1Schema } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 import { getActivePrismaRuntime } from "@/storage/db";
@@ -41,7 +40,7 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
     // serializes their one write-boundary validation before either row changes.
     const guestAccountIds = await readManagedWakeControllerPublicationAccountIdsInTx(params.tx, [params.oldMachineId]);
     await acquireAccountChangePublicationLocksInTx(params.tx, [params.accountId, ...guestAccountIds], {
-        includeSingleAccount: true, intent: pqcWriterActivationEnabled ? 'exclusive' : 'serializing',
+        includeSingleAccount: true, intent: 'exclusive',
     });
     const machines = await params.tx.machine.findMany({
         where: { id: { in: [params.oldMachineId, params.replacementMachineId] } },

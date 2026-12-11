@@ -9,7 +9,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, accou
     DeploymentBindingsSetResultV1Schema, DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentUpdateInputV1Schema,
     type ActionExecutorContext, type DeploymentBindingsSetInputV1 } from '@happier-dev/protocol';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
@@ -257,7 +257,7 @@ it.each([
         if (url.endsWith('/v1/account/profile')) return { status: 200,
             data: { id: options?.headers?.Authorization === `Bearer ${requesterToken}` ? 'requester' : 'owner' } };
         if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: credentials.encryption
-            ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: credentials.encryption,
+            ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material: credentials.encryption,
                 payload: {}, randomBytes: getRandomBytes }) } : { t: 'plain', v: {} }, version: 1 } };
         if (url === 'https://vault.test/field') {
             nativeVaultReads++;

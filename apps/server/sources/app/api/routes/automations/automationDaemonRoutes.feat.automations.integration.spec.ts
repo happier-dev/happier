@@ -2,6 +2,7 @@ import {
     AutomationSourceSelectorIdV1Schema,
     AutomationTriggerIdSchema,
     AutomationRunExecutionInputV1Schema,
+    admitAccountWritePolicy,
     buildAutomationConversationOccurrenceEvidenceV1,
     buildAutomationPluginEventOccurrenceEvidenceV1,
     deriveAutomationOccurrenceKeyV1,
@@ -9,6 +10,7 @@ import {
     PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
     serializeAutomationRunExecutionRecipeV1,
     serializeAutomationStoredDefinitionExecutionRecipeV1,
+    signAccountContentKeyBindingV1,
 } from "@happier-dev/protocol";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -28,7 +30,7 @@ import {
 } from "@/testkit/pluginInstallationPublisherTestkit";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { automationRoutes } from "./automationRoutes";
-import { AUTOMATION_TEMPLATE_V02_PLAIN } from "@happier-dev/protocol/testing/accountScopedCipherFixtures";
+import { AUTOMATION_TEMPLATE_V02_ENCRYPTED, AUTOMATION_TEMPLATE_V02_PLAIN } from "@happier-dev/protocol/testing/accountScopedCipherFixtures";
 
 function buildTemplateEnvelope(existingSessionId?: string): string {
     return JSON.stringify({
@@ -615,6 +617,84 @@ describe("automation daemon routes (integration)", () => {
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } }))
             .toMatchObject({ state: terminalState, workflowCustodyState: "settled", errorCode,
                 errorMessage: errorDetailEnvelope, finishedAt: expect.any(Date), attempt: 1 });
+    });
+
+    it("preserves predecessor failure reads and admits only current failure writes after Account rotation", async () => {
+        const keyPair = tweetnacl.sign.keyPair();
+        const accountContentKey = tweetnacl.box.keyPair();
+        const account = await db.account.create({ data: {
+            encryptionMode: "e2ee", publicKey: Buffer.from(keyPair.publicKey).toString("hex"),
+            contentPublicKey: new Uint8Array(accountContentKey.publicKey),
+            contentPublicKeySig: new Uint8Array(signAccountContentKeyBindingV1({
+                accountSigningSecretKey: keyPair.secretKey, contentPublicKey: accountContentKey.publicKey,
+            })),
+        } });
+        const machineId = "rotated-failure-machine";
+        const installationId = "rotated-failure-installation";
+        await createTrustedMachineInstallation({ accountId: account.id, machineId, installationId, keyPair });
+        const triggerId = "rotated-failure-trigger";
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: "Rotated failure details", targetType: "new_session",
+            templateCiphertext: AUTOMATION_TEMPLATE_V02_ENCRYPTED, triggers: { create: scheduleTriggerCreate(triggerId) },
+        } });
+        const now = Date.now();
+        const seedRun = (offset: number) => {
+            const scheduledFor = new Date(now - offset);
+            return db.automationRun.create({ data: {
+                accountId: account.id, automationId: automation.id, ...scheduleRunCause({ triggerId, scheduledFor }),
+                state: "running", claimedByMachineId: machineId, attempt: 1,
+                claimedAt: scheduledFor, scheduledAt: scheduledFor, dueAt: scheduledFor,
+                leaseExpiresAt: new Date(now + 60_000),
+                executionInputEnvelope: buildFrozenV2RunInput({
+                    templateCiphertext: automation.templateCiphertext,
+                    origin: { kind: "scheduled", scheduledFor: scheduledFor.getTime() },
+                }),
+                assignments: { create: { machineId, priority: 0, admittedMachineInstallationId: installationId } },
+            } });
+        };
+        const historical = await seedRun(60_000);
+        const next = await seedRun(59_000);
+        const switchedAt = new Date(now);
+        const seal = (runId: string, accountScopedWriteV2At: number | null) => JSON.stringify(sealAutomationRunFailureDetailStoredEnvelopeV1({
+            mode: "e2ee", writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At }),
+            material: { type: "dataKey", machineKey: accountContentKey.secretKey, contentRoot: new Uint8Array(32).fill(7) },
+            correspondence: { automationId: automation.id, runId }, detail: "Execution failed", randomBytes: tweetnacl.randomBytes,
+        }));
+        const oldDetail = seal(historical.id, null);
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const fail = async (runId: string, errorDetailEnvelope: string) => {
+                const accountCurrentness = deriveAutomationAccountCurrentnessWitness(await db.account.findUniqueOrThrow({
+                    where: { id: account.id }, select: automationAccountCurrentnessSelect,
+                }));
+                const body = AutomationV3WorkerFailRequestSchema.parse({ machineId, attempt: 1,
+                    accountCurrentness, errorCode: "invalid_input", errorDetailEnvelope });
+                const path = `/v3/automations/runs/${runId}/fail`;
+                return app.inject({ method: "POST", url: path, headers: { "x-test-user-id": account.id,
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        keyPair, machineId, installationId, path, body,
+                    }) }, payload: body });
+            };
+            const beforeSwitch = await fail(historical.id, oldDetail);
+            expect(beforeSwitch.statusCode, beforeSwitch.body).toBe(200);
+            await db.$executeRaw`UPDATE "Account" SET "accountScopedWriteV2At" = ${switchedAt} WHERE "id" = ${account.id}`;
+
+            const rejected = await fail(next.id, seal(next.id, null));
+            expect(rejected.statusCode, rejected.body).toBe(409);
+            expect(rejected.json()).toMatchObject({ error: "account_scoped_write_policy_changed" });
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: next.id } }))
+                .toMatchObject({ state: "running", errorMessage: null });
+
+            const retained = await app.inject({ method: "GET", url: `/v3/automations/${automation.id}/runs/${historical.id}`,
+                headers: { "x-test-user-id": account.id } });
+            expect(retained.statusCode, retained.body).toBe(200);
+            expect(retained.json()).toMatchObject({ errorDetailEnvelope: oldDetail });
+
+            const current = seal(next.id, switchedAt.getTime());
+            const afterSwitch = await fail(next.id, current);
+            expect(afterSwitch.statusCode, afterSwitch.body).toBe(200);
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: next.id } }))
+                .toMatchObject({ state: "failed", errorMessage: current });
+        });
     });
 
     it("rejects generic V3 start, succeed, and fail mutations for Workflow-custody Runs", async () => {

@@ -1,3 +1,4 @@
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { describe, expect, it, vi } from 'vitest';
 import {
   AccountEncryptionMigrateConnectedServicesDirectiveSchema} from '@happier-dev/protocol/account/encryptionMigrate';
@@ -52,6 +53,7 @@ describe('resealQualifiedConnectedAccountMigrationCredentials', () => {
         : sealQualifiedConnectedAccountContentEnvelope({
             kind: 'credential',
             accountMode: 'e2ee',
+            writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE,
             material,
             payload: plaintext,
             randomBytes: (length) => new Uint8Array(length).fill(1),
@@ -70,6 +72,7 @@ describe('resealQualifiedConnectedAccountMigrationCredentials', () => {
         : sealQualifiedConnectedAccountContentEnvelope({
             kind: 'configuration',
             accountMode: 'e2ee',
+            writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE,
             material,
             payload: configurationPlaintext,
             randomBytes: (length) => new Uint8Array(length).fill(1),
@@ -78,6 +81,7 @@ describe('resealQualifiedConnectedAccountMigrationCredentials', () => {
       const [migration] =
         await resealQualifiedConnectedAccountMigrationCredentials({
           toMode,
+          writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE,
           material,
           accounts: [{
             ref,
@@ -172,6 +176,7 @@ describe('resealQualifiedConnectedAccountMigrationCredentials', () => {
 
     await expect(resealQualifiedConnectedAccountMigrationCredentials({
       toMode: 'e2ee',
+      writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE,
       material,
       accounts: [{
         ref,

@@ -19,7 +19,7 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { changesRoutes } from "@/app/api/routes/changes/changesRoutes";
 import { ACCOUNT_STORED_CONTENT_SESSION_ACCESS_WITNESS_PROTOCOL_VERSION, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol";
 import tweetnacl from "tweetnacl";
-import { sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { recordLegacyUsageReport } from "@/app/usage/usageWriteService";
 
 describe("SQLite read snapshots", () => {
@@ -119,7 +119,7 @@ describe("SQLite read snapshots", () => {
             accountId: account.id, version: 7, encryptionMode: "e2ee", contentKind: "encrypted", settingsDbValue: "history-ciphertext",
         } });
         const profileId = "snapshot-profile";
-        const profileCiphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: "account_profile_record",
+        const profileCiphertext = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: "account_profile_record",
             material: { type: "legacy", secret: tweetnacl.randomBytes(32) }, payload: { id: profileId }, randomBytes: tweetnacl.randomBytes });
         await db.userKVStore.create({ data: { accountId: account.id, key: buildProfilePhysicalKey(profileId), version: 1,
             value: Buffer.from(JSON.stringify({ t: "encrypted", c: profileCiphertext })),

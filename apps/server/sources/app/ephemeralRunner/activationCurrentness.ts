@@ -1,6 +1,6 @@
+import { areAccountScopedWritesAllowedForFencedRow } from '@/app/encryption/accountScopedWritePolicy';
 import * as privacyKit from 'privacy-kit';
 import type { RunnerEndpointFactsRecipientV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { RunnerEndpointFactsRecipientV1Schema } from '@happier-dev/protocol/ephemeralRunner/activation';
 import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import type { Tx } from '@/storage/inTx';
@@ -14,7 +14,7 @@ import type { ActivationRow } from './activationService';
 import { closeEphemeralRunnerActivationInTx, PREMATERIALIZED_RUNNER_ACTIVATION_STATES } from './activationLifecycle';
 
 export type RunnerCreatorCurrentness =
-    | Readonly<{ status: 'ready'; creatorTokenEpoch: number; endpointFactsRecipient: RunnerEndpointFactsRecipientV1 }>
+    | Readonly<{ status: 'ready'; creatorTokenEpoch: number; endpointFactsRecipient: RunnerEndpointFactsRecipientV1; accountScopedWriteV2At: Date | null }>
     | Readonly<{ status: 'creator_unavailable' | 'recipient_mismatch' }>;
 
 /** Waiting classical activations can finish after V1 enrollment but not after key rotation. */
@@ -56,20 +56,18 @@ export async function reconcileRunnerActivationCurrentnessInTx<T extends RunnerA
 /** Reads the Account authority inside the caller’s transaction view. */
 export async function readRunnerCreatorCurrentnessInTx(tx: Tx, creatorAccountId: string): Promise<RunnerCreatorCurrentness> {
     const account = await tx.account.findUnique({ where: { id: creatorAccountId },
-        select: { id: true, status: true, tokenEpoch: true, encryptionMode: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true, pqRecoveryRotationProofV1: true } });
+        select: { id: true, status: true, tokenEpoch: true, encryptionMode: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true, pqRecoveryRotationProofV1: true, accountScopedWriteV2At: true } });
     if (!account || account.status !== 'active') return { status: 'creator_unavailable' };
     const current = deriveAccountEncryptionCurrentnessFromRow(account);
     if (current.status !== 'ready') return { status: 'recipient_mismatch' };
     const facts = current.currentness;
     if (facts.encryptionMode === 'plain') {
-        return { status: 'ready', creatorTokenEpoch: account.tokenEpoch, endpointFactsRecipient: { mode: 'plain', creatorAccountId } };
+        return { status: 'ready', creatorTokenEpoch: account.tokenEpoch, accountScopedWriteV2At: account.accountScopedWriteV2At, endpointFactsRecipient: { mode: 'plain', creatorAccountId } };
     }
     if (!account.publicKey || !facts.contentPublicKey || !facts.contentPublicKeySignature || !facts.contentPublicKeyFingerprint) {
         return { status: 'recipient_mismatch' };
     }
-    const currentRecipient = pqcWriterActivationEnabled
-        ? (await readCurrentAccountResourceRecipientsInTx(tx, [creatorAccountId])).get(creatorAccountId)
-        : undefined;
+    const currentRecipient = (await readCurrentAccountResourceRecipientsInTx(tx, [creatorAccountId])).get(creatorAccountId);
     if (account.pqRecoveryRotationProofV1 && currentRecipient?.signedXWingRecipient.binding.v !== 2) {
         return { status: 'recipient_mismatch' };
     }
@@ -77,7 +75,7 @@ export async function readRunnerCreatorCurrentnessInTx(tx: Tx, creatorAccountId:
         signedXWingRecipient: currentRecipient.signedXWingRecipient,
         recipientEd25519Pk: currentRecipient.recipientEd25519Pk,
     };
-    return { status: 'ready', creatorTokenEpoch: account.tokenEpoch, endpointFactsRecipient: {
+    return { status: 'ready', creatorTokenEpoch: account.tokenEpoch, accountScopedWriteV2At: account.accountScopedWriteV2At, endpointFactsRecipient: {
         mode: 'e2ee', creatorAccountId,
         accountSigningPublicKey: privacyKit.encodeBase64(Buffer.from(account.publicKey, 'hex'), 'base64url').replace(/=+$/u, ''),
         contentPublicKey: privacyKit.encodeBase64(facts.contentPublicKey, 'base64url').replace(/=+$/u, ''),
@@ -85,6 +83,16 @@ export async function readRunnerCreatorCurrentnessInTx(tx: Tx, creatorAccountId:
         contentPublicKeyFingerprint: facts.contentPublicKeyFingerprint,
         ...(accountRecipient ? { accountRecipient } : {}),
     } };
+}
+
+/** The verifier travels with the runner's signed Machine binding but uses Account content custody. */
+export function isRunnerCreatorVerifierCiphertextAllowed(
+    current: Extract<RunnerCreatorCurrentness, { status: 'ready' }>,
+    ciphertext: string | undefined,
+): boolean {
+    return ciphertext === undefined || areAccountScopedWritesAllowedForFencedRow({
+        encryptionMode: current.endpointFactsRecipient.mode, accountScopedWriteV2At: current.accountScopedWriteV2At,
+    }, [{ kind: 'runner_machine_content_key_verifier', ciphertext }]);
 }
 
 /** Authenticated creator projection of the existing Account encryption authority. */

@@ -4,7 +4,6 @@ import {
   ENCRYPTED_DATA_KEY_OTHER_TAG,
   readEncryptedDataKeyEnvelopeV1Base64Tag,
 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 
 import { makeSignedAccountResourceRecipient, saveAccountResourceRecipientTestHome } from '@/dev/testkit/harness/accountResourceRecipient';
@@ -168,7 +167,7 @@ describe('createArtifactWithHeaderViaApi', () => {
     const artifactDataKeys: ArtifactDataKeyCache = new Map();
     const homeId = 'srv_artifact_owner_test';
     const accountId = 'owner';
-    const recipient = mode === 'e2ee' && pqcWriterActivationEnabled
+    const recipient = mode === 'e2ee'
       ? await makeSignedAccountResourceRecipient({ homeId, accountId, recoverySecret: seed }) : null;
     const serverId = recipient ? await saveAccountResourceRecipientTestHome(homeId) : undefined;
     if (serverId) captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId } });
@@ -222,7 +221,7 @@ describe('createArtifactWithHeaderViaApi', () => {
       expect(listed?.body).toBeUndefined();
     }
     if (mode === 'e2ee') {
-      const expectedTag = pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG;
+      const expectedTag = ENCRYPTED_DATA_KEY_OTHER_TAG;
       expect(writtenKeys.map(readEncryptedDataKeyEnvelopeV1Base64Tag)).toEqual([expectedTag, expectedTag]);
     }
     expect(calls.filter(call => call === `GET /v1/artifacts/${id}`)).toHaveLength(mode === 'e2ee' ? 0 : 2);

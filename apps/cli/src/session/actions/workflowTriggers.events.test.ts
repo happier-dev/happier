@@ -1,6 +1,7 @@
 import * as z from 'zod/mini';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  admitAccountWritePolicy,
   AutomationDefinitionCreateRequestSchema,
   AutomationDefinitionDetailSchema,
   AutomationDefinitionReconcileRequestSchema,
@@ -206,7 +207,7 @@ describe('configured Event source writer consistency', () => {
         const triggerId = `trigger-${index}`;
         const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
           ...(mode === 'plain' ? { mode: 'plain' as const }
-            : { mode: 'e2ee' as const, writeRule: 'predecessor' as const, material: snapshot.material, randomBytes: getRandomBytes }),
+            : { mode: 'e2ee' as const, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: snapshot.material, randomBytes: getRandomBytes }),
           binding: { ...binding, automationId, triggerId: AutomationTriggerIdSchema.parse(triggerId), triggerRevision: 0 },
           definition: privateDefinition,
         });
@@ -267,7 +268,7 @@ describe('configured Event source writer consistency', () => {
           const trigger = row.triggers[0]!;
           if (trigger.kind !== 'pluginEvent') throw new Error('Expected retained Event');
           const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
-            ...(mode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const, writeRule: 'predecessor' as const, material: snapshot.material, randomBytes: getRandomBytes }),
+            ...(mode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: snapshot.material, randomBytes: getRandomBytes }),
             binding: { ...binding, automationId: row.id, triggerId: trigger.id, triggerRevision: trigger.revision,
               sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(trigger.sourceSelectorId) },
             definition: { ...privateDefinition, sourceInstanceId: next.sourceInstanceId, sourceConfig: next.sourceConfig } });
@@ -313,7 +314,7 @@ describe('configured Event source writer consistency', () => {
       if (retained.kind !== 'pluginEvent') throw new Error('Expected current Event');
       const siblingId = AutomationTriggerIdSchema.parse('retained-sibling');
       const siblingEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
-        ...(mode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const, writeRule: 'predecessor' as const, material: snapshot.material, randomBytes: getRandomBytes }),
+        ...(mode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: snapshot.material, randomBytes: getRandomBytes }),
         binding: { ...binding, automationId: row.id, triggerId: siblingId, triggerRevision: 0, sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(retained.sourceSelectorId) },
         definition: { ...privateDefinition, sourceConfig: configuredEvent(60_000).sourceConfig } });
       // Retained multi-trigger definitions use the same canonical envelope;
@@ -570,10 +571,10 @@ describe('Workflow trigger encrypted Event HTTP authoring', () => {
     const context = AutomationStoredWorkflowDefinitionV2Schema.parse({ workspace: { directory: '/work' },
       executionTarget: { kind: 'session' }, inlineDefinition: definition });
     stored = detail(binding.automationId, binding.triggerId, binding.sourceSelectorId,
-      sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', writeRule: 'predecessor', material: snapshot.material,
+      sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: snapshot.material,
         randomBytes: getRandomBytes, binding, definition: privateDefinition }), 3,
       { v: 2, templateVersion: 1, triggerEvidence: null, workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'automation_template_payload', material: snapshot.material, payload: context, randomBytes: getRandomBytes }) } });
     const actions = createCliWorkflowTriggerActions({ credentials, serverHttpBaseUrl: 'https://source.example', resolveWorkflow: resolveUnusedWorkflow });
     const result = await actions.update({ automationId: binding.automationId, triggerId: binding.triggerId, expectedRevision: 1, patch: { enabled: false } });

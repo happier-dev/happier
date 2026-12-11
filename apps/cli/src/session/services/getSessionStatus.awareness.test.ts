@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -73,7 +74,7 @@ describe('getSessionStatus awareness acquisition', () => {
   });
 
   it('backfills a missing display after an authorized full owner status read without refetching the captured tuple', async () => {
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       metadata: { path: '/retained/repo', host: 'retained-host', summary: { text: 'Retained owner', updatedAt: 1 } },
       agentState: { completedRequests: {} },
     });
@@ -173,9 +174,9 @@ describe('getSessionStatus awareness acquisition', () => {
   });
 
   it.each([false, true])('uses the winning captured full tuple after a conflict (winner display available: %s)', async available => {
-    const initialFields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+    const initialFields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       metadata: { path: '/before', host: 'host', summary: { text: 'Before', updatedAt: 1 } }, agentState: {} });
-    const winnerFields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+    const winnerFields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       metadata: { path: '/winning/workspace', host: 'winner', summary: { text: 'Winning summary', updatedAt: 8 } }, agentState: {} });
     let row = createSessionRecordFixture({ id: sessionId, share: null, encryptionMode: 'plain', metadataLayoutVersion: 1,
       metadata: initialFields.sharedMetadata.ciphertext, ownerMetadata: initialFields.ownerMetadata,
@@ -215,7 +216,7 @@ describe('getSessionStatus awareness acquisition', () => {
 
   it.each(['different_current_account_key', 'missing_owner_material', 'custom_authorization'] as const)(
     'keeps the full status fallback without owner backfill for %s', async refusal => {
-      const fields = buildSessionMetadataEnvelopeFields({ credentials: e2eeCredentials, accountEncryptionMode: 'e2ee', storedContentMode: 'plain',
+      const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: e2eeCredentials, accountEncryptionMode: 'e2ee', storedContentMode: 'plain',
         metadata: { path: '/private/retained', host: 'host', summary: { text: 'Readable full fallback', updatedAt: 1 } }, agentState: {},
       });
       const row = createSessionRecordFixture({ id: sessionId, share: null, encryptionMode: 'plain', metadataLayoutVersion: 1,
@@ -246,7 +247,7 @@ describe('getSessionStatus awareness acquisition', () => {
   it('retains the captured full fallback when a conflict changes the Session key under the same codec', async () => {
     const initialKey = new Uint8Array(32).fill(19);
     const winnerKey = new Uint8Array(32).fill(23);
-    const fields = (key: Uint8Array, text: string) => buildSessionMetadataEnvelopeFields({ credentials: e2eeCredentials,
+    const fields = (key: Uint8Array, text: string) => buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: e2eeCredentials,
       accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee', encryptionKey: key, encryptionVariant: 'dataKey',
       metadata: { path: '/retained', host: 'host', summary: { text, updatedAt: 1 } }, agentState: {} });
     const initial = fields(initialKey, 'Captured full fallback');
@@ -280,9 +281,9 @@ describe('getSessionStatus awareness acquisition', () => {
   });
 
   it('repairs an unopenable owner leaf while preserving the available shared bytes', async () => {
-    const fields = buildSessionMetadataEnvelopeFields({ credentials: e2eeCredentials, accountEncryptionMode: 'e2ee', storedContentMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: e2eeCredentials, accountEncryptionMode: 'e2ee', storedContentMode: 'plain',
       metadata: { path: '/owner/workspace', host: 'host', summary: { text: 'Retained', updatedAt: 1 } }, agentState: {} });
-    const wrongOwner = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', display: { v: 1, path: '/owner/workspace', host: 'host' },
+    const wrongOwner = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountMode: 'e2ee', display: { v: 1, path: '/owner/workspace', host: 'host' },
       material: { type: 'legacy', secret: new Uint8Array(32).fill(99) }, randomBytes: length => new Uint8Array(length).fill(12) });
     if (!wrongOwner.ok) throw new Error('Expected real encrypted owner fixture');
     const display = { ...SessionDisplayProjectionV1Schema.parse(fields.displayProjectionV1), sourceMetadataVersion: 7, owner: wrongOwner.envelope };
@@ -340,7 +341,7 @@ describe('getSessionStatus awareness acquisition', () => {
       sessionModesV2: { v: 2, agentId: 'opencode', updatedAt: 12, currentModeId: 'plan', availableModes: [] },
       sessionModeOverrideV1: { v: 1, updatedAt: 11, modeId: 'build' },
     };
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       metadata, agentState: {} });
     const row = createSessionRecordFixture({ id: sessionId, share: null, encryptionMode: 'plain', metadataLayoutVersion: 1,
       metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: fields.agentState,
@@ -375,7 +376,7 @@ describe('getSessionStatus awareness acquisition', () => {
 
   it('keeps the authorized full fallback when the same admitted Account token cannot write', async () => {
     const readOnlyCredentials = { token: 'read-only-account-token', encryption: null } as const;
-    const fields = buildSessionMetadataEnvelopeFields({ credentials: readOnlyCredentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: readOnlyCredentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       metadata: { path: '/retained', host: 'host', summary: { text: 'Read-only full status', updatedAt: 1 } }, agentState: {} });
     const row = createSessionRecordFixture({ id: sessionId, share: null, encryptionMode: 'plain', metadataLayoutVersion: 1,
       metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: fields.agentState,
@@ -547,7 +548,7 @@ describe('getSessionStatus awareness acquisition', () => {
 
   it.each(['plain', 'e2ee'] as const)('does not reopen a hostless historical-Turn question after unarchive (%s)', async mode => {
     const selectedCredentials = mode === 'plain' ? credentials : e2eeCredentials;
-    const fields = buildSessionMetadataEnvelopeFields({ credentials: selectedCredentials,
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials: selectedCredentials,
       accountEncryptionMode: mode,
       ...(mode === 'e2ee' ? { storedContentMode: 'e2ee', encryptionKey: new Uint8Array(32).fill(19),
         encryptionVariant: 'dataKey' } as const : { storedContentMode: 'plain' } as const),

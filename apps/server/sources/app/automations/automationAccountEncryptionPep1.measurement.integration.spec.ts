@@ -1,4 +1,5 @@
 import {
+    admitAccountWritePolicy,
     AccountEncryptionMigrateAutomationsDirectiveSchema,
     AutomationOccurrenceKeyV1Schema,
     AutomationStoredContentEnvelopeV1Schema,
@@ -177,7 +178,7 @@ function buildTriggerDefinitionEnvelope(params: Readonly<{
             mode: "e2ee",
             binding,
             definition,
-            writeRule: 'predecessor', material: ACCOUNT_MATERIAL,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: ACCOUNT_MATERIAL,
             randomBytes: deterministicRandomBytes,
         }));
 }
@@ -291,7 +292,7 @@ function sealResultEnvelope(mode: "plain" | "e2ee", textBytes: number): string {
     }
     return JSON.stringify(sealAutomationRunResultStoredEnvelopeV1({
         mode,
-        writeRule: 'predecessor', material: ACCOUNT_MATERIAL,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: ACCOUNT_MATERIAL,
         randomBytes: deterministicRandomBytes,
         correspondence: MEASUREMENT_CORRESPONDENCE,
         result,
@@ -309,7 +310,7 @@ function sealReplyContextEnvelope(mode: "plain" | "e2ee"): string {
     }
     return JSON.stringify(sealAutomationConversationReplyContextStoredEnvelopeV1({
         mode,
-        writeRule: 'predecessor', material: ACCOUNT_MATERIAL,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: ACCOUNT_MATERIAL,
         randomBytes: deterministicRandomBytes,
         correspondence: MEASUREMENT_REPLY_CONTEXT_CORRESPONDENCE,
         opaqueContext,
@@ -458,7 +459,7 @@ function buildRunItem(params: Readonly<{
             triggerEvidenceEnvelope: evidence === null
                 ? null
                 : JSON.stringify(sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
-                    writeRule: 'predecessor', material: ACCOUNT_MATERIAL,
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: ACCOUNT_MATERIAL,
                     evidence,
                     randomBytes: deterministicRandomBytes,
                 })),

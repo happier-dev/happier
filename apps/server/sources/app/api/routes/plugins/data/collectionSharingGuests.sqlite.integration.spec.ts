@@ -15,7 +15,6 @@ import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '
 import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 as paths, PluginCollectionSharingListResponseV1Schema } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
 import { normalizePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
@@ -154,7 +153,7 @@ describe('Collection sharing Team guests through authenticated routes', () => {
         } finally { await app.close(); }
     });
 
-    it.skipIf(!pqcWriterActivationEnabled)('promotes and opens Collection data for two rotated Accounts through the sharing client', async () => {
+    it('promotes and opens Collection data for two rotated Accounts through the sharing client', async () => {
         const owner = await createRotatedE2eeAccount({ seed: 58 });
         const peer = await createRotatedE2eeAccount({ seed: 59 });
         await makeShareEligibleForTest(owner.accountId, [peer.accountId]);
@@ -180,7 +179,7 @@ describe('Collection sharing Team guests through authenticated routes', () => {
             const ownerRequest = await makeRequest(owner.accountId);
             const created = await ownerRequest('/v1/plugins/data/mutate', { pluginId: contract.pluginId, collectionId: contract.collectionId,
                 writerContext, operations: [{ kind: 'put', rowId: row.id, expectedRevision: 'absent', expectedAbsenceEpoch: 0,
-                    content: { t: 'encrypted', c: sealPluginCollectionPrivatePayloadV1({ writeRule: policy.writeRule, material,
+                    content: { t: 'encrypted', c: sealPluginCollectionPrivatePayloadV1({ writePolicy: policy, material,
                         payload: { privateNote: row.privateNote }, randomBytes }) }, projection: { title: row.title } }] });
             expect(created.statusCode, created.body).toBe(200);
             const isValid = (input: unknown): input is typeof row => input !== null && typeof input === 'object'
@@ -240,9 +239,9 @@ describe('Collection sharing Team guests through authenticated routes', () => {
             const material = { type: 'legacy' as const, secret: randomBytes(32) };
             const dataKey = randomBytes(32);
             const content = mode === 'plain' ? { t: 'plain' as const, v: privatePayload }
-                : { t: 'encrypted' as const, c: sealPluginCollectionPrivatePayloadV1({ writeRule: 'predecessor', material, payload: privatePayload, randomBytes }) };
+                : { t: 'encrypted' as const, c: sealPluginCollectionPrivatePayloadV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, payload: privatePayload, randomBytes }) };
             const resourceContent = mode === 'plain' ? content : { t: 'encrypted' as const, k: 'collection' as const,
-                c: sealPluginCollectionPrivatePayloadV1({ writeRule: 'predecessor', material: { type: 'dataKey', machineKey: dataKey },
+                c: sealPluginCollectionPrivatePayloadV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: dataKey },
                     payload: privatePayload, randomBytes }) };
             const wrap = (account: typeof owner) => ({ recipientAccountId: account.id,
                 encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'collection', suite: 'legacy', dataKey,

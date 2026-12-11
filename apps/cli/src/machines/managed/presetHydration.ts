@@ -4,7 +4,6 @@ import { ManagedMachinePresetRecipientCensusResultV1Schema, type ManagedMachineP
 import axios from '@/api/client/credentialAxios';
 import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { openResourceDataKeyEnvelope, readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { MachineSetupSourceFactsMapV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import type { ManagedMachinePresetPreparationExecutionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
@@ -196,14 +195,13 @@ export function createManagedPresetHydrator(input: Readonly<{
         signal?.throwIfAborted();
         if (mode === 'plain') return await read({ accountId });
         const material = accountKeySnapshot(input.credentials);
-        if (!pqcWriterActivationEnabled && !material) throw new ManagedMachineControllerError('credential_unavailable');
         try {
             let openDataKey: VerifiedPresetAccount['openDataKey'];
             try {
                 const readCurrentness = purpose === 'open' ? readAccountEncryptionCurrentnessForRead : fetchAccountEncryptionCurrentness;
                 const currentness = await readCurrentness({ token: input.credentials.token,
                     credentials: input.credentials, serverBaseUrl: input.serverUrl, signal });
-                if (pqcWriterActivationEnabled) {
+                {
                     const storage = await resolveCliAccountContentStorageForIdentity({ currentness, credentials: input.credentials, signal });
                     if (storage.mode !== 'e2ee') throw new ManagedMachineControllerError('credential_unavailable');
                     openDataKey = async envelope => {
@@ -216,8 +214,6 @@ export function createManagedPresetHydrator(input: Readonly<{
                         }
                         return key;
                     };
-                } else if (currentness.mode !== 'e2ee' || currentness.contentKeyFingerprint !== material?.fingerprint) {
-                    throw new ManagedMachineControllerError('credential_unavailable');
                 }
             } catch (error) {
                 signal?.throwIfAborted();
@@ -359,8 +355,8 @@ export function createManagedPresetHydrator(input: Readonly<{
     }
 
     /** Activated writers borrow a DEK from the same Account-custody boundary as preset reads. */
-    const openE2eeDataKey = pqcWriterActivationEnabled ? (envelope: string, signal?: AbortSignal) =>
-        withVerifiedAccount('e2ee', 'seal', signal, account => account.openDataKey?.(envelope) ?? null) : undefined;
+    const openE2eeDataKey = (envelope: string, signal?: AbortSignal) =>
+        withVerifiedAccount('e2ee', 'seal', signal, account => account.openDataKey?.(envelope) ?? null);
 
     async function openSnapshot(machine: ManagedOpaquePresetMachineV1, presetContent: PresetContentCarrier,
         signal?: AbortSignal, heldOpen?: ManagedOpaquePresetContentOpenerV1): Promise<ManagedMachinePresetContentV1> {

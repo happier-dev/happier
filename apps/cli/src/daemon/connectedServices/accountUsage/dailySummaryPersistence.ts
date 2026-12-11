@@ -1,8 +1,9 @@
 import { buildProviderAccountUsageDaySummaryV1, openProviderAccountUsageDaySummaryV1, sealProviderAccountUsageDaySummaryV1,
   computeProviderAccountUsageDaySummaryBasisDigest, packProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING,
   PROVIDER_ACCOUNT_USAGE_DAY_MS, type ProviderAccountUsageDaySummaryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
-import { openProviderAccountUsageHistoryPageV4 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createProviderAccountUsageRecoveryReader, openProviderAccountUsageHistoryPageV4 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { readQualifiedProviderAccountUsageDaySummariesV4, readQualifiedProviderAccountUsageHistoryV4, readQualifiedProviderAccountUsageMaintenanceBatchV4,
   writeQualifiedProviderAccountUsageDaySummaryV4, QualifiedProviderAccountUsageReadConflictError,
   QualifiedProviderAccountUsageOwnershipError } from '@/api/client/qualifiedConnectedAccountApi';
@@ -43,7 +44,10 @@ export function createDaySummaryMaintenanceIndexReader(input: Readonly<{ token: 
 
 /** The key-holding writer maintains pending days and upgrades legacy clock evidence. */
 export async function maintainProviderAccountUsageDaySummaries(input: Readonly<{
-  token: string; recordId: string; accountMode: 'plain' | 'e2ee'; material?: AccountScopedCryptoMaterial;
+  token: string; recordId: string; accountMode: 'plain' | 'e2ee';
+  material?: AccountScopedContentCryptoMaterial; writePolicy?: AdmittedAccountWritePolicy;
+  readPredecessorHistory?: () => Promise<RecoverySelectedResealHistory | null>;
+  recoveryReader?: ReturnType<typeof createProviderAccountUsageRecoveryReader>;
   randomBytes?: (length: number) => Uint8Array; nowMs: number; signal?: AbortSignal; readIndex?: MaintenanceIndexReader;
 }>): Promise<Readonly<{ status: 'written'; days: number }> | Readonly<{ status: 'unsupported'; days: number }>
   | Readonly<SummaryCoverageConflict & { days: number }>
@@ -56,6 +60,9 @@ export async function maintainProviderAccountUsageDaySummaries(input: Readonly<{
   let days = 0;
   let operation: 'index' | 'history' | 'put' = 'index';
   const unavailableDays = new Map<number, Readonly<{ dayStartAtMs: number; reason: 'content_unavailable' }>>();
+  const recovery = input.recoveryReader ?? createProviderAccountUsageRecoveryReader(input.readPredecessorHistory);
+  const openSummary = (dayStartAtMs: number, content: Parameters<typeof openProviderAccountUsageDaySummaryV1>[0]['content']) =>
+    recovery.open(predecessorHistory => openProviderAccountUsageDaySummaryV1({ ...input, dayStartAtMs, content, predecessorHistory }));
   try {
     const query = { recordId: input.recordId, range };
     const read = await (input.readIndex ? input.readIndex(query) : readMaintenanceIndex(input, query));
@@ -67,11 +74,11 @@ export async function maintainProviderAccountUsageDaySummaries(input: Readonly<{
       const dayRange = { startAtMs: missing.dayStartAtMs, endAtMs: missing.dayStartAtMs + PROVIDER_ACCOUNT_USAGE_DAY_MS };
       const existing = existingByDay.get(missing.dayStartAtMs);
       let previous: ProviderAccountUsageDaySummaryV1 | undefined;
-      try { previous = existing ? openProviderAccountUsageDaySummaryV1({ ...input, dayStartAtMs: missing.dayStartAtMs, content: existing.payload.content }) : undefined; }
+      try { previous = existing ? await openSummary(missing.dayStartAtMs, existing.payload.content) : undefined; }
       catch { unavailableDays.set(missing.dayStartAtMs, { dayStartAtMs: missing.dayStartAtMs, reason: 'content_unavailable' }); continue; }
       let preceding = completedPredecessor && completedPredecessor.dayStartAtMs >= (missing.precedingSummary?.dayStartAtMs ?? -1) ? completedPredecessor : undefined;
       if (!preceding && missing.precedingSummary) {
-        try { preceding = openProviderAccountUsageDaySummaryV1({ ...input, dayStartAtMs: missing.precedingSummary.dayStartAtMs, content: missing.precedingSummary.payload.content }); }
+        try { preceding = await openSummary(missing.precedingSummary.dayStartAtMs, missing.precedingSummary.payload.content); }
         catch { unavailableDays.set(missing.precedingSummary.dayStartAtMs,
           { dayStartAtMs: missing.precedingSummary.dayStartAtMs, reason: 'content_unavailable' }); }
       }
@@ -88,7 +95,7 @@ export async function maintainProviderAccountUsageDaySummaries(input: Readonly<{
             ...(cursor ? { cursor } : {}) } }, requestPurpose: 'connected-accounts:usage-persistence' });
         if (!page) return { status: 'unsupported', days };
         let opened: ReturnType<typeof openProviderAccountUsageHistoryPageV4>;
-        try { opened = openProviderAccountUsageHistoryPageV4({ ...input, page }); }
+        try { opened = await recovery.open(predecessorHistory => openProviderAccountUsageHistoryPageV4({ ...input, page, predecessorHistory })); }
         catch { unavailableDays.set(missing.dayStartAtMs, { dayStartAtMs: missing.dayStartAtMs, reason: 'content_unavailable' }); continue missingDays; }
         snapshots.push(...opened.entries.map(entry => entry.snapshot));
         cursor = opened.nextCursor ?? undefined;
@@ -97,9 +104,13 @@ export async function maintainProviderAccountUsageDaySummaries(input: Readonly<{
       if (!snapshots.length && !previous) continue; // A simultaneous covered sweep may already have removed this day.
       const summary = rewrite ?? buildProviderAccountUsageDaySummaryV1({ recordId: input.recordId, dayStartAtMs: missing.dayStartAtMs,
         snapshots, previous, precedingSnapshot: preceding?.lastSnapshot, completeDayHistory: true });
-      if (input.accountMode === 'e2ee' && (!input.material || !input.randomBytes)) throw new Error('provider_account_usage_summary_material_unavailable');
-      const content = input.accountMode === 'plain' ? { t: 'plain' as const, v: packProviderAccountUsageDaySummaryV1(summary) }
-        : sealProviderAccountUsageDaySummaryV1({ summary, material: input.material!, randomBytes: input.randomBytes! });
+      const { material, randomBytes, writePolicy } = input;
+      const content = input.accountMode === 'plain'
+        ? { t: 'plain' as const, v: packProviderAccountUsageDaySummaryV1(summary) }
+        : (() => {
+          if (!material || !randomBytes || !writePolicy) throw new Error('provider_account_usage_summary_material_unavailable');
+          return sealProviderAccountUsageDaySummaryV1({ summary, material, randomBytes, writePolicy });
+        })();
       operation = 'put';
       const result = await writeQualifiedProviderAccountUsageDaySummaryV4({ ...input, write: { recordId: input.recordId,
         dayStartAtMs: missing.dayStartAtMs,
@@ -118,9 +129,7 @@ export async function maintainProviderAccountUsageDaySummaries(input: Readonly<{
           const winner = covered && !covered.missingDays.length
             ? covered.summaries.find(entry => entry.dayStartAtMs === missing.dayStartAtMs) : undefined;
           if (!winner) return { ...result, days };
-          completedPredecessor = openProviderAccountUsageDaySummaryV1({
-            ...input, dayStartAtMs: missing.dayStartAtMs, content: winner.payload.content,
-          });
+          completedPredecessor = await openSummary(missing.dayStartAtMs, winner.payload.content);
           continue;
         } catch {
           input.signal?.throwIfAborted();
@@ -138,6 +147,8 @@ export async function maintainProviderAccountUsageDaySummaries(input: Readonly<{
     }
     return { status: 'unavailable', days,
       reason: readHttpStatus(error) === 401 || readHttpStatus(error) === 403 ? 'authority_unavailable' : 'write_failed' };
+  } finally {
+    if (!input.recoveryReader) recovery.dispose();
   }
   return unavailableDays.size ? { status: 'partial', days, unavailableDays: [...unavailableDays.values()] } : { status: 'written', days };
 }

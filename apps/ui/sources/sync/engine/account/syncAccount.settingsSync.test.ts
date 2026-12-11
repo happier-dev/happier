@@ -3,7 +3,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { createAccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 const notificationBoundary = vi.hoisted(() => ({
@@ -247,7 +247,7 @@ describe('handleUpdateAccountSocketUpdate settings merge', () => {
         const applySettings = vi.fn();
         const machineKey = new Uint8Array(32).fill(7);
         const ciphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey },
             payload: { analyticsOptOut: true },

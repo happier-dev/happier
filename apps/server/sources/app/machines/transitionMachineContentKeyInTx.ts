@@ -10,7 +10,6 @@ import {
 import { isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode } from '@happier-dev/protocol/machines/machineStoredContent';
 import { parseEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { canWriteClassicalRecipientEnvelopeSetInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { readOwnSessionContentRootTargetInTx } from "@/app/session/create/readOwnSessionContentRootTargetInTx";
@@ -44,7 +43,7 @@ export async function readMachineContentKeySnapshotInTx(params: Readonly<{
         storageMode: isPlainMachineDataKeyMarker(machine.dataEncryptionKey) ? "plain" : "e2ee",
         devcontainerChild: await readMachineDevcontainerChildInTx(params.tx, machine.id),
     });
-    const current = pqcWriterActivationEnabled && account.encryptionMode === 'e2ee'
+    const current = account.encryptionMode === 'e2ee'
         ? (await readCurrentAccountResourceRecipientsInTx(params.tx, [params.accountId])).get(params.accountId) : undefined;
     return { machine: row, ...(current ? { accountRecipient: { signedXWingRecipient: current.signedXWingRecipient,
         recipientEd25519Pk: current.recipientEd25519Pk } } : {}) };
@@ -114,15 +113,13 @@ export async function transitionMachineContentKeyInTx(params: Readonly<{
         // name the binding that sealed the opaque envelope. A stale proposal is refused
         // even after this installation re-acknowledges the current root.
         const nextTag = readEncryptedDataKeyEnvelopeV1Tag(nextEnvelope);
-        const admitted = pqcWriterActivationEnabled
-            ? nextTag === ENCRYPTED_DATA_KEY_OTHER_TAG && machine.installationId !== null
+        const admitted = nextTag === ENCRYPTED_DATA_KEY_OTHER_TAG && machine.installationId !== null
                 && input.recipientContentPublicKeyFingerprint !== undefined
                 && (await readCurrentAccountResourceRecipientsInTx(tx, [accountId])).get(accountId)?.recipient.bindingFingerprint
                     === input.recipientContentPublicKeyFingerprint
                 && await readOwnSessionContentRootTargetInTx(tx, {
                     accountId, machineId: machine.id, installationId: machine.installationId,
-                }) === "ready"
-            : nextTag === ENCRYPTED_DATA_KEY_LEGACY_TAG && await canWriteClassicalRecipientEnvelopeSetInTx(tx, [accountId]);
+                }) === "ready";
         if (!admitted) return { kind: "refused", code: "encryption_material_unavailable" };
     }
     const applied = await compareAndSwapMachineContentInTx({

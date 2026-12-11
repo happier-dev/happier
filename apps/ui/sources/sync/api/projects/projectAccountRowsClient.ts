@@ -1,17 +1,14 @@
-import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { projectProjectAccountOrganizationActionViewV1, type ProjectAccountOrganizationV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { WorkspaceAddressV1, WorkspaceAddressV2, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { ProjectRepositoryObservationV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createProjectAccountRowsSync } from '@/sync/engine/projects/projectAccountRowsSync';
-import { createApiProjectAccountRowsTransport } from '@/sync/api/account/apiProjectAccountRows';
+import { createApiProjectAccountRowsTransport, createUiProjectAccountRowsCodec } from '@/sync/api/account/apiProjectAccountRows';
 import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 import { readCurrentProjectAccountRows, type ProjectAccountRowsSnapshot } from '@/sync/store/domains/projectAccountRows';
 import { resolveWorkspaceRefByAddress } from '@/sync/domains/workspaces/workspaceRefs';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
-import { getRandomBytes } from '@/platform/cryptoRandom';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { resolveProjectAccountReferenceV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -40,11 +37,14 @@ function mutationFailure(error: unknown, signal?: AbortSignal) {
 /** Captured-Account HTTP adapter; row opening, projection and CAS stay in the existing sync owner. */
 export function createUiProjectAccountRowsClient(account: Account) {
   async function createOwner() {
-    const { accountMode } = await account.resolveAccountEncryption(); account.assertCurrent();
+    const { encryption, identity } = await account.resolveAccountEncryption(); account.assertCurrent();
     const scope = { serverId: resolveServerProfileScopeIdForIdentifier(account.serverId), accountId: account.accountId };
+    const codec = createUiProjectAccountRowsCodec(account.credentials, { request: account.request, encryption,
+      serverId: scope.serverId, assertCurrent: account.assertCurrent,
+      ...(identity ? { readIdentity: async () => identity } : {}),
+    });
     return createProjectAccountRowsSync({ scope,
-      cipher: createProjectAccountRowCipherV1({ mode: accountMode,
-        material: accountMode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(account.credentials), randomBytes: getRandomBytes }),
+      cipher: await codec.resolveReader(), resolveWriteCipher: codec.resolveWriteCipher,
       isCurrent: () => { try { account.assertCurrent(); return true; } catch { return false; } },
       apply: (...args) => storage.getState().applyProjectAccountRowsForScope(scope, ...args),
       // The focused sync owner already projected authoring-memory recency; a structural Action read must not erase it.

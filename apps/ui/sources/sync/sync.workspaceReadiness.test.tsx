@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,7 +32,7 @@ describe('Sync workspace readiness', () => {
         const { createSessionDraftCipher } = await import('./encryption/sessionDraftEncryption');
         const { requireComposerDraftDocument } = await import('@/dev/testkit');
         const values = new Map<string, string>();
-        const cipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => ({ mode: 'plain' }), randomBytes: length => new Uint8Array(length) });
         const author = createSessionDraftRepository({ scope, cipher, syncEnabled: false, storage: {
             getString: key => values.get(key), getAllKeys: () => [...values.keys()], set: (key, value) => { values.set(key, value); }, delete: key => { values.delete(key); },

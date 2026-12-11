@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { normalizeAcquiredProviderAccountUsageSnapshot } from '@/daemon/connectedServices/accountUsage/acquiredSnapshot';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -27,7 +28,7 @@ import { ConnectedServiceCredentialHttpClient, fetchAccountEncryptionCurrentness
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readHttpStatus } from '@/api/client/httpStatusError';
 import { projectAutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
-import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { logger } from '@/ui/logger';
 import { buildSessionFollowChangeHintV1, buildSessionFollowReceiverChangeEntityIdV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import { buildAccountIdentitiesChangeV1, buildConnectedServicesAccountChangeV1, buildProviderAccountUsageRefreshChangeV1, type ChangeEntry } from '@happier-dev/protocol/changes';
@@ -341,7 +342,7 @@ describe('requester Account currentness over the installed socket wiring', () =>
             contentKeyFingerprint: mode === 'e2ee' ? fingerprint(secret) : null };
         const receiver = { kind: 'session' as const, sessionId: 'receiver' };
         const rule = { ruleId: 'retained-rule', version: 1, receiver,
-            content: sealSessionFollowRuleContentV1({ ruleId: 'retained-rule', receiver, mode,
+            content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ruleId: 'retained-rule', receiver, mode,
                 material: mode === 'e2ee' ? { type: 'legacy', secret } : null,
                 definition: { v: 1, enabled: true, filter: normalizeSessionListFilterV1({ homeServerIds: ['home'] }), policy: { preset: 'quiet' } } }) };
         const configurationReads: string[] = [];
@@ -859,33 +860,39 @@ describe('requester Account currentness over the installed socket wiring', () =>
     ] as const)(
         'refuses %s publication sealing after %s while its warm socket identity stays unchanged', async (actionId, change) => {
         const channel = await createRequesterCurrentnessSocketHarness();
-        const fact = { mode: 'plain' as const, version: 1, updatedAt: 1,
-            signingKeyFingerprint: null, contentKeyFingerprint: null };
-        let mode = change === 'mode-change' ? 'e2ee' as const : 'plain' as 'plain' | 'e2ee';
-        let principalChecks = 0;
+        const fact = createAccountEncryptionCurrentnessFixture({ mode: 'plain', version: 1 });
+        const changed = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', version: 2,
+            signingKeyFingerprint: 'signing-key', contentKeyFingerprint: 'content-key' });
+        let current = fact;
+        let revoked = false;
         const signed = change === 'after-signing' || change === 'after-final-principal';
         const signingKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
-        const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => url.endsWith('/currentness')
-            ? { status: 200, data: fact } : change === 'revoked'
+        const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+            if (!url.endsWith('/currentness')) throw new Error(`Unexpected GET ${url}`);
+            return revoked
                 ? { status: 403, data: { error: 'not_authenticated' } }
-                : { status: 200, data: { mode, updatedAt: 2 } });
+                : { status: 200, data: current };
+        });
         const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: {} });
         const scope = { accountId: 'bob', token: 'bob', serverBaseUrl: 'https://home.example' };
         const observation = acquireRequesterAccountEncryptionCurrentness(scope);
         try {
             await observation.read();
+            const currentnessReads = get.mock.calls.length;
+            if (change === 'mode-change') current = changed;
+            if (change === 'revoked') revoked = true;
             const executor = createCliReviewCommentActionExecutorFromCredentials({
-                credentials: { token: scope.token, encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
+                credentials: { token: scope.token, encryption: null },
                 resolveAccountId: () => scope.accountId,
                 resolvePrincipalSigningContext: async () => {
                     await Promise.resolve();
-                    if (change === 'after-signing') mode = 'e2ee';
+                    if (change === 'after-signing') current = changed;
                     return { machineId: 'machine', installationId: 'installation',
                         privateKeyBase64Url: Buffer.from(signingKeys.secretKey).toString('base64url') };
                 },
                 assertPrincipalCurrent: async () => {
                     await Promise.resolve();
-                    if (++principalChecks === 2 && change === 'after-final-principal') mode = 'e2ee';
+                    if (change === 'after-final-principal') current = changed;
                 },
             });
             const failure = await runWithServerHttpBaseUrl(scope.serverBaseUrl, () => executor(actionId,
@@ -899,18 +906,23 @@ describe('requester Account currentness over the installed socket wiring', () =>
             expect(post).not.toHaveBeenCalled();
             expect(failure).toMatchObject({ code: change === 'revoked'
                 ? 'review_comment_encryption_mode_unavailable' : 'review_comment_encryption_mode_mismatch' });
-            expect(get.mock.calls.filter(([url]) => String(url).endsWith('/account/encryption'))).toHaveLength(1);
+            expect(get.mock.calls).toHaveLength(currentnessReads + 1);
             expect(await observation.read()).toMatchObject({ mode: 'plain' });
         } finally { await observation.dispose(); await channel.close(); }
     });
 
-    it('refuses a stale encrypted Review commit when Account mode changes during prepare before its socket push', async () => {
+    it.each(['mode', 'write rule'] as const)('refuses a stale encrypted Review commit when Account %s changes during prepare before its socket push', async change => {
         const channel = await createRequesterCurrentnessSocketHarness();
-        const fact = { mode: 'e2ee' as const, version: 1, updatedAt: 1,
-            signingKeyFingerprint: 'signing-key', contentKeyFingerprint: 'content-key' };
-        let mode = fact.mode as 'plain' | 'e2ee';
-        const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => ({ status: 200,
-            data: url.endsWith('/currentness') ? fact : { mode, updatedAt: 2 } }));
+        const secret = new Uint8Array(32).fill(7);
+        const fact = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', version: 1,
+            signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(nacl.sign.keyPair.fromSeed(secret).publicKey),
+            contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
+                nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey) });
+        let current = fact;
+        const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+            if (!url.endsWith('/currentness')) throw new Error(`Unexpected GET ${url}`);
+            return { status: 200, data: current };
+        });
         const input = { projectId: 'project', anchor: { kind: 'file' as const, filePath: 'PRIVATE-file' },
             snapshot: { kind: 'none' as const, capturedAt: 1 }, body: 'PRIVATE-body', clientMutationId: 'mutation' };
         const comment: ReviewCommentV1 = { v: 1, id: 'comment', accountId: 'bob', projectId: input.projectId,
@@ -923,7 +935,8 @@ describe('requester Account currentness over the installed socket wiring', () =>
             const request = ReviewCommentPrepareMutationRequestV1Schema.parse(body);
             // The mutation prepared under E2EE, then the authoritative transition
             // committed. Its Account socket notification is deliberately held.
-            mode = 'plain';
+            current = change === 'mode' ? createAccountEncryptionCurrentnessFixture({ mode: 'plain', version: 2 })
+                : { ...fact, version: 2, accountScopedWriteV2At: 200 };
             return { status: 200, data: { v: 1, receipt: 'receipt', request, records: [{ structural,
                 event: { eventId: 'event', commentId: structural.id, accountId: 'bob', projectId: input.projectId,
                     eventKind: 'created', actor: structural.author, createdAt: 100, serverRevision: 1,
@@ -933,15 +946,16 @@ describe('requester Account currentness over the installed socket wiring', () =>
         const observation = acquireRequesterAccountEncryptionCurrentness(scope);
         try {
             await observation.read();
+            const currentnessReads = get.mock.calls.length;
             const executor = createCliReviewCommentActionExecutorFromCredentials({
-                credentials: { token: scope.token, encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
+                credentials: { token: scope.token, encryption: { type: 'legacy', secret } },
                 resolveAccountId: () => scope.accountId,
             });
             const failure = await runWithServerHttpBaseUrl(scope.serverBaseUrl, () => executor('reviews.comments.create', input))
                 .then(() => null, error => error);
             expect(post.mock.calls.map(([url]) => String(url).split('/comments/')[1])).toEqual(['mutations/prepare']);
             expect(failure).toMatchObject({ code: 'review_comment_encryption_mode_mismatch' });
-            expect(get.mock.calls.filter(([url]) => String(url).endsWith('/account/encryption'))).toHaveLength(1);
+            expect(get.mock.calls).toHaveLength(currentnessReads + 1);
             expect(await observation.read()).toMatchObject({ mode: 'e2ee' });
         } finally { await observation.dispose(); await channel.close(); }
     });
@@ -961,7 +975,7 @@ describe('requester Account currentness over the installed socket wiring', () =>
             providerId: 'codex', accountSubject: { kind: 'providerSubject', id: 'PRIVATE-subject' }, observedAtMs: 1_000,
             fetchedAtMs: 1_000, staleAfterMs: 300_000, source: 'runtimeSignal', confidence: 'confirmed', state: 'loaded_data', meters: [] };
         const scheduler = createProviderAccountUsagePersistenceScheduler({
-            api: new ConnectedServiceCredentialHttpClient({ token: scope.token }), credentials: { token: scope.token, encryption },
+            credentials: { token: scope.token, encryption },
             now: () => 1_500, randomBytes: length => new Uint8Array(length).fill(6),
         });
         try {
@@ -1324,14 +1338,14 @@ describe('requester Account currentness over the installed socket wiring', () =>
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`;
         const scope = { accountId: 'bob', token, serverBaseUrl: 'https://home.example' };
         const observation = acquireRequesterAccountEncryptionCurrentness(scope);
-        const storage = () => resolveCliAccountStorageContext({ credentials: { token, encryption: null },
+        const storage = () => resolveCliAccountContentStorageContext({ credentials: { token, encryption: null },
             serverBaseUrl: scope.serverBaseUrl, authorizationHeaders: { Authorization: `Bearer ${token}` }, usage: 'identity' });
         try {
             await observation.read();
             const initial = reads.mock.calls.length;
             for (let pass = 0; pass < 12; pass++) await expect(storage()).resolves.toEqual({ mode: 'plain', material: null });
             await expect(runWithServerHttpBaseUrl(scope.serverBaseUrl,
-                () => resolveCliAccountStorageContext({ credentials: { token, encryption: null }, usage: 'identity' })))
+                () => resolveCliAccountContentStorageContext({ credentials: { token, encryption: null }, usage: 'identity' })))
                 .resolves.toEqual({ mode: 'plain', material: null });
             expect(reads.mock.calls.length - initial).toBe(0);
             await channel.disconnect();
@@ -1402,7 +1416,7 @@ describe('requester Account currentness over the installed socket wiring', () =>
                 method: 'GET', path: '/v1/account/encryption/currentness', privateKey: nacl.sign.keyPair().secretKey });
             await expect(fetchAccountEncryptionCurrentness({ ...scope, authorizationHeaders: signedHeaders })).rejects.toThrow();
             const storage = (token: string, serverBaseUrl: string, authorizationHeaders?: Readonly<Record<string, string>>) =>
-                resolveCliAccountStorageContext({ credentials: { token, encryption: null }, serverBaseUrl, authorizationHeaders });
+                resolveCliAccountContentStorageContext({ credentials: { token, encryption: null }, serverBaseUrl, authorizationHeaders });
             await expect(storage(scope.token, 'https://other.home')).rejects.toThrow();
             await expect(storage(`header.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.signature`,
                 scope.serverBaseUrl)).rejects.toThrow();

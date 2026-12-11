@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import {
@@ -6,10 +7,7 @@ import {
     DEFAULT_PROVIDER_SETTINGS_V1,
     formatSharedSavedSecretRefV1,
     promotePersonalSavedSecretReference,
-    sealEncryptedDataKeyEnvelopeV1,
     sealSavedSecretResourceStoredContentV1,
-    signAccountContentKeyBindingV1,
-    verifyAccountContentKeyBindingV1,
     ProviderSettingsV1Schema,
     SavedSecretResourceMaterialsResponseV1Schema,
     SharedSavedSecretListOutputV1Schema,
@@ -30,6 +28,7 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
+import { createSavedSecretWriteRecipient, SAVED_SECRET_FIXTURE_DATA_KEY } from "@/testkit/savedSecretWriteRecipient";
 import { registerSavedSecretResourceRoutes } from "./registerSavedSecretResourceRoutes";
 import { registerAccountEncryptionRoutes } from "./registerAccountEncryptionRoutes";
 import { registerAccountSettingsRoutes } from "./registerAccountSettingsRoutes";
@@ -51,46 +50,11 @@ async function importCliTestModule<T>(specifier: string): Promise<T> {
     return import(specifier) as Promise<T>;
 }
 
-function createE2eeAccountMaterial() {
-    const signing = tweetnacl.sign.keyPair();
-    const content = tweetnacl.box.keyPair();
-    const contentPublicKeySig = signAccountContentKeyBindingV1({
-        accountSigningSecretKey: signing.secretKey,
-        contentPublicKey: content.publicKey,
-    });
-    const verified = verifyAccountContentKeyBindingV1({
-        accountSigningPublicKey: signing.publicKey,
-        contentPublicKey: content.publicKey,
-        signature: contentPublicKeySig,
-    });
-    if (!verified) throw new Error("test binding must verify");
-    return {
-        account: {
-            encryptionMode: "e2ee" as const,
-            publicKey: Buffer.from(signing.publicKey).toString("hex"),
-            contentPublicKey: Buffer.from(content.publicKey),
-            contentPublicKeySig: Buffer.from(contentPublicKeySig),
-        },
-        contentPublicKey: content.publicKey,
-        fingerprint: verified.contentPublicKeyFingerprint,
-    };
-}
-
-function sealTestDataKey(recipientPublicKey: Uint8Array): Uint8Array {
-    return sealEncryptedDataKeyEnvelopeV1({
-        purpose: 'saved-secret',
-        suite: 'legacy',
-        dataKey: new Uint8Array(32).fill(7),
-        recipientPublicKey,
-        randomBytes: (length) => new Uint8Array(length).fill(9),
-    });
-}
-
 function sealTestResource(resourceId: string) {
     return sealSavedSecretResourceStoredContentV1({
         resourceId,
         mode: "e2ee",
-        resourceDataKey: new Uint8Array(32).fill(7),
+        resourceDataKey: SAVED_SECRET_FIXTURE_DATA_KEY,
         content: { v: 1, name: "Shared token", kind: "token", value: "secret-value" },
         randomBytes: (length) => new Uint8Array(length).fill(8),
     });
@@ -460,7 +424,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
         const registrySources = RegistrySourcesRecordV1Schema.parse({ v: 2, disabledSourceIds: [], sources: [{
             id: 'registry:private', title: 'Private', format: 'git', kinds: ['skill'], url: 'https://github.com/acme/private',
             enabled: true, addedAt: 1, token: { secretRef: personal.id } }] });
-        const content = sealPromptLibraryContentV1({ mode: 'plain', material: null, record: { key: 'registry-sources', value: registrySources } });
+        const content = sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), mode: 'plain', material: null, record: { key: 'registry-sources', value: registrySources } });
         expect(await inTx(tx => mutatePromptLibraryRowInTx(tx, { accountId: owner.id, key: 'registry-sources',
             expectedRevision: 'absent', sourceSettingsVersion: 0, content,
             referencedSavedSecretIds: [personal.id] }))).toMatchObject({ status: 'updated', revision: 0 });
@@ -482,7 +446,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
                     connectedPurposes: 'absent', registrySources: 0 } },
             catalogMutations: { registrySources: { expectedRevision: 0, referencedSavedSecretIds: [ref],
                 savedSecretRevisions: [{ resourceId, expectedRevision: 1 }],
-                content: sealPromptLibraryContentV1({ mode: 'plain', material: null,
+                content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), mode: 'plain', material: null,
                     record: { key: 'registry-sources', value: RegistrySourcesRecordV1Schema.parse(promoted.registrySources) } }) } } });
         const app = createAuthenticatedTestApp();
         registerSavedSecretResourceRoutes(app);
@@ -703,8 +667,8 @@ describe("Saved Secret material route (SQLite integration)", () => {
     });
 
     it("delivers healthy material beside a row whose stored envelope cannot be parsed", async () => {
-        const ownerMaterial = createE2eeAccountMaterial();
-        const owner = await db.account.create({ data: ownerMaterial.account, select: { id: true } });
+        const owner = await createSavedSecretWriteRecipient(124);
+        const storedOwnerEnvelope = await owner.seal();
         for (const resourceId of ["resource_route_damaged_envelope", "resource_route_intact_envelope"]) {
             const created = await inTx((tx) => createSavedSecretResourceInTx(tx, {
                 accountId: owner.id,
@@ -713,11 +677,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
                 kind: "token",
                 encryptionMode: "e2ee",
                 storedContent: sealTestResource(resourceId),
-                keyEnvelopes: [{
-                    recipientAccountId: owner.id,
-                    encryptedDataKey: sealTestDataKey(ownerMaterial.contentPublicKey),
-                    recipientContentPublicKeyFingerprint: ownerMaterial.fingerprint,
-                }],
+                keyEnvelopes: [storedOwnerEnvelope],
             }));
             expect(created.ok).toBe(true);
         }
@@ -753,7 +713,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
             expect(intact).toEqual(expect.objectContaining({
                 entry: expect.objectContaining({ materialStatus: "ready" }),
                 recipientEnvelope: expect.objectContaining({
-                    recipientContentPublicKeyFingerprint: ownerMaterial.fingerprint,
+                    recipientContentPublicKeyFingerprint: storedOwnerEnvelope.recipientContentPublicKeyFingerprint,
                 }),
             }));
         } finally {
@@ -1156,13 +1116,12 @@ describe("Saved Secret material route (SQLite integration)", () => {
     });
 
     it("carries an explicit mode conversion through the strict update route in both directions", async () => {
-        const ownerMaterial = createE2eeAccountMaterial();
-        const owner = await db.account.create({ data: ownerMaterial.account, select: { id: true } });
+        const owner = await createSavedSecretWriteRecipient(124);
+        const storedOwnerEnvelope = await owner.seal();
         const resourceId = "resource_route_mode_conversion";
         const ownerEnvelope = {
-            recipientAccountId: owner.id,
-            encryptedDataKey: Buffer.from(sealTestDataKey(ownerMaterial.contentPublicKey)).toString("base64"),
-            recipientContentPublicKeyFingerprint: ownerMaterial.fingerprint,
+            ...storedOwnerEnvelope,
+            encryptedDataKey: storedOwnerEnvelope.encryptedDataKey.toString("base64"),
         };
         const created = await inTx((tx) => createSavedSecretResourceInTx(tx, {
             accountId: owner.id,
@@ -1171,11 +1130,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
             kind: "token",
             encryptionMode: "e2ee",
             storedContent: sealTestResource(resourceId),
-            keyEnvelopes: [{
-                recipientAccountId: owner.id,
-                encryptedDataKey: sealTestDataKey(ownerMaterial.contentPublicKey),
-                recipientContentPublicKeyFingerprint: ownerMaterial.fingerprint,
-            }],
+            keyEnvelopes: [storedOwnerEnvelope],
         }));
         expect(created.ok).toBe(true);
 
@@ -1277,7 +1232,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
                 resourceId,
                 entry: expect.objectContaining({ encryptionMode: "e2ee", materialStatus: "ready", revision: 3 }),
                 recipientEnvelope: expect.objectContaining({
-                    recipientContentPublicKeyFingerprint: ownerMaterial.fingerprint,
+                    recipientContentPublicKeyFingerprint: storedOwnerEnvelope.recipientContentPublicKeyFingerprint,
                 }),
             }));
         } finally {

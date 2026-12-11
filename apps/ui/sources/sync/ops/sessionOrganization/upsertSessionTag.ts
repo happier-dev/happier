@@ -48,6 +48,7 @@ export async function upsertSessionTag(params: Readonly<{
         }),
         display: await prepareSessionOrganizationDisplayEnvelopeForWrite({
             credentials: params.credentials,
+            serverId: params.serverId,
             serverUrl: params.serverUrl,
             envelope: params.request.display,
             request: params.requestAtEndpoint,
@@ -62,6 +63,9 @@ export async function upsertSessionTag(params: Readonly<{
     });
     const tag = await openSessionOrganizationTagDisplay({
         credentials: params.credentials,
+        serverId: params.serverId,
+        serverUrl: params.serverUrl,
+        request: params.requestAtEndpoint,
         tag: response.tag,
     });
     params.assertCurrent?.();

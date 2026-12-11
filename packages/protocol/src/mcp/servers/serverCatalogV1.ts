@@ -4,9 +4,9 @@ import type { McpServerCatalogMutationV1, McpServerCatalogSnapshotV1, McpServerC
 export { McpServerCatalogMutationV1Schema, McpServerCatalogSnapshotV1Schema } from "./catalogSchemasV1.js";
 export type { McpServerCatalogMutationV1, McpServerCatalogSnapshotV1, McpServerCatalogUnavailableReasonV1, McpServerCatalogSourceCleanupV1,
   McpServerCatalogScopeV1, McpServerCatalogMutationResponseV1 } from "./catalogSchemasV1.js";
-import type { AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
+import { openAccountScopedStoredContentWithHistory, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '../../crypto/accountScopedCipher.js';
 import { resolveCatalogRowInitializationV1 } from '../../account/settings/catalogRowInitialization.js';
-import { projectStoredMcpServerCatalogV1, openMcpServerCatalogContentV1, type McpServerCatalogV1, type McpServerCatalogRowReadResponseV1, type McpServerCatalogRowMutationResponseV1, McpServerCatalogV1Schema } from './serverRowsV1.js';
+import { projectStoredMcpServerCatalogV1, openMcpServerCatalogContentV1, MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1, type McpServerCatalogV1, type McpServerCatalogRowReadResponseV1, type McpServerCatalogRowMutationResponseV1, McpServerCatalogV1Schema } from './serverRowsV1.js';
 import { isMcpPluginItemIdV1, McpServerCatalogEntryV1Schema, type McpServersSettingsV1 } from './settingsV1.js';
 import { applyReachRulesChangeV1, resolveCreateReachV1, type ReachRulesWriteContextV1 } from '../../reach/reachRulesChangeV1.js';
 export type McpServerCatalogWriteContextV1 = ReachRulesWriteContextV1 & Readonly<{ pluginItemIds?: readonly string[] }>;
@@ -189,7 +189,7 @@ export type McpServerCatalogSourceTransferV1 = Readonly<{
     Readonly<{ status: 'complete' }> | Readonly<{ status: 'cleanup-pending'; versions: readonly number[] }>>;
 }>;
 type LoadInput = Readonly<{
-  mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; signal?: AbortSignal;
+  mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; readPredecessorHistory?: ReadAccountScopedPredecessorHistory; signal?: AbortSignal;
   readRow(): Promise<McpServerCatalogRowReadResponseV1>;
   transfer?: McpServerCatalogSourceTransferV1;
   onReadyBeforeCleanup?: (catalog: Extract<McpServerCatalogSnapshotV1, { catalog: unknown }>) => Promise<void>;
@@ -246,7 +246,9 @@ async function readDestination(input: LoadInput): Promise<McpServerCatalogSnapsh
   if (row.status === 'absent') return row;
   if (row.status === 'deleted') return { status: 'ready', catalog: emptyMcpServerCatalogV1(), revision: row.revision, authority: 'active', diagnostics: [] };
   if (row.status !== 'present') return { status: 'unavailable', reason: row.status };
-  const opened = openMcpServerCatalogContentV1({ ...input, content: row.content });
+  const opened = await openAccountScopedStoredContentWithHistory({ ...input, kind: MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1, content: row.content },
+    predecessorHistory => openMcpServerCatalogContentV1({ ...input, content: row.content, predecessorHistory }));
+  if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
   if (opened.status === 'unavailable') return opened;
   return { status: opened.status === 'opened' ? 'ready' : 'partial', catalog: opened.catalog,
     revision: row.revision, authority: 'active', diagnostics: opened.status === 'partial' ? opened.diagnostics : [] };

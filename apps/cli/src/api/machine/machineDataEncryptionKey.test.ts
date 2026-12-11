@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it } from 'vitest';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -46,7 +47,7 @@ describe('published Machine mode authority', async () => {
         payload: { v: 1, activationId: payload.activationId, machineId: payload.machineId,
           activationSigningPublicKey: encodeBase64(signer.publicKey, 'base64url') },
         material: currentOnly ? { type: 'contentRoot', contentRoot } : { type: 'dataKey', machineKey },
-        writeRule: currentOnly ? 'current' : 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: currentOnly ? 1 : null }),
         randomBytes,
       }),
     };

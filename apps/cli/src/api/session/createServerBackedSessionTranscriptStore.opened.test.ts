@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getActionSpec, SessionSharedMetadataV1Schema } from '@happier-dev/protocol';
@@ -114,7 +115,7 @@ describe('opened transcript follow projection', () => {
     it('opens Agent state from the canonical layout-1 owner tuple on a keyless plain Account', async () => {
         const credentials = { token: 'token', encryption: null } as const;
         const state = { controlledByUser: false };
-        const tuple = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+        const tuple = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
             metadata: { path: '/private', host: 'host', flavor: 'codex' }, agentState: state, storedContentMode: 'plain' });
         const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session: createSessionRecordFixture({
             id: 'session-1', encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: tuple.sharedMetadata.ciphertext,
@@ -157,6 +158,7 @@ describe('opened transcript follow projection', () => {
             } },
         });
         const privateTuple = buildSessionMetadataEnvelopeFields({
+            writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
             credentials: { token: 'session-runtime-token', encryption: null }, accountEncryptionMode: 'plain',
             metadata: { path: '/private-owner-path', host: 'owner-host' },
             agentState: { requests: { secret: { tool: 'Bash', arguments: { command: 'private-owner-command' }, createdAt: 1 } } },

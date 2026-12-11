@@ -1,11 +1,12 @@
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 
 import {
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
   type AccountScopedContentCryptoMaterial,
-  type AccountScopedWriteRule,
+  type AdmittedAccountWritePolicy,
 } from '../crypto/accountScopedCipher.js';
 import type { AutomationEventReplyContextV1 } from './automationEventJsonBoundsV1.js';
 import {
@@ -25,7 +26,7 @@ type AutomationReplyHandoffStoredEnvelopeSealModeV1 =
   | Readonly<{
       mode: 'e2ee';
       material: AccountScopedContentCryptoMaterial;
-      writeRule: AccountScopedWriteRule;
+      writePolicy: AdmittedAccountWritePolicy;
       randomBytes: (length: number) => Uint8Array;
     }>;
 
@@ -54,6 +55,7 @@ export function parseAutomationRunResultStoredEnvelopeV1(serialized: unknown) {
 function openAutomationReplyHandoffStoredEnvelopeV1<TPayload>(params: Readonly<{
   mode: 'plain' | 'e2ee';
   material?: AccountScopedContentCryptoMaterial;
+  predecessorHistory?: RecoverySelectedResealHistory;
   envelope: unknown;
   kind: 'automation_run_result' | 'automation_conversation_reply_context';
   payloadSchema: z.ZodMiniType<TPayload>;
@@ -75,6 +77,7 @@ function openAutomationReplyHandoffStoredEnvelopeV1<TPayload>(params: Readonly<{
       kind: params.kind,
       material: params.material,
       ciphertext: envelope.c,
+      predecessorHistory: params.predecessorHistory,
     });
     if (!opened) return { kind: 'contentInvalid' };
     rawPayload = opened.value;
@@ -100,7 +103,7 @@ export function sealAutomationRunResultStoredEnvelopeV1(params: Readonly<{
   return AutomationRunResultStoredV1Schema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
-      writeRule: params.writeRule,
+      writePolicy: params.writePolicy,
       kind: 'automation_run_result',
       material: params.material,
       payload,
@@ -112,6 +115,7 @@ export function sealAutomationRunResultStoredEnvelopeV1(params: Readonly<{
 export function openAutomationRunResultStoredEnvelopeV1(params: Readonly<{
   mode: 'plain' | 'e2ee';
   material?: AccountScopedContentCryptoMaterial;
+  predecessorHistory?: RecoverySelectedResealHistory;
   envelope: unknown;
 }>): (
   | Readonly<{
@@ -149,7 +153,7 @@ export function sealAutomationConversationReplyContextStoredEnvelopeV1(params: R
   return AutomationConversationReplyContextStoredV1Schema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
-      writeRule: params.writeRule,
+      writePolicy: params.writePolicy,
       kind: 'automation_conversation_reply_context',
       material: params.material,
       payload,

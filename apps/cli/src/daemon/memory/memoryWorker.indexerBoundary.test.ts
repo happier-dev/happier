@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -207,7 +208,7 @@ describe('Memory daemon/indexer boundary', () => {
     const secret = new Uint8Array(32).fill(19);
     const credentials: StoredCredentials = { token: 'fixture', encryption: { type: 'legacy', secret } };
     const session = (id: string, machineId: string, seq = 1) => {
-      const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+      const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
         encryptionKey: secret, encryptionVariant: 'legacy', metadata: { machineId, path: '/workspace' }, agentState: null });
       return createSessionRecordFixture({ id, seq, createdAt: Date.now(), updatedAt: Date.now(), encryptionMode: 'e2ee',
         share: null, metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata });
@@ -296,7 +297,7 @@ describe('Memory daemon/indexer boundary', () => {
     const { createSessionRecordFixture } = await import('@/testkit/backends/sessionFixtures');
     const { buildSessionMetadataEnvelopeFields } = await import('@/session/metadata/buildSessionMetadataEnvelopeCreateFields');
     const credentials: StoredCredentials = { token: 'fixture', encryption: null };
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy', metadata: { machineId: 'machine_1', path: '/workspace' }, agentState: null });
     const launchActivity = createSpawnRequestCoalescer();
     const launch = deferred();

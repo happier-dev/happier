@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import { decodeBase64 } from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -315,10 +316,10 @@ describe('Account Session Follow HTTP resource', () => {
         const receiver = { kind: 'account' } as const;
         const definition = SessionFollowRuleDefinitionV1Schema.parse({ v: 1, enabled: true, policy: { preset: 'important' },
             filter: { show: 'both', startedBy: ['you'], scope: 'all_accessible', attention: 'any', homeServerIds: ['home'], audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, source: 'all' } });
-        const content = sealSessionFollowRuleContentV1({ ruleId: 'private', receiver, definition, mode: 'e2ee', material });
+        const content = sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ruleId: 'private', receiver, definition, mode: 'e2ee', material });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         const sessionReceiver = { kind: 'session', sessionId: session.id } as const;
-        const sessionContent = sealSessionFollowRuleContentV1({ ruleId: 'coordinator', receiver: sessionReceiver, definition, mode: 'e2ee', material });
+        const sessionContent = sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ruleId: 'coordinator', receiver: sessionReceiver, definition, mode: 'e2ee', material });
         const app = await buildApp(account.id);
         const restricted = await buildApp(account.id, VerifiedEphemeralSessionRunnerPrincipalSchema.parse({ kind: 'ephemeral_session_runner', authority: 'session_runtime',
             accountId: account.id, activationId: randomUUID(), sessionId: 'session', machineId: 'machine', installationId: 'installation',
@@ -338,7 +339,7 @@ describe('Account Session Follow HTTP resource', () => {
                     ...(method === 'PUT' ? { payload: { receiver, content, expectedVersion: 0 } } : method === 'DELETE' ? { payload: { receiver, expectedVersion: 0 } } : {}) });
                 expect([response.statusCode, response.json()]).toEqual([403, { error: 'credential_scope_denied' }]);
             }
-            const plain = sealSessionFollowRuleContentV1({ ruleId: 'private', receiver, definition, mode: 'plain', material: null });
+            const plain = sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), ruleId: 'private', receiver, definition, mode: 'plain', material: null });
             expect((await app.inject({ method: 'PUT', url: `${url}/private`, payload: { receiver, content: plain, expectedVersion: 0 } })).statusCode).toBe(409);
             await db.userKVStore.update({ where: { accountId_key: { accountId: account.id, key: buildSessionFollowRulePhysicalKeyV1('private') } },
                 data: { value: new TextEncoder().encode(JSON.stringify({ version: 0, receiver, content: plain })) } });

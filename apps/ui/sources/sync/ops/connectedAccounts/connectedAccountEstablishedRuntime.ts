@@ -95,7 +95,7 @@ export function createUiConnectedAccountEstablishedMaterializer(input: Readonly<
             readCredential: ({ ref }) => input.persistence.readCredential(ref),
             readConfiguration: ({ target }) => input.persistence.readConfiguration(target.ref),
             configuration: input.configuration, configurationOwner: input.configurationOwner,
-            openContent: ({ kind, accountMode, envelope }) => input.persistence.content.open(kind, accountMode, envelope),
+            openContent: ({ kind, accountMode, envelope, signal }) => input.persistence.content.open(kind, accountMode, envelope, signal),
             sealCredentialContent: (mode, plaintext) => input.persistence.content.seal('credential', mode, plaintext),
         });
     };

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -16,7 +17,6 @@ import {
 import type { Prisma } from "@prisma/client";
 import { AccountEncryptionMigrateCollectionStageBatchRequestSchema } from "@happier-dev/protocol/account/encryptionMigrate";
 import { openEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
-import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import tweetnacl from "tweetnacl";
@@ -348,7 +348,7 @@ describe("Account encryption transition coordinator Collection participant", () 
         const sourceEnvelope = {
             t: "encrypted" as const,
             c: sealPluginCollectionPrivatePayloadV1({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: {
                     type: "dataKey" as const,
                     machineKey: new Uint8Array(32).fill(73),
@@ -496,7 +496,7 @@ describe("Account encryption transition coordinator Collection participant", () 
                 contentEnvelope: toPrismaJson({
                     t: "encrypted",
                     c: sealPluginCollectionPrivatePayloadV1({
-                        writeRule: 'predecessor',
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                         material: {
                             type: "dataKey",
                             machineKey: new Uint8Array(32).fill(7),
@@ -1420,7 +1420,7 @@ describe("Account encryption transition coordinator Collection participant", () 
         const sourceEnvelope = {
             t: "encrypted" as const,
             c: sealPluginCollectionPrivatePayloadV1({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: {
                     type: "dataKey" as const,
                     machineKey: new Uint8Array(32).fill(17),
@@ -2070,7 +2070,7 @@ describe("Account encryption transition coordinator Collection participant", () 
         const sourceEnvelope = toPrismaJson({
             t: "encrypted",
             c: sealPluginCollectionPrivatePayloadV1({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: {
                     type: "dataKey",
                     machineKey: new Uint8Array(32).fill(97),
@@ -2205,7 +2205,7 @@ describe("Account encryption transition coordinator Collection participant", () 
         const encrypted = toPrismaJson({
             t: "encrypted",
             c: sealPluginCollectionPrivatePayloadV1({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: {
                     type: "dataKey",
                     machineKey: new Uint8Array(32).fill(61),
@@ -2427,7 +2427,7 @@ describe("Account encryption transition coordinator Collection participant", () 
         });
     });
 
-    it.skipIf(!pqcWriterActivationEnabled).each([false, true])(
+    it.each([false, true])(
         "rechecks the staged Account target before applying a shared Collection (withdrawn=%s)",
         async (withdrawn) => {
             const owner = await createRotatedE2eeAccount({ seed: 56 });
@@ -2493,7 +2493,7 @@ describe("Account encryption transition coordinator Collection participant", () 
                     pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, rowId: row.rowId, expectedRevision: row.revision,
                     schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest, sourceEnvelope,
                     targetEnvelope: { t: "encrypted", k: "collection", c: sealPluginCollectionPrivatePayloadV1({
-                        writeRule: "predecessor", material: { type: "dataKey", machineKey: dataKey },
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: "dataKey", machineKey: dataKey },
                         payload: {}, randomBytes: tweetnacl.randomBytes,
                     }) },
                     recipientKeyEnvelopes,

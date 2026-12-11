@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { get } from 'node:http';
@@ -452,6 +453,7 @@ async function createScenario(params: Readonly<{
   const ownerEnvelope = params.mode === 'plain'
     ? createPlainSessionOwnerMetadataEnvelopeV1(ownerProjection.ownerMetadata)
     : sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: { type: 'dataKey', machineKey: requireAccountMachineKey(owner) },
         ownerMetadata: ownerProjection.ownerMetadata,
         randomBytes: (length) => Uint8Array.from(randomBytes(length)),
@@ -626,6 +628,7 @@ async function publishOperationTuple(params: Readonly<{
   const nextOwnerEnvelope = params.scenario.mode === 'plain'
     ? createPlainSessionOwnerMetadataEnvelopeV1(nextOwner.ownerMetadata)
     : sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: {
           type: 'dataKey',
           machineKey: requireAccountMachineKey(params.scenario.owner),

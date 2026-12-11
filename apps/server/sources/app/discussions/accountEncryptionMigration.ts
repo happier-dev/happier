@@ -1,7 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { isDeepStrictEqual } from 'node:util';
 import * as privacyKit from 'privacy-kit';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -106,7 +105,7 @@ function keyMatchesMode(key: string, mode: 'plain' | 'e2ee', taskOwned: boolean,
         if (!taskOwned) {
             const tag = readEncryptedDataKeyEnvelopeV1Tag(bytes);
             if (admission === 'stored') return tag !== null;
-            return pqcWriterActivationEnabled ? tag === ENCRYPTED_DATA_KEY_OTHER_TAG : isLegacyEncryptedDataKeyEnvelopeV1(bytes);
+            return tag === ENCRYPTED_DATA_KEY_OTHER_TAG;
         }
         return DiscussionWrappedTaskKeyV1Schema.safeParse(UTF8_DECODER.decode(bytes)).success;
     }
@@ -270,7 +269,7 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
         }
     }
     const audiences = await resolveDiscussionAudiencesInTx(tx, rows.map(row => row.id));
-    if (pqcWriterActivationEnabled && input.toMode === 'e2ee' && nonTaskRows.length > 0) {
+    if (input.toMode === 'e2ee' && nonTaskRows.length > 0) {
         const { targetRecipient, authentication } = input;
         if (!targetRecipient || !authentication) return { status: 'migration_incomplete' };
         for (const row of nonTaskRows) {

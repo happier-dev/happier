@@ -107,7 +107,7 @@ import { USAGE_PUBLIC_RECAP_ACTION_IDS, isUsagePublicRecapActionIdV1 } from '@ha
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
-import { createCliAccountKvJsonTransport, resolveCliAccountContentStorageContext, resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { createCliAccountKvJsonTransport, resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import type { UsageCoachSuppressionPort, UsageCoachSuppressionStateV1 } from '@happier-dev/protocol/usage/coach/coachActions';
 import { readAccountSettingsV2Raw } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { createActionExecuteFailureError, ActionExecuteFailureSchema, parseActionExecuteFailure, readActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1, type AccountActionHttpFailureDetailsV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -658,7 +658,7 @@ export function createAccountServerActionDeps(input: Readonly<{
   };
   const coachSuppressions = (context: ActionExecutorContext,
     effectActionId = context.externalActionExecutionAuthorization?.binding.actionId ?? USAGE_COACH_DISMISS_ACTION_ID,
-    readStorage?: Awaited<ReturnType<typeof resolveCliAccountStorageContext>>): UsageCoachSuppressionPort => {
+    readStorage?: Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>): UsageCoachSuppressionPort => {
     const open = async () => {
       const { createUsageCoachSuppressionPort, USAGE_COACH_SUPPRESSIONS_KV_KEY } =
         await import('@happier-dev/protocol/usage/coach/coachActions');
@@ -825,7 +825,7 @@ export function createAccountServerActionDeps(input: Readonly<{
             context.signal?.throwIfAborted();
             const authorization = resolveRequestHeaders({ context, effectActionId: USAGE_QUERY_ACTION_ID_V1, method: 'GET', path: '/v1/account/encryption/currentness' });
             if (!authorization.ok) throw Object.assign(new Error('Action authorization unavailable'), { code: 'action_authorization_unavailable' });
-            return await resolveCliAccountStorageContext({ credentials, serverBaseUrl: serverHttpBaseUrl,
+            return await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: serverHttpBaseUrl,
               authorizationHeaders: authorization.headers, signal: context.signal, usage: 'identity' });
           })()) : undefined;
           const activeSettings = storageRead && !context.externalActionCredential && !context.externalActionExecutionAuthorization
@@ -846,7 +846,7 @@ export function createAccountServerActionDeps(input: Readonly<{
               return { storage, settings: reusableSettings, parsedSettings: accountSettingsParse(reusableSettings.raw) };
             }
             const settings = await readAccountSettingsV2Raw({ credentials, signal: context.signal, deps: {
-              resolveAccountEncryptionMode: async () => storage.mode,
+              resolveAccountSettingsWriteAuthority: async () => ({ mode: storage.mode, writePolicy: storage.admittedWritePolicy }),
               fetchSettings: async () => {
                 if (!rawSettingsRead) return fetchSettings();
                 const raw = await rawSettingsRead;

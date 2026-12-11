@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
 import { readExplicitResourceRecipientAccountsInTx, readResourceRecipientEnvelopeRejectionV1 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
@@ -1126,7 +1125,6 @@ async function readArtifactCensusAccountsInTx(tx: Tx, accountIds: readonly strin
     for (const ids of portableQueryChunks({ values: [...new Set(accountIds)].sort(), bindingsPerValue: 1, fixedBindings: 2 })) {
         accounts.push(...await readAccounts(ids));
     }
-    if (!pqcWriterActivationEnabled) return accounts.map(account => ({ account }));
     const current = await readCurrentAccountResourceRecipientsInTx(tx, accounts.map(account => account.id));
     return accounts.map(account => ({ account, currentRecipient: current.get(account.id) }));
 }
@@ -1515,7 +1513,7 @@ export async function joinArtifactSignedInLinkAccessInTx(tx: Tx, input: Readonly
     }
     if (input.encryptionMode === 'plain') {
         if (input.keyEnvelope) return { ok: false, error: 'data_key_not_required' } as const;
-    } else if (pqcWriterActivationEnabled) {
+    } else {
         const [recipient] = await readExplicitResourceRecipientAccountsInTx(tx, [input.actorAccountId]);
         if (!recipient) return { ok: false, error: 'artifact_access_forbidden' } as const;
         if (recipient.encryptionMode !== 'e2ee' || !recipient.currentRecipient) {
@@ -1529,23 +1527,6 @@ export async function joinArtifactSignedInLinkAccessInTx(tx: Tx, input: Readonly
             envelopes: [{ accountId: recipient.id, encryptedDataKey: privacyKit.decodeBase64(input.keyEnvelope.encryptedDataKey),
                 recipientContentPublicKeyFingerprint: input.keyEnvelope.recipientContentPublicKeyFingerprint }] });
         if (invalid) return { ok: false, error: invalid === 'fingerprint_mismatch' ? 'recipient_key_changed' : 'invalid_recipient_envelope' } as const;
-    } else {
-        const recipient = await tx.account.findUnique({
-            where: { id: input.actorAccountId, ...classicalRecipientEnvelopeWriteFilter() },
-            select: RECIPIENT_READINESS_SELECT,
-        });
-        if (!recipient) {
-            const account = await tx.account.findUnique({ where: { id: input.actorAccountId }, select: { id: true } });
-            return { ok: false, error: account ? 'recipient_key_changed' : 'artifact_access_forbidden' } as const;
-        }
-        const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(recipient);
-        if (readiness.status === 'unavailable') return { ok: false, error: 'recipient_key_unavailable', reason: readiness.reason } as const;
-        if (!input.keyEnvelope || !isLegacyEncryptedDataKeyEnvelopeV1(privacyKit.decodeBase64(input.keyEnvelope.encryptedDataKey))) {
-            return { ok: false, error: 'invalid_recipient_envelope' } as const;
-        }
-        if (input.keyEnvelope.recipientContentPublicKeyFingerprint !== readiness.binding.contentPublicKeyFingerprint) {
-            return { ok: false, error: 'recipient_key_changed' } as const;
-        }
     }
     const mutation = await readArtifactGrantMutationInTx(tx, { artifactId: input.artifactId, actorAccountId: input.authorAccountId,
         principal: { kind: 'account', accountId: input.actorAccountId }, accessLevel: 'view' });
@@ -1745,8 +1726,7 @@ export async function commitArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Art
     if (envelopeCommitError === 'invalid_recipient_envelope') return { ok: false, error: 'artifact_invalid_recipient_envelope' };
     for (const envelope of input.recipientKeyEnvelopes) {
         if (envelope.encryptedProvenanceDataKey !== undefined && (!row.provenanceDataEncryptionKey
-            || readEncryptedDataKeyEnvelopeV1Base64Tag(envelope.encryptedProvenanceDataKey) !== (pqcWriterActivationEnabled
-                ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG))) {
+            || readEncryptedDataKeyEnvelopeV1Base64Tag(envelope.encryptedProvenanceDataKey) !== (ENCRYPTED_DATA_KEY_OTHER_TAG))) {
             return { ok: false, error: 'artifact_invalid_recipient_envelope' };
         }
     }

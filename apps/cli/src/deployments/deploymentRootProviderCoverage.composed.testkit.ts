@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import * as undici from 'undici';
 import { expect, vi } from 'vitest';
@@ -45,6 +46,7 @@ export async function runDeploymentRootProviderCoverage(input: Readonly<{
     const seal = (kind: 'credential' | 'configuration', payload: unknown) => sealQualifiedConnectedAccountContentEnvelope(
         home.encryptionMode === 'e2ee' && home.encryption
             ? { kind, accountMode: 'e2ee', material: home.encryption, payload,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }
             : { kind, accountMode: 'plain', payload, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) });
     await runWithServerHttpBaseUrl(home.baseUrl, () => mutateQualifiedConnectedAccountCredentialV4({ token: home.token,

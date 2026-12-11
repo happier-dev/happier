@@ -42,6 +42,7 @@ export async function upsertSessionFolder(params: Readonly<{
         folderId: params.request.folderId ?? allocateSessionOrganizationFolderId(params.serverId),
         display: await prepareSessionOrganizationDisplayEnvelopeForWrite({
             credentials: params.credentials,
+            serverId: params.serverId,
             serverUrl: params.serverUrl,
             envelope: params.request.display,
             request: params.requestAtEndpoint,
@@ -56,6 +57,9 @@ export async function upsertSessionFolder(params: Readonly<{
     });
     const folder = await openSessionOrganizationFolderDisplay({
         credentials: params.credentials,
+        serverId: params.serverId,
+        serverUrl: params.serverUrl,
+        request: params.requestAtEndpoint,
         folder: response.folder,
     });
     params.assertCurrent?.();

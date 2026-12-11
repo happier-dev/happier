@@ -1,3 +1,5 @@
+import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { z } from 'zod/mini';
 import { SESSION_DRAFT_ROUTE_LIST, SESSION_DRAFT_ROUTE_MUTATE, SESSION_DRAFT_ROUTE_READ, SessionDraftListRequestV1Schema, SessionDraftListResponseV1Schema, SessionDraftMutateRequestV1Schema, SessionDraftMutateResponseV1Schema, SessionDraftReadRequestV1Schema, SessionDraftReadResponseV1Schema, SessionDraftRouteErrorResponseV1Schema } from '@happier-dev/protocol/drafts/sessionDrafts';
 import { SESSION_DRAFT_V2_ROUTE_LIST, SESSION_DRAFT_V2_ROUTE_MUTATE, SESSION_DRAFT_V2_ROUTE_READ, SessionDraftListRequestV2Schema, SessionDraftListResponseV2Schema, SessionDraftMutateRequestV2Schema, SessionDraftMutateResponseV2Schema, SessionDraftReadRequestV2Schema, SessionDraftReadResponseV2Schema, SessionDraftEpochUnavailableResponseV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 
@@ -74,12 +76,15 @@ export function registerSessionDraftRoutes(app: Fastify): void {
                 200: SessionDraftMutateResponseV1Schema,
                 400: SessionDraftRouteErrorResponseV1Schema,
                 404: SessionDraftRouteErrorResponseV1Schema,
-                409: SessionDraftEpochUnavailableResponseV2Schema,
+                409: z.union([SessionDraftEpochUnavailableResponseV2Schema, AccountScopedWritePolicyChangedResponseSchema]),
             },
         },
     }, async (request, reply) => {
         const result = await mutateSessionDraft({ accountId: request.userId, ...request.body, epoch: "v1", authentication: readSessionAccessAuthenticationFromRequest(request) });
         if (result.status === "epochUnavailable") return reply.code(409).send({ error: "session_draft_epoch_unavailable" });
+        if (result.status === 'account_scoped_write_policy_changed') {
+            return reply.code(409).send({ error: result.status, currentness: result.currentness });
+        }
         if (isMutationFailure(result)) {
             const failure = mutationFailure(result);
             return reply.code(failure.code).send({ error: failure.error });
@@ -120,12 +125,15 @@ export function registerSessionDraftRoutes(app: Fastify): void {
                 200: SessionDraftMutateResponseV2Schema,
                 400: SessionDraftRouteErrorResponseV1Schema,
                 404: SessionDraftRouteErrorResponseV1Schema,
-                409: SessionDraftEpochUnavailableResponseV2Schema,
+                409: z.union([SessionDraftEpochUnavailableResponseV2Schema, AccountScopedWritePolicyChangedResponseSchema]),
             },
         },
     }, async (request, reply) => {
         const result = await mutateSessionDraft({ accountId: request.userId, ...request.body, epoch: "v2", authentication: readSessionAccessAuthenticationFromRequest(request) });
         if (result.status === "epochUnavailable") return reply.code(409).send({ error: "session_draft_epoch_unavailable" });
+        if (result.status === 'account_scoped_write_policy_changed') {
+            return reply.code(409).send({ error: result.status, currentness: result.currentness });
+        }
         if (isMutationFailure(result)) {
             const failure = mutationFailure(result);
             return reply.code(failure.code).send({ error: failure.error });

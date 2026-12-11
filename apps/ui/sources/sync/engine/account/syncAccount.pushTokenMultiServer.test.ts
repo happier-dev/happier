@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionStatus } from 'expo-modules-core';
 import { DEFAULT_ATTENTION_DELIVERY_POLICY_V1 } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
@@ -675,7 +676,7 @@ describe('registerPushTokenIfAvailable (multi-server)', () => {
         const { sealAccountScopedBlobCiphertext} = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         const homeBEncryption = await Encryption.create(secretBytes);
         const homeBSettingsCiphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material: {
                 type: 'dataKey',

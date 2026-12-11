@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { spawn } from 'node:child_process';
 import { appendFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -147,7 +148,7 @@ it.each([false, true])('resumes B after real clear hooks and Stop (B file exists
     // Resume opens the retained Home tuple, rather than inheriting the stopped
     // runtime's in-memory identity or its original launch arguments.
     const credentials = { token: 'test-home', encryption: null };
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
       metadata, agentState: null, storedContentMode: 'plain' });
     const rawSession = createSessionRecordFixture({ id: sessionId, active: false, encryptionMode: 'plain',
       metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata });

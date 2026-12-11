@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -378,7 +379,7 @@ describe('SDK embed helpers', () => {
     const encryptionAccess = wrapApiTokenEncryptionAccessV1({ context, wrappingSecret,
       contentPrivateKey: accountKey, randomBytes: randomness });
     const modelOverrideV1 = { v: 1, updatedAt: 123, modelId: 'model-safe' };
-    const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'dataKey', machineKey: accountKey },
+    const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: accountKey },
       ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1, nativeSession: { claudeSessionId: 'private-native-id' },
         runtime: { modelOverrideV1, permissionMode: 'read-only', permissionModeUpdatedAt: 321,
           archiveReason: 'private archive reason' } }), randomBytes: randomness });
@@ -405,6 +406,7 @@ describe('SDK embed helpers', () => {
       const standaloneEnvelope = session.dataEncryptionKey;
       for (let attempt = 0; attempt < 4; attempt++) {
         if (attempt === 1) session = { ...session, ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
           material: { type: 'dataKey', machineKey: accountKey }, randomBytes: randomness,
           ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1, runtime: {
             modelOverrideV1: { ...modelOverrideV1, modelId: 'renewed-model', updatedAt: 456 },
@@ -440,6 +442,7 @@ describe('SDK embed helpers', () => {
       expect(bootstraps).toBe(1);
       expect(paths.some((path) => path.endsWith('/revoke'))).toBe(false);
       session = { ...session, metadataLayoutVersion: 1, ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(43) },
         ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1 }), randomBytes: randomness }) };
       await expect(client.embed.createCredential({ sessionId: session.id, expiresInSeconds: 900,

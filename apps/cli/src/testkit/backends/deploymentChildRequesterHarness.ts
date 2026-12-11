@@ -145,7 +145,7 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
         contentKeyFingerprint: encryptionMode === 'plain' ? null : computeAccountEncryptionMigrateKeyFingerprintV1(
             nacl.box.keyPair.fromSecretKey(machineKey).publicKey), updatedAt: 1 };
     const settingsContent = encryptionMode === 'plain' ? { t: 'plain' as const, v: {} }
-        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
             material: { type: 'legacy', secret }, payload: {}, randomBytes: nacl.randomBytes }) };
     let current = true;
     return { bob, ann, receiver, controller, installed, secret, machineKey, job, root, envelope, purpose, sealed, packet,

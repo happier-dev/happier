@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -100,7 +101,7 @@ describe('CLI widget Session input scope', () => {
   const homeIdentity = 'srv_widget_session_home';
   const token = `header.${Buffer.from(JSON.stringify({ sub: 'viewer' })).toString('base64url')}.signature`;
   const sessionFixture = () => {
-    const fields = buildSessionMetadataEnvelopeFields({ credentials: { token, encryption: null }, accountEncryptionMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token, encryption: null }, accountEncryptionMode: 'plain',
       storedContentMode: 'plain', metadata: { path: '/repo', host: 'host', machineId: 'machine' }, agentState: null });
     return createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', share: null, metadataVersion: 0,
       metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,

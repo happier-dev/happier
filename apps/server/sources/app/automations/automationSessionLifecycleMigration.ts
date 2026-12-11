@@ -3,6 +3,8 @@ import { projectAutomationSessionLifecycleStructuralTrigger } from '@happier-dev
 import { openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { Tx } from '@/storage/inTx';
+import type { ReadyAccountEncryptionTransitionFence } from '@/app/encryption/accountEncryptionTransition';
+import { AccountScopedWritePolicyChangedError, readAccountScopedWritesRejectionInTx, type AccountScopedWrite } from '@/app/encryption/accountScopedWritePolicy';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
 import type { Prisma } from '@prisma/client';
@@ -36,11 +38,14 @@ export async function migrateLegacyAutomationSessionSelectionsTx(tx: Tx, params:
     automation: AutomationListItem;
     migrations: NonNullable<AutomationDefinitionPatchRequest['sessionLifecycleMigrations']>;
     serverId: string;
-    mode: 'plain' | 'e2ee';
+    accountFence: ReadyAccountEncryptionTransitionFence;
 }>): Promise<AutomationListItem> {
+    const mode = params.accountFence.account.currentness.encryptionMode;
     const legacy = params.automation.triggers.filter(trigger => trigger.kind === 'sessionLifecycle'
         && trigger.definitionEnvelope === null && trigger.deletedAt === null);
-    const submitted = new Map(params.migrations.map(item => [item.triggerId, item]));
+    const submitted = new Map<string, (typeof params.migrations)[number]>(
+        params.migrations.map(item => [item.triggerId, item]),
+    );
     if (legacy.length === 0 || submitted.size !== params.migrations.length || submitted.size !== legacy.length) {
         throw new AutomationValidationError('Session selection repair requires the complete retained registration set');
     }
@@ -54,6 +59,7 @@ export async function migrateLegacyAutomationSessionSelectionsTx(tx: Tx, params:
         sourceSessionId: string | null;
         updatedAt: Date;
     }> = [];
+    const writes: AccountScopedWrite[] = [];
     for (const trigger of legacy) {
         const migration = submitted.get(trigger.id);
         if (!migration || migration.expectedRevision !== trigger.revision) {
@@ -62,14 +68,17 @@ export async function migrateLegacyAutomationSessionSelectionsTx(tx: Tx, params:
         const definition = { kind: 'sessionLifecycle' as const,
             ...readLegacyAutomationSessionSelection(trigger, params.serverId) };
         const structural = projectAutomationSessionLifecycleStructuralTrigger(definition);
-        const binding = { v: 1 as const, automationId: params.automation.id, triggerId: trigger.id,
+        const binding = { v: 1 as const, automationId: params.automation.id, triggerId: migration.triggerId,
             triggerRevision: trigger.revision, triggerKind: 'sessionLifecycle' as const };
         const raw = JSON.stringify(migration.triggerDefinitionEnvelope);
-        const outer = validateAutomationTriggerDefinitionEnvelopeOuterForMode({ raw, mode: params.mode, binding });
+        const outer = validateAutomationTriggerDefinitionEnvelopeOuterForMode({ raw, mode, binding });
         if (outer.kind !== 'available') {
             throw new AutomationStoredContentReadError(outer.kind === 'modeMismatch' ? 'modeMismatch' : 'contentInvalid');
         }
-        if (params.mode === 'plain') {
+        if (migration.triggerDefinitionEnvelope.t === 'encrypted') {
+            writes.push({ kind: 'automation_trigger_definition', ciphertext: migration.triggerDefinitionEnvelope.c });
+        }
+        if (mode === 'plain') {
             const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding,
                 envelope: migration.triggerDefinitionEnvelope });
             if (opened.kind !== 'available' || !pluginJsonValuesEqual(opened.definition, definition)) {
@@ -81,6 +90,8 @@ export async function migrateLegacyAutomationSessionSelectionsTx(tx: Tx, params:
         updates.push({ id: trigger.id, expectedRevision: migration.expectedRevision, ...projection, updatedAt: trigger.updatedAt });
         migrated.set(trigger.id, projection);
     }
+    const refusal = await readAccountScopedWritesRejectionInTx(tx, params.automation.accountId, writes, params.accountFence);
+    if (refusal) throw new AccountScopedWritePolicyChangedError(refusal.currentness);
     const { sql, identifier } = storageSql();
     const idCol = identifier('id');
     const revisionCol = identifier('revision');

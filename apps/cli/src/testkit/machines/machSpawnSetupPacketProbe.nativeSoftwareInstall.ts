@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createNativeSoftwareOsFixture, nativeTerminal, packageOs } from './machSpawnSetupPacketProbe.nativeSoftwareOs';
 import { randomBytes } from 'node:crypto';
@@ -287,7 +288,7 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
           : String(url).endsWith(`/v1/machines/${machineId}`) ? { machine: readHomeMachine() }
           : new URL(String(url)).pathname === '/v1/artifacts' ? []
           : String(url).endsWith('/v1/account/encryption/currentness') ? accountEncryptionCurrentness
-          : /\/v[12]\/account\/settings$/u.test(String(url)) ? { content: sealAccountSettingsV2RawContent({ credentials,
+          : /\/v[12]\/account\/settings$/u.test(String(url)) ? { content: sealAccountSettingsV2RawContent({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials,
           raw: {}, envelopeKind: encryptionMode === 'plain' ? 'plain' : 'encrypted', randomBytes }), version: 1 }
           : String(url).endsWith('/v1/account/encryption') ? { mode: encryptionMode, updatedAt: 1 } : { id: accountId },
       });

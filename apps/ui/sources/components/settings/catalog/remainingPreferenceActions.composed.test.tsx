@@ -24,11 +24,6 @@ vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 // Expo's native OTA/reload API is a platform boundary; the language and Settings owners stay real.
 vi.mock('expo-updates', () => ({ useUpdates: () => ({}), reloadAsync: vi.fn() }));
-// PQC switch-on is a build activation constant; one test turns it on to reach the gated row.
-const writerActivation = vi.hoisted(() => ({ enabled: false }));
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
-    get pqcWriterActivationEnabled() { return writerActivation.enabled; },
-}));
 
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
@@ -191,12 +186,6 @@ describe('remaining preference Action ingress', () => {
             return screen;
         };
         try {
-            // Before PQC switch-on the sender ignores the choice, so the row is not offered.
-            expect(writerActivation.enabled).toBe(false);
-            const inactive = await renderSecurity();
-            expect(inactive.findByTestId('settings-account-encrypted-notifications-only')).toBeNull();
-            standardCleanup();
-            writerActivation.enabled = true;
             const screen = await renderSecurity();
             const encryptedOnlySwitch = () => screen.tree.findAll(node =>
                 node.props.testID === 'settings-account-encrypted-notifications-only' && node.props.rightElement)[0]?.props.rightElement;
@@ -205,6 +194,6 @@ describe('remaining preference Action ingress', () => {
             await vi.waitFor(() => expect(account.persistedSettings.attentionDeliveryPolicyV1.privacy.encryptedContentOnly).toBe(true));
             expect(account.persistedSettings.attentionDeliveryPolicyV1.privacy.defaultPreviewBehavior).toBe('status_only');
             await vi.waitFor(() => expect(encryptedOnlySwitch()?.props.value).toBe(true));
-        } finally { writerActivation.enabled = false; standardCleanup(); await account.dispose(); }
+        } finally { standardCleanup(); await account.dispose(); }
     });
 });

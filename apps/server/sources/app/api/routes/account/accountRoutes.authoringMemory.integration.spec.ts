@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildProjectLastOpenedMemoryKeyV1, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol";
@@ -140,11 +141,11 @@ describe("Account authoring-memory reserved rows", () => {
         try {
             const path = "/v1/account/authoring-memory/lastUsedProfile";
             const encryptedContent = { t: "encrypted", c: sealAccountScopedBlobCiphertext({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 kind: "authoring_memory",
                 material, payload: { key: "lastUsedProfile", value: "profile-1" }, randomBytes: length => new Uint8Array(length).fill(7),
             }) };
-            for (const [accountId, content] of [[plain.id, encryptedContent], [encrypted.id, { t: "plain", v: "profile-1" }], [encrypted.id, { t: "encrypted", c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: "account_settings", material, payload: "profile-1", randomBytes: length => new Uint8Array(length).fill(8) }) }]] as const) {
+            for (const [accountId, content] of [[plain.id, encryptedContent], [encrypted.id, { t: "plain", v: "profile-1" }], [encrypted.id, { t: "encrypted", c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: "account_settings", material, payload: "profile-1", randomBytes: length => new Uint8Array(length).fill(8) }) }]] as const) {
                 const refused = await app.inject({ method: "POST", url: path, headers: { "x-test-user-id": accountId }, payload: { expectedRevision: "absent", content } });
                 expect(refused.statusCode).toBe(503);
                 expect(await db.userKVStore.count({ where: { accountId } })).toBe(0);
@@ -174,6 +175,38 @@ describe("Account authoring-memory reserved rows", () => {
                 expect(response.body).not.toContain("must-remain-private");
             }
             expect(await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key: physicalKey } } })).toMatchObject({ version: 7, value: bytes });
+        } finally { await app.close(); }
+    });
+
+    it("keeps predecessor memory readable and admits only the current frame for replacements after switching", async () => {
+        const account = await db.account.create({ data: { id: randomUUID(), encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
+        const material = { type: "dataKey" as const, machineKey: new Uint8Array(32).fill(41), contentRoot: new Uint8Array(32).fill(42) };
+        const seal = (accountScopedWriteV2At: number | null, value: string) => ({
+            t: "encrypted" as const,
+            c: sealAccountScopedBlobCiphertext({
+                writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At }),
+                kind: "authoring_memory", material, payload: { key: "lastUsedProfile", value },
+                randomBytes: length => new Uint8Array(length).fill(7),
+            }),
+        });
+        const app = createTestApp();
+        try {
+            const url = "/v1/account/authoring-memory/lastUsedProfile";
+            const headers = { "x-test-user-id": account.id };
+            const write = (expectedRevision: "absent" | number, content: ReturnType<typeof seal>) => app.inject({
+                method: "POST", url, headers, payload: { expectedRevision, content },
+            });
+            const predecessor = seal(null, "predecessor");
+            expect((await write("absent", predecessor)).json()).toMatchObject({ status: "updated", revision: 0 });
+
+            const switchedAt = 5000;
+            await db.account.update({ where: { id: account.id }, data: { accountScopedWriteV2At: new Date(switchedAt) } });
+            expect((await write(0, seal(null, "refused"))).statusCode).toBe(503);
+            expect((await app.inject({ method: "GET", url, headers })).json()).toEqual({ status: "present", revision: 0, content: predecessor });
+
+            const current = seal(switchedAt, "current");
+            expect((await write(0, current)).json()).toMatchObject({ status: "updated", revision: 1 });
+            expect((await app.inject({ method: "GET", url, headers })).json()).toEqual({ status: "present", revision: 1, content: current });
         } finally { await app.close(); }
     });
 });

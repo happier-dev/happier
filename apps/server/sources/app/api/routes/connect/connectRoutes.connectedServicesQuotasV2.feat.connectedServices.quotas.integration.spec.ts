@@ -20,6 +20,8 @@ import { resolveLegacyQualifiedConnectedAccountService } from "./qualifiedConnec
 import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
 
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+
 async function createConnectedServiceProfileBinding(
     accountId: string,
     providerAccountId: string,
@@ -174,7 +176,7 @@ describe("connectRoutes (connected services quotas v2) sealed quota endpoints", 
                 expectedConfigurationRevision: null, recordId: snapshot.recordId, recordKey,
                 payloadMode: 'sealed_account_scoped_v1', status: 'ok', fetchedAt: snapshot.fetchedAtMs,
                 staleAfterMs: snapshot.staleAfterMs,
-                sealedPayload: sealProviderAccountUsageSnapshot({ snapshot,
+                sealedPayload: sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot,
                     material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
                     randomBytes: length => new Uint8Array(length).fill(3) }),
             } });
@@ -239,7 +241,7 @@ describe("connectRoutes (connected services quotas v2) sealed quota endpoints", 
         })).statusCode).toBe(404);
     });
 
-    it("returns the released sealed profile quota projection", async () => {
+    it("keeps released quota reads after the Account write switch and refuses new predecessor quota writes", async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_CONNECTED_SERVICES_QUOTAS__ENABLED: "true",
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "required_e2ee",
@@ -255,7 +257,8 @@ describe("connectRoutes (connected services quotas v2) sealed quota endpoints", 
         connectRoutes(app as never);
         await app.ready();
 
-        const write = await app.inject({
+        const quotaCiphertext = "oQQhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5fEl9K9e0gbQcLrSkvsMc0Wbde5VEgjODqJnwlP50/98/oh/sEPqZQamcCTwpYsU=";
+        const put = (ciphertext: string, fetchedAt: number) => app.inject({
             method: "POST",
             url: "/v2/connect/openai-codex/profiles/work/quotas",
             headers: {
@@ -265,17 +268,22 @@ describe("connectRoutes (connected services quotas v2) sealed quota endpoints", 
             payload: {
                 sealed: {
                     format: "account_scoped_v1",
-                    ciphertext:
-                        "oQQhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5fEl9K9e0gbQcLrSkvsMc0Wbde5VEgjODqJnwlP50/98/oh/sEPqZQamcCTwpYsU=",
+                    ciphertext,
                 },
                 metadata: {
-                    fetchedAt: 1_234,
+                    fetchedAt,
                     staleAfterMs: 300_000,
                     status: "ok",
                 },
             },
         });
+        const write = await put(quotaCiphertext, 1_234);
         expect(write.statusCode, write.body).toBe(200);
+        const switchedAt = new Date();
+        await db.account.update({ where: { id: user.id }, data: { accountScopedWriteV2At: switchedAt } });
+        const refused = await put(quotaCiphertext, 2_234);
+        expect(refused.statusCode, refused.body).toBe(400);
+        expect(refused.json()).toEqual({ error: "invalid-params" });
 
         const read = await app.inject({
             method: "GET",
@@ -286,8 +294,7 @@ describe("connectRoutes (connected services quotas v2) sealed quota endpoints", 
         expect(read.json()).toEqual({
             sealed: {
                 format: "account_scoped_v1",
-                ciphertext:
-                    "oQQhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5fEl9K9e0gbQcLrSkvsMc0Wbde5VEgjODqJnwlP50/98/oh/sEPqZQamcCTwpYsU=",
+                ciphertext: quotaCiphertext,
             },
             metadata: {
                 fetchedAt: 1_234,

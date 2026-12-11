@@ -20,7 +20,6 @@ import { registerArtifactUploadRoutes } from './registerArtifactUploadRoutes';
 import { artifactUpdateHandler } from '@/app/api/socket/artifactUpdateHandler';
 import { createFakeSocket, getSocketHandler } from '../../testkit/socketHarness';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
@@ -267,7 +266,7 @@ describe("artifactsRoutes (AccountChange integration)", () => {
         return account.seq;
     }
 
-    it.runIf(pqcWriterActivationEnabled)('creates Artifact content and provenance for the exact current Account recipient', async () => {
+    it('creates Artifact content and provenance for the exact current Account recipient', async () => {
         const owner = await createRotatedE2eeAccount({ seed: 231 });
         const foreign = await createRotatedE2eeAccount({ seed: 232 });
         const recipients = await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [owner.accountId, foreign.accountId]));

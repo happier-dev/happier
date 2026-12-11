@@ -1,13 +1,12 @@
-import axios from '@/api/client/credentialAxios';
 import { CreateOrUpdateSessionOrganizationTagRequestSchema, CreateOrUpdateSessionOrganizationTagResponseSchema, type CreateOrUpdateSessionOrganizationFolderRequest } from '@happier-dev/protocol/sessions/organization/mutations';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
-import { prepareSessionOrganizationDisplayEnvelopeForAccountModeV1, projectSessionOrganizationDisplayEnvelopeForReadV1, openSessionOrganizationDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/organization/content';
+import { createSessionOrganizationDisplayReaderV1, prepareSessionOrganizationDisplayEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/organization/content';
 import type { SessionOrganizationFolder } from '@happier-dev/protocol/sessions/organization/folders';
 import type { SessionSectionFolderV1 } from '@happier-dev/protocol/actions/sessionSections';
-import type { AccountScopedCryptoMaterial, HomeDomainActionIdV1, SessionOrganizationContentEnvelope } from '@happier-dev/protocol';
+import type { HomeDomainActionIdV1, SessionOrganizationContentEnvelope } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import { getRandomBytes } from '@/api/encryption';
-import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
+import { resolveCliAccountContentStorageWithPredecessorHome } from '@/api/client/accountKvJsonTransport';
 import { configuration } from '@/configuration';
 
 /** Host transport/key custody only. Organization display policy lives in protocol. */
@@ -24,37 +23,32 @@ export async function captureSessionOrganizationDisplayHost(params: Readonly<{
     }
   };
   await assertCurrent();
-  const mode = await readAccountEncryptionModeOnce({ credentials: params.credentials ?? { token: params.token }, request: () => axios.get<unknown>(
-    `${params.serverHttpBaseUrl}/v1/account/encryption`, {
-      headers: { Authorization: `Bearer ${params.token}` },
-      timeout: configuration.sessionControlHttpTimeoutMs,
-      ...(params.signal ? { signal: params.signal } : {}), validateStatus: () => true,
-    }) });
-  await assertCurrent();
-  if (mode.kind !== 'resolved') throw Object.assign(new Error('account_encryption_mode_unavailable'), {
-    code: 'account_encryption_mode_unavailable',
+  const storage = await resolveCliAccountContentStorageWithPredecessorHome({
+    token: params.token, credentials: params.credentials, serverBaseUrl: params.serverHttpBaseUrl,
+    signal: params.signal, timeoutMs: configuration.sessionControlHttpTimeoutMs,
   });
-  const material: AccountScopedCryptoMaterial | null = mode.mode === 'e2ee'
-    && params.credentials?.token === params.token ? params.credentials.encryption : null;
+  await assertCurrent();
   const prepare = (envelope: SessionOrganizationContentEnvelope | null) =>
-    prepareSessionOrganizationDisplayEnvelopeForAccountModeV1({ envelope, accountMode: mode.mode,
-      material, randomBytes: getRandomBytes });
-  const project = (envelope: SessionOrganizationContentEnvelope | null) => {
-    if (envelope && envelope.t !== (mode.mode === 'e2ee' ? 'encrypted' : 'plain')) {
-      throw Object.assign(new Error('storage_mode_mismatch'), { code: 'storage_mode_mismatch' });
-    }
-    return projectSessionOrganizationDisplayEnvelopeForReadV1({ envelope, material });
-  };
+    prepareSessionOrganizationDisplayEnvelopeForAccountModeV1({ envelope, accountMode: storage.mode,
+      material: storage.material, writePolicy: storage.admittedWritePolicy, randomBytes: getRandomBytes });
+  const envelopeMatchesMode = (envelope: SessionOrganizationContentEnvelope | null) => !envelope
+    || envelope.t === (storage.mode === 'e2ee' ? 'encrypted' : 'plain');
   return {
     assertCurrent,
     prepareFolderInput: (request: CreateOrUpdateSessionOrganizationFolderRequest): CreateOrUpdateSessionOrganizationFolderRequest =>
       ({ ...request, display: prepare(request.display) }),
-    openFolder: (folder: SessionOrganizationFolder): SessionSectionFolderV1 => ({ ...folder,
-      displayState: folder.displayState ? { status: 'locked', reason: folder.displayState.reason }
-        : folder.display && folder.display.t !== (mode.mode === 'e2ee' ? 'encrypted' : 'plain')
-          ? { status: 'locked', reason: 'storage_mode_mismatch' }
-          : openSessionOrganizationDisplayEnvelopeV1({ envelope: folder.display, material }),
-    }),
+    openFolder: async (folder: SessionOrganizationFolder): Promise<SessionSectionFolderV1> => {
+      const reader = createSessionOrganizationDisplayReaderV1(storage);
+      try {
+        const displayState = folder.displayState ? { status: 'locked' as const, reason: folder.displayState.reason }
+          : !envelopeMatchesMode(folder.display) ? { status: 'locked' as const, reason: 'storage_mode_mismatch' as const }
+          : await reader.open(folder.display);
+        await assertCurrent();
+        return { ...folder, displayState };
+      } finally {
+        reader.dispose();
+      }
+    },
     prepareInput: (actionId: HomeDomainActionIdV1, input: unknown): unknown => {
       if (actionId === 'session.tags.create' || actionId === 'session.tags.rename') {
         const parsed = CreateOrUpdateSessionOrganizationTagRequestSchema.parse(input);
@@ -62,17 +56,29 @@ export async function captureSessionOrganizationDisplayHost(params: Readonly<{
       }
       return input;
     },
-    projectOutput: (actionId: HomeDomainActionIdV1, output: unknown): unknown => {
-      if (actionId === 'session.tags.create' || actionId === 'session.tags.rename') {
-        const { tag } = CreateOrUpdateSessionOrganizationTagResponseSchema.parse(output);
-        return { tag: { ...tag, display: tag.displayState ? tag.display : project(tag.display) } };
+    projectOutput: async (actionId: HomeDomainActionIdV1, output: unknown): Promise<unknown> => {
+      const reader = createSessionOrganizationDisplayReaderV1(storage);
+      const project = async <T extends Readonly<{ display: SessionOrganizationContentEnvelope | null; displayState?: unknown }>>(row: T) => {
+        if (row.displayState) return row;
+        if (!envelopeMatchesMode(row.display)) throw Object.assign(new Error('storage_mode_mismatch'), { code: 'storage_mode_mismatch' });
+        return { ...row, display: await reader.project(row.display) };
+      };
+      try {
+        if (actionId === 'session.tags.create' || actionId === 'session.tags.rename') {
+          const { tag } = CreateOrUpdateSessionOrganizationTagResponseSchema.parse(output);
+          const opened = await project(tag);
+          await assertCurrent();
+          return { tag: opened };
+        }
+        const { snapshot } = SessionOrganizationSnapshotResponseSchema.parse(output);
+        const [folders, tags, labels] = await Promise.all([
+          Promise.all(snapshot.folders.map(project)), Promise.all(snapshot.tags.map(project)), Promise.all(snapshot.labels.map(project)),
+        ]);
+        await assertCurrent();
+        return { snapshot: { ...snapshot, folders, tags, labels } };
+      } finally {
+        reader.dispose();
       }
-      const { snapshot } = SessionOrganizationSnapshotResponseSchema.parse(output);
-      return { snapshot: { ...snapshot,
-        folders: snapshot.folders.map(row => ({ ...row, display: row.displayState ? row.display : project(row.display) })),
-        tags: snapshot.tags.map(row => ({ ...row, display: row.displayState ? row.display : project(row.display) })),
-        labels: snapshot.labels.map(row => ({ ...row, display: row.displayState ? row.display : project(row.display) })),
-      } };
     },
   };
 }

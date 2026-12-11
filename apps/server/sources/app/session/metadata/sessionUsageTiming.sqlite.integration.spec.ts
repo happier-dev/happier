@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { db } from '@/storage/db';
@@ -86,7 +87,7 @@ describe('Session timing grants the content CAS', () => {
             : { encryptionMode: mode, ...createSignedAccountContentBinding() } });
         const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
         const ownerMetadata = mode === 'plain' ? createPlainSessionOwnerMetadataEnvelopeV1({ v: 1 })
-            : sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1 }, material: { type: 'legacy', secret: randomBytes(32) }, randomBytes });
+            : sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata: { v: 1 }, material: { type: 'legacy', secret: randomBytes(32) }, randomBytes });
         const shared = (version: number) => mode === 'plain' ? JSON.stringify({ v: 1, summary: { text: `name-${version}`, updatedAt: version } }) : `opaque-${version}`;
         const state = (version: number) => mode === 'plain' ? JSON.stringify({ controlledByUser: version > 0 }) : `opaque-state-${version}`;
         const bounds = { v: 1 as const, minMs: 100, maxMs: 250 };

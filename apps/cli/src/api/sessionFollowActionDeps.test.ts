@@ -12,7 +12,7 @@ import {
 } from '@happier-dev/protocol';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createSessionFollowActionDeps, createSessionTrackedTargetCompatibilityDep } from './sessionFollowActionDeps';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { openSessionFollowRuleContentV1, sealSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleContentCodecV1';
@@ -110,7 +110,7 @@ describe('Follow HTTP family adapter', () => {
     const definition = { v: 1 as const, enabled: true, filter: normalizeSessionListFilterV1({ homeServerIds: ['private-home'] }),
       policy: { preset: 'quiet' as const } };
     const rule = { ruleId: 'admitted-rule', receiver, version: 1, inception: { createdAt: 7, accountChangeCursor: 4 }, sources: [],
-      content: sealSessionFollowRuleContentV1({ ruleId: 'admitted-rule', receiver, definition, mode: 'e2ee', material: encryption }) };
+      content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ruleId: 'admitted-rule', receiver, definition, mode: 'e2ee', material: encryption }) };
     let mode: 'plain' | 'e2ee' = 'e2ee';
     let revoked = false;
     let reads = 0;
@@ -266,7 +266,7 @@ describe('Follow HTTP family adapter', () => {
     app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode,
       contentKeyFingerprint: snapshot ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint) : null }));
     app.get('/v2/account/session-follow-rules', async () => ({ rules: rules.map(rule => ({ ...rule,
-      content: sealSessionFollowRuleContentV1({ ...rule, definition, mode, material: encryption }) })) }));
+      content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ...rule, definition, mode, material: encryption }) })) }));
     const deps = createSessionFollowActionDeps({ token: 'token', credentials: { token: 'token', encryption },
       serverId: 'home', serverHttpBaseUrl: 'http://follow.test' });
     await expect(deps.readSessionFollowRules!({ context: {}, serverId: 'home' }))
@@ -309,7 +309,7 @@ describe('Follow HTTP family adapter', () => {
     app.get('/v2/account/session-follow-rules', async (_request, reply) => failure === 'refusal'
       ? reply.code(403).send({ error: 'credential_scope_denied' }) : { rules: [
         { ...rule, ruleId: 'good', content: { t: 'plain', v: definition } },
-        { ...rule, content: sealSessionFollowRuleContentV1({ ...rule, definition, mode: 'e2ee',
+        { ...rule, content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ...rule, definition, mode: 'e2ee',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(23) } }) },
       ] });
     const deps = createSessionFollowActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
@@ -345,16 +345,16 @@ describe('Follow HTTP family adapter', () => {
     const definition = { v: 1 as const, enabled: true, filter: normalizeSessionListFilterV1({ homeServerIds: ['home'],
       projects: { include: [{ serverId: 'home', projectKey: 'payments' }], exclude: [] } }), policy };
     const rule = { ruleId: 'personal-rule', receiver: { kind: 'account' as const }, version: 1,
-      content: sealSessionFollowRuleContentV1({ ruleId: 'personal-rule', receiver: { kind: 'account' },
+      content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ruleId: 'personal-rule', receiver: { kind: 'account' },
         definition, mode, material: encryption }) };
-    const oppositeContent = sealSessionFollowRuleContentV1({ ruleId: rule.ruleId, receiver: rule.receiver, definition,
+    const oppositeContent = sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: mode === 'plain' ? 'e2ee' : 'plain', accountScopedWriteV2At: null }), ruleId: rule.ruleId, receiver: rule.receiver, definition,
       mode: mode === 'plain' ? 'e2ee' : 'plain', material: mode === 'e2ee' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(20) } });
     let current = true;
     let wrongMode = false;
     app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode,
       contentKeyFingerprint: material ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) : null }));
     app.get('/v2/account/settings', async () => ({ version: 3, content: encryption
-      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: encryption, payload: {}, randomBytes }) }
+      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material: encryption, payload: {}, randomBytes }) }
       : { t: 'plain', v: {} } }));
     app.get('/v2/account/session-follows', async () => ({ follows: [] }));
     app.get('/v2/account/session-delivery-mutes', async () => ({ scopes: [] }));
@@ -366,7 +366,7 @@ describe('Follow HTTP family adapter', () => {
     });
     app.get('/v2/account/session-follow-rules', async () => ({ rules: [wrongMode
       ? { ...rule, content: oppositeContent } : rule] }));
-    const channelContent = sealNotificationChannelCatalogContentV1({ mode, material: encryption,
+    const channelContent = sealNotificationChannelCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode, material: encryption,
       record: { v: 1, channels: [NotificationChannelRecordV1Schema.parse({ v: 1, id: 'personal-push', kind: 'expo_push', topics: {} })] } });
     app.get('/v1/account/entity-rows/notification-channels', async () => ({ status: 'present', revision: 1, content: channelContent }));
     const source = createSessionNotificationContextFixture('personal-source');
@@ -468,7 +468,7 @@ describe('Follow HTTP family adapter', () => {
       contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint) }));
     app.get('/v2/account/session-follow-rules/:ruleId', async () => ({ rule: {
       ruleId: mismatch === 'identity' ? 'other-rule' : 'rule-1', receiver: mismatch === 'receiver' ? { kind: 'account' } : receiver, version: 1,
-      content: sealSessionFollowRuleContentV1({ ruleId: mismatch === 'cipher-binding' ? 'other-rule' : 'rule-1', receiver,
+      content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ruleId: mismatch === 'cipher-binding' ? 'other-rule' : 'rule-1', receiver,
         definition: { v: 1, enabled: true, filter: normalizeSessionListFilterV1(), policy: { preset: 'quiet' } }, mode: 'e2ee', material }),
     } }));
     const deps = createSessionFollowActionDeps({ token: 'token', credentials: { token: 'token', encryption: material }, serverId: 'home', serverHttpBaseUrl: 'http://follow.test' });

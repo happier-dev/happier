@@ -33,7 +33,7 @@ import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/te
 import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { accountSettingsParse, type ActionExecutorContext } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { getRandomBytes, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
@@ -92,7 +92,7 @@ it.each([['plain', 's3', false, 'none'], ['e2ee', 's3', false, 'none'], ['plain'
         // Home resource material is the external authorization boundary; binding
         // selection, mode parsing, seals and operation attachment stay real.
         const settingsContent = credentials.encryption ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings', material: credentials.encryption, payload: {}, randomBytes: getRandomBytes }) }
             : { t: 'plain', v: {} };
         vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {

@@ -2,7 +2,6 @@ import { decodeBase64 } from "privacy-kit";
 import { classifySessionDataKeyEnvelopeItemV1, decodeSessionDataKeyEnvelopeCursorV1, encodeSessionDataKeyEnvelopeCursorV1, PatchSessionDataKeyEnvelopesV1Schema, type SessionDataKeyEnvelopeErrorCodeV1, type SessionDataKeyEnvelopeItemV1, type SessionDataKeyEnvelopePageQueryV1, type SessionDataKeyEnvelopePageV1, type PatchSessionDataKeyEnvelopeEntryV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 
-import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from "@/app/encryption/accountContentKeyAdmission";
 import { projectStoredSessionRecipientEnvelope, STORED_SESSION_RECIPIENT_ENVELOPE_SELECT,
     writeSessionDataKeyEnvelopePageInTx, type StoredSessionRecipientEnvelope } from "./sessionDataKeyEnvelopePersistence";
@@ -94,10 +93,8 @@ export async function publishSessionRecipientReadinessWake(accountId: string): P
     await inTx(async tx => {
         const sessionIds = await readCollectiveSessionGrantIdsForAccountInTx(tx, accountId);
         if (sessionIds.length === 0) return;
-        const currentRecipient = pqcWriterActivationEnabled
-            ? (await readCurrentAccountResourceRecipientsInTx(tx, [accountId])).get(accountId)
-            : undefined;
-        if (pqcWriterActivationEnabled && !currentRecipient) return;
+        const currentRecipient = (await readCurrentAccountResourceRecipientsInTx(tx, [accountId])).get(accountId);
+        if (!currentRecipient) return;
         for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
             const candidates = await tx.session.findMany({
                 where: { id: { in: [...ids] }, accountId: { not: accountId }, encryptionMode: "e2ee",
@@ -209,7 +206,7 @@ function projectAudienceItem(account: RecipientReadinessRow, stored: StoredSessi
     isOwner: boolean, current: CurrentAccountResourceRecipient | undefined): SessionDataKeyEnvelopeItemV1 {
     const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
     const predecessor = projectRecipientContentKey(account, readiness);
-    const contentKey = pqcWriterActivationEnabled && !isOwner && !current && predecessor.status === "available"
+    const contentKey = !isOwner && !current && predecessor.status === "available"
         ? { status: "unavailable" as const, reason: "encryption_setup_required" as const } : predecessor;
     return { recipientAccountId: account.id, envelopeState: projectStoredSessionRecipientEnvelope(stored, current?.recipient.bindingFingerprint),
         contentKey, ...(current ? { currentRecipient: projectSessionCurrentRecipient(current) } : {}) };
@@ -250,8 +247,8 @@ export async function readSessionDataKeyEnvelopePage(input: Readonly<{
             const chunk = await readAudienceChunk(tx, input.sessionId, afterAccountId, readPage);
             if (chunk.length === 0) break;
 
-            const currentRecipients = pqcWriterActivationEnabled ? await readCurrentAccountResourceRecipientsInTx(tx,
-                chunk.flatMap(({ account }) => account.id === authorization.ownerAccountId ? [] : [account.id])) : undefined;
+            const currentRecipients = await readCurrentAccountResourceRecipientsInTx(tx,
+                chunk.flatMap(({ account }) => account.id === authorization.ownerAccountId ? [] : [account.id]));
             for (const { account, stored } of chunk) {
                 const item = projectAudienceItem(account, stored, account.id === authorization.ownerAccountId, currentRecipients?.get(account.id));
                 const bucket = classifySessionDataKeyEnvelopeItemV1(item);
@@ -349,24 +346,9 @@ export async function applySessionDataKeyEnvelopes(input: Readonly<{
             }
         }
 
-        if (pqcWriterActivationEnabled) {
+        {
             const error = await readSessionFanoutRecipientRejectionInTx(tx, validated);
             if (error) return { ok: false, error };
-        } else {
-            const accounts: RecipientReadinessRow[] = [];
-            const classicalFilter = classicalRecipientEnvelopeWriteFilter();
-            for (const chunk of portableQueryChunks({ values: recipientIds, bindingsPerValue: 1, fixedBindings: 6 })) {
-                accounts.push(...await tx.account.findMany({
-                    where: { id: { in: [...chunk] }, ...classicalFilter },
-                    select: RECIPIENT_READINESS_SELECT,
-                }));
-            }
-            if (accounts.length !== recipientIds.length) return { ok: false, error: "recipient_changed" };
-            for (const account of accounts) {
-                if (deriveAccountRecipientEnvelopeReadinessFromRow(account).status !== "available") {
-                    return { ok: false, error: "recipient_key_unavailable" };
-                }
-            }
         }
 
         return await writeSessionDataKeyEnvelopePageInTx(tx, {

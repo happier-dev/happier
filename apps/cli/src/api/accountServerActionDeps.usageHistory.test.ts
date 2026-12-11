@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes } from 'node:crypto';
 import fastify, { type FastifyRequest } from 'fastify';
 import tweetnacl from 'tweetnacl';
@@ -61,6 +62,7 @@ describe('headless Usage History Account transport', () => {
             encryptionMode: sessionMode,
             ...(privateMaterial ? {
                 ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     material: privateMaterial,
                     ownerMetadata: ownerMetadata.v,
                     randomBytes,

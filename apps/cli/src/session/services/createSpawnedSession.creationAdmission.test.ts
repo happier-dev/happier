@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createServer } from 'node:http';
@@ -226,7 +227,7 @@ describe('canonical Session creation admission', () => {
         ...(scenario.authored === 'changed-project-files'
           ? { projectFiles: { kind: 'sync' as const, mode: 'keep_synced' as const } } : {}),
         ...(nativeDerived ? { configuration: nativeConfiguration, nativeSandboxOrigin: 'machine_policy' as const } : {}) } };
-    const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: params.credentials,
+    const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: params.credentials,
       accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
       metadata: { path: '/repo', host: 'host', machineId: 'machine-1', sessionCreationCorrespondenceV1: retained } });
     const session = createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture('session-created'),
@@ -290,7 +291,7 @@ describe('canonical Session creation admission', () => {
         serverId: 'server-1', workspaceId: 'target-workspace', managedId: managedCreation.managedId,
         controller: managedCreation.controller, rootPath: '/target/project' } },
       projectFiles: { kind: 'copy_once' as const } } };
-    const envelopes = buildSessionMetadataEnvelopeCreateFields({ credentials: params.credentials,
+    const envelopes = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: params.credentials,
       accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
       metadata: { path: '/repo', host: 'host', sessionCreationCorrespondenceV1: correspondence } });
     const unstarted = createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture('session-target-retry'),
@@ -467,7 +468,7 @@ describe('canonical Session creation admission', () => {
   ] as const)('rejoins the original $mode first input from $custody across CLI and UI without another admission', async ({ mode, custody }) => {
     const secret = new Uint8Array(32).fill(9);
     const credentials = { token: 'test-token', encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret } };
-    const fields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: mode,
+    const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode,
       ...(mode === 'plain' ? { storedContentMode: mode } : { storedContentMode: mode, encryptionKey: secret, encryptionVariant: 'legacy' }),
       agentState: null, metadata: { path: '/repo', host: 'host', machineId: 'machine-1',
         permissionMode: 'read-only', sessionCreationCorrespondenceV1: sessionCreationCorrespondence } });
@@ -557,7 +558,7 @@ describe('canonical Session creation admission', () => {
 
   it('admits a rejoined first input whose canonical request omits the optional caller', async () => {
     const credentials = { token: 'test-token', encryption: null };
-    const fields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
       storedContentMode: 'plain', agentState: null, metadata: { path: '/repo', host: 'host', machineId: 'machine-1',
         permissionMode: 'read-only', sessionCreationCorrespondenceV1: sessionCreationCorrespondence } });
     const session = createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture('session-created'),
@@ -658,7 +659,7 @@ describe('canonical Session creation admission', () => {
       recipe: { ...sessionCreationCorrespondence.recipe, connectedServices: { v: 2, bindingsByServiceId: {
         'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'previous-pool' },
       } } } });
-    const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: params.credentials,
+    const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: params.credentials,
       accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
       metadata: { path: '/repo', host: 'fixture', sessionCreationCorrespondenceV1: retained } });
     const row = createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture('retained-global-codex'), createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
@@ -1134,7 +1135,7 @@ describe('canonical Session creation admission', () => {
     fetchSessionById.mockImplementation(async () => {
       // The Home returns the actual admitted launch correspondence, not an unrelated fixture recipe.
       const request = SpawnDaemonSessionRequestSchema.parse(spawn.mock.calls[0]?.[0]);
-      const envelopes = buildSessionMetadataEnvelopeCreateFields({ credentials: params.credentials,
+      const envelopes = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: params.credentials,
         accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
         metadata: { path: '/repo', host: 'host', ...request.identity, approvalProfileId: request.approvalProfileId,
           work: { memoryEnabled: request.memoryEnabled }, sessionCreationCorrespondenceV1: request.sessionCreationCorrespondence } });
@@ -1262,7 +1263,7 @@ describe('canonical Session creation admission', () => {
       directory: { kind: 'path' as const, path: '/repo' }, agentTarget: params.agentTarget! };
     const correspondence = SessionCreationCorrespondenceV1Schema.parse({ ...sessionCreationCorrespondence,
       recipe: { ...sessionCreationCorrespondence.recipe, discussionParticipant } });
-    const envelopes = buildSessionMetadataEnvelopeCreateFields({ credentials: params.credentials,
+    const envelopes = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: params.credentials,
       accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
       metadata: { path: '/repo', host: 'host', sessionCreationCorrespondenceV1: correspondence } });
     const session = { id: 'session-existing', seq: 0, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
@@ -1298,7 +1299,7 @@ describe('canonical Session creation admission', () => {
     const stopped = outcome === 'stopped' || outcome === 'stopped-prior-failure';
     const resumeOnly = outcome === 'resume-only' || outcome === 'resume-only-input';
     let admittedInputs = 0;
-    const envelopes = buildSessionMetadataEnvelopeCreateFields({ credentials: params.credentials,
+    const envelopes = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: params.credentials,
       accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
       metadata: { path: '/repo', host: 'host', sessionCreationCorrespondenceV1: sessionCreationCorrespondence,
         ...(outcome === 'legacy-stopped' ? { hostPid: 123 } : {}) } });
@@ -1426,7 +1427,7 @@ describe('canonical Session creation admission', () => {
   });
 
   it('rejoins an existing creation without preparing unavailable changed trigger drafts', async () => {
-    const envelopes = buildSessionMetadataEnvelopeCreateFields({ credentials: params.credentials,
+    const envelopes = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: params.credentials,
       accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
       metadata: { path: '/repo', host: 'host', sessionCreationCorrespondenceV1: sessionCreationCorrespondence } });
     vi.mocked(axios.post).mockResolvedValue({ status: 200, data: { sessions: [{
@@ -1544,6 +1545,7 @@ describe('canonical Session creation admission', () => {
     const secret = new Uint8Array(32).fill(13);
     const credentials = { token: params.credentials.token, encryption: { type: 'legacy' as const, secret } };
     const fields = buildSessionMetadataEnvelopeCreateFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
       encryptionKey: secret, encryptionVariant: 'legacy', agentState: null,
       metadata: { path: '/repo', host: 'host', sessionCreationCorrespondenceV1: params.sessionCreationCorrespondence },

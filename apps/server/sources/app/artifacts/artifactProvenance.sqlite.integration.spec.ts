@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readAccountPqModeConversionBindingInTx, readCurrentAccountPqBindingInTx, readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
@@ -75,14 +74,14 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
 
     it('converts private head and retained metadata with independent transition keys and exact replay matching', async () => {
         const binding = createSignedAccountContentBinding();
-        const rotated = pqcWriterActivationEnabled ? await createRotatedE2eeAccount({ seed: 32 }) : null;
+        const rotated = await createRotatedE2eeAccount({ seed: 32 });
         const proof = rotated ? await inTx(tx => readCurrentAccountPqBindingInTx(tx, rotated.accountId)) : null;
         const owner = rotated ? await db.account.update({ where: { id: rotated.accountId }, data: { encryptionMode: 'plain' } })
             : await db.account.create({ data: { encryptionMode: 'plain', ...binding } });
         const target = proof ? await inTx(tx => readAccountPqModeConversionBindingInTx(tx, owner.id, proof.proof)) : null;
         const targetRecipient = target ? projectVerifiedOtherResourceRecipientV1(target.binding) : undefined;
-        if (pqcWriterActivationEnabled && !targetRecipient) throw new Error('Missing admitted target Account');
-        const peer = pqcWriterActivationEnabled ? await createRotatedE2eeAccount({ seed: 33 }) : null;
+        if (!targetRecipient) throw new Error('Missing admitted target Account');
+        const peer = await createRotatedE2eeAccount({ seed: 33 });
         const peerRecipient = peer ? (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [peer.accountId]))).get(peer.accountId)?.recipient : undefined;
         const id = crypto.randomUUID();
         const metadata = (bodyVersion: number) => ({ v: 1, artifactId: id, bodyVersion, provenance: { savedBy: { kind: 'person', accountId: owner.id } } });

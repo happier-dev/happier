@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -517,7 +518,7 @@ function createExecutionRunManager(
       scope: { workspace: { machineId: 'manager-fixture-machine', path: defaultExecutionRunManagerTestCwd } },
       execute: createCliReviewCommentActionExecutorFromCredentials({
         credentials: defaultVoiceAccountCredentials,
-        resolveAccountEncryptionMode: async () => 'plain',
+        resolveAccountStorage: async () => ({ mode: 'plain', material: null, admittedWritePolicy: admitAccountWritePolicy({ mode: 'plain' }) }),
         resolvePrincipalSigningContext: async () => ({
           machineId: 'manager-fixture-machine', installationId: 'manager-fixture-installation',
           privateKeyBase64Url: Buffer.from(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey).toString('base64url'),

@@ -7,6 +7,28 @@ import type { ProjectAccountRowsTransport } from '@/sync/engine/projects/project
 import { RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import type { ServerFetch } from '@/sync/http/client';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { getRandomBytes } from '@/platform/cryptoRandom';
+import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
+import { createProjectAccountRowCipherV1, createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+
+/** Project reads share the admitted Account identity. Effects admit their own Home write policy. */
+export function createUiProjectAccountRowsCodec(credentials: AuthCredentials,
+    options: Omit<Parameters<typeof resolveAccountScopedStorageContext>[1], 'usage' | 'signal'> & Readonly<{ assertCurrent(): void }>,
+) {
+    return {
+        async resolveReader() {
+            const admitted = await resolveAccountScopedStorageContext(credentials, { ...options, usage: 'identity' });
+            options.assertCurrent();
+            return createProjectAccountRowReaderV1(admitted);
+        },
+        async resolveWriteCipher(signal?: AbortSignal) {
+            const admitted = await resolveAccountScopedStorageContext(credentials, { ...options, usage: 'fresh-authority', signal });
+            options.assertCurrent();
+            return createProjectAccountRowCipherV1({ ...admitted, randomBytes: getRandomBytes });
+        },
+    };
+}
 
 /** Credential and Home are captured by the incumbent Account request context. */
 export function createApiProjectAccountRowsTransport(options: Readonly<{ request: ServerFetch }>): ProjectAccountRowsTransport {

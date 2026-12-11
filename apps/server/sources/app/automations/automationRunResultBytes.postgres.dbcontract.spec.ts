@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { sealAutomationRunResultStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
@@ -36,7 +37,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
                 startedAt: new Date(), leaseExpiresAt: new Date(Date.now() + 60_000) } });
             const accountCurrentness = deriveAutomationAccountCurrentnessWitness(account);
             if (!accountCurrentness) throw new Error('Fixture currentness unavailable');
-            const result = sealAutomationRunResultStoredEnvelopeV1({ mode: 'e2ee', writeRule: 'predecessor', material: { type: 'dataKey', machineKey: randomBytes(32) },
+            const result = sealAutomationRunResultStoredEnvelopeV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: randomBytes(32) },
                 randomBytes, correspondence: { accountId: account.id, automationId: automation.id, runId: run.id },
                 result: { v: 1, kind: 'text', text: 'result '.repeat(32) } });
             const resultEnvelope = JSON.stringify(result);

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
-import { buildAccountStoredContentCompatibilityHttpHeadersV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol";
+import { admitAccountWritePolicy, buildAccountStoredContentCompatibilityHttpHeadersV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol";
 import {
     AutomationTriggerIdSchema,
     sealAutomationTriggerDefinitionStoredEnvelopeV1,
@@ -169,7 +169,7 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         }));
         const targetDefinition = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
             mode: "e2ee", binding, definition,
-            writeRule: 'predecessor', material: { type: "dataKey", machineKey: new Uint8Array(32).fill(9) },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: "dataKey", machineKey: new Uint8Array(32).fill(9) },
             randomBytes: (length) => new Uint8Array(length).fill(6),
         }));
         const sourceRecipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({

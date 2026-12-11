@@ -49,7 +49,8 @@ const machineFindFirst = vi.fn(async (): Promise<{ revokedAt: Date | null; repla
     revokedAt: null,
     replacedByMachineId: null,
 }));
-const accountFindUnique = vi.fn(async () => ({ encryptionMode: 'plain' }));
+const plainAccount = { encryptionMode: 'plain', status: 'active', tokenEpoch: 0, accountScopedWriteV2At: null };
+const accountFindUnique = vi.fn(async () => plainAccount);
 vi.mock("@/storage/db", () => ({
     db: {
         account: { findUnique: accountFindUnique },
@@ -59,9 +60,15 @@ vi.mock("@/storage/db", () => ({
     },
 }));
 
-vi.mock("@/storage/inTx", () => ({
+vi.mock("@/storage/inTx", async importOriginal => ({
+    ...await importOriginal<typeof import("@/storage/inTx")>(),
     afterTx: vi.fn((_tx: unknown, fn: () => void) => fn()),
-    inTx: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn({ machine: { findFirst: machineFindFirst, updateMany: vi.fn() } })),
+    inTx: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn({
+        account: { findUnique: accountFindUnique },
+        machine: { findFirst: machineFindFirst, updateMany: vi.fn() },
+        $queryRawUnsafe: vi.fn(async () => [{ id: 'u1' }]),
+        $executeRawUnsafe: vi.fn(async () => 1),
+    })),
 }));
 
 vi.mock("@/app/changes/markAccountChanged", () => ({ markAccountChanged: vi.fn() }));
@@ -109,7 +116,7 @@ describe("machineUpdateHandler authenticated machine identity binding", () => {
         machineFindFirst.mockReset();
         machineFindFirst.mockResolvedValue({ revokedAt: null, replacedByMachineId: null });
         accountFindUnique.mockReset();
-        accountFindUnique.mockResolvedValue({ encryptionMode: 'plain' });
+        accountFindUnique.mockResolvedValue(plainAccount);
     });
 
     it('acknowledges terminal operation content only after Home admits and fans it out', async () => {

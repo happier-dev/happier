@@ -15,7 +15,7 @@ import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigning
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { createAccountKvCipher } from "@happier-dev/protocol/crypto/accountKvCipher";
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule, sealLegacyQuotaSnapshotAccountScopedCiphertext, type AccountScopedBlobKind } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, sealLegacyQuotaSnapshotAccountScopedCiphertext, type AccountScopedBlobKind } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { ACCOUNT_SCOPED_KIND_BYTE, ACCOUNT_SCOPED_BLOB_V2_PREFIX } from "@happier-dev/protocol/crypto/accountScopedCipherEnvelope";
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from "@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto";
 import { decryptSecretValueForAccount, encryptSecretStringForAccount } from "@happier-dev/protocol/crypto/settingsSecretStringsV1";
@@ -37,7 +37,7 @@ import { storePlainArtifactDbBytes } from "@/app/artifacts/artifactStoredContent
 import { migrateDiscussionAccountEncryptionInTx } from "@/app/discussions/accountEncryptionMigration";
 import { validateInitialDiscussionGrantsInTx } from "@/app/discussions/accessService";
 import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountEncryptionCurrentness";
-import { admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { admitAccountPqEnrollmentInTx, readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { commitMachineRecipientKeyEnvelopesInTx, setMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { resolveEffectiveSessionAccess } from "@/app/session/access/sessionAccess";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
@@ -51,6 +51,7 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { storeWorkflowRunInitialKeyEnvelopesInTx } from "@/app/workflows/workflowRunAccess";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
 import { PluginManifestV2Schema } from "@happier-dev/protocol";
@@ -66,7 +67,6 @@ import { setTaskGrantInTx } from "@/app/todos/taskAccessService";
 import { readSessionDataKeyEnvelopeInTx, writeSessionDataKeyEnvelopeInTx } from "./sessionDataKeyEnvelopePersistence";
 import { applySessionDataKeyEnvelopes } from "./sessionDataKeyEnvelopeService";
 
-vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({ pqcWriterActivationEnabled: true }));
 
 describe("protected Session share", () => {
     let harness: LightSqliteHarness;
@@ -287,15 +287,17 @@ describe("protected Session share", () => {
             for (const kind of kinds) {
                 // The old quota frame has a separate compatibility owner and no current writer.
                 if (kind === "connected_service_quota_snapshot") continue;
-                const current = sealAccountScopedBlobCiphertext({ ...activated, writeRule: resolveAccountScopedWriteRule(activated), kind, payload });
+                const current = sealAccountScopedBlobCiphertext({ ...activated, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: activated.accountScopedWriteV2At ?? null }), kind, payload });
                 expect(openAccountScopedBlobCiphertext({ kind, ciphertext: current, material: currentMaterial }), kind)
                     .toMatchObject({ format: "account_scoped_v2", value: payload });
-                expect(() => sealAccountScopedBlobCiphertext({ ...activated, kind, payload, writeRule: 'predecessor' }), kind)
+                expect(() => sealAccountScopedBlobCiphertext({ ...activated, kind, payload, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }), kind)
                     .toThrow(expect.objectContaining({ code: "re_link_required" }));
             }
             expect(() => sealLegacyQuotaSnapshotAccountScopedCiphertext({ material: rotatedMaterial, payload, randomBytes }))
                 .toThrow(expect.objectContaining({ code: "re_link_required" }));
-            const nestedSettingsSecret = encryptSecretStringForAccount("current nested Settings secret", activated);
+            const nestedSettingsSecret = encryptSecretStringForAccount("current nested Settings secret", {
+                ...activated, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: activated.accountScopedWriteV2At ?? null }),
+            });
             expect(nestedSettingsSecret.t).toBe("enc-v2");
             expect(decryptSecretValueForAccount({ _isSecretValue: true, encryptedValue: nestedSettingsSecret }, currentMaterial))
                 .toBe("current nested Settings secret");
@@ -303,9 +305,11 @@ describe("protected Session share", () => {
                 seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
                 open: (encoded: string) => openSessionDataKeyBundleV0(decodeBase64(encoded), key),
             }) };
-            const currentKv = createAccountKvCipher({ ...rawKv, ...activated });
-            const retainedKv = createAccountKvCipher({ ...rawKv, material: predecessorMaterial, accountScopedWriteV2At: null });
-            const retiredKv = createAccountKvCipher({ ...rawKv, material: rotatedMaterial, accountScopedWriteV2At: null });
+            const currentKv = createAccountKvCipher({ ...rawKv, material: activated.material,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: activated.accountScopedWriteV2At ?? null }) });
+            const predecessorWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+            const retainedKv = createAccountKvCipher({ ...rawKv, material: predecessorMaterial, writePolicy: predecessorWritePolicy });
+            const retiredKv = createAccountKvCipher({ ...rawKv, material: rotatedMaterial, writePolicy: predecessorWritePolicy });
             const row = await currentKv.seal(payload);
             const nested = await currentKv.sealEncrypted(payload);
             expect(nested.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)).toBe(true);
@@ -359,8 +363,10 @@ describe("protected Session share", () => {
             expect.soft(await db.artifact.findUnique({ where: { id: plainArtifactId }, select: {
                 bodyVersion: true, provenanceDataEncryptionKey: true,
             } })).toEqual({ bodyVersion: 1, provenanceDataEncryptionKey: null });
-            const createOwnerArtifact = async (artifactId: string, dataEncryptionKey: Uint8Array, writeStaleProvenance?: true) => createArtifact({
-                actorUserId: recipient.id, artifactId, dataEncryptionKey,
+            const currentArtifactFingerprint = projectVerifiedOtherResourceRecipientV1(rotatedBinding).bindingFingerprint;
+            const createOwnerArtifact = async (artifactId: string, dataEncryptionKey: Uint8Array, writeStaleProvenance?: true,
+                fingerprint = currentArtifactFingerprint) => createArtifact({
+                actorUserId: recipient.id, artifactId, dataEncryptionKey, expectedOwnerContentPublicKeyFingerprint: fingerprint,
                 header: await sealSessionDataKeyBundleV0({ title: "Artifact after rotation" }, ownerArtifactKey),
                 body: await sealSessionDataKeyBundleV0({ body: "Current custody" }, ownerArtifactKey),
                 ...(writeStaleProvenance ? {
@@ -374,6 +380,10 @@ describe("protected Session share", () => {
             expect.soft(await createOwnerArtifact(staleProvenanceArtifactId, currentArtifactWrap, true))
                 .toMatchObject({ ok: false, error: "invalid-params" });
             expect.soft(await db.artifact.findUnique({ where: { id: staleProvenanceArtifactId } })).toBeNull();
+            const wrongBindingArtifactId = randomUUID();
+            expect.soft(await createOwnerArtifact(wrongBindingArtifactId, currentArtifactWrap, undefined,
+                computeContentPublicKeyFingerprint(legacyContentPublicKey))).toMatchObject({ ok: false, error: "invalid-params" });
+            expect.soft(await db.artifact.findUnique({ where: { id: wrongBindingArtifactId } })).toBeNull();
             const currentArtifactId = randomUUID();
             expect(await createOwnerArtifact(currentArtifactId, currentArtifactWrap)).toMatchObject({ ok: true });
             expect.soft(await updateArtifact({ actorUserId: recipient.id, artifactId: currentArtifactId,
@@ -385,23 +395,38 @@ describe("protected Session share", () => {
             expect.soft(storedArtifact.provenanceDataEncryptionKey).toBeNull();
             expect(openEncryptedDataKeyEnvelopeV1({ envelope: storedArtifact.dataEncryptionKey,
                 contentRoot: rotatedContentRoot, purpose: "artifact" })).toEqual(new Uint8Array(ownerArtifactKey));
-            const discussionOwnerKeys = tweetnacl.box.keyPair();
-            const discussionOwner = await db.account.create({ data: { encryptionMode: "e2ee",
-                ...createSignedAccountContentBinding(discussionOwnerKeys.publicKey) } });
-            await db.userRelationship.create({ data: { fromUserId: discussionOwner.id, toUserId: recipient.id, status: "friend" } });
+            const discussionOwner = await createRotatedE2eeAccount({ seed: 39 });
+            const discussionOwnerKeys = discussionOwner.retiredContent;
+            await db.userRelationship.create({ data: {
+                fromUserId: discussionOwner.accountId, toUserId: recipient.id, status: "friend",
+            } });
+            const discussionOwnerBinding = await inTx(async tx =>
+                (await readCurrentAccountResourceRecipientsInTx(tx, [discussionOwner.accountId])).get(discussionOwner.accountId));
+            if (!discussionOwnerBinding) throw new Error("Missing current Discussion owner binding");
+            const discussionOwnerEnvelope = prepareVerifiedOtherResourceRecipientEnvelopeV1({
+                recipient: discussionOwnerBinding.recipient, dataKey, kem, purpose: "discussion", randomBytes,
+            });
+            const currentDiscussionRecipientEnvelope = prepareVerifiedOtherResourceRecipientEnvelopeV1({
+                recipient: projectVerifiedOtherResourceRecipientV1(rotatedBinding), dataKey, kem,
+                purpose: "discussion", randomBytes,
+            });
             const encodeRecipientKey = (recipientPublicKey: Uint8Array) =>
                 encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey, randomBytes }));
-            const admission = await inTx(tx => validateInitialDiscussionGrantsInTx(tx, {
-                actorAccountId: discussionOwner.id, authentication: createPresentUserSessionAccessAuthentication(),
-                request: {
-                    participants: [{ kind: "account", accountId: recipient.id }],
-                    dataEncryptionKey: encodeRecipientKey(discussionOwnerKeys.publicKey),
-                    expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(discussionOwnerKeys.publicKey),
-                    recipientKeyEnvelopes: [{ recipientAccountId: recipient.id, encryptedDataKey: encodeRecipientKey(legacyContentPublicKey),
-                        recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(legacyContentPublicKey) }],
-                },
-            }));
-            expect(admission).toEqual({ ok: false, error: "discussion_invalid_recipient_envelope" });
+            const validateDiscussionGrants = (recipientKeyEnvelope: typeof currentDiscussionRecipientEnvelope) =>
+                inTx(tx => validateInitialDiscussionGrantsInTx(tx, {
+                    actorAccountId: discussionOwner.accountId, authentication: createPresentUserSessionAccessAuthentication(),
+                    request: {
+                        participants: [{ kind: "account", accountId: recipient.id }],
+                        dataEncryptionKey: discussionOwnerEnvelope.encryptedDataKey,
+                        expectedOwnerContentPublicKeyFingerprint: discussionOwnerEnvelope.recipientContentPublicKeyFingerprint,
+                        recipientKeyEnvelopes: [recipientKeyEnvelope],
+                    },
+                }));
+            expect(await validateDiscussionGrants(currentDiscussionRecipientEnvelope)).toMatchObject({ ok: true });
+            expect(await validateDiscussionGrants({
+                recipientAccountId: recipient.id, encryptedDataKey: encodeRecipientKey(legacyContentPublicKey),
+                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(legacyContentPublicKey),
+            })).toEqual({ ok: false, error: "discussion_invalid_recipient_envelope" });
             const newPredecessorEnvelope = encodeRecipientKey(legacyContentPublicKey);
             const predecessorFingerprint = computeContentPublicKeyFingerprint(legacyContentPublicKey);
             const taskId = randomUUID();
@@ -414,7 +439,7 @@ describe("protected Session share", () => {
                 actorAccountId: recipient.id, ownerAccountId: recipient.id, taskId,
                 authentication: createPresentUserSessionAccessAuthentication(),
                 request: {
-                    principal: { kind: "account", accountId: discussionOwner.id }, accessLevel: "edit",
+                    principal: { kind: "account", accountId: discussionOwner.accountId }, accessLevel: "edit",
                     promotion: {
                         expectedVersion: 1,
                         content: { t: "encrypted", k: "task", c: encodeBase64(await sealSessionDataKeyBundleV0(payload, dataKey)) },
@@ -456,7 +481,7 @@ describe("protected Session share", () => {
                     operations: [{
                         kind: "put", rowId: address.rowId, expectedRevision: "absent", expectedAbsenceEpoch: 0,
                         content: { t: "encrypted", c: sealAccountScopedBlobCiphertext({
-                            ...activated, writeRule: resolveAccountScopedWriteRule(activated), kind: PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1, payload: privatePayload,
+                            ...activated, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: activated.accountScopedWriteV2At ?? null }), kind: PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1, payload: privatePayload,
                         }) },
                         projection: { title: "Current Account row" },
                     }],
@@ -467,11 +492,11 @@ describe("protected Session share", () => {
                 where: { accountId: recipient.id, pluginId: address.pluginId, collectionId, rowId: address.rowId },
             });
             await expect.soft(setCollectionGrant(recipient.id, {
-                ...address, principal: { kind: "account", accountId: discussionOwner.id }, accessLevel: "edit", expectedRevision: 1,
+                ...address, principal: { kind: "account", accountId: discussionOwner.accountId }, accessLevel: "edit", expectedRevision: 1,
                 promotion: {
                     expectedRevision: 1,
                     content: { t: "encrypted", k: "collection", c: sealPluginCollectionPrivatePayloadV1({
-                        writeRule: 'predecessor',
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                         material: { type: "dataKey", machineKey: dataKey }, payload: privatePayload, randomBytes,
                     }) },
                     ownerKeyEnvelope: { recipientAccountId: recipient.id, encryptedDataKey: newPredecessorEnvelope,
@@ -566,7 +591,7 @@ describe("protected Session share", () => {
                     pluginId: manifest.id, collectionId, rowId: migratingRowId,
                     expectedRevision: migratingRow.revision, schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest,
                     sourceEnvelope, targetEnvelope: { t: "encrypted", k: "collection", c: sealPluginCollectionPrivatePayloadV1({
-                        writeRule: 'predecessor',
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                         material: { type: "dataKey", machineKey: dataKey }, payload: privatePayload, randomBytes,
                     }) },
                     recipientKeyEnvelopes: migrationKeys,

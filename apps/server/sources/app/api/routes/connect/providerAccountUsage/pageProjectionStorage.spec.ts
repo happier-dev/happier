@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import type { TransactionClient } from '@/storage/prisma';
 import { buildProviderAccountUsagePageProjectionV1, PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
@@ -6,6 +7,8 @@ import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema
 import { readProviderAccountUsagePageProjection, writeProviderAccountUsagePageProjection } from './pageProjectionStorage';
 import { logger } from '@/utils/logging/log';
 import { ProviderAccountUsagePayloadInvariantError } from './types';
+
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 const recordKey = { providerId: 'test', accountSubjectId: 'account', subjectKind: 'account' as const, quotaScope: 'account' as const };
 const snapshot = ProviderAccountUsageSnapshotV1Schema.parse({ v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
@@ -102,21 +105,21 @@ describe('B page projection persistence', () => {
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
         const projection = buildProviderAccountUsagePageProjectionV1({ recordId: snapshot.recordId,
             range: demand.range, history: { entries: [{ ...frontier, snapshot }], nextCursor: null } });
-        const sealed = { ...value, content: sealProviderAccountUsagePageProjectionV1({ projection, accountMode: 'e2ee', material,
+        const sealed = { ...value, content: sealProviderAccountUsagePageProjectionV1({ writePolicy: predecessorUsageWritePolicy, projection, accountMode: 'e2ee', material,
             randomBytes: length => new Uint8Array(length).fill(1) }) };
         db.findUnique.mockResolvedValue(storedRecord({ pageProjection: sealed }));
         for (let index = 0; index < 10; index++) {
             const range = { ...demand.range, endAtMs: demand.range.endAtMs + index };
             expect(await writeProviderAccountUsagePageProjection({ accountId: 'owner', value: { ...sealed,
                 demand: { ...demand, range },
-                content: sealProviderAccountUsagePageProjectionV1({ projection: { ...projection, range }, accountMode: 'e2ee', material,
+                content: sealProviderAccountUsagePageProjectionV1({ writePolicy: predecessorUsageWritePolicy, projection: { ...projection, range }, accountMode: 'e2ee', material,
                     randomBytes: length => new Uint8Array(length).fill(index + 2) }) } }, db.storage)).toEqual(sealed);
         }
         expect(db.update).not.toHaveBeenCalled();
         db.readCoverage.mockResolvedValue([{ id: 'next', observedAtMs: 2, observationCount: 2 }]);
         expect(await writeProviderAccountUsagePageProjection({ accountId: 'owner', value: { ...sealed,
             observationCount: 2, frontier: { id: 'next', observedAtMs: 2 },
-            content: sealProviderAccountUsagePageProjectionV1({ projection: buildProviderAccountUsagePageProjectionV1({ recordId: snapshot.recordId,
+            content: sealProviderAccountUsagePageProjectionV1({ writePolicy: predecessorUsageWritePolicy, projection: buildProviderAccountUsagePageProjectionV1({ recordId: snapshot.recordId,
                 range: demand.range, history: { entries: [{ ...frontier, snapshot }, { id: 'next', observedAtMs: 2,
                     snapshot: { ...snapshot, observedAtMs: 2, fetchedAtMs: 2 } }], nextCursor: null } }), accountMode: 'e2ee', material,
                 randomBytes: length => new Uint8Array(length).fill(20) }) } }, db.storage)).toMatchObject({ observationCount: 2, frontier: { id: 'next', observedAtMs: 2 } });

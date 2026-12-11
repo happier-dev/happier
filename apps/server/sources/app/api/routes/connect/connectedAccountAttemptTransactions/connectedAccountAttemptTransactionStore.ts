@@ -4,6 +4,8 @@ import { isStoredJsonContentEnvelopeModeCompatible, type StoredJsonContentEnvelo
 import { z } from "zod/mini";
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
+import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { areAccountScopedWritesAllowedForFence } from "@/app/encryption/accountScopedWritePolicy";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/prisma";
 import {
@@ -132,6 +134,19 @@ async function readAccountEnvelopeAdmission(
     return admission.status === "ok" && !isStoredJsonContentEnvelopeModeCompatible(admission.accountMode, content)
         ? Object.freeze({ status: "storage_mode_mismatch" as const })
         : admission;
+}
+
+async function admitAccountEnvelopeWrite(tx: Tx, accountId: string, content: StoredJsonContentEnvelope) {
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "content");
+    if (fence.status !== "ready") return { status: "storage_mode_mismatch" as const };
+    const accountMode = fence.account.currentness.encryptionMode;
+    if (!isStoredJsonContentEnvelopeModeCompatible(accountMode, content)
+        || (content.t === "encrypted" && !areAccountScopedWritesAllowedForFence(tx, accountId, fence, [{
+            kind: "qualified_connected_account_attempt_transaction", ciphertext: content.c,
+        }]))) {
+        return { status: "storage_mode_mismatch" as const };
+    }
+    return { status: "ok" as const, accountMode };
 }
 
 function transactionKey(input: Readonly<{
@@ -299,7 +314,7 @@ export async function createConnectedAccountAttemptTransaction(input: Readonly<{
     const keyPath = transactionStorageKeyPath(input);
     try {
         const admission = await inTx(async (tx) => {
-            const result = await readAccountEnvelopeAdmission(
+            const result = await admitAccountEnvelopeWrite(
                 tx,
                 input.accountId,
                 input.content,
@@ -438,7 +453,7 @@ export async function replaceConnectedAccountAttemptTransaction(input: Readonly<
     nowMs: number;
 }>): Promise<ConnectedAccountAttemptTransactionMutationResult> {
     return await inTx(async (tx) => {
-        const admission = await readAccountEnvelopeAdmission(
+        const admission = await admitAccountEnvelopeWrite(
             tx,
             input.accountId,
             input.content,

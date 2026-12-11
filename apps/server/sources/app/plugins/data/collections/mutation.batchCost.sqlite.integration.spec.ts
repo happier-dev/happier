@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -183,7 +184,7 @@ describe('Plugin collection batch mutation & promotion SQL cost contracts (SQLit
         const rowDataKey = randomBytes(32);
         const payload = { body: 'Private scheduled delivery' };
         const content = { t: 'encrypted', k: 'collection', c: sealPluginCollectionPrivatePayloadV1({
-            writeRule: 'predecessor', material: { type: 'dataKey', machineKey: rowDataKey }, payload, randomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: rowDataKey }, payload, randomBytes,
         }) } as const;
         const operation = { kind: 'put', rowId: 'private-item', expectedRevision: 'absent', expectedAbsenceEpoch: 0,
             content, projection: { id: 'private-item', status: 'open', score: 0 } } as const;
@@ -205,6 +206,42 @@ describe('Plugin collection batch mutation & promotion SQL cost contracts (SQLit
         expect(opened).toEqual(new Uint8Array(rowDataKey));
         expect(openPluginCollectionPrivatePayloadV1({ material: { type: 'dataKey', machineKey: opened! },
             ciphertext: content.c })).toEqual(payload);
+    });
+
+    it('refuses predecessor Account-keyed Collection writes while keeping existing rows', async () => {
+        const { accountId, mutate } = await seedCollection();
+        const auth = tweetnacl.sign.keyPair();
+        const recipient = tweetnacl.box.keyPair();
+        await db.account.update({ where: { id: accountId }, data: {
+            encryptionMode: 'e2ee', publicKey: Buffer.from(auth.publicKey).toString('hex'),
+            contentPublicKey: Buffer.from(recipient.publicKey),
+            contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({
+                contentPublicKey: recipient.publicKey, accountSigningSecretKey: auth.secretKey,
+            })),
+        } });
+        const material = { type: 'dataKey' as const, machineKey: randomBytes(32), contentRoot: randomBytes(32) };
+        const seal = (accountScopedWriteV2At: number | null, body: string) => ({
+            t: 'encrypted' as const,
+            c: sealPluginCollectionPrivatePayloadV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At }),
+                material, payload: { body }, randomBytes,
+            }),
+        });
+        const predecessor = seal(null, 'existing');
+        const put = { kind: 'put', rowId: 'private-item', projection: { id: 'private-item', status: 'open', score: 0 } } as const;
+        await expect(mutate([{ ...put, expectedRevision: 'absent', expectedAbsenceEpoch: 0, content: predecessor }]))
+            .resolves.toMatchObject({ status: 'updated' });
+        const switchedAt = new Date();
+        await db.account.update({ where: { id: accountId }, data: { accountScopedWriteV2At: switchedAt } });
+        await expect(mutate([{ ...put, expectedRevision: 1, content: seal(null, 'predecessor replacement') }]))
+            .rejects.toMatchObject({ code: 'collection_content_mode_mismatch' });
+        await expect(db.pluginCollectionRow.findFirstOrThrow({ where: { accountId, rowId: put.rowId } }))
+            .resolves.toMatchObject({ revision: 1, contentEnvelope: predecessor });
+        const current = seal(switchedAt.getTime(), 'current replacement');
+        await expect(mutate([{ ...put, expectedRevision: 1, content: current }]))
+            .resolves.toMatchObject({ status: 'updated' });
+        await expect(db.pluginCollectionRow.findFirstOrThrow({ where: { accountId, rowId: put.rowId } }))
+            .resolves.toMatchObject({ revision: 2, contentEnvelope: current });
     });
 
     it('batches 16 creates, 16 updates, and 16 deletes in O(1) row/projection/index writes instead of 5N statements', async () => {

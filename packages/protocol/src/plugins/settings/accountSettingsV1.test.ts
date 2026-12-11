@@ -9,7 +9,7 @@ import {
   PluginAccountSettingsValuesV1Schema,
   PluginAccountSettingsValuesV1StoredSchema,
 } from './accountSettingsV1.js';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 
 describe('Plugin Account Settings V1', () => {
   it('projects stored values carriers in reads without relaxing mutation or transport envelopes', () => {
@@ -20,7 +20,7 @@ describe('Plugin Account Settings V1', () => {
     expect(PluginAccountSettingsReadResponseV1Schema.safeParse({ ...retained, extra: true }).success).toBe(false);
     expect(PluginAccountSettingsMutationRequestV1Schema.safeParse({ expectedRevision: 2, content: retained.content }).success).toBe(false);
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(11) };
-    const c = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1,
+    const c = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material, payload: retained.content.v, randomBytes: length => new Uint8Array(length).fill(5) });
     assertPluginAccountSettingsContentForModeV1({ t: 'encrypted', c }, 'e2ee');
     const opened = openAccountScopedBlobCiphertext({ kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1,
@@ -87,7 +87,7 @@ describe('Plugin Account Settings V1', () => {
     const randomBytes = (length: number) => new Uint8Array(length).fill(5);
     const content = { v: 1 as const, values: { theme: 'dark' } };
     const settingsCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material,
       payload: content,
@@ -109,7 +109,7 @@ describe('Plugin Account Settings V1', () => {
       'account_settings',
     ] as const) {
       const ciphertext = sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind,
         material,
         payload: content,

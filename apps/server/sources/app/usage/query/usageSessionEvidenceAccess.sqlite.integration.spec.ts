@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID, randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -170,7 +171,7 @@ describe('Usage evidence component admission', () => {
     it('retains encrypted owner facts independently of a plain Session content mode and Machine filter', async () => {
         const content = tweetnacl.box.keyPair();
         const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(content.publicKey) } });
-        const envelope = sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1, workspace: { machineId: 'requested-machine' },
+        const envelope = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata: { v: 1, workspace: { machineId: 'requested-machine' },
             history: { forkV1: { v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 0, createdAtMs: 250, strategy: 'native' } } },
             material: { type: 'dataKey', machineKey: content.secretKey }, randomBytes });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),

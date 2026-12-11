@@ -4,7 +4,6 @@ export { ManagedMachinePresetRecipientV1Schema, ManagedMachinePresetRecipientsV1
 
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { openEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
-import { pqcWriterActivationEnabled } from '../../crypto/pqcWriterActivation.js';
 import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey,
   type VerifiedOtherResourceRecipientV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
@@ -19,7 +18,6 @@ export { ManagedMachinePresetStoredContentCarrierV1Schema, ManagedMachinePresetL
   type ManagedMachinePresetStoredContentCarrierV1, type ManagedMachinePresetLaunchNameOverrideV1,
   type ManagedMachinePresetRecipientProjectionV1 } from './managedMachinePresetContentCarrierV1.js';
 import {
-  prepareSavedSecretResourceRecipientEnvelopesV1,
   sealSavedSecretResourceRecipientEnvelopesV1,
   sealSavedSecretResourceRecipientEnvelopeV1,
   type AccountResourceSealActorV1,
@@ -213,7 +211,7 @@ function parseCompletePresetRecipientCensus(
     throw new Error('managed_preset_duplicate_recipient');
   }
   if (recipients.data.some(recipient => (recipient.readiness.status !== 'available'
-    && !(pqcWriterActivationEnabled && recipient.signedXWingRecipient))
+    && !(recipient.signedXWingRecipient))
     || (!allowPrepared && recipient.envelopeStatus === 'prepared'))) {
     throw new Error('managed_preset_recipient_census_incomplete');
   }
@@ -273,10 +271,7 @@ function sealEncryptedPresetContentForRecipients(
       return sealSavedSecretResourceRecipientEnvelopesV1({ ...params, homeId, actor, purpose: 'machine-preset', freshKey: true })
         .then(finish).finally(() => dataKey.fill(0));
     }
-    if (pqcWriterActivationEnabled) throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
-    const result = finish(prepareSavedSecretResourceRecipientEnvelopesV1(params));
-    dataKey.fill(0);
-    return result;
+    throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
   } catch (error) {
     dataKey.fill(0);
     throw error;
@@ -846,7 +841,7 @@ export function rewrapManagedMachinePresetRecipientsV1(
           .then(finish).catch(() => null).finally(() => dataKey.fill(0));
       }
       try {
-        return pqcWriterActivationEnabled ? null : finish(prepareSavedSecretResourceRecipientEnvelopesV1(input));
+        return null;
       } finally { dataKey.fill(0); }
     };
     if (params.openDataKey) return params.openDataKey(currentEnvelope.envelope.encryptedDataKey).then(seal).catch(() => null);
@@ -948,7 +943,7 @@ export async function transitionManagedMachinePresetContentEncryptionModeV1(
     if (dataKey.length !== tweetnacl.secretbox.keyLength) return null;
     try {
       let envelope: ManagedMachinePresetRecipientV1['envelope'];
-      if (pqcWriterActivationEnabled) {
+      {
         const target = params.targetAccountRecipient;
         const sealed = await sealAccountRecipientDataKey({
           recipient: target?.recipientAccountId === accountId.data ? { kind: 'other', recipient: target }
@@ -957,11 +952,6 @@ export async function transitionManagedMachinePresetContentEncryptionModeV1(
         });
         envelope = { encryptedDataKey: sealed.encryptedDataKey,
           recipientContentPublicKeyFingerprint: sealed.recipientContentPublicKeyFingerprint };
-      } else {
-        if (!(params.targetContentPublicKey instanceof Uint8Array)) return null;
-        envelope = sealSavedSecretResourceRecipientEnvelopeV1({
-          resourceDataKey: dataKey, recipientContentPublicKey: params.targetContentPublicKey, randomBytes: params.randomBytes,
-        });
       }
       return {
         content: sealEncryptedPresetContent(presetId, content, dataKey, params.randomBytes),

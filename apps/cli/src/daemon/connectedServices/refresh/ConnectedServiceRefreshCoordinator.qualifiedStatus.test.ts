@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -128,6 +129,7 @@ async function createHarness(input: Readonly<{
           credentialRevision: persistedRevision,
           configurationRevision: null,
           content: input.github ? sealQualifiedConnectedAccountContentEnvelope({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'credential',
             ...(input.accountMode === 'e2ee'
               ? { accountMode: 'e2ee' as const, material: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } }

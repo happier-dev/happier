@@ -10,7 +10,7 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowRead
   type ConnectedAccountCatalogKeyV1, type ConnectedAccountCatalogRecordV1,
   type ConnectedAccountCatalogRowMutationV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { parseSavedSecretRefV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
@@ -79,7 +79,7 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
   const readStorageContext = async (usage: 'identity' | 'fresh-authority' = 'fresh-authority') => {
     await verifyCurrent();
     assertCurrent();
-    const storage = await runConnectedAccountBindingStage('account_currentness', () => resolveCliAccountStorageContext({ credentials: input.credentials, serverBaseUrl: base, usage,
+    const storage = await runConnectedAccountBindingStage('account_currentness', () => resolveCliAccountContentStorageContext({ credentials: input.credentials, serverBaseUrl: base, usage,
       signal: input.signal, shouldContinue: () => { assertCurrent(); return true; },
       authorizationHeaders: headersFor({ method: 'GET', path: '/v1/account/encryption/currentness' }) }));
     await verifyCurrent();
@@ -106,7 +106,7 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
   const readSourceSnapshot = async () => {
     const storage = await readStorageContext();
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
-      resolveAccountEncryptionMode: async () => storage.mode,
+      resolveAccountSettingsWriteAuthority: async () => ({ mode: storage.mode, writePolicy: storage.admittedWritePolicy }),
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
     } });
     await publishSource(source.raw, source.version);
@@ -127,7 +127,7 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
     await verifyCurrent();
     assertCurrent();
     const mutation = ConnectedAccountCatalogRowMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
-      content: sealConnectedAccountCatalogContentV1({ ...storage, record: value.record }),
+      content: sealConnectedAccountCatalogContentV1({ ...storage, writePolicy: storage.admittedWritePolicy, record: value.record }),
       ...captured, ...(value.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: value.sourceSettingsVersion }),
       ...(value.settingsMutation ? { settingsMutation: value.settingsMutation } : {}) });
     const result = ConnectedAccountCatalogRowMutationResponseV1Schema.parse(await request(
@@ -187,7 +187,10 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
           if (current.mode !== storage.mode) return { status: 'rejected' };
           const result = await replaceAccountSettingsV2RawForOwnerCutover({ credentials: input.credentials, ...value,
             signal: input.signal, envelopeKind: current.mode === 'plain' ? 'plain' : 'encrypted', deps: {
-              resolveAccountEncryptionMode: async () => current.mode,
+              resolveAccountSettingsWriteAuthority: async () => ({
+                mode: current.mode,
+                writePolicy: current.admittedWritePolicy,
+              }),
               updateSettings: async mutation => AccountSettingsV2UpdateResponseSchema.parse(await request('/v2/account/settings', mutation)),
             } });
           if (result.success) { await publishSource(value.raw, result.version); return { status: 'applied', settingsVersion: result.version }; }

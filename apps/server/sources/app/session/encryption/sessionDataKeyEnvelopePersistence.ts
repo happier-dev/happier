@@ -1,7 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { encodeBase64 } from "privacy-kit";
 
 import { readResourceRecipientEnvelopeBindingRejectionV1 } from "@/app/encryption/resourceRecipientEnvelopeBinding";
@@ -214,10 +213,8 @@ type RecipientRepairResult =
 export function isSessionDataKeyEnvelopePageEntryValid(entry: Pick<
     SessionDataKeyEnvelopeTuple, "encryptedDataKey" | "recipientContentPublicKeyFingerprint"
 >): boolean {
-    return pqcWriterActivationEnabled
-        ? Boolean(entry.recipientContentPublicKeyFingerprint)
-            && readEncryptedDataKeyEnvelopeV1Tag(entry.encryptedDataKey) === ENCRYPTED_DATA_KEY_OTHER_TAG
-        : entry.recipientContentPublicKeyFingerprint === undefined && isLegacyEncryptedDataKeyEnvelopeV1(entry.encryptedDataKey);
+    return Boolean(entry.recipientContentPublicKeyFingerprint)
+            && readEncryptedDataKeyEnvelopeV1Tag(entry.encryptedDataKey) === ENCRYPTED_DATA_KEY_OTHER_TAG;
 }
 
 /** The caller already fenced the Sessions and Accounts and authorized the bounded page. */
@@ -225,13 +222,12 @@ export async function writeSessionDataKeyEnvelopePageInTx(
     tx: Tx,
     page: RecipientRepairPage,
 ): Promise<RecipientRepairResult> {
-    const protectedPage = pqcWriterActivationEnabled;
     if (page.entries.some(entry => !isSessionDataKeyEnvelopePageEntryValid(entry))) {
         return { ok: false, error: "invalid_request" };
     }
-    if (protectedPage && ("sessionId" in page
+    if ("sessionId" in page
         ? page.entries.some(entry => entry.recipientAccountId === page.ownerAccountId)
-        : page.sessions.some(session => session.accountId === page.recipientAccountId))) {
+        : page.sessions.some(session => session.accountId === page.recipientAccountId)) {
         return { ok: false, error: "recipient_changed" };
     }
     const preflight: readonly Prisma.SessionDataKeyEnvelopeWhereInput[] = "sessionId" in page
@@ -253,13 +249,9 @@ export async function writeSessionDataKeyEnvelopePageInTx(
     for (const where of preflight) {
         const existing = await tx.sessionDataKeyEnvelope.findMany({
             where,
-            select: { sessionId: true, recipientAccountId: true, encryptedDataKey: true },
+            select: { sessionId: true, recipientAccountId: true },
         });
         for (const row of existing) {
-            const tag = readEncryptedDataKeyEnvelopeV1Tag(row.encryptedDataKey);
-            if (!protectedPage && (tag === ENCRYPTED_DATA_KEY_SELF_TAG || tag === ENCRYPTED_DATA_KEY_OTHER_TAG)) {
-                return { ok: false, error: "recipient_changed" };
-            }
             existingKeys.add(`${row.sessionId}\u0000${row.recipientAccountId}`);
         }
     }
@@ -297,13 +289,13 @@ export async function writeSessionDataKeyEnvelopePageInTx(
             }
         }
     }
-    for (const chunk of portableQueryChunks({ values: tuples, bindingsPerValue: protectedPage ? 4 : 3, fixedBindings: 0 })) {
+    for (const chunk of portableQueryChunks({ values: tuples, bindingsPerValue: 4, fixedBindings: 0 })) {
         await tx.sessionDataKeyEnvelope.createMany({
             data: chunk.map(tuple => ({
                 sessionId: tuple.sessionId,
                 recipientAccountId: tuple.recipientAccountId,
                 encryptedDataKey: Buffer.from(tuple.encryptedDataKey),
-                ...(protectedPage ? { recipientContentPublicKeyFingerprint: tuple.recipientContentPublicKeyFingerprint } : {}),
+                ...({ recipientContentPublicKeyFingerprint: tuple.recipientContentPublicKeyFingerprint }),
             })),
         });
     }

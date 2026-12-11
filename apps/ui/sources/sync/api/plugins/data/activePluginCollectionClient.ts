@@ -1,3 +1,4 @@
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1, PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1, PluginCollectionContractReadRequestV1Schema, PluginCollectionGetRequestV1Schema, PluginCollectionGetResultV1Schema, PluginCollectionForgetRequestV1Schema, PluginCollectionForgetResultV1Schema, PluginCollectionMutationErrorV1Schema, PluginCollectionMutationResultV1Schema, PluginCollectionQueryRequestV1Schema, PluginCollectionQueryResultV1Schema, PluginCollectionReadErrorV1Schema, resolveEffectivePluginCollectionLimitsV1, resolvePluginCollectionIdentityTagV1, type NormalizedPluginAccountCollectionContractV1, type PluginCollectionIndexScalarValueV1, type PluginCollectionMutationConflictV1, type PluginCollectionRelationRestrictionContinuationV1, type PluginCollectionEffectiveLimitsV1, type PluginCollectionMutationOperationV1, type PluginCollectionMutationRequestMeasurementV1, type PluginCollectionMutationResultEntryV1, type PluginCollectionProjectionV1, type PluginCollectionQueryRangeV1, type PluginCollectionQuotaDimensionV1, type PluginCollectionRowV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PLUGIN_COLLECTION_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
@@ -265,6 +266,7 @@ export type PreparedCollectionOperation = Readonly<{
     encryptionIdentity: Awaited<ReturnType<typeof fetchAccountEncryptionIdentity>>;
     writePolicy: AdmittedAccountWritePolicy;
     material: AccountScopedContentCryptoMaterial | null;
+    readPredecessorHistory?: (signal?: AbortSignal) => Promise<RecoverySelectedResealHistory | null>;
     headers: Headers;
     signal: AbortSignal;
     /** Caller/invocation cancellation, distinct from Account retirement. */
@@ -378,9 +380,10 @@ async function resolveCurrentAccountMaterial(input: Readonly<{
     serverId: string;
     serverUrl: string;
     includeContentRoot: boolean;
-}>): Promise<AccountScopedContentCryptoMaterial | null> {
+    signal: AbortSignal;
+}>): Promise<Pick<PreparedCollectionOperation, 'material' | 'readPredecessorHistory'>> {
     const { identity, credentials, serverId, serverUrl } = input;
-    if (identity.mode === 'plain' || !credentials) return null;
+    if (identity.mode === 'plain' || !credentials) return { material: null };
     const rotatedFingerprint = identity.rotatedContentKeyFingerprint;
     const material = resolveCurrentAccountScopedCryptoMaterialSnapshot({
         credentials,
@@ -388,12 +391,15 @@ async function resolveCurrentAccountMaterial(input: Readonly<{
         accountCurrentness: identity,
         includeContentRoot: input.includeContentRoot && !rotatedFingerprint,
     })?.material ?? null;
-    if (!input.includeContentRoot || !rotatedFingerprint) return material;
+    if (!input.includeContentRoot || !rotatedFingerprint) return { material };
     const encryption = await resolveScopedAccountEncryption({ serverId, serverUrl, credentials, observedIdentity: identity });
     const contentRoot = await encryption?.borrowAdmittedRotatedContentRoot(rotatedFingerprint);
-    if (!contentRoot) return null;
-    return material?.type === 'dataKey' && material.predecessorReadOnly
-        ? { ...material, contentRoot } : { type: 'contentRoot', contentRoot };
+    if (!encryption || !contentRoot) return { material: null };
+    return {
+        material: material?.type === 'dataKey' && material.predecessorReadOnly
+            ? { ...material, contentRoot } : { type: 'contentRoot', contentRoot },
+        readPredecessorHistory: (signal = input.signal) => encryption.readAdmittedAccountResealHistory(rotatedFingerprint, signal),
+    };
 }
 
 export async function prepareCollectionOperation(
@@ -482,20 +488,21 @@ export async function prepareCollectionOperation(
             await release();
             return unavailable(callerSignal?.aborted ? 'operation-cancelled' : 'account-scope-changed');
         }
-        const writePolicy = admitAccountWritePolicy(currentness);
-        const material = await resolveCurrentAccountMaterial({
+        const writePolicy = admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null });
+        const crypto = await resolveCurrentAccountMaterial({
             identity: currentness,
             credentials: capturedAuthority.context.credentials,
             serverId: lifetime.scope.serverId,
             serverUrl: capturedAuthority.context.targetServerUrl,
             includeContentRoot: writePolicy.writeRule === 'current',
+            signal: controller.signal,
         });
         const currentnessAfterMaterial = isScopeAndServerCurrent(lifetime, serverSnapshot);
         if (currentnessAfterMaterial || controller.signal.aborted) {
             await release();
             return unavailable(currentnessAfterMaterial ?? (callerSignal?.aborted ? 'operation-cancelled' : 'account-scope-changed'));
         }
-        if (currentness.mode === 'e2ee' && !material) {
+        if (currentness.mode === 'e2ee' && !crypto.material) {
             await release();
             return unavailable('account-encryption-material-unavailable');
         }
@@ -508,7 +515,7 @@ export async function prepareCollectionOperation(
                 encryptionMode: currentness.mode,
                 encryptionIdentity: currentness,
                 writePolicy,
-                material,
+                ...crypto,
                 headers: compatibility.headers,
                 signal: controller.signal,
                 callerSignal,

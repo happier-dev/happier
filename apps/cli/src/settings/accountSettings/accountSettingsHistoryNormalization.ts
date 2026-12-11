@@ -2,22 +2,19 @@ import { randomBytes } from 'node:crypto';
 import axios from '@/api/client/credentialAxios';
 
 import { normalizeAccountSettingsHistoryClientV1,
+  type AccountSettingsHistoryClientPortsV1,
   type AccountSettingsHistoryCleanupResultV1, type AccountSettingsHistorySavedSecretRecoveryV1,
   type AccountSettingsHistoryNormalizationCheckpointV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
 import type { AccountSettingsHistoryDestinationAuthorityV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryRestoreV1';
-import { usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { createAccountScopedStoredContentHistoryReader } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { clearRecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { readObservedAccountEncryptionCurrentnessWitness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { StoredCredentials } from '@/persistence';
 import { parseSettingsFromContent, sealAccountSettingsV2RawContent } from './updateAccountSettingsV2WithRetry';
 import { resolveAccountSettingsScopeKey } from './accountSettingsScopeKey';
-import {
-  AccountSettingsEncryptionMaterialUnavailableError,
-  matchesRotatedAccountSettingsCurrentness,
-  readRotatedSettingsEncryption,
-} from './accountSettingsEncryptionMaterial';
 
 
 // Keep Protocol's completion evidence with the captured credential lifetime, Account and Home.
@@ -64,10 +61,31 @@ export async function normalizeCliAccountSettingsHistoryAfterTransfer(input: Rea
   const unavailable = (status: number, message: string): never => {
     throw new AccountSettingsHistoryUnavailableError(status, message);
   };
+  const resolveTransferStorage = async (currentness: Parameters<AccountSettingsHistoryClientPortsV1['resolveTransferStorage']>[0]) => {
+    if (!await isCurrent()) unavailable(0, 'Captured Account Settings scope retired');
+    const admitted = await resolveCliAccountContentStorageForIdentity({ currentness, credentials: input.credentials, predecessor: 'read',
+      predecessorHistoryHome: { serverBaseUrl, authorizationHeaders: headersFor({ method: 'GET', path: '/v1/account/encryption/currentness' }) },
+      ...(input.signal ? { signal: input.signal } : {}) });
+    if (!await isCurrent()) unavailable(0, 'Captured Account Settings scope retired');
+    const readHistory = admitted.readPredecessorHistory;
+    return { material: admitted.material, writePolicy: admitted.admittedWritePolicy,
+      ...(readHistory ? { readPredecessorHistory: async () => {
+      if (!await isCurrent()) unavailable(0, 'Captured Account Settings scope retired');
+      const history = await readHistory();
+      try {
+        if (!await isCurrent()) unavailable(0, 'Captured Account Settings scope retired');
+        return history;
+      } catch (error) {
+        clearRecoverySelectedResealHistory(history);
+        throw error;
+      }
+    } } : {}) };
+  };
+  let settingsHistory: ReturnType<typeof createAccountScopedStoredContentHistoryReader> | undefined;
   // Optional history work can outlive the catalog's first-ready publication.
   // Own its read checkpoint rather than borrowing one that can finish earlier.
   // Only an actual history mutation leaves it for fresh requester authority.
-  return (() => normalizeAccountSettingsHistoryClientV1({ checkpoint, destinationAuthority: input.destinationAuthority,
+  const normalization = normalizeAccountSettingsHistoryClientV1({ checkpoint, destinationAuthority: input.destinationAuthority,
     ...(input.savedSecretRecovery ? { savedSecretRecovery: input.savedSecretRecovery } : {}),
     ...(input.expectedProfileTransferRevision === undefined ? {} : { expectedProfileTransferRevision: input.expectedProfileTransferRevision }), ports: {
     isCurrent,
@@ -104,26 +122,25 @@ export async function normalizeCliAccountSettingsHistoryAfterTransfer(input: Rea
         ...(input.signal ? { signal: input.signal } : {}),
       }),
     } : {}),
-    resolveTransferMaterial: async mode => {
-      if (mode === 'plain') return null;
-      if (!await isCurrent()) unavailable(0, 'Captured Account Settings scope retired');
-      const admitted = await resolveCliAccountStorageContext({ credentials: input.credentials,
-        serverBaseUrl, authorizationHeaders: headersFor({ method: 'GET', path: '/v1/account/encryption/currentness' }),
-        ...(input.signal ? { signal: input.signal } : {}) });
-      if (!await isCurrent()) unavailable(0, 'Captured Account Settings scope retired');
-      if (admitted.mode !== mode) unavailable(0, 'Account encryption currentness changed');
-      return admitted.material;
-    },
-    openSnapshot: async content => (await parseSettingsFromContent({ content,
-      credentials: input.credentials, emptyEnvelopeKind: content.t })).raw,
-    resealSnapshot: async (raw, recorded, currentness) => {
-      const rotated = recorded.t === 'encrypted' ? readRotatedSettingsEncryption(input.credentials) : null;
-      if (rotated && (!usesAccountScopedV2Writes(currentness) || !await matchesRotatedAccountSettingsCurrentness(rotated, currentness))) {
-        throw new AccountSettingsEncryptionMaterialUnavailableError();
+    resolveTransferStorage,
+    openSnapshot: async (content, currentness) => {
+      if (currentness.rotatedContentKeyFingerprint && content.t === 'encrypted') {
+        settingsHistory ??= createAccountScopedStoredContentHistoryReader(async () =>
+          await (await resolveTransferStorage(currentness)).readPredecessorHistory?.() ?? null);
       }
+      return (await parseSettingsFromContent({ content, credentials: input.credentials, history: settingsHistory, emptyEnvelopeKind: content.t })).raw;
+    },
+    resealSnapshot: async (raw, recorded, currentness) => {
+      if (recorded.t === 'plain') return { t: 'plain', v: raw };
+      const { writePolicy } = await resolveTransferStorage(currentness);
       return sealAccountSettingsV2RawContent({ credentials: input.credentials,
-        accountScopedWriteV2At: currentness.accountScopedWriteV2At, raw, envelopeKind: recorded.t,
+        writePolicy, raw, envelopeKind: recorded.t,
         randomBytes: size => new Uint8Array(randomBytes(size)) });
     },
-  } }))();
+  } });
+  try {
+    return await normalization;
+  } finally {
+    settingsHistory?.dispose();
+  }
 }

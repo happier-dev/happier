@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it } from 'vitest';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol';
 
@@ -20,21 +21,21 @@ describe('Action operation snapshot push ingress', () => {
             'machine-1', { accountId: 'requester', encryptionMode: 'plain' })).toBeNull();
     });
     const ciphertext = sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'action_operation_snapshot',
         material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
         payload: { operationId: 'operation-1' },
         randomBytes: (length) => new Uint8Array(length).fill(3),
     });
     const wrongKindCiphertext = sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'account_settings',
         material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
         payload: { operationId: 'operation-1' },
         randomBytes: (length) => new Uint8Array(length).fill(3),
     });
     const currentV2ConfigurationCiphertext = sealAccountScopedBlobCiphertext({
-        writeRule: 'current',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
         kind: 'qualified_connected_account_configuration',
         material: { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(7) },
         payload: { operationId: 'operation-1' },

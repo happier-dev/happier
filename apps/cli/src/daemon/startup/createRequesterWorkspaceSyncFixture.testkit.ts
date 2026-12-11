@@ -197,7 +197,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
         signingKeyFingerprint: 'fixture-signing', contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
           tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(targetSecret)).publicKey), updatedAt: 1 } };
       if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: 0,
-        content: prepareAccountSettingsV2Content({ credentials: installedCredentials, raw: {}, envelopeKind: 'encrypted' }) } };
+        content: prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: installedCredentials, raw: {}, envelopeKind: 'encrypted' }) } };
       return undefined;
     } });
   const identity = { kind: 'isolated' as const, separationRequired: true, homeServerIdentityId: installed.homeServerIdentityId,
@@ -275,7 +275,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     requesterDataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: targetResourceKey.encryptionKey,
       recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey, randomBytes: tweetnacl.randomBytes })),
     metadata: encodeBase64(encrypt(targetResourceKey.encryptionKey, targetResourceKey.encryptionVariant, targetMetadata)) } : null;
-  const rowCipher = createProjectAccountRowCipherV1({ mode: accountMode,
+  const rowCipher = createProjectAccountRowCipherV1({ mode: accountMode, writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: null }),
     material: accountMode === 'e2ee' ? { type: 'legacy', secret } : null, randomBytes: tweetnacl.randomBytes });
   const createRequesterRefRow = (ref: Parameters<typeof createPlainProjectAccountRefRow>[0]) => {
     const row = createPlainProjectAccountRefRow(ref);
@@ -287,7 +287,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       'workspace.sync.relationship.terminate': ['cli'], 'workspace.sync.relationship.flush': ['cli'],
     } },
   } : {};
-  const settings = prepareAccountSettingsV2Content({ credentials, raw: options.allowRelationshipAction
+  const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: options.allowRelationshipAction
     ? { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: {
       'workspace.sync.relationship.create': ['ui'], ...controlSettings.actionsSettingsV1?.approvalWaivedSurfaces,
     } } }
@@ -588,8 +588,8 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       return url.endsWith('/v1/account/profile') ? { status: 200, data: {
         id: requester ? 'member-a' : config?.headers?.Authorization === `Bearer ${targetCredentials.token}` ? targetCustodianAccountId : sourceCustodianAccountId } }
         : url.endsWith('/v2/account/settings') ? { status: 200, data: { content: requester ? settings : targetAccount
-          ? prepareAccountSettingsV2Content({ credentials: targetCredentials, raw: {}, envelopeKind: targetResourceMode === 'e2ee' ? 'encrypted' : 'plain' })
-          : prepareAccountSettingsV2Content({ credentials: installed.bootstrap.credentials, raw: controlSettings, envelopeKind: 'plain' }), version: 1 } }
+          ? prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: targetCredentials, raw: {}, envelopeKind: targetResourceMode === 'e2ee' ? 'encrypted' : 'plain' })
+          : prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: installed.bootstrap.credentials, raw: controlSettings, envelopeKind: 'plain' }), version: 1 } }
         : url.endsWith('/v1/account/encryption/currentness') ? { status: 200, data: { mode: selectedMode, version: 1,
           signingKeyFingerprint: selectedMode === 'e2ee' ? 'fixture-signing' : null,
           contentKeyFingerprint: selectedMode === 'e2ee' ? computeAccountEncryptionMigrateKeyFingerprintV1(

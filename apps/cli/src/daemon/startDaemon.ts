@@ -4392,7 +4392,6 @@ export async function startDaemon(
                       const installation = readInstallationIdentityIfExistsSync();
                       return installation ? Buffer.from(installation.privateKey, 'base64url') : null;
                     },
-                    readAccountEncryptionMode: signal => api.getAccountEncryptionMode({ signal }),
                   }),
                   watcherReads: createTeamCredentialBrokerWatcherRead({ purposeBindings: connectedAccountPurposeBindingRuntime }),
                   actionOperations: {

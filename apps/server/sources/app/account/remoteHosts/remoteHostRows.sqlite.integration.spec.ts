@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -156,7 +157,7 @@ describe('Remote host Account catalog (SQLite integration)', () => {
         const oldHosts = [{ ...host, ssh: { ...host.ssh, authMode: 'password' as const,
             passwordSecretRef: formatSharedSavedSecretRefV1(oldPassword.resourceId),
             identityPrivateKeySecretRef: formatSharedSavedSecretRefV1(retainedKey.resourceId) } }];
-        const oldContent = sealRemoteHostCatalogContentV1({ mode: 'e2ee', material, record: { v: 1, hosts: oldHosts },
+        const oldContent = sealRemoteHostCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record: { v: 1, hosts: oldHosts },
             randomBytes: length => new Uint8Array(length).fill(2) });
         expect(await inTx(tx => mutateRemoteHostCatalogRowInTx(tx, { accountId: owner.id, expectedRevision: 'absent',
             sourceSettingsVersion: 4, content: oldContent,
@@ -164,7 +165,7 @@ describe('Remote host Account catalog (SQLite integration)', () => {
             .toMatchObject({ status: 'updated', revision: 0 });
         await db.account.update({ where: { id: owner.id }, data: { settingsVersion: 5 } });
         const password = createPacket('ssh-e2ee-new-password', 'new-password-fixture');
-        const nextContent = sealRemoteHostCatalogContentV1({ mode: 'e2ee', material,
+        const nextContent = sealRemoteHostCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material,
             record: { v: 1, hosts: [{ ...oldHosts[0]!, ssh: { ...oldHosts[0]!.ssh,
                 passwordSecretRef: formatSharedSavedSecretRefV1(password.resourceId) } }] },
             randomBytes: length => new Uint8Array(length).fill(4) });

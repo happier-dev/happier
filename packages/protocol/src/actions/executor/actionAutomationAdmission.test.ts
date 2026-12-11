@@ -385,14 +385,14 @@ it.each(['plain', 'e2ee'] as const)('opens selected private definitions in their
   const current: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
     ? { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: null } }
     : { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: 'current' },
-      writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: mode,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: mode,
         material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
   const workflowContext = AutomationStoredWorkflowDefinitionV2Schema.parse({ workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } });
   const stored: AutomationDefinitionDetail = { id: 'own', name: 'Own', description: null, enabled: true,
     targetType: null, existingSessionId: null, templateVersion: 1, workflowDefinitionId: workflowId,
     executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: 1,
       workflow: current.witness.mode === 'e2ee' && 'material' in current
-        ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload',
+        ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'automation_template_payload',
           material: current.material.material, payload: workflowContext, randomBytes: length => new Uint8Array(length).fill(2) }) }
         : { t: 'plain', v: workflowContext }, triggerEvidence: null, visibleTeamId: null, managedTarget: null }),
     scopeSessionId: null, lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],
@@ -401,7 +401,7 @@ it.each(['plain', 'e2ee'] as const)('opens selected private definitions in their
       ...(row.phase === 'before' ? { mode: 'wait' as const, onFailure: 'refuse' as const } : {}),
       triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
         ...(current.witness.mode === 'e2ee' && 'material' in current
-          ? { mode: 'e2ee' as const, writeRule: 'predecessor' as const, material: current.material.material, randomBytes: length => new Uint8Array(length).fill(2) }
+          ? { mode: 'e2ee' as const, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: current.material.material, randomBytes: length => new Uint8Array(length).fill(2) }
           : { mode: 'plain' as const }),
         binding: { v: 1, automationId: 'own', triggerId: row.triggerId, triggerRevision: 1, triggerKind: 'action' },
         definition: { kind: 'action', phase: row.phase, actionIds: row.actionIds,

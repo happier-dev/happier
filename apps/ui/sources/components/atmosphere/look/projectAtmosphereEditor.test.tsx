@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -50,7 +51,7 @@ async function createProjectHarness(mode: 'plain' | 'e2ee' = 'plain') {
     if (listed.status !== 'listed') throw new Error('Expected complete Project fixture');
     const { resolveAccountScopedCryptoMaterialFromCredentials } = await import('@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials');
     const { getRandomBytes } = await import('@/platform/cryptoRandom');
-    const cipher = createProjectAccountRowCipherV1({ mode,
+    const cipher = createProjectAccountRowCipherV1({ mode, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
         material: mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(account.credentials), randomBytes: getRandomBytes });
     const plain = createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: getRandomBytes });
     const rows = listed.rows.map(item => ({ ...item, content: item.content ? cipher.seal(plain.open(item.key, item.content)) : null }));

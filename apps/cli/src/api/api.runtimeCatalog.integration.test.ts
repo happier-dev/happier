@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import axios from 'axios';
@@ -270,6 +271,7 @@ describe('Api server error handling', () => {
                 mockPost.mockImplementation(async (_url: string, body: ReturnType<typeof buildSessionMetadataEnvelopeCreateFields>) => {
                     expect(body).not.toHaveProperty('ownerMetadataValue');
                     const ownerMetadata = returnsDifferentEnvelope ? buildSessionMetadataEnvelopeCreateFields({
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                         credentials: { token: 'fake-token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
                         accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
                         metadata: { ...testMetadata, path: committedPath }, agentState: null,

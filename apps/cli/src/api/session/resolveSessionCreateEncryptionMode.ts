@@ -1,4 +1,5 @@
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
+import { admitAccountWritePolicy, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import {
@@ -10,6 +11,7 @@ import { assertSessionEncryptionModeAllowedByEffectiveClientRequirement } from '
 export type DesiredSessionCreateEncryptionModeResult = Readonly<{
   desiredSessionEncryptionMode: 'e2ee' | 'plain';
   accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
+  accountWritePolicy: AdmittedAccountWritePolicy;
   serverSupportsFeatureSnapshot: boolean;
   serverFeaturesSnapshot: CliServerFeaturesSnapshot;
   storagePolicy: 'required_e2ee' | 'optional' | 'plaintext_only';
@@ -72,6 +74,11 @@ export async function resolveSessionCreateEncryptionMode(params: Readonly<{
     status: 'resolved',
     desiredSessionEncryptionMode,
     accountEncryptionCurrentness,
+    // The released currentness response predates the write-format stamp.
+    accountWritePolicy: admitAccountWritePolicy({
+      mode: accountEncryptionCurrentness.mode,
+      accountScopedWriteV2At: accountEncryptionCurrentness.accountScopedWriteV2At ?? null,
+    }),
     serverSupportsFeatureSnapshot,
     serverFeaturesSnapshot: featuresSnapshot,
     storagePolicy,

@@ -11,7 +11,6 @@ import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientE
 import { accountSealRecipientFingerprint } from '@/app/encryption/sealToAccountRecipient';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode } from "@happier-dev/protocol/machines/machineStoredContent";
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountPqBindingInTx } from "@/app/encryption/accountContentKeyAdmission";
@@ -306,7 +305,7 @@ export async function createMachineWithInstallationIdentityInTx(
             const envelope = typeof params.dataEncryptionKey === "string"
                 ? decodeEncryptedDataKeyEnvelopeV1Base64(params.dataEncryptionKey) : null;
             if (restricted) {
-                if (!pqcWriterActivationEnabled || !installationEnvelope || !envelope
+                if (!installationEnvelope || !envelope
                     || readEncryptedDataKeyEnvelopeV1Tag(installationEnvelope) !== ENCRYPTED_DATA_KEY_OTHER_TAG
                     || readEncryptedDataKeyEnvelopeV1Tag(envelope) !== ENCRYPTED_DATA_KEY_OTHER_TAG) {
                     throw new MachineStorageModeMismatchError();
@@ -320,7 +319,7 @@ export async function createMachineWithInstallationIdentityInTx(
                     throw new MachineStorageModeMismatchError();
                 }
             } else if (account?.pqRecoveryRotationProofV1 !== null) {
-                if (!pqcWriterActivationEnabled || !requiredSignInId || !params.installationIdentity?.contentPublicKeyFingerprint
+                if (!requiredSignInId || !params.installationIdentity?.contentPublicKeyFingerprint
                     || !envelope || readEncryptedDataKeyEnvelopeV1Tag(envelope) !== ENCRYPTED_DATA_KEY_SELF_TAG) {
                     throw new MachineStorageModeMismatchError();
                 }

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -75,7 +76,7 @@ it.each([
   const projectRef = { id: 'current-checkout', serverId: 'home-one', machineId: 'source-machine',
     rootPath: '/workspace/project', projectKey: 'current-project', createdAtMs: 1 };
   const projectRowKey = { kind: 'workspace-ref' as const, serverId: projectRef.serverId, id: projectRef.id };
-  const projectRowCipher = createProjectAccountRowCipherV1({ mode: 'e2ee',
+  const projectRowCipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
     material: { type: 'dataKey', machineKey }, randomBytes });
   const seal = (key: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
     purpose: 'session',
@@ -117,7 +118,7 @@ it.each([
       return { status: 200, data: { rules: Array.from({ length: ruleAvailable ? ruleCount : 0 }, (_, index) => {
         const ruleId = `private-rule-${index}`;
         return { ruleId, version: 1, receiver, ...(mode === 'rule-inception' ? { inception: { createdAt: 100 } } : {}),
-        content: sealSessionFollowRuleContentV1({ ruleId, receiver, mode: 'e2ee', material: credentials.encryption,
+        content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ruleId, receiver, mode: 'e2ee', material: credentials.encryption,
           definition: { v: 1, enabled: true, filter: normalizeSessionListFilterV1({ homeServerIds: ['home-one'], scope: 'all_accessible',
             ...(mode === 'source-cost' ? { projects: { include: [{ serverId: 'home-one', projectKey: projectRef.projectKey }], exclude: [] },
               tagIds: { include: [{ serverId: 'home-one', tagId: 'current-tag' }], exclude: [] } } : {}) }),
@@ -143,6 +144,7 @@ it.each([
       dataEncryptionKey: seal(runnerKey), runnerContentKeyBinding: {
         ...signRunnerMachineContentKeyBindingV1({ payload, activationSigningSecretKey: signing.secretKey }),
         creatorVerifierFactCiphertext: sealRunnerMachineContentKeyVerifierFactV1({
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
           payload: { v: 1, activationId: payload.activationId, machineId,
             activationSigningPublicKey: encodeBase64(signing.publicKey, 'base64url') },
           material: credentials.encryption, randomBytes,

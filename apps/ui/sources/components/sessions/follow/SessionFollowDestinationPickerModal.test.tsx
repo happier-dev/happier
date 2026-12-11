@@ -3,7 +3,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { SetSessionFollowSourceResponseSchema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
@@ -80,7 +80,7 @@ async function pickerHome(options: Readonly<{ query?: 'loading' | 'error'; prepa
     const source = SessionCurrentProjectionRecordV1Schema.parse({ ...sourceBase,
         encryptionMode: 'e2ee',
         metadata: await sourceReader.encryptRaw(JSON.parse(sourceBase.metadata)),
-        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: sourceBase.ownerMetadata.v,
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata: sourceBase.ownerMetadata.v,
             material: { type: 'legacy', secret }, randomBytes: length => new Uint8Array(length).fill(4) }),
         dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sourceKey,
             recipientPublicKey: encryption.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3) })),
@@ -89,7 +89,7 @@ async function pickerHome(options: Readonly<{ query?: 'loading' | 'error'; prepa
         activeAt: Date.now(), metadata: { path: '/destination', host: 'test', machineId: 'runner-a' } });
     if (destinationBase.ownerMetadata?.t !== 'plain') throw new Error('Expected canonical owner fixture');
     const destination = SessionCurrentProjectionRecordV1Schema.parse({ ...destinationBase,
-        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: destinationBase.ownerMetadata.v,
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata: destinationBase.ownerMetadata.v,
             material: { type: 'legacy', secret }, randomBytes: length => new Uint8Array(length).fill(5) }),
     });
     const page = createSessionListSourceFixture({ sessions: [source, destination].map(record => ({ ...record,
@@ -107,7 +107,7 @@ async function pickerHome(options: Readonly<{ query?: 'loading' | 'error'; prepa
     network.setHttpResponder(async (input, init) => {
         const path = new URL(String(input)).pathname;
         if (path === '/v2/account/settings' && options.followDisabled) return Response.json({ version: 1, content: { t: 'encrypted',
-            c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+            c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
                 material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() },
                 payload: { actionsSettingsV1: { v: 1, actions: { 'follow.set': { enabled: false } } } },
                 randomBytes: length => new Uint8Array(length).fill(6),

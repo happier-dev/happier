@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
@@ -228,6 +229,7 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
     const currentSession = createPlainSessionCurrentProjectionRecordFixture({ id: SESSION_ID, metadata: null, metadataVersion: 4, agentStateVersion: 5 });
     if (currentSession.ownerMetadata?.t !== 'plain') throw new Error('Expected the canonical plain owner fixture');
     const currentOwnerMetadata = managerCredentials ? sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: resolveAccountScopedCryptoMaterialFromCredentials(managerCredentials),
         ownerMetadata: currentSession.ownerMetadata.v, randomBytes: tweetnacl.randomBytes,
     }) : currentSession.ownerMetadata;

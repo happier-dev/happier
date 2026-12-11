@@ -21,6 +21,7 @@ const ACCOUNT_ENCRYPTION_CURRENTNESS_SELECTION = {
     encryptionMode: true,
     contentPublicKey: true,
     contentPublicKeySig: true,
+    accountScopedWriteV2At: true,
 } as const;
 
 export type SessionCreatorOwnerAccountRow = Prisma.AccountGetPayload<{

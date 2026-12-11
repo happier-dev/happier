@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import * as fs from 'node:fs/promises';
 import { configuration } from '@/configuration';
@@ -214,7 +215,7 @@ describe('Project choices through the real CLI Account composition', () => {
     const accountId = 'usage-project-options';
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const encryption = { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) };
-    const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', material: encryption, randomBytes: n => new Uint8Array(n) });
+    const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: encryption, randomBytes: n => new Uint8Array(n) });
     const desktop = 'a'.repeat(64);
     const laptop = 'b'.repeat(64);
     const unknown = 'c'.repeat(64);
@@ -354,9 +355,9 @@ describe('projects.list through the real CLI Account composition', () => {
 
   it('ranks requester rows from requester memory and Machine visibility without borrowing the custodian token', async () => {
     const memoryCipher = createAuthoringMemoryRowCipher({ accountMode: 'plain', material: null });
-    const memoryRows = [['first', 10], ['visible', 40]].map(([projectKey, value]) => {
+    const memoryRows = ([['first', 10], ['visible', 40]] as const).map(([projectKey, value]) => {
       const key = buildProjectLastOpenedMemoryKeyV1({ serverId: 'home-a', projectKey: String(projectKey) });
-      return { key, revision: 0, content: memoryCipher.seal(key, value) };
+      return { key, revision: 0, content: { t: 'plain' as const, v: value } };
     });
     const { post, rows } = accountBoundary({ visibleUnpinned: true, memoryRows });
     let retireOnMachineRead = false;

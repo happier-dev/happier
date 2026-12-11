@@ -10,6 +10,7 @@ export type RawAdmittedUsageRow = Readonly<{
     accountEncryptionMode: string;
     accountContentPublicKey: Uint8Array | null;
     accountContentPublicKeySig: Uint8Array | null;
+    accountScopedWriteV2AtMs?: number | bigint | null;
     rec_accountId: string | null;
     rec_recordId: string | null;
     rec_payloadMode: string | null;

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash, randomUUID } from "node:crypto";
 import Fastify from "fastify";
 import {
@@ -93,7 +94,7 @@ const EMPTY_AMENDMENT9_DIRECTIVES = {
 
 function encryptedAuthoringMemoryContent() {
     return { t: "encrypted" as const, c: sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: "authoring_memory",
         material: SESSION_OWNER_MATERIAL,
         payload: { key: "lastUsedProfile", value: "profile-a" },
@@ -150,6 +151,7 @@ function createEncryptedOwnerEnvelope(
     marker: number,
 ): SessionOwnerMetadataEnvelopeV1 {
     return sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: SESSION_OWNER_MATERIAL,
         ownerMetadata: { v: 1 },
         randomBytes: (length) =>
@@ -726,7 +728,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const project = { serverId: "home", projectId: randomUUID() };
         const key = `@happier/account/project-trust/v1/home/${project.projectId}`;
         const value = { project, reviewedEffectDigest: "reviewed-effect", approvedAtMs: 1 };
-        const encrypted = { t: "encrypted" as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: "project_setup_trust",
+        const encrypted = { t: "encrypted" as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: "project_setup_trust",
             material: { type: "dataKey", machineKey: new Uint8Array(32).fill(7) }, payload: value, randomBytes: length => new Uint8Array(length).fill(11),
         }) };
         const plain = { t: "plain" as const, v: value };
@@ -735,7 +737,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const workflowKey = `${key}:workflows`;
         const workflowValue = { project, digestsByPath: { '.happier/workflows/private-build.yaml': 'a'.repeat(64) } };
         const workflowPlain = { t: "plain" as const, v: workflowValue };
-        const workflowEncrypted = { t: "encrypted" as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: "project_setup_trust",
+        const workflowEncrypted = { t: "encrypted" as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: "project_setup_trust",
             material: { type: "dataKey", machineKey: new Uint8Array(32).fill(7) }, payload: workflowValue, randomBytes: length => new Uint8Array(length).fill(12),
         }) };
         const workflowSource = fromMode === "plain" ? workflowPlain : workflowEncrypted;
@@ -888,7 +890,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
             migration: { v: 1, completedSources: [], pendingCustomProfileIds: ['legacy-profile'], pendingConflicts: [] },
         });
         const toMode = fromMode === 'plain' ? 'e2ee' as const : 'plain' as const;
-        const seal = (mode: 'plain' | 'e2ee') => sealProviderConnectionsContentV1({ catalog, mode,
+        const seal = (mode: 'plain' | 'e2ee') => sealProviderConnectionsContentV1({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), catalog, mode,
             material: mode === 'plain' ? null : SESSION_OWNER_MATERIAL, randomBytes: length => new Uint8Array(length).fill(27) });
         await db.userKVStore.create({ data: { accountId: account.id, key: PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, version: 7,
             value: new TextEncoder().encode(JSON.stringify(seal(fromMode))) } });
@@ -959,7 +961,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 retainedDisplayNote: 'nested retained metadata' }] };
         const toMode = fromMode === 'plain' ? 'e2ee' as const : 'plain' as const;
         const seal = (mode: 'plain' | 'e2ee'): ProviderConnectionsMigrationContentV1 => mode === 'plain' ? { t: 'plain' as const, v: rawCatalog, retainedEnvelopeLabel: 'older-reader metadata' }
-            : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_provider_connections',
+            : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_provider_connections',
                 material: SESSION_OWNER_MATERIAL, payload: rawCatalog, randomBytes: length => new Uint8Array(length).fill(27) }), retainedEnvelopeLabel: 'older-reader metadata' };
         await db.userKVStore.create({ data: { accountId: account.id, key: PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, version: 7,
             value: new TextEncoder().encode(JSON.stringify(seal(fromMode))) } });
@@ -1025,7 +1027,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
         // the Account conversion must still preserve this exact bound identity.
         const receiver = receiverKind === 'account' ? { kind: 'account' as const }
             : { kind: 'session' as const, sessionId: randomUUID() };
-        const content = (mode: 'plain' | 'e2ee') => sealSessionFollowRuleContentV1({ ruleId: 'rule-a', receiver, definition, mode,
+        const content = (mode: 'plain' | 'e2ee') => sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), ruleId: 'rule-a', receiver, definition, mode,
             material: mode === 'plain' ? null : SESSION_OWNER_MATERIAL, randomBytes: length => new Uint8Array(length).fill(27) });
         const key = buildSessionFollowRulePhysicalKeyV1('rule-a');
         const originalSources = [{ sourceSessionId: 'source', delivered: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, transcriptSeq: 3 } }];
@@ -1103,7 +1105,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
             if (receiverKind === 'session') return;
             const edited = await setAccountFollowRule({ accountId: account.id, ruleId: 'rule-a',
                 authentication: { env: process.env, authority: 'present_user', authenticationEvidence: undefined },
-                mutation: { receiver, expectedVersion: 5, content: sealSessionFollowRuleContentV1({ ruleId: 'rule-a', receiver,
+                mutation: { receiver, expectedVersion: 5, content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: toMode, accountScopedWriteV2At: null }), ruleId: 'rule-a', receiver,
                     definition: { ...definition, enabled: false }, mode: toMode, material: toMode === 'plain' ? null : SESSION_OWNER_MATERIAL }) } });
             expect(edited.ok).toBe(true);
             const afterEdit = await db.userKVStore.findMany({ where: { accountId: account.id } });
@@ -1146,7 +1148,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const toMode = fromMode === 'plain' ? 'e2ee' as const : 'plain' as const;
         const seal = (catalog: typeof catalogs[number], mode: 'plain' | 'e2ee') => mode === 'plain'
             ? { t: 'plain' as const, v: catalog.value }
-            : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: catalog.kind, material: SESSION_OWNER_MATERIAL,
+            : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: catalog.kind, material: SESSION_OWNER_MATERIAL,
                 payload: catalog.value, randomBytes: length => new Uint8Array(length).fill(35) }) };
         for (const catalog of catalogs) await db.userKVStore.create({ data: { accountId: account.id, key: catalog.key,
             version: 7, value: new TextEncoder().encode(JSON.stringify(seal(catalog, fromMode))) } });
@@ -1238,7 +1240,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const toMode = fromMode === 'plain' ? 'e2ee' as const : 'plain' as const;
         const seal = (catalog: typeof catalogs[number], mode: 'plain' | 'e2ee') => mode === 'plain'
             ? { t: 'plain' as const, v: catalog.value }
-            : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: catalog.kind, material: SESSION_OWNER_MATERIAL,
+            : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: catalog.kind, material: SESSION_OWNER_MATERIAL,
                 payload: catalog.value, randomBytes: length => new Uint8Array(length).fill(34) }) };
         for (const catalog of catalogs) await db.userKVStore.create({ data: { accountId: account.id, key: catalog.key, version: 7,
             value: new TextEncoder().encode(JSON.stringify(fromMode === 'plain'
@@ -1304,7 +1306,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
             expect(await db.accountChange.findMany({ where: { accountId: account.id }, orderBy: { cursor: 'asc' } })).toEqual(committedChanges);
             const changedContent = toMode === 'plain'
                 ? { t: 'plain', v: { ...catalogs[0].value, hosts: catalogs[0].value.hosts.map(host => ({ ...host, name: 'Changed after commit' })) } }
-                : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: catalogs[0].kind, material: SESSION_OWNER_MATERIAL,
+                : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: catalogs[0].kind, material: SESSION_OWNER_MATERIAL,
                     payload: catalogs[0].value, randomBytes: length => new Uint8Array(length).fill(35) }) };
             await db.userKVStore.update({ where: { accountId_key: { accountId: account.id, key: catalogs[0].key } }, data: {
                 value: new TextEncoder().encode(JSON.stringify(changedContent)) } });
@@ -1375,7 +1377,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
             enabled: index % 2 === 0, promptStack: [], skillSeeds: [], secretBindings: {},
         }));
         const seal = (record: ProfileRecordV1, mode: 'plain' | 'e2ee') => sealProfileRecordContentV1({
-            record, mode, material: mode === 'plain' ? null : SESSION_OWNER_MATERIAL,
+            writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), record, mode, material: mode === 'plain' ? null : SESSION_OWNER_MATERIAL,
             randomBytes: length => new Uint8Array(length).fill(27),
         });
         await db.userKVStore.createMany({ data: records.map(record => ({
@@ -1386,7 +1388,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const tombstone = await db.userKVStore.create({ data: { accountId: account.id, key: buildProfilePhysicalKey('deleted-profile'), version: 9, value: null } });
         const control: ProfileTransferControlV1 = { v: 1, phase: 'active', sourceSettingsVersion: 0, migratedLogicalRevision: 0,
             inventory: records.map(record => ({ kind: 'account_row', id: record.id, revision: 3 })) };
-        const sealControl = (mode: 'plain' | 'e2ee') => sealProfileTransferContentV1({ record: control, mode,
+        const sealControl = (mode: 'plain' | 'e2ee') => sealProfileTransferContentV1({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), record: control, mode,
             material: mode === 'plain' ? null : SESSION_OWNER_MATERIAL, randomBytes: length => new Uint8Array(length).fill(31) });
         await db.userKVStore.create({ data: { accountId: account.id, key: PROFILE_TRANSFER_ACCOUNT_KV_KEY, version: 5,
             value: new TextEncoder().encode(JSON.stringify(sealControl(fromMode))) } });
@@ -1589,7 +1591,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
         };
         const plainContent: WorkspaceExecutionConfigContentV1 = { t: 'plain', v: value };
         const encryptedContent: WorkspaceExecutionConfigContentV1 = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'workspace_execution_config', material: SESSION_OWNER_MATERIAL, payload: { rowId, value },
             randomBytes: length => new Uint8Array(length).fill(31),
         }) };
@@ -1675,12 +1677,12 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(current);
                 const items = payloads.map(payload => ({ key: payload.key, expectedRevision: toMode === 'e2ee' ? 3 : 4,
                     content: toMode === 'plain' ? { t: 'plain' as const, v: payload } : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
-                        writeRule: 'predecessor',
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                         kind: 'project_account_row', material: SESSION_OWNER_MATERIAL, payload, randomBytes: length => new Uint8Array(length).fill(31),
                     }) } }));
                 const recencyItem = { key: recencyKey, expectedRevision: toMode === 'e2ee' ? 6 : 7,
                     content: toMode === 'plain' ? { t: 'plain' as const, v: 123 } : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
-                        writeRule: 'predecessor',
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                         kind: 'authoring_memory', material: SESSION_OWNER_MATERIAL, payload: { key: recencyKey, value: 123 }, randomBytes: length => new Uint8Array(length).fill(32),
                     }) } };
                 const base = { toMode, expectedAccountVersion: current.seq, expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
@@ -1755,6 +1757,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
         });
         const sourceOwnerMetadata =
             sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: SESSION_OWNER_MATERIAL,
                 ownerMetadata: { v: 1 },
                 randomBytes: (length) =>

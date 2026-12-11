@@ -2,6 +2,10 @@ import { setImmediate } from 'node:timers/promises';
 import { z } from 'zod';
 
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
+import {
+    LEGACY_SESSION_STATE_KV_KEY as stateKey,
+    LEGACY_SESSION_STATE_PAGE_KV_PREFIX as pagePrefix,
+} from '@happier-dev/protocol/account/accountJsonKv';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
@@ -13,8 +17,6 @@ import { backfillOwnedSessionLegacyState, fetchOwnedSessionLegacyStateIds } from
 import { fetchSessionRecordsBatch, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { projectUsageLimitWait } from '@/session/usageLimitRecoveryControls/projectUsageLimitWait';
 
-const stateKey = 'session-legacy-state:v1';
-const pagePrefix = `${stateKey}:page:`;
 const checkpoint = z.object({ v: z.literal(1), after: z.string().nullable(), complete: z.boolean() });
 const candidate = z.object({ sessionId: z.string(), machineId: z.string(), identity: z.boolean(), follow: z.boolean() });
 const candidatePage = z.array(candidate);

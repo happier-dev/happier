@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 
 import { normalizeSessionListFilterV1 } from '../listFilter/sessionListFilterV1.js';
@@ -115,7 +116,7 @@ describe('signed Follow HTTP purposes', () => {
       ruleDefinition: { v: 1 as const, enabled: true, filter: normalizeSessionListFilterV1() },
       policy: { preset: 'important' as const }, expectedVersion: -1 };
     for (const mode of ['plain', 'e2ee'] as const) {
-      const ruleContent = sealSessionFollowRuleContentV1({ ruleId: input.source.ruleId, receiver: input.receiver,
+      const ruleContent = sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ruleId: input.source.ruleId, receiver: input.receiver,
         definition: { ...input.ruleDefinition, policy: input.policy }, mode,
         material: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
       const request = resolveSessionFollowActionRequest('follow.set', input, { ruleContent });

@@ -8,6 +8,7 @@ import {
     vi,
 } from "vitest";
 import { sealConnectedServiceCredentialCiphertext } from "@happier-dev/protocol/connect/connectedServiceCipher";
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import {
     buildConnectedServiceCredentialRecord,
     encodeQualifiedConnectedAccountV4StructuredQueryValue,
@@ -195,11 +196,6 @@ function claudeRecord(
     });
 }
 
-const writerActivation = vi.hoisted(() => ({ enabled: false }));
-vi.mock(import('@happier-dev/protocol/crypto/pqcWriterActivation'), async importOriginal => ({
-    ...await importOriginal(),
-    get pqcWriterActivationEnabled() { return writerActivation.enabled; },
-}));
 
 describe("qualified Connected Account activated legacy compatibility", () => {
     let harness: LightSqliteHarness;
@@ -217,7 +213,7 @@ describe("qualified Connected Account activated legacy compatibility", () => {
     });
 
     afterEach(async () => {
-        writerActivation.enabled = false;
+
         harness.resetEnv();
         await db.serviceAccountToken.deleteMany();
         await db.account.deleteMany();
@@ -259,7 +255,7 @@ describe("qualified Connected Account activated legacy compatibility", () => {
         { serviceId: 'claude-subscription', credentialKind: 'oauth', authenticationModeId: 'oauth' },
         { serviceId: 'openai-codex', credentialKind: 'token', authenticationModeId: null },
     ] as const)('makes the exact released $serviceId/$credentialKind credential reconnectable', async ({ serviceId, credentialKind, authenticationModeId }) => {
-        writerActivation.enabled = true;
+
         const account = await db.account.create({ data: {
             ...createSignedAccountContentBinding(), encryptionMode: 'e2ee', accountScopedWriteV2At: new Date(),
         } });
@@ -314,7 +310,7 @@ describe("qualified Connected Account activated legacy compatibility", () => {
         if (read.status !== 'resolved' || read.credential.content.t !== 'encrypted') throw new Error('Expected released encrypted credential');
         const ciphertext = read.credential.content.c;
         const replacement = sealConnectedServiceCredentialCiphertext({
-            accountScopedWriteV2At: accountScopedWriteV2At.getTime(),
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At.getTime() }),
             material: { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(27) },
             payload: { v: 1, token: 'fixture-only' }, randomBytes: size => new Uint8Array(size).fill(31),
         });
@@ -328,7 +324,7 @@ describe("qualified Connected Account activated legacy compatibility", () => {
             const inactive = await mutate(ciphertext);
             expect(inactive.statusCode).toBe(400);
             expect(inactive.json()).toEqual({ error: "invalid-params" });
-            writerActivation.enabled = true;
+
             const stale = await mutate('stale');
             expect(stale.statusCode).toBe(409);
             expect(stale.json()).toMatchObject({ error: 'connect_credential_mutation_superseded', reason: 'credential_revision_mismatch' });
@@ -1551,7 +1547,7 @@ describe("qualified Connected Account activated legacy compatibility", () => {
         });
     });
 
-    it("round-trips and CAS-replaces an E2EE configuration sidecar without exposing plaintext", async () => {
+    it("refuses predecessor E2EE configuration creates and replacements after the Account write switch", async () => {
         const account = await db.account.create({
             data: {
                 ...createSignedAccountContentBinding(),
@@ -1571,6 +1567,17 @@ describe("qualified Connected Account activated legacy compatibility", () => {
             },
             accountId: identity.connectedAccountId,
         };
+        const material = { type: "dataKey" as const, machineKey: new Uint8Array(32).fill(5), contentRoot: new Uint8Array(32).fill(6) };
+        const randomBytes = (length: number) => new Uint8Array(length).fill(6);
+        const seal = (accountScopedWriteV2At: number | null) => ({
+            t: "encrypted" as const,
+            c: sealAccountScopedBlobCiphertext({
+                kind: "qualified_connected_account_configuration",
+                writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At }),
+                material, randomBytes, payload: {},
+            }),
+        });
+        const predecessor = seal(null);
         const created = await mutateQualifiedConnectedServiceCredential({
             accountId: account.id,
             ref,
@@ -1583,10 +1590,7 @@ describe("qualified Connected Account activated legacy compatibility", () => {
             metadata: { scopes: [] },
             initialConfiguration: {
                 expectedConfigurationRevision: null,
-                replacementContentEnvelope: {
-                    t: "encrypted",
-                    c: "opaque-configuration-ciphertext",
-                },
+                replacementContentEnvelope: predecessor,
             },
         });
         if (
@@ -1595,6 +1599,30 @@ describe("qualified Connected Account activated legacy compatibility", () => {
         ) {
             throw new Error("Expected E2EE configured credential create");
         }
+        const switchedAt = new Date();
+        await db.account.update({ where: { id: account.id }, data: { accountScopedWriteV2At: switchedAt } });
+        const current = seal(switchedAt.getTime());
+        await expect(mutateQualifiedConnectedServiceCredential({
+            accountId: account.id,
+            ref: { ...ref, accountId: "e2ee-new-configured" },
+            expectedCredentialRevision: null,
+            authenticationModeId: "oauth",
+            content: { t: "encrypted", c: sealConnectedServiceCredentialCiphertext({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: switchedAt.getTime() }), material, randomBytes, payload: {},
+            }) },
+            metadata: { scopes: [] },
+            initialConfiguration: { expectedConfigurationRevision: null, replacementContentEnvelope: predecessor },
+        })).resolves.toMatchObject({ status: "account_scoped_write_policy_changed" });
+        await expect(db.serviceAccountToken.count({ where: { accountId: account.id } })).resolves.toBe(1);
+        const replaceConfiguration = {
+            accountId: account.id,
+            target: { kind: "account" as const, ref },
+            expectedCredentialRevision: created.credentialRevision,
+            expectedConfigurationRevision: created.configurationRevision,
+        };
+        await expect(mutateQualifiedConnectedAccountConfiguration({
+            ...replaceConfiguration, replacementContentEnvelope: predecessor,
+        })).resolves.toEqual({ status: "storage_mode_mismatch" });
 
         await expect(readQualifiedConnectedAccountConfiguration({
             accountId: account.id,
@@ -1602,20 +1630,10 @@ describe("qualified Connected Account activated legacy compatibility", () => {
         })).resolves.toMatchObject({
             credentialRevision: created.credentialRevision,
             configurationRevision: created.configurationRevision,
-            configurationContent: {
-                t: "encrypted",
-                c: "opaque-configuration-ciphertext",
-            },
+            configurationContent: predecessor,
         });
         const patched = await mutateQualifiedConnectedAccountConfiguration({
-            accountId: account.id,
-            target: { kind: "account", ref },
-            expectedCredentialRevision: created.credentialRevision,
-            expectedConfigurationRevision: created.configurationRevision,
-            replacementContentEnvelope: {
-                t: "encrypted",
-                c: "replacement-configuration-ciphertext",
-            },
+            ...replaceConfiguration, replacementContentEnvelope: current,
         });
         if (patched.status !== "written") {
             throw new Error("Expected E2EE configuration patch");
@@ -1626,10 +1644,7 @@ describe("qualified Connected Account activated legacy compatibility", () => {
         })).resolves.toMatchObject({
             credentialRevision: created.credentialRevision,
             configurationRevision: patched.configurationRevision,
-            configurationContent: {
-                t: "encrypted",
-                c: "replacement-configuration-ciphertext",
-            },
+            configurationContent: current,
         });
         const stored = await db.serviceAccountToken.findFirstOrThrow({
             where: { accountId: account.id },

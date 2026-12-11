@@ -6,7 +6,6 @@ import tweetnacl from 'tweetnacl';
 
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -316,7 +315,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
           contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey),
         },
         envelopeStatus: 'missing',
-        ...(pqcWriterActivationEnabled ? { signedXWingRecipient: proof.enrollment, recipientEd25519Pk: ed25519Pk } : {}),
+        ...({ signedXWingRecipient: proof.enrollment, recipientEd25519Pk: ed25519Pk }),
       }],
     }));
     vi.stubGlobal('fetch', vi.fn(async (urlInput: string | URL | Request, init?: RequestInit) => {
@@ -365,7 +364,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
     expect(label.content.t).toBe('encrypted');
     expect(label.recipients.map(row => row.accountId)).toEqual(['account-1']);
     const envelope = decodeBase64(label.recipients[0]!.envelope.encryptedDataKey);
-    if (pqcWriterActivationEnabled) {
+    {
       const kem = await loadXWingDraft11();
       const current = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
       expect(readEncryptedDataKeyEnvelopeV1Tag(envelope)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
@@ -376,8 +375,6 @@ describe('linkCliHomeToAccountService production adapter', () => {
         binding: { entity: 'account_directory_home', field: 'label', id: descriptor.homeServerIdentityId },
       })).toBe('Home A');
       dataKey.fill(0);
-    } else {
-      expect(label.recipients[0]!.envelope.recipientContentPublicKeyFingerprint).toBe(computeContentPublicKeyFingerprint(recipientPublicKey));
     }
     expect(JSON.stringify(published)).not.toContain('Home A');
   });

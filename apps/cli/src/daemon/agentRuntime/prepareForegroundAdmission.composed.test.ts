@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, readdir, readFile, readlink, stat, writeFile } from 'node:fs/promises';
 import { lstatSync, readlinkSync } from 'node:fs';
@@ -261,6 +262,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
       }
       const sessionId = 'resumed-profile-session';
       const stored = buildSessionMetadataEnvelopeFields({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
         encryptionKey: credentials.encryption.secret, encryptionVariant: 'legacy', agentState: null,
         metadata: { path: fixture.directory, flavor: 'codex', machineId: 'machine-1',
@@ -306,6 +308,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
       if (credentials?.encryption?.type !== 'legacy') throw new Error('Fixture credentials unavailable');
       const sessionId = 'held-policy-session';
       const stored = buildSessionMetadataEnvelopeFields({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
         encryptionKey: credentials.encryption.secret, encryptionVariant: 'legacy', agentState: null,
         metadata: { path: fixture.directory, flavor: 'codex', machineId: 'machine-1',

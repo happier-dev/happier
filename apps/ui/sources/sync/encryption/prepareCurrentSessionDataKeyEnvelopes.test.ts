@@ -14,7 +14,6 @@ import {
 import {
     signAccountContentKeyBindingV1,
 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
@@ -162,7 +161,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
         expect(outcome).toMatchObject({ status: 'scope_changed', preparedCount: 1 });
     });
 
-    it.runIf(pqcWriterActivationEnabled)('does not send a Session key to an Account with only a predecessor recipient', async () => {
+    it('does not send a Session key to an Account with only a predecessor recipient', async () => {
         const transport = createTransport([
             requiredPage({ items: [availableItem('account-a')] }),
             requiredPage({ items: [], summary: summary({ prepared: 1 }) }),
@@ -493,10 +492,8 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
             yieldBetweenChunks: async () => { yields += 1; },
         });
         expect(yields).toBeGreaterThan(0);
-        if (pqcWriterActivationEnabled) {
+        {
             expect(outcome.recipientsNeedingSetup.map(item => item.recipientAccountId)).toEqual(['invalid-a', 'invalid-b']);
-        } else {
-            expect(outcome.invalidBindingRecipients).toEqual(['invalid-a', 'invalid-b']);
         }
         expect(transport.patchPage).not.toHaveBeenCalled();
     });

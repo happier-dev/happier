@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { resolveAutomationAuthoringAvailability } from '@/components/sessions/new/modules/automationFeatureGate';
 import { ComposerAuxiliaryFrame } from '@/components/sessions/shell/view/ComposerAuxiliaryFrame';
 import { Text } from '@/components/ui/text/Text';
@@ -313,7 +312,7 @@ import type { PromptDocArtifactRefV1 } from '@happier-dev/protocol/prompts/libra
 import { moveNewSessionDraftToScope, subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { createApiSessionDraftsTransport } from '@/sync/api/account/apiSessionDrafts';
 import { createSessionDraftCipher } from '@/sync/encryption/sessionDraftEncryption';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import {
     resolveRunnerConnectedServiceReviewBindingsV1,
 } from '@/sync/domains/ephemeralRunner/runnerConnectedServiceCustody';
@@ -3844,20 +3843,26 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 });
                 return;
             }
-            context = await captureActionAccountContext(input.targetScope.serverId);
-            context.assertCurrent();
-            if (context.accountId !== input.targetScope.accountId) throw new Error('runner_creator_scope_mismatch');
+            const targetAccount = await captureActionAccountContext(input.targetScope.serverId);
+            context = targetAccount;
+            targetAccount.assertCurrent();
+            if (targetAccount.accountId !== input.targetScope.accountId) throw new Error('runner_creator_scope_mismatch');
             const result = await moveNewSessionDraftToScope({
                 sourceScope: input.sourceScope,
                 targetScope: input.targetScope,
                 draftId: input.draftId,
                 target: {
-                    transport: createApiSessionDraftsTransport({ request: context.request }),
+                    transport: createApiSessionDraftsTransport({ request: targetAccount.request }),
                     cipher: createSessionDraftCipher({
-                        accountMode: context.accountMode,
-                        accountCryptoMaterial: context.accountMode === 'e2ee'
-                            ? resolveAccountScopedCryptoMaterialFromCredentials(context.credentials)
-                            : null,
+                        accountStorage: async usage => {
+                            targetAccount.assertCurrent();
+                            const account = await resolveAccountScopedStorageContext(targetAccount.credentials, {
+                                usage, request: targetAccount.request, readTransport: targetAccount.readTransport,
+                                serverId: targetAccount.serverId, encryption: targetAccount.encryption, signal: targetAccount.invocationSignal,
+                            });
+                            targetAccount.assertCurrent();
+                            return account;
+                        },
                         getSessionContext: () => null,
                         randomBytes: getRandomBytes,
                     }),
@@ -4292,12 +4297,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
                     displayFacts: credentialSelection.displayFacts,
                     credentials: context.credentials,
                     encryption: context.encryption,
-                    ...(pqcWriterActivationEnabled && expectedBinding.endpointFactsRecipient.mode === 'e2ee' ? {
+                    ...(expectedBinding.endpointFactsRecipient.mode === 'e2ee' ? {
                         resolveAccountOwnerContent: async () => {
-                            const identity = await context.readBorrowedAccountEncryptionCurrentness();
+                            const { identity, accountMode } = await context.resolveAccountEncryption(signal);
                             context.assertCurrent();
                             return await resolveSessionOwnerContentForWrite({ credentials: context.credentials,
-                                identity, encryption: context.encryption, serverId: context.serverId });
+                                identity: identity ?? { mode: accountMode }, encryption: context.encryption, serverId: context.serverId });
                         },
                     } : {}),
                     connectedServiceReviewBindings,
@@ -4344,11 +4349,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
                         if (context.accountId !== temporaryComputerTargetScope.accountId) {
                             throw new TemporaryComputerLaunchDependencyUnavailableError('materialization');
                         }
-                        const accountOwnerContent = pqcWriterActivationEnabled
-                            ? await resolveSessionOwnerContentForWrite({ credentials: context.credentials,
-                                identity: await context.readBorrowedAccountEncryptionCurrentness(),
-                                encryption: context.encryption, serverId: context.serverId })
-                            : undefined;
+                        const { identity, accountMode } = await context.resolveAccountEncryption();
+                        const accountOwnerContent = await resolveSessionOwnerContentForWrite({ credentials: context.credentials,
+                            identity: identity ?? { mode: accountMode }, encryption: context.encryption, serverId: context.serverId });
                         try {
                             context.assertCurrent();
                             return await buildRunnerMaterializationRequestV1({
@@ -4366,7 +4369,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                                 ...materializationInput,
                             });
                         } finally {
-                            accountOwnerContent?.release();
+                            accountOwnerContent.release?.();
                         }
                     } finally {
                         context.dispose();

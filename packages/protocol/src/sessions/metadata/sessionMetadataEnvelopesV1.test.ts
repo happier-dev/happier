@@ -8,7 +8,7 @@ import { SessionWorkStateItemV1Schema, writeSessionWorkStateV1ToMetadata, type S
 import { SessionPublisherGenerationV1Schema } from '../control/machineSessionTerminalV1.js';
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
 
-import {
+import { admitAccountWritePolicy,
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
   type AccountScopedCryptoMaterial,
@@ -191,7 +191,7 @@ describe('metadata schema consumer contracts', () => {
     expect(created).toMatchObject({ ok: true, ownerMetadata: { system: { attestedContext } } });
     if (!created.ok) throw new Error('attested metadata rejected');
     const envelope = accountMode === 'plain' ? createPlainSessionOwnerMetadataEnvelopeV1(created.ownerMetadata)
-      : sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: created.ownerMetadata, material: material(7), randomBytes: deterministicRandomBytes(3) });
+      : sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata: created.ownerMetadata, material: material(7), randomBytes: deterministicRandomBytes(3) });
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope, material: material(7) });
     expect(opened).toMatchObject({ ok: true, ownerMetadata: { system: { attestedContext } } });
     const sharedMetadata = projectSessionSharedMetadataV1({ metadata: { attestedContext } });
@@ -210,7 +210,7 @@ describe('metadata schema consumer contracts', () => {
     if (!created.ok) throw new Error('Voice provider conversation state rejected');
     const envelope = accountMode === 'plain'
       ? createPlainSessionOwnerMetadataEnvelopeV1(created.ownerMetadata)
-      : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_metadata',
+      : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'session_owner_metadata',
         material: material(7), payload: created.ownerMetadata, randomBytes: deterministicRandomBytes(3) }) };
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope, material: material(7) });
     expect(opened).toMatchObject({ ok: true, ownerMetadata: { system: metadata } });
@@ -267,7 +267,7 @@ describe('metadata schema consumer contracts', () => {
     expect(created).toMatchObject({ ok: true, ownerMetadata: { work: { voicePreference } } });
     if (!created.ok) throw new Error('Preference rejected');
     const envelope = accountMode === 'plain' ? { t: 'plain', v: created.ownerMetadata } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'session_owner_metadata', material: material(7), payload: created.ownerMetadata, randomBytes: deterministicRandomBytes(3),
     }) };
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope, material: material(7) });
@@ -279,7 +279,7 @@ describe('metadata schema consumer contracts', () => {
       sessionRolesV1: { overrides: {}, sessionRoles: {}, notes: 'Keep notes', memoryDocRef: { kind: 'doc', artifactId: 'legacy-doc' } } };
     const stored = { v: 1, work: privateWork };
     const envelope = accountMode === 'plain' ? { t: 'plain', v: stored } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'session_owner_metadata', material: material(7), payload: stored, randomBytes: deterministicRandomBytes(3),
     }) };
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope, material: material(7) });
@@ -384,7 +384,7 @@ describe('Bot identity metadata', () => {
 
   it('opens additive encrypted Bot work without losing the private memory baseline', () => {
     const ownerMetadata = { v: 1, work: { bot: { kind: 'bot', future: true }, memoryEnabled: false, future: true } };
-    const envelope = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_metadata',
+    const envelope = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'session_owner_metadata',
       material: material(7), payload: ownerMetadata, randomBytes: deterministicRandomBytes(3) }) };
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', material: material(7), envelope });
     expect(opened).toEqual({ ok: true, ownerMetadata: { v: 1, work: { bot: { kind: 'bot' }, memoryEnabled: false } } });
@@ -438,7 +438,7 @@ describe('session role owner metadata', () => {
     const ownerMetadata = { v: 1, work: { authoringOriginV1: { ...authoringOriginV1, future: true,
       workspace: { ...authoringOriginV1.workspace, future: true } } } };
     const envelope = accountMode === 'plain' ? { t: 'plain', v: ownerMetadata } : {
-      t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_metadata', material: material(7),
+      t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'session_owner_metadata', material: material(7),
         payload: ownerMetadata, randomBytes: deterministicRandomBytes(3) }),
     };
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope,
@@ -462,7 +462,7 @@ describe('session role owner metadata', () => {
     const sessionRolesV1 = { roleId: 'builder', overrides: {}, sessionRoles: {}, notes: 'Keep stored role notes' };
     const ownerMetadata = { v: 1, work: { sessionRolesV1: { ...sessionRolesV1, future: true } } };
     const envelope = accountMode === 'plain' ? { t: 'plain', v: ownerMetadata } : {
-      t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_metadata', material: material(7),
+      t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'session_owner_metadata', material: material(7),
         payload: ownerMetadata, randomBytes: deterministicRandomBytes(3) }),
     };
     if (accountMode === 'plain') expect(parseSessionOwnerMetadataEnvelopeV1(JSON.stringify(envelope)))
@@ -493,7 +493,7 @@ describe('session role owner metadata', () => {
     expect(created.ok).toBe(true);
     if (!created.ok) throw new Error('Producer role metadata rejected');
     expect(created.ownerMetadata.work).toMatchObject({ sessionRolesV1: { ...sessionRolesV1, roleId: 'orchestrator' } });
-    const sealed = sealSessionOwnerMetadataEnvelopeV1({ material: material(7), ownerMetadata: created.ownerMetadata, randomBytes: deterministicRandomBytes(3) });
+    const sealed = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: material(7), ownerMetadata: created.ownerMetadata, randomBytes: deterministicRandomBytes(3) });
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', material: material(7), envelope: sealed });
     expect(opened.ok).toBe(true);
     if (!opened.ok) throw new Error('Owner role envelope unavailable');
@@ -553,7 +553,7 @@ describe('terminal host owner metadata', () => {
     const created = createSessionOwnerMetadataV1({ metadata: { terminal } });
     expect(created.ok).toBe(true);
     if (!created.ok) throw new Error('Owner terminal metadata rejected');
-    const sealed = sealSessionOwnerMetadataEnvelopeV1({ material: material(7), ownerMetadata: created.ownerMetadata, randomBytes: deterministicRandomBytes(3) });
+    const sealed = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: material(7), ownerMetadata: created.ownerMetadata, randomBytes: deterministicRandomBytes(3) });
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', material: material(7), envelope: sealed });
     expect(opened.ok).toBe(true);
     if (!opened.ok) throw new Error('Owner terminal envelope unavailable');
@@ -868,6 +868,7 @@ describe('session metadata privacy envelopes v1', () => {
 
   it('reserves the owner-metadata ciphertext byte apart from predecessor Account drafts', () => {
     const ciphertext = sealSessionOwnerMetadataV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: material(6),
       ownerMetadata: { v: 1 },
       randomBytes: deterministicRandomBytes(1),
@@ -1024,6 +1025,7 @@ describe('session metadata privacy envelopes v1', () => {
     const envelope = accountMode === 'plain'
       ? createPlainSessionOwnerMetadataEnvelopeV1(created.ownerMetadata)
       : sealSessionOwnerMetadataEnvelopeV1({
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
           material: material(6),
           ownerMetadata: created.ownerMetadata,
           randomBytes: deterministicRandomBytes(1),
@@ -1050,6 +1052,7 @@ describe('session metadata privacy envelopes v1', () => {
     });
     const plain = createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata);
     const encrypted = sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: material(6),
       ownerMetadata,
       randomBytes: deterministicRandomBytes(1),
@@ -1237,6 +1240,7 @@ describe('session metadata privacy envelopes v1', () => {
     });
     const plain = createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata);
     const encrypted = sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: material(6),
       ownerMetadata,
       randomBytes: deterministicRandomBytes(1),
@@ -1341,6 +1345,7 @@ describe('session metadata privacy envelopes v1', () => {
 
   it('strictly owns the layout-v1 persisted tuple and PATCH transport shapes', () => {
     const ownerCiphertext = sealSessionOwnerMetadataV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: material(6),
       ownerMetadata: { v: 1 },
       randomBytes: deterministicRandomBytes(1),
@@ -1512,6 +1517,7 @@ describe('session metadata privacy envelopes v1', () => {
 
   it('admits the inactive-model-intent expectation only on owner metadata patches', () => {
     const ownerCiphertext = sealSessionOwnerMetadataV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: material(6),
       ownerMetadata: { v: 1 },
       randomBytes: deterministicRandomBytes(1),
@@ -1616,6 +1622,7 @@ describe('session metadata privacy envelopes v1', () => {
 
   it('admits only the exact complete layout-zero owner migration tuple', () => {
     const ownerCiphertext = sealSessionOwnerMetadataV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: material(6),
       ownerMetadata: { v: 1 },
       randomBytes: deterministicRandomBytes(1),
@@ -1782,6 +1789,7 @@ describe('session metadata privacy envelopes v1', () => {
 
   it('admits exactly owner-full or participant/public null-state recipient projections', () => {
     const ownerCiphertext = sealSessionOwnerMetadataV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: material(6),
       ownerMetadata: { v: 1 },
       randomBytes: deterministicRandomBytes(1),
@@ -3907,15 +3915,19 @@ describe('session metadata privacy envelopes v1', () => {
     const ownerMetadata = { v: 1 as const, workspace: { name: 'Private name' } };
     const randomBytes = (length: number) => new Uint8Array(length).fill(4);
     const current = sealAccountScopedBlobCiphertext({ kind: 'session_owner_metadata', material: predecessor,
-      payload: ownerMetadata, randomBytes, writeRule: 'current' });
+      payload: ownerMetadata, randomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) });
     const envelope = { t: 'encrypted' as const, c: current };
     const open = (input: unknown) => openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: input, material });
     expect(open(envelope)).toEqual({ ok: true, ownerMetadata });
-    expect(sealSessionOwnerMetadataEnvelopeV1({ material, ownerMetadata, randomBytes, accountScopedWriteV2At: 1 })).toEqual(envelope);
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+    expect(sealSessionOwnerMetadataEnvelopeV1({ material, ownerMetadata, randomBytes, writePolicy })).toEqual(envelope);
 
-    const retained = sealSessionOwnerMetadataEnvelopeV1({ material: predecessor, ownerMetadata, randomBytes });
+    const retained = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: predecessor, ownerMetadata, randomBytes });
     expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: retained, material: predecessor })).toEqual({ ok: true, ownerMetadata });
     expect(open(retained)).toEqual({ ok: false, reason: 'invalid_ciphertext' });
+    if (retained.t !== 'encrypted') throw new Error('Expected retained Account ciphertext');
+    expect(rewrapSessionOwnerMetadataV1({ sourceMaterial: predecessor, targetMaterial: material,
+      ciphertext: retained.c, randomBytes, writePolicy })).toEqual(current);
   });
 
   it('domain-seals owner metadata, rejects wrong keys/kinds, and rewraps for account-key rotation', () => {
@@ -3932,6 +3944,7 @@ describe('session metadata privacy envelopes v1', () => {
       },
     });
     const ciphertext = sealSessionOwnerMetadataV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: oldMaterial,
       ownerMetadata,
       randomBytes: deterministicRandomBytes(1),
@@ -3952,7 +3965,7 @@ describe('session metadata privacy envelopes v1', () => {
     })).toBeNull();
 
     const wrongDomainCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'session_first_intent',
       material: oldMaterial,
       payload: ownerMetadata,
@@ -3964,6 +3977,7 @@ describe('session metadata privacy envelopes v1', () => {
     })).toBeNull();
 
     const rotated = rewrapSessionOwnerMetadataV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       sourceMaterial: oldMaterial,
       targetMaterial: newMaterial,
       ciphertext,

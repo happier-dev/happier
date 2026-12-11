@@ -29,6 +29,7 @@ export async function setSessionAppearance(params: Readonly<{
     try {
         const display = await prepareSessionOrganizationDisplayEnvelopeForWrite({
             credentials: params.credentials,
+            serverId: params.serverId,
             serverUrl: params.serverUrl,
             request: params.requestAtEndpoint,
             envelope: appearance?.display,
@@ -42,7 +43,7 @@ export async function setSessionAppearance(params: Readonly<{
             request: { display },
         });
         const confirmedAppearance = response.appearance
-            ? await openSessionOrganizationSessionAppearanceDisplay({ credentials: params.credentials, appearance: response.appearance })
+            ? await openSessionOrganizationSessionAppearanceDisplay({ credentials: params.credentials, serverId: params.serverId, serverUrl: params.serverUrl, request: params.requestAtEndpoint, appearance: response.appearance })
             : null;
         params.assertCurrent?.();
         sessionOrganizationStoreFor(params).confirmSessionOrganizationOptimistic(recordId,

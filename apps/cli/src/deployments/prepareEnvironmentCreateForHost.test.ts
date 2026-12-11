@@ -1,9 +1,9 @@
 import axios from 'axios';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentEnvironmentCreateInputV1Schema,
-    DeploymentEnvironmentGetResultV1Schema, signAccountContentKeyBindingV1, computeContentPublicKeyFingerprint, environmentSecretBindingIdentityV1,
+    DeploymentEnvironmentGetResultV1Schema, signAccountContentKeyBindingV1, environmentSecretBindingIdentityV1,
     type ActionExecutorContext } from '@happier-dev/protocol';
 import { ArtifactAccessGrantSetInputV1Schema, ArtifactAccessGrantMutationResponseV1Schema,
     ArtifactAccessRecipientCensusResponseV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema,
@@ -17,12 +17,17 @@ import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { createResourceDataKey, readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createEnvironmentCreatePlannerForHost, resolveEnvironmentCreateCopyForHost,
     resolveEnvironmentCreatePreviewForHost } from './prepareEnvironmentCreateForHost';
 import { createPrepareEnvironmentContentForHost } from './prepareEnvironmentContentForHost';
@@ -31,7 +36,7 @@ import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/r
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { ExternalActionExecutionAuthorizationV1Schema,
     createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1,
     convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
@@ -47,22 +52,46 @@ function createPrepareEnvironmentCreateForHost(host: Parameters<typeof createEnv
     };
 }
 
-function currentnessForCredentials(mode: 'plain' | 'e2ee', credentials: StoredCredentials) {
-    if (mode === 'plain' || !credentials.encryption) return createAccountEncryptionCurrentnessFixture({ mode });
+const environmentHomeId = 'srv_environment_create_test';
+
+function createArtifactStore(credentials: StoredCredentials, homeId = environmentHomeId) {
+    return createCredentialedAccountArtifactStore(credentials, { serverIdentityId: homeId });
+}
+
+async function currentnessForCredentials(mode: 'plain' | 'e2ee', credentials: StoredCredentials, homeId = environmentHomeId) {
+    const currentness = createAccountEncryptionCurrentnessFixture({ mode });
+    if (mode === 'plain' || !credentials.encryption) return currentness;
     const material = credentials.encryption.type === 'legacy'
         ? { type: 'legacy' as const, secret: credentials.encryption.secret }
         : credentials.encryption.type === 'dataKey'
             ? { type: 'dataKey' as const, machineKey: credentials.encryption.machineKey }
             : null;
-    if (!material) return createAccountEncryptionCurrentnessFixture({ mode });
+    if (!material) throw new Error('Expected enrolled test Account credentials');
     const snapshot = createAccountScopedCryptoMaterialSnapshotV1({
         accountEncryptionMode: 'e2ee',
         material,
         ...(credentials.encryption.type === 'dataKey' ? { dataKeyPublicKey: credentials.encryption.publicKey } : {}),
     });
+    const accountId = readAccountIdFromToken(credentials.token);
+    const xWingPublicKey = await readOwnAccountXWingPublicKey(credentials);
+    if (!accountId || !xWingPublicKey) throw new Error('Expected test Account and local X-Wing custody');
+    const signerSeed = randomBytes(32);
+    const mlDsaSeed = randomBytes(32);
+    const encodeBytes = (value: Uint8Array) => Buffer.from(value).toString('base64url');
+    const binding = {
+        v: 1 as const, homeId, accountId, ed25519Pk: encodeBytes(ed25519.getPublicKey(signerSeed)),
+        predecessorInstallations: [], mlDsa65Pk: encodeBytes(await deriveAccountMlDsa65PublicKey(mlDsaSeed)),
+        xWingDraft11Pk: encodeBytes(xWingPublicKey),
+    };
     return {
-        ...createAccountEncryptionCurrentnessFixture({ mode }),
+        ...currentness,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint),
+        recipientEd25519Pk: binding.ed25519Pk,
+        signedXWingRecipient: {
+            binding,
+            incumbentSignature: encodeBytes(ed25519.sign(createAccountPqEnrollmentSigningInput(binding), signerSeed)),
+            possessionSignature: encodeBytes(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), mlDsaSeed, randomBytes)),
+        },
     };
 }
 
@@ -70,11 +99,12 @@ it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selecte
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
         : { type: 'legacy', secret: new Uint8Array(32).fill(61) } };
+    const currentness = await currentnessForCredentials(mode, credentials);
     const artifacts = new Map<string, Record<string, unknown>>();
     vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = new URL(url).pathname;
         if (path === '/v1/account/encryption/currentness') return { status: 200,
-            data: currentnessForCredentials(mode, credentials) };
+            data: currentness };
         if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
         const artifact = artifacts.get(decodeURIComponent(path.slice('/v1/artifacts/'.length)));
         if (!artifact) throw new Error(`Unexpected Artifact read: ${path}`);
@@ -110,7 +140,7 @@ it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selecte
         providerEnvironment: { kind: 'native', selection: { branchId: 'parent' } },
     });
     const sourceDataArtifact = await runWithServerHttpBaseUrl('https://home.test', () => createDeploymentArtifactForHost({
-        artifacts: createCredentialedAccountArtifactStore(credentials), owner: { kind: 'account', accountId: 'owner' },
+        artifacts: createArtifactStore(credentials), owner: { kind: 'account', accountId: 'owner' },
         async assertCurrent() {}, content: { header: { kind: 'deployment-target-link.v1', title: 'Parent data' },
             body: JSON.stringify(providerContent) } }));
     const sourceDataLink = createDeploymentTargetLinkHeaderV1({ id: 'template-data', environmentId: template.environment.id,
@@ -131,7 +161,7 @@ it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selecte
             templateEnvironmentId: template.environment.id, expectedTemplateRevision: 7, pullRequestId: provenance.pullRequestId,
             runtimeTargetLinkId: provenance.runtimeTargetLinkId, headSha: 'a'.repeat(40), provenance } };
     const input = DeploymentEnvironmentCreateIntentInputV1Schema.parse(authored);
-    const host = { credentials, serverHttpBaseUrl: 'https://home.test', async assertCurrent() {},
+    const host = { credentials, accountArtifacts: createArtifactStore(credentials), serverHttpBaseUrl: 'https://home.test', async assertCurrent() {},
         resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }),
         // Persistent Environment storage is the boundary; preparation and Artifact codecs stay real.
         async readPreviewTemplate() { return { ...template, targetLinks: template.targetLinks.map(row => row.targetLink) }; } };
@@ -157,7 +187,7 @@ it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selecte
     expect(prepared.firstTargetLink?.machines).toEqual(template.targetLinks[0]!.targetLink.members.map(member => ({
         machineId: member.machineId, installationId: member.installationId })));
     expect(prepared.firstTargetLink?.contentArtifactId).not.toBe(template.targetLinks[0]!.targetLink.contentArtifactId);
-    const store = createCredentialedAccountArtifactStore(credentials);
+    const store = createArtifactStore(credentials);
     expect(prepared).toMatchObject({ previewDataTargetLinks: [{ templateDataTargetLinkId: sourceDataLink.id,
         expectedTemplateTargetLinkRevision: sourceDataLink.revision }] });
     const childData = 'previewDataTargetLinks' in prepared && Array.isArray(prepared.previewDataTargetLinks)
@@ -203,10 +233,11 @@ it.each(['plain', 'e2ee'] as const)('prepares an opted-in %s fork without templa
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
         : { type: 'legacy', secret: new Uint8Array(32).fill(61) } };
+    const currentness = await currentnessForCredentials(mode, credentials);
     const artifacts = new Map<string, Record<string, unknown>>();
     vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = new URL(url).pathname;
-        if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentnessForCredentials(mode, credentials) };
+        if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
         if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
         const artifact = artifacts.get(decodeURIComponent(path.slice('/v1/artifacts/'.length)));
         if (!artifact) throw new Error('Forks must not open any parent data or secret Artifact');
@@ -240,7 +271,7 @@ it.each(['plain', 'e2ee'] as const)('prepares an opted-in %s fork without templa
                 headRepository: { ...repository, repository: 'contributor/app' }, pullRequestId: '17', pullRequestNumber: 17,
                 author: { id: 'contributor', login: 'contributor' } } } });
     const host = {
-        credentials, serverHttpBaseUrl: 'https://home.test',
+        credentials, accountArtifacts: createArtifactStore(credentials), serverHttpBaseUrl: 'https://home.test',
         assertCurrent: async () => {}, resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }),
         readPreviewTemplate: async () => ({ ...template, targetLinks: template.targetLinks.map(row => row.targetLink) }),
     };
@@ -254,7 +285,7 @@ it.each(['plain', 'e2ee'] as const)('prepares an opted-in %s fork without templa
     const prepared = await createPrepareEnvironmentCreateForHost(host)({ input: { ...resolved.input, retainPreviousDeployments: 0 },
         context: {}, admittedPreview: resolved, projectOwner: { kind: 'account', accountId: 'owner' } });
     if ('errorCode' in prepared) throw new Error(prepared.errorCode);
-    const store = createCredentialedAccountArtifactStore(credentials);
+    const store = createArtifactStore(credentials);
     const opened = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => readDeploymentEnvironmentArtifactV1(prepared,
         await store.read(prepared.contentArtifactId, { prepareRecipients: false, includeSharedAudience: false })));
     expect(opened).toMatchObject({ ok: true, content: { bindings: [], definition: { ref: 'a'.repeat(40) } } });
@@ -268,9 +299,9 @@ describe('authored Environment creation through protected preparation and the ex
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
         const machineKey = new Uint8Array(32).fill(47);
         const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : {
-            type: 'dataKey', machineKey, publicKey: x25519.getPublicKey(machineKey) } };
-        const currentness = { ...createAccountEncryptionCurrentnessFixture({ mode }), contentKeyFingerprint: mode === 'plain' ? null
-            : computeAccountEncryptionMigrateKeyFingerprintV1(x25519.getPublicKey(machineKey)) };
+            type: 'dataKey', machineKey, publicKey: x25519.getPublicKey(machineKey), contentRoot: deriveAccountContentRootV2(machineKey) } };
+        const homeId = 'srv_copy-home';
+        const currentness = await currentnessForCredentials(mode, credentials, homeId);
         const channel = await createRequesterCurrentnessSocketHarness();
         onTestFinished(() => channel.close());
         const source = createDeploymentEnvironmentDetailV1();
@@ -320,7 +351,7 @@ describe('authored Environment creation through protected preparation and the ex
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
             if (path === '/v1/account/profile') return { status: 200, data: { id: 'owner' } };
             if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: mode === 'plain'
-                ? { t: 'plain', v: {} } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+                ? { t: 'plain', v: {} } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
                     material: { type: 'dataKey', machineKey }, payload: {}, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }) } } };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
             const id = decodeURIComponent(path.slice('/v1/artifacts/'.length));
@@ -357,7 +388,7 @@ describe('authored Environment creation through protected preparation and the ex
         const custodianCredentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`,
             encryption: mode === 'plain' ? null : { type: 'dataKey', machineKey: custodianKey,
                 publicKey: libsodiumPublicKeyFromSecretKey(custodianKey) } };
-        const host = { credentials: custodianCredentials, accountArtifacts: createCredentialedAccountArtifactStore(credentials),
+        const host = { credentials: custodianCredentials, accountArtifacts: createArtifactStore(credentials, homeId),
             serverHttpBaseUrl: 'https://home.test', async assertCurrent() {}, resolveRequestHeaders,
             async readMetadata({ environmentId, context }: Readonly<{ environmentId: string; context: ActionExecutorContext }>) {
                 const loaded = await carrier.deploymentAction!('deployments.environments.get', { serverId: 'home', environmentId }, context);
@@ -368,12 +399,12 @@ describe('authored Environment creation through protected preparation and the ex
             } };
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-copy', binding: {
             accountId: 'owner', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 1 },
-            serverIdentityId: 'copy-home', machineId: 'controller', installationId: 'installed-controller',
+            serverIdentityId: homeId, machineId: 'controller', installationId: 'installed-controller',
             actionId: 'deployments.environments.create', requestId: 'copy-create', requestEnvelopeDigest: 'A'.repeat(43),
             target: { kind: 'machine', machineId: 'controller' }, accountEncryptionMode: mode,
         } });
         const requester = await admitRequesterAccountActionContext({ authorization, credentials,
-            serverId: 'home', serverIdentityId: 'copy-home', serverHttpBaseUrl: host.serverHttpBaseUrl, isCurrent: async () => true });
+            serverId: 'home', serverIdentityId: homeId, serverHttpBaseUrl: host.serverHttpBaseUrl, isCurrent: async () => true });
         if (!requester) throw new Error('Expected canonical admitted requester custody');
         onTestFinished(() => requester.dispose());
         const requesterContext: ActionExecutorContext = { runtimeAccountId: 'owner', externalActionExecutionAuthorization: requester.authorization };
@@ -407,7 +438,7 @@ describe('authored Environment creation through protected preparation and the ex
         expect(prepared.contentArtifactId).toBe(createDeploymentEnvironmentContentArtifactIdV1({ ...authorization.binding,
             actionId: 'deployments.environments.create' }));
         expect(prepared.copyIntentCommitment).toMatch(/^[A-Za-z0-9_-]{43}$/u);
-        const store = createCredentialedAccountArtifactStore(credentials);
+        const store = createArtifactStore(credentials);
         const artifact = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => store.read(prepared.contentArtifactId,
             { prepareRecipients: false, includeSharedAudience: false }));
         expect(prepared.contentArtifactId).not.toBe(source.environment.contentArtifactId);
@@ -524,7 +555,7 @@ describe('authored Environment creation through protected preparation and the ex
             .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
         if (mode === 'e2ee') await expect(createPrepareEnvironmentCreateForHost({ ...host,
             credentials: { ...credentials, encryption: null },
-            accountArtifacts: createCredentialedAccountArtifactStore({ ...credentials, encryption: null }) })({
+            accountArtifacts: createArtifactStore({ ...credentials, encryption: null }) })({
                 input: { ...captured.input, controllerMachineId: 'new-controller' }, context: {},
                 projectOwner: { kind: 'account', accountId: 'owner' }, copy: captured }))
             .resolves.toMatchObject({ ok: false, errorCode: 'client_required' });
@@ -540,7 +571,7 @@ describe('authored Environment creation through protected preparation and the ex
             .resolves.toMatchObject({ ok: false, errorCode: 'client_required' });
         if (mode === 'e2ee') await expect(resolveEnvironmentCreateCopyForHost({ input, context: {} }, { ...host,
             credentials: { ...credentials, encryption: null },
-            accountArtifacts: createCredentialedAccountArtifactStore({ ...credentials, encryption: null }) }))
+            accountArtifacts: createArtifactStore({ ...credentials, encryption: null }) }))
             .resolves.toMatchObject({ ok: false, errorCode: 'client_required' });
         expect(artifacts.size).toBe(1);
     });
@@ -549,6 +580,7 @@ describe('authored Environment creation through protected preparation and the ex
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
         const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
             : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
+        const currentness = await currentnessForCredentials(mode, credentials);
         const artifacts = new Map<string, Record<string, unknown>>();
         const artifactWrites: unknown[] = [];
         const environmentWrites: unknown[] = [];
@@ -557,7 +589,7 @@ describe('authored Environment creation through protected preparation and the ex
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = new URL(url).pathname;
             if (path === '/v1/account/encryption/currentness') return { status: 200,
-                data: currentnessForCredentials(mode, credentials) };
+                data: currentness };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
             if (!path.startsWith('/v1/artifacts/')) throw new Error('Prepared execution must not read defaults or Source again');
             const id = decodeURIComponent(path.slice('/v1/artifacts/'.length));
@@ -579,7 +611,7 @@ describe('authored Environment creation through protected preparation and the ex
             environmentWrites.push(DeploymentEnvironmentCreateInputV1Schema.parse(request.data));
             return { status: 200, data: { ok: true, environmentId: 'created', revision: 2 } };
         });
-        const host = { credentials, serverHttpBaseUrl: 'https://home.test', async assertCurrent() {},
+        const host = { credentials, accountArtifacts: createArtifactStore(credentials), serverHttpBaseUrl: 'https://home.test', async assertCurrent() {},
             resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }) };
         const projectOwner = { kind: 'account' as const, accountId: 'owner' };
         const materialize = createPrepareEnvironmentCreateForHost(host);
@@ -607,7 +639,7 @@ describe('authored Environment creation through protected preparation and the ex
         if ('errorCode' in prepared) throw new Error(prepared.errorCode);
         expect(prepared.managedRetention).toBe('keep');
         expect(artifactWrites).toHaveLength(2);
-        const store = createCredentialedAccountArtifactStore(credentials);
+        const store = createArtifactStore(credentials);
         const linkArtifact = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => store.read(prepared.firstTargetLink!.contentArtifactId,
             { prepareRecipients: false, includeSharedAudience: false }));
         expect(readDeploymentTargetLinkArtifactV1(prepared.firstTargetLink!, linkArtifact)).toEqual({ ok: true,
@@ -711,6 +743,7 @@ describe('authored Environment creation through protected preparation and the ex
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
         const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
             : { type: 'legacy', secret: new Uint8Array(32).fill(31) } };
+        const currentness = await currentnessForCredentials(mode, credentials);
         const artifacts = new Map<string, Record<string, unknown>>();
         const grants = new Map<string, unknown>();
         const keyCommits = new Map<string, ArtifactRecipientKeyEnvelopeCommitInputV1>();
@@ -720,7 +753,13 @@ describe('authored Environment creation through protected preparation and the ex
         const peerPublicKey = x25519.getPublicKey(peerMachineKey);
         const peerSigningSeed = new Uint8Array(32).fill(41);
         const peerSigningPublicKey = ed25519.getPublicKey(peerSigningSeed);
-        const peerFingerprint = computeContentPublicKeyFingerprint(peerPublicKey);
+        const peerCredentials: StoredCredentials = { token: peerToken,
+            encryption: { type: 'dataKey', machineKey: peerMachineKey, publicKey: peerPublicKey,
+                contentRoot: deriveAccountContentRootV2(peerMachineKey) } };
+        const peerCurrentness = await currentnessForCredentials('e2ee', peerCredentials);
+        const { signedXWingRecipient, recipientEd25519Pk } = peerCurrentness;
+        if (!signedXWingRecipient) throw new Error('Expected Team recipient custody');
+        const peerFingerprint = projectVerifiedOtherResourceRecipientV1(signedXWingRecipient.binding).bindingFingerprint;
         const peerContentKey = { status: 'available' as const,
             accountSigningPublicKey: Buffer.from(peerSigningPublicKey).toString('hex'),
             contentPublicKey: Buffer.from(peerPublicKey).toString('base64'),
@@ -731,7 +770,7 @@ describe('authored Environment creation through protected preparation and the ex
         vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
             const path = new URL(url).pathname;
             if (path === '/v1/account/encryption/currentness') return { status: 200,
-                data: currentnessForCredentials(mode, credentials) };
+                data: currentness };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
             const id = decodeURIComponent(path.split('/')[3]!);
             const artifact = artifacts.get(id);
@@ -744,7 +783,7 @@ describe('authored Environment creation through protected preparation and the ex
                     dataEncryptionKey: artifact.dataEncryptionKey, callerDataEncryptionKey: artifact.dataEncryptionKey,
                     provenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ?? null,
                     callerProvenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ?? null,
-                    recipients: [{ recipientAccountId: 'peer', contentKey: peerContentKey,
+                    recipients: [{ recipientAccountId: 'peer', contentKey: peerContentKey, signedXWingRecipient, recipientEd25519Pk,
                         contentPublicKeyFingerprint: peerFingerprint,
                         encryptedDataKey: peerEnvelope?.encryptedDataKey ?? null,
                         encryptedProvenanceDataKey: peerEnvelope?.encryptedProvenanceDataKey ?? null,
@@ -793,7 +832,7 @@ describe('authored Environment creation through protected preparation and the ex
                     createdByAccountId: 'owner', createdAt: 1, display: { name: null } }],
             }) };
         });
-        const host = { credentials, serverHttpBaseUrl: 'https://home.test', async assertCurrent() {},
+        const host = { credentials, accountArtifacts: createArtifactStore(credentials), serverHttpBaseUrl: 'https://home.test', async assertCurrent() {},
             resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }) };
         const materialize = createPrepareEnvironmentCreateForHost(host);
         const input = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ serverId: 'home', projectSourceId: 'team-source',
@@ -806,7 +845,7 @@ describe('authored Environment creation through protected preparation and the ex
         expect(prepared.firstTargetLink).toBeDefined();
         expect(grants).toEqual(new Map([prepared.contentArtifactId, prepared.firstTargetLink!.contentArtifactId]
             .map(id => [id, { principal: projectOwner, accessLevel: 'admin' }])));
-        const store = createCredentialedAccountArtifactStore(credentials);
+        const store = createArtifactStore(credentials);
         const artifact = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => store.read(prepared.contentArtifactId,
             { prepareRecipients: false, includeSharedAudience: false }));
         expect(readDeploymentEnvironmentArtifactV1(prepared, artifact)).toMatchObject({ ok: true,
@@ -814,9 +853,7 @@ describe('authored Environment creation through protected preparation and the ex
         if (mode === 'plain') expect(keyCommits.size).toBe(0);
         else {
             expect(new Set(keyCommits.keys())).toEqual(new Set([prepared.contentArtifactId, prepared.firstTargetLink!.contentArtifactId]));
-            const peerCredentials: StoredCredentials = { token: peerToken,
-                encryption: { type: 'dataKey', machineKey: peerMachineKey, publicKey: peerPublicKey } };
-            const peerStore = createCredentialedAccountArtifactStore(peerCredentials);
+            const peerStore = createArtifactStore(peerCredentials);
             const readPeer = (id: string) => runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => peerStore.read(id,
                 { prepareRecipients: false, includeSharedAudience: false }));
             const peerEnvironment = await readPeer(prepared.contentArtifactId);
@@ -833,6 +870,7 @@ describe('authored Environment creation through protected preparation and the ex
         const token = `header.${Buffer.from(JSON.stringify({ sub: `retiring-${mode}` })).toString('base64url')}.signature`;
         const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
             : { type: 'legacy', secret: new Uint8Array(32).fill(29) } };
+        const currentness = await currentnessForCredentials(mode, credentials);
         let current = true;
         let retireDuringPreparation = false;
         const refusal = { ok: false as const, errorCode: 'action_forbidden', error: 'action_forbidden',
@@ -845,7 +883,7 @@ describe('authored Environment creation through protected preparation and the ex
             if (path === '/v1/account/encryption/currentness') {
                 retireDuringPreparation = true;
                 current = false;
-                return { status: 200, data: currentnessForCredentials(mode, credentials) };
+                return { status: 200, data: currentness };
             }
             if (path === '/v1/account/encryption') {
                 retireDuringPreparation = true;
@@ -858,7 +896,7 @@ describe('authored Environment creation through protected preparation and the ex
             writes.push(body);
             return { status: 500, data: {} };
         });
-        const materialize = createPrepareEnvironmentCreateForHost({ credentials, serverHttpBaseUrl: 'https://home.test',
+        const materialize = createPrepareEnvironmentCreateForHost({ credentials, accountArtifacts: createArtifactStore(credentials), serverHttpBaseUrl: 'https://home.test',
             async assertCurrent() {
                 const captured = await axios.get<{ current: boolean }>('https://home.test/captured-authority');
                 if (!captured.data.current) throw Object.assign(new Error(refusal.errorCode, { cause: refusal }), { code: refusal.errorCode });
@@ -978,10 +1016,11 @@ describe('authored Environment creation through protected preparation and the ex
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
         const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
             : { type: 'legacy', secret: new Uint8Array(32).fill(53) } };
+        const currentness = await currentnessForCredentials(mode, credentials);
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = new URL(url).pathname;
             if (path === '/v1/account/encryption/currentness') return { status: 200,
-                data: currentnessForCredentials(mode, credentials) };
+                data: currentness };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
             throw new Error(`Unexpected GET ${path}`);
         });
@@ -990,7 +1029,7 @@ describe('authored Environment creation through protected preparation and the ex
             if (!body || typeof body !== 'object' || !('id' in body) || typeof body.id !== 'string') throw new Error('Expected Artifact');
             return { status: 200, data: { id: body.id, headerVersion: 1, bodyVersion: 1 } };
         });
-        const host = { credentials, serverHttpBaseUrl: 'https://home.test', async assertCurrent() {},
+        const host = { credentials, accountArtifacts: createArtifactStore(credentials), serverHttpBaseUrl: 'https://home.test', async assertCurrent() {},
             resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }) };
         const materialize = createPrepareEnvironmentCreateForHost(host);
         const projectOwner = { kind: 'account' as const, accountId: 'owner' };

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -49,6 +50,7 @@ describe('recovered runner machine control', () => {
       sessionWorkspaceLocationV1: { v: 1, machineId: 'old-machine', agentPath: '/sandbox/repo', machinePath: '/workspace/repo' },
     });
     const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }),
       credentials, accountEncryptionMode: mode, metadata: initial, agentState: null,
       ...(mode === 'plain' ? { storedContentMode: 'plain' as const }
         : { storedContentMode: 'e2ee' as const, encryptionKey: secret, encryptionVariant: 'legacy' as const }),
@@ -86,6 +88,7 @@ describe('recovered runner machine control', () => {
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
     });
     const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
       credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       metadata: createTestMetadata({ machineId: 'handoff-target', hostPid: 5678 }), agentState: null,
     });
@@ -126,6 +129,7 @@ describe('recovered runner machine control', () => {
     });
     http.fetch.mockImplementation(async ({ sessionId }: { sessionId: string }) => {
       const fields = buildSessionMetadataEnvelopeFields({
+        writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
         credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
         metadata: createTestMetadata({ machineId: 'scope-machine', hostPid: 2 }), agentState: null,
       });

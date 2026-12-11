@@ -15,9 +15,11 @@ their separate Project Action owner; Project-header colours use the header's exi
 Session appearances use `PUT /v2/session-organization/appearances/:sessionId`;
 `display: null` clears the override. List snapshots request `includeSessionAppearances`.
 An actual requested snapshot without `sessionAppearances` marks that Home unsupported
-for Session appearance actions, without disabling workspace colours. Display sealing
-uses the captured Home's Account mode and preserves keyless plain Accounts. These are
-development data interfaces; this section makes no claim about rendered colour controls.
+for Session appearance actions, without disabling workspace colours. The captured
+Home's Account admission sets the mode and write format for organization displays.
+Keyless Plain Accounts can still write plaintext displays. E2EE clients can open
+retained displays using authenticated predecessor history. These are development
+data interfaces.
 
 For UI consumers, `components/sessions/shell/useSessionListViewState.tsx` exposes
 `setWorkspaceColor(workspaceKey, color, { serverId })` and

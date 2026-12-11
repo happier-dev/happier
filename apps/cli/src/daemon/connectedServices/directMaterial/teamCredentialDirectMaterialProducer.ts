@@ -3,7 +3,6 @@ import { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMater
   createTeamCredentialDirectMaterialStoredV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import type { ResourceCurrentAccountRecipientV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import type { TeamCredentialDirectMaterialPayloadV1, TeamCredentialDirectMaterialUpsertRequestV1, TeamCredentialSourceMemberV1 } from '@happier-dev/protocol/teams';
 import type { TeamCredentialSourceSnapshot } from '@/providers/broker/teamCredentialSourceSnapshot';
 
@@ -87,7 +86,7 @@ export async function prepareTeamCredentialDirectMaterial(
         randomBytes: input.randomBytes ?? randomBytes,
       });
     } else {
-      if (expected.recipientMode === 'e2ee' && pqcWriterActivationEnabled) {
+      if (expected.recipientMode === 'e2ee') {
         return { ok: false, reason: 'recipient_unavailable' };
       }
       stored = createTeamCredentialDirectMaterialStoredV1({

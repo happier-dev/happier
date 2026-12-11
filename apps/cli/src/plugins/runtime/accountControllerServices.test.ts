@@ -12,7 +12,7 @@ import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSe
 import { registerAuthoredAccountActionRelease } from './accountPluginActions.testkit';
 import { createSecretUseMaterialFixture } from './fetch/secretUseMaterial.testkit';
 import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
-import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
@@ -42,7 +42,7 @@ it.each([{ mode: 'plain' as const, keyless: false }, { mode: 'e2ee' as const, ke
                 accountEncryptionMode: 'e2ee', material: accountMaterial, dataKeyPublicKey: accountMaterial.publicKey }).contentPublicKeyFingerprint), updatedAt: 1 }));
     app.get('/v1/account/encryption', async () => ({ mode, updatedAt: 1 }));
     app.get('/v2/account/settings', async () => ({ content: mode === 'plain' ? { t: 'plain', v: rawSettings }
-        : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: accountMaterial, payload: rawSettings,
+        : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material: accountMaterial, payload: rawSettings,
             randomBytes: length => new Uint8Array(length).fill(15) }) }, version: 1 }));
     app.get('/v1/account/saved-secrets/resources/materials', async () => resources);
     await app.ready();

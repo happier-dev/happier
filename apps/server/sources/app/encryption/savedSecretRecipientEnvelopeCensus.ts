@@ -1,7 +1,6 @@
 import { TEAM_PRINCIPAL_ROLES_V1 } from "@happier-dev/protocol/teams";
-import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG,
+import { ENCRYPTED_DATA_KEY_OTHER_TAG,
     readEncryptedDataKeyEnvelopeV1Tag } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1";
-import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from "./accountContentKeyAdmission";
 import { readResourceRecipientEnvelopeBindingRejectionV1 } from "./resourceRecipientEnvelopeBinding";
@@ -38,7 +37,7 @@ export type ResourceRecipientAccountRow = AccountDisplayProfileRow & AccountReci
 export async function attachResourceRecipientPqBindingsInTx<Row extends ResourceRecipientAccountRow>(
     tx: Tx, accounts: readonly Row[],
 ): Promise<readonly Row[]> {
-    if (!pqcWriterActivationEnabled || !accounts.length) return accounts;
+    if (!accounts.length) return accounts;
     const recipients = await readCurrentAccountResourceRecipientsInTx(tx, accounts.map(account => account.id));
     return accounts.map(account => {
         const currentRecipient = recipients.get(account.id);
@@ -299,15 +298,9 @@ export async function readPrivateLabelRecipientEnvelopeCensusInTx(tx: Tx, input:
 }
 
 export function readResourceRecipientEnvelopeBinding(account: ResourceRecipientAccountRow) {
-    if (pqcWriterActivationEnabled) {
-        const recipient = account.currentRecipient?.recipient;
-        if (!recipient || account.encryptionMode !== "e2ee" || recipient.recipientAccountId !== account.id) return null;
-        return { tag: ENCRYPTED_DATA_KEY_OTHER_TAG, fingerprint: recipient.bindingFingerprint } as const;
-    }
-    const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
-    return readiness.status === "available"
-        ? { tag: ENCRYPTED_DATA_KEY_LEGACY_TAG, fingerprint: readiness.binding.contentPublicKeyFingerprint } as const
-        : null;
+    const recipient = account.currentRecipient?.recipient;
+    if (!recipient || account.encryptionMode !== "e2ee" || recipient.recipientAccountId !== account.id) return null;
+    return { tag: ENCRYPTED_DATA_KEY_OTHER_TAG, fingerprint: recipient.bindingFingerprint } as const;
 }
 
 /** One owner-level answer to whether one submitted envelope is current and structurally valid. */
@@ -347,11 +340,10 @@ export function readTargetOwnerRecipientEnvelopeRejectionV1(
     const [ownerEnvelope] = input.envelopes;
     if (!ownerEnvelope || ownerEnvelope.accountId !== input.ownerAccountId) return "owner_recipient_mismatch";
     const target = input.targetRecipient;
-    if (pqcWriterActivationEnabled && !target) return "key_unavailable";
-    if (target && target.recipientAccountId !== input.ownerAccountId) return "owner_recipient_mismatch";
-    const fingerprint = target?.bindingFingerprint ?? input.ownerContentPublicKeyFingerprint;
-    const expectedTag = target ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG;
-    return readResourceRecipientEnvelopeBindingRejectionV1(ownerEnvelope, { tag: expectedTag, fingerprint });
+    if (!target) return "key_unavailable";
+    if (target.recipientAccountId !== input.ownerAccountId) return "owner_recipient_mismatch";
+    return readResourceRecipientEnvelopeBindingRejectionV1(
+        ownerEnvelope, { tag: ENCRYPTED_DATA_KEY_OTHER_TAG, fingerprint: target.bindingFingerprint });
 }
 
 /** A Team-authored E2EE revision must cover its complete current recipient audience. */

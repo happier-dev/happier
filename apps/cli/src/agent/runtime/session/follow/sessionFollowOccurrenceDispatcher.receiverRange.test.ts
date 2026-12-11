@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import type { AgentState } from '@/api/types';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
@@ -953,11 +954,11 @@ it.each([
       ...(encrypted ? { underSessionId } : {}),
     }, policy: { preset: 'important' as const } };
   const rule = { ruleId: 'new-rule', version: 0, receiver, inception: { accountChangeCursor: 5, createdAt: 100 },
-    content: material ? sealSessionFollowRuleContentV1({ ruleId: 'new-rule', receiver, definition, mode: 'e2ee', material })
+    content: material ? sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ruleId: 'new-rule', receiver, definition, mode: 'e2ee', material })
       : { t: 'plain' as const, v: definition } };
   const otherRuleId = 'unrelated-subtree-rule';
   const privateRules = material ? [rule, { ...rule, ruleId: otherRuleId,
-    content: sealSessionFollowRuleContentV1({ ruleId: otherRuleId, receiver, mode: 'e2ee', material,
+    content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ruleId: otherRuleId, receiver, mode: 'e2ee', material,
       definition: { ...definition, filter: { ...definition.filter, underSessionId: unrelatedRoot } } }) }] : [rule];
   const sourceTurn = { id: 'child-native-turn', status: 'completed' as const };
   const metadata = { path: '/work', host: 'host', machineId: 'source-machine' };
@@ -1135,7 +1136,7 @@ it.each([
     filter: normalizeSessionListFilterV1({ homeServerIds: [homeId], scope: 'all_accessible',
       tagIds: { include: [{ serverId: homeId, tagId: 'source-tag' }], exclude: [] } }), policy: { preset: 'everything' as const } };
   const rule = { ruleId: 'personal-rule', version: 0, receiver: { kind: 'account' as const },
-    inception: { createdAt: 100 }, content: sealSessionFollowRuleContentV1({ ruleId: 'personal-rule', receiver, definition, mode, material }) };
+    inception: { createdAt: 100 }, content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ruleId: 'personal-rule', receiver, definition, mode, material }) };
   const stored = (value: unknown) => material ? encodeBase64(encryptLegacy(value, material.secret)) : JSON.stringify(value);
   const source = { ...createSessionNotificationContextFixture(sourceSessionId), encryptionMode: mode, dataEncryptionKey: null,
     metadata: stored({ path: '/work', host: 'host', machineId: 'source-machine' }), ownerAccountId: 'account-1',

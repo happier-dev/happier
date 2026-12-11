@@ -1,4 +1,3 @@
-import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { createHash, randomBytes as nodeRandomBytes, randomUUID } from 'node:crypto';
@@ -15,9 +14,13 @@ import { executeReviewCommentTransportV1, executeReviewCommentCreateBatchTranspo
 import { buildReviewCommentPublicationTransportRequestV1, openReviewCommentPublicationTransportResponseV1 } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import type { ReviewCommentPublicationCryptoContextV1, ReviewCommentClaimPublicationDispatchRequestV1, ReviewCommentPrincipalHeaderV1, ReviewCommentActionIdV1, ReviewCommentMutationActionIdV1, ReviewCommentPublicationPlanV1, ReviewCommentPrincipalProofV1 } from '@happier-dev/protocol';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
-import { createConnectedServiceCredentialApi, type AccountEncryptionModeReadOptions } from '@/api/client/connectedServiceCredentialApi';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import { AccountEncryptionCurrentnessUnavailableError, fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
@@ -32,7 +35,22 @@ export type ReviewCommentActionExecutionOptions = Readonly<{
     principal?: ReviewCommentPrincipalHeaderV1;
 }>;
 
-type ReviewCommentAccountEncryptionMode = 'plain' | 'e2ee' | 'unknown';
+type ReviewCommentAccountStorage = Readonly<{
+    mode: 'plain' | 'e2ee';
+    material: AccountScopedContentCryptoMaterial | null;
+    admittedWritePolicy: AdmittedAccountWritePolicy;
+    readPredecessorHistory?: () => Promise<RecoverySelectedResealHistory | null>;
+}>;
+
+function rethrowReviewAccountStorageFailure(cause: unknown, signal?: AbortSignal): never {
+    signal?.throwIfAborted();
+    const code = cause instanceof CliAccountModeDowngradeUnverifiedError ? 'review_comment_encryption_mode_mismatch'
+        : cause instanceof AccountEncryptionCurrentnessUnavailableError ? 'review_comment_encryption_mode_unavailable'
+        : cause instanceof Error && 'code' in cause && cause.code === 'account_storage_currentness_unavailable'
+            ? 'review_comment_encryption_material_unavailable' : null;
+    if (!code) throw cause;
+    throw Object.assign(new Error(code, { cause }), { code });
+}
 
 export type ReviewCommentCreateBatchItem = ReviewCommentCreateBatchItemV1;
 export type ReviewCommentActionExecutor = ((
@@ -313,20 +331,34 @@ export function createCliReviewCommentActionExecutorFromCredentials(
         resolvePrincipalSigningContext?: () => Promise<ReviewCommentPrincipalSigningContext>;
         assertPrincipalCurrent?: (principal: ReviewCommentPrincipalHeaderV1) => void | Promise<void>;
         resolveAccountId?: (token: string) => string;
-        resolveAccountEncryptionMode?: (options?: AccountEncryptionModeReadOptions) => Promise<ReviewCommentAccountEncryptionMode>;
+        resolveAccountStorage?: (options: Readonly<{ usage: 'identity' | 'fresh-authority'; signal?: AbortSignal }>) => Promise<ReviewCommentAccountStorage>;
         randomBytes?: (length: number) => Uint8Array;
     }>,
 ): ReviewCommentActionExecutor {
-    const accountModeApi = params.resolveAccountEncryptionMode
-        ? null
-        : createConnectedServiceCredentialApi(params.credentials);
-    const readMode = async (options: AccountEncryptionModeReadOptions) => await (params.resolveAccountEncryptionMode
-        ? params.resolveAccountEncryptionMode(options) : accountModeApi!.getAccountEncryptionMode(options));
-    const assertWriteMode = async (expected: 'plain' | 'e2ee', signal?: AbortSignal) => {
-        const mode = await readMode({ usage: 'fresh-authority', ...(signal ? { signal } : {}) });
-        const code = mode === 'unknown' ? 'review_comment_encryption_mode_unavailable'
-            : mode !== expected ? 'review_comment_encryption_mode_mismatch' : null;
-        if (code) throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+    const resolveAccountId = () => (params.resolveAccountId ?? resolveAccountIdFromToken)(params.credentials.token);
+    const readStorage = params.resolveAccountStorage ?? (async options => {
+        try {
+            return await resolveCliAccountContentStorageContext({ ...options, credentials: params.credentials, predecessor: 'read' });
+        } catch (cause) {
+            rethrowReviewAccountStorageFailure(cause, options.signal);
+        }
+    });
+    const assertWriteStorage = async (expected: Pick<ReviewCommentPublicationCryptoContextV1, 'mode' | 'writePolicy'>, signal?: AbortSignal) => {
+        const current = await (async () => {
+            try {
+                if (params.resolveAccountStorage) return await params.resolveAccountStorage({ usage: 'fresh-authority', ...(signal ? { signal } : {}) });
+                const fact = await fetchAccountEncryptionCurrentness({ token: params.credentials.token, credentials: params.credentials, signal });
+                return { mode: fact.mode, admittedWritePolicy: admitAccountWritePolicy({
+                    mode: fact.mode, accountScopedWriteV2At: fact.accountScopedWriteV2At ?? null,
+                }) };
+            } catch (cause) {
+                rethrowReviewAccountStorageFailure(cause, signal);
+            }
+        })();
+        if (current.mode !== expected.mode || current.admittedWritePolicy.writeRule !== expected.writePolicy.writeRule) {
+            const code = 'review_comment_encryption_mode_mismatch';
+            throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+        }
     };
     const readResource = async (reviewId: string, options?: ReviewCommentActionExecutionOptions): Promise<ReviewCommentResourceCryptoV1> => {
         const held = await createCredentialedAccountArtifactStore(params.credentials).readForUpdate(reviewId,
@@ -343,7 +375,30 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                 REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [purpose, canonicalInput]),
         };
     };
-    const execute: ReviewCommentActionExecutor = async (actionId, input, options) => {
+    const withAccountContext = async <T>(options: ReviewCommentActionExecutionOptions | undefined,
+        run: (readAccount: () => Promise<ReviewCommentPublicationCryptoContextV1>) => Promise<T>): Promise<T> => {
+        let history: RecoverySelectedResealHistory | null | undefined;
+        let account: Promise<ReviewCommentPublicationCryptoContextV1> | undefined;
+        try {
+            return await run(() => account ??= (async () => {
+                const accountId = resolveAccountId();
+                const storage = await readStorage({ usage: 'identity', ...(options?.signal ? { signal: options.signal } : {}) });
+                history = await storage.readPredecessorHistory?.();
+                options?.signal?.throwIfAborted();
+                return { accountId, mode: storage.mode, material: storage.material, writePolicy: storage.admittedWritePolicy,
+                    ...(history ? { predecessorHistory: history } : {}) };
+            })());
+        } finally {
+            clearRecoverySelectedResealHistory(history);
+        }
+    };
+    const readTransportContext = async (reviewId: string | undefined, options: ReviewCommentActionExecutionOptions | undefined,
+        readAccount: () => Promise<ReviewCommentPublicationCryptoContextV1>): Promise<ReviewCommentTransportContextV1> => {
+        if (!reviewId) return readAccount();
+        const resource = await readResource(reviewId, options);
+        return { accountId: resolveAccountId(), mode: resource.mode, material: null, resource };
+    };
+    const execute: ReviewCommentActionExecutor = (actionId, input, options) => withAccountContext(options, async readAccount => {
         const parsedActionId = ReviewCommentActionIdV1Schema.parse(actionId);
         const parsedInput = asRecord(ReviewCommentActionInputSchemasV1[parsedActionId].parse(input));
         if (parsedActionId === 'reviews.comments.get' || parsedActionId === 'reviews.comments.list'
@@ -352,7 +407,7 @@ export function createCliReviewCommentActionExecutorFromCredentials(
             const assertLogicalIntent = (context: Pick<ReviewCommentTransportContextV1, 'resource' | 'mode'>) => {
                 if (context.resource || context.mode === 'e2ee') assertReviewCommentLogicalIntent(parsedInput, originalPrincipal);
             };
-            const requestTransport = async (request: ReviewCommentTransportRequestV1, writeMode?: 'plain' | 'e2ee') => {
+            const requestTransport = async (request: ReviewCommentTransportRequestV1, writeContext?: ReviewCommentPublicationCryptoContextV1) => {
                 const principal = originalPrincipal?.currentIntent && request.contentCommitment
                     ? { ...originalPrincipal, currentIntent: { ...originalPrincipal.currentIntent,
                         effectBodySha256Base64Url: request.contentCommitment } }
@@ -362,7 +417,7 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                     ...(params.resolvePrincipalSigningContext ? { resolvePrincipalSigningContext: params.resolvePrincipalSigningContext } : {}),
                     assertPrincipalCurrent: async () => { if (originalPrincipal) await params.assertPrincipalCurrent?.(originalPrincipal); },
                 }) : undefined;
-                if (writeMode) await assertWriteMode(writeMode, options?.signal);
+                if (writeContext) await assertWriteStorage(writeContext, options?.signal);
                 return executeReviewCommentHttpRequest({ credentials: params.credentials, request,
                     ...(principalHeader ? { principalHeader } : {}), ...(options?.signal ? { signal: options.signal } : {}) });
             };
@@ -377,13 +432,7 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                         const existing = contexts.get(boundReviewId);
                         if (existing) return existing;
                         const pending = (async () => {
-                            const resource = boundReviewId ? await readResource(boundReviewId, options) : undefined;
-                            const mode = resource?.mode ?? await readMode({ usage: 'identity', ...(options?.signal ? { signal: options.signal } : {}) });
-                            if (mode === 'unknown') throw createActionExecuteFailureError({ ok: false,
-                                errorCode: 'review_comment_encryption_mode_unavailable', error: 'review_comment_encryption_mode_unavailable' });
-                            const accountId = (params.resolveAccountId ?? resolveAccountIdFromToken)(params.credentials.token);
-                            const context = resource ? { accountId, mode, material: null, resource }
-                                : { accountId, mode, material: mode === 'plain' ? null : resolveCliAccountScopedPredecessorMaterial(params.credentials) };
+                            const context = await readTransportContext(boundReviewId, options, readAccount);
                             assertLogicalIntent(context);
                             return context;
                         })();
@@ -395,34 +444,23 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                     ? executeReviewCommentTransportV1({ actionId: 'reviews.comments.get', ...shared })
                     : executeReviewCommentTransportV1({ actionId: 'reviews.comments.list', ...shared });
             }
-            const resource = reviewId ? await readResource(reviewId, options) : undefined;
-            const mode = resource?.mode ?? await readMode({ usage: 'identity', ...(options?.signal ? { signal: options.signal } : {}) });
-            if (mode === 'unknown') throw createActionExecuteFailureError({ ok: false,
-                errorCode: 'review_comment_encryption_mode_unavailable', error: 'review_comment_encryption_mode_unavailable' });
-            if (resource || mode === 'e2ee' || parsedActionId === 'reviews.comments.get' || parsedActionId === 'reviews.comments.list') {
-                const accountId = (params.resolveAccountId ?? resolveAccountIdFromToken)(params.credentials.token);
-                assertLogicalIntent({ resource, mode });
+            const context = await readTransportContext(reviewId, options, readAccount);
+            if (context.resource || context.mode === 'e2ee' || parsedActionId === 'reviews.comments.get' || parsedActionId === 'reviews.comments.list') {
+                assertLogicalIntent(context);
                 return executeReviewCommentTransportV1({
                     actionId: parsedActionId, input: parsedInput,
-                    context: resource ? { accountId, mode, material: null, resource }
-                        : { accountId, mode, material: mode === 'plain' ? null : resolveCliAccountScopedPredecessorMaterial(params.credentials) },
-                    actor: originalPrincipal?.actor ?? { kind: 'user', userId: accountId },
+                    context,
+                    actor: originalPrincipal?.actor ?? { kind: 'user', userId: context.accountId },
                     randomBytes: params.randomBytes ?? ((length) => nodeRandomBytes(length)),
-                    request: request => requestTransport(request,
-                        !resource && request.path === '/v1/reviews/comments/mutations/commit' ? mode : undefined),
+                    request: async request => requestTransport(request,
+                        !context.resource && request.path === '/v1/reviews/comments/mutations/commit' ? await readAccount() : undefined),
                 });
             }
         }
         let requestInput = parsedInput;
         let publicationContext: ReviewCommentPublicationCryptoContextV1 | null = null;
         if (parsedActionId === 'reviews.comments.claimPublicationDispatch') {
-            const mode = await readMode({ usage: 'identity', ...(options?.signal ? { signal: options.signal } : {}) });
-            if (mode === 'unknown') throw createActionExecuteFailureError({ ok: false,
-                errorCode: 'review_comment_encryption_mode_unavailable', error: 'review_comment_encryption_mode_unavailable' });
-            publicationContext = {
-                accountId: (params.resolveAccountId ?? resolveAccountIdFromToken)(params.credentials.token),
-                mode, material: mode === 'plain' ? null : resolveCliAccountScopedPredecessorMaterial(params.credentials),
-            };
+            publicationContext = await readAccount();
             requestInput = asRecord(buildReviewCommentPublicationTransportRequestV1({
                 input: parsedInput as ReviewCommentClaimPublicationDispatchRequestV1,
                 context: publicationContext,
@@ -430,7 +468,7 @@ export function createCliReviewCommentActionExecutorFromCredentials(
             }));
         }
         if (isReviewCommentMutationAction(parsedActionId)) {
-            const accountId = (params.resolveAccountId ?? resolveAccountIdFromToken)(params.credentials.token);
+            const { accountId } = await readAccount();
             const actor = options?.principal?.actor ?? { kind: 'user' as const, userId: accountId };
             requestInput = buildReviewCommentPlainMutationTransportInputV1({
                 accountId,
@@ -454,7 +492,7 @@ export function createCliReviewCommentActionExecutorFromCredentials(
             })
             : undefined;
         if (publicationContext || isReviewCommentMutationAction(parsedActionId)) {
-            await assertWriteMode(publicationContext?.mode ?? 'plain', options?.signal);
+            await assertWriteStorage(publicationContext ?? await readAccount(), options?.signal);
         }
         const output = await executeReviewCommentHttpRequest({
             credentials: params.credentials,
@@ -466,13 +504,13 @@ export function createCliReviewCommentActionExecutorFromCredentials(
             plan: parsedInput as ReviewCommentPublicationPlanV1, context: publicationContext, response: output,
         });
         return ReviewCommentActionOutputSchemasV1[parsedActionId].parse(output);
-    };
-    execute.createBatch = async (items, options) => {
+    });
+    execute.createBatch = (items, options) => withAccountContext(options, async readAccount => {
         if (!items.length) return [];
         let signingContext: Promise<ReviewCommentPrincipalSigningContext> | undefined;
         const resolvePrincipalSigningContext = () => signingContext ??= (
             params.resolvePrincipalSigningContext ?? resolveCliReviewCommentPrincipalSigningContext)();
-        const accountId = (params.resolveAccountId ?? resolveAccountIdFromToken)(params.credentials.token);
+        const accountId = resolveAccountId();
         const contexts = new Map<string | undefined, Promise<ReviewCommentTransportContextV1>>();
         const results: ReviewCommentCreateBatchTransportResultV1[] = [];
         const pendingItems: Array<{ index: number; input: JsonRecord; context: Promise<ReviewCommentTransportContextV1>; actor: ReviewCommentPrincipalHeaderV1['actor'] }> = [];
@@ -483,14 +521,7 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                 const reviewId = item.input.reviewId;
                 let context = contexts.get(reviewId);
                 if (!context) {
-                    context = (async () => {
-                        const resource = reviewId ? await readResource(reviewId, options) : undefined;
-                        const mode = resource?.mode ?? await readMode({ usage: 'identity', ...(options?.signal ? { signal: options.signal } : {}) });
-                        if (mode === 'unknown') throw Object.assign(new Error('review_comment_encryption_mode_unavailable'),
-                            { code: 'review_comment_encryption_mode_unavailable' });
-                        return { accountId, mode, material: resource || mode === 'plain' ? null : resolveCliAccountScopedPredecessorMaterial(params.credentials),
-                            ...(resource ? { resource } : {}) };
-                    })();
+                    context = readTransportContext(reviewId, options, readAccount);
                     contexts.set(reviewId, context);
                 }
                 pendingItems.push({ index, input: asRecord(item.input), context,
@@ -549,9 +580,9 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                 }));
                 const batchItems = signed.flatMap(result => result.ok ? [result.value] : []);
                 if (!batchItems.length) return { items: signed };
-                if (batch.path.endsWith('/commitBatch') && resolved.some(item => !item.context.resource)) {
-                    const mode = resolved.find(item => !item.context.resource)!.context.mode;
-                    await assertWriteMode(mode, options?.signal);
+                if (batch.path.endsWith('/commitBatch') && batch.items.some((request, index) => signed[index]?.ok
+                    && !resolved[request.itemIndex]!.context.resource)) {
+                    await assertWriteStorage(await readAccount(), options?.signal);
                 }
                 const response = await executeReviewCommentHttpRequest({ credentials: params.credentials,
                     request: { method: 'post', path: batch.path, body: { items: batchItems } },
@@ -568,7 +599,7 @@ export function createCliReviewCommentActionExecutorFromCredentials(
         });
         batchResults.forEach((result, index) => { results[resolved[index]!.index] = result; });
         return results;
-    };
+    });
     return execute;
 }
 

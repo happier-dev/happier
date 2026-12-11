@@ -13,7 +13,7 @@ import { projectPath } from '@/projectPath';
 import { resolvePackagedRuntimeProjectRoots } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
 import {
   buildSessionRunnerRespawnDescriptorV1FromSpawnOptions,
-  buildSpawnSessionOptionsFromRespawnDescriptorV1,
+  restoreSpawnSessionOptionsFromRespawnDescriptor,
   SessionRunnerRespawnDescriptorV1Schema,
 } from './processSupervision/sessionRunnerRespawnDescriptor';
 import { extractResumeIdFromCommand } from './sessions/extractResumeIdFromCommand';
@@ -131,15 +131,14 @@ export function hasAuthorityRestorationMarker(marker: DaemonSessionMarker): bool
  * runtime snapshot, and the Agent's resume id. `null` when the marker cannot be restored
  * (unreadable resume binding, or a descriptor that does not round-trip).
  */
-export function restoreMarkerSpawnOptions(params: Readonly<{
+export async function restoreMarkerSpawnOptions(params: Readonly<{
   marker: DaemonSessionMarker;
   /** The runner's command line (live process, or the marker's record of it). */
   command?: string;
   deviceLocalSecretStorage?: DeviceLocalSecretStorage;
-  encryptionMaterial?: NonNullable<StoredCredentials['encryption']>;
-}>): Readonly<{ spawnOptions?: SpawnSessionOptions; vendorResumeId?: string }> | null {
+  credentials?: StoredCredentials | null;
+}>): Promise<Readonly<{ spawnOptions?: SpawnSessionOptions; vendorResumeId?: string }> | null> {
   const { marker } = params;
-  const encryptionMaterial = params.encryptionMaterial;
   const respawnParsed = SessionRunnerRespawnDescriptorV1Schema.safeParse(marker.respawn);
   if (marker.respawn !== undefined && !respawnParsed.success) return null;
   const persistedMetadata = marker.metadata && typeof marker.metadata === 'object' && !Array.isArray(marker.metadata)
@@ -162,13 +161,13 @@ export function restoreMarkerSpawnOptions(params: Readonly<{
   let spawnOptions: SpawnSessionOptions | undefined;
   let vendorResumeId = commandVendorResumeId;
   if (respawnParsed.success) {
-    const restoredSpawnOptions = buildSpawnSessionOptionsFromRespawnDescriptorV1(
+    const restoredSpawnOptions = await restoreSpawnSessionOptionsFromRespawnDescriptor(
       respawnParsed.data,
       {
         ...(params.deviceLocalSecretStorage
           ? { deviceLocalSecretStorage: params.deviceLocalSecretStorage }
           : {}),
-        ...(encryptionMaterial ? { encryptionMaterial } : {}),
+        credentials: params.credentials,
       },
     );
     const runtimeSnapshot = resolveSessionRuntimeSnapshot({
@@ -191,7 +190,7 @@ export function restoreMarkerSpawnOptions(params: Readonly<{
   return { ...(spawnOptions ? { spawnOptions } : {}), ...(vendorResumeId ? { vendorResumeId } : {}) };
 }
 
-export function adoptSessionsFromMarkers(params: {
+export async function adoptSessionsFromMarkers(params: {
   markers: DaemonSessionMarker[];
   happyProcesses: HappyProcessInfo[];
   trackedSessionsByKey: TrackedSessionMap;
@@ -199,14 +198,13 @@ export function adoptSessionsFromMarkers(params: {
   deviceLocalSecretStorage?: DeviceLocalSecretStorage;
   processIdentityByPid: ReadonlyMap<number, LocalServiceProcessFact>;
   readProcessInstanceFingerprintFn?: (pid: number, expected: string) => string | null;
-}): { adopted: number; eligible: number } {
+}): Promise<{ adopted: number; eligible: number }> {
   const happyPidToType = new Map(params.happyProcesses.map((p) => [p.pid, p.type] as const));
   const happyPidToProcess = new Map(params.happyProcesses.map((p) => [p.pid, p] as const));
   const happyPidToCommandHash = new Map([...params.processIdentityByPid.values()]
     .filter((identity) => Boolean(identity.command))
     .map((identity) => [identity.pid, hashProcessCommand(identity.command)] as const));
   const happyPidToCommand = new Map(params.happyProcesses.map((p) => [p.pid, p.command] as const));
-  const encryptionMaterial = params.credentials?.encryption ?? undefined;
 
   let adopted = 0;
   let eligible = 0;
@@ -294,11 +292,11 @@ export function adoptSessionsFromMarkers(params: {
       continue;
     }
 
-    const restored = restoreMarkerSpawnOptions({
+    const restored = await restoreMarkerSpawnOptions({
       marker,
       command: currentCommand,
       ...(params.deviceLocalSecretStorage ? { deviceLocalSecretStorage: params.deviceLocalSecretStorage } : {}),
-      ...(encryptionMaterial ? { encryptionMaterial } : {}),
+      credentials: params.credentials,
     });
     if (!restored) continue;
     const { spawnOptions, vendorResumeId } = restored;

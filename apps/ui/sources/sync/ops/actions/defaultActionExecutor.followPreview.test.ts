@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -136,7 +137,7 @@ it.each(['cold', 'newer-row', 'provenance-filter'] as const)('settles Matching f
     if (base.ownerMetadata?.t !== 'plain') throw new Error('Expected the canonical plaintext fixture owner envelope');
     const [metadata] = await cipher.encrypt([JSON.parse(base.metadata)]);
     const row = { ...base, ownerAccountId: 'alice', origin: { kind: 'none' as const }, encryptionMode: 'e2ee' as const, metadata: encodeBase64(metadata!, 'base64'),
-        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: base.ownerMetadata.v,
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata: base.ownerMetadata.v,
             material: material.material, randomBytes: length => new Uint8Array(length).fill(3) }),
         dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64') };
     homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [] } });

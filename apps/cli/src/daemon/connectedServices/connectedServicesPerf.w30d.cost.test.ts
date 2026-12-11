@@ -1,3 +1,4 @@
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import {
   buildConnectedServiceCredentialRecord,
   buildProviderAccountUsageRecordId,
@@ -99,7 +100,7 @@ describe('connected services CLI/daemon performance cost contracts (W30-D)', () 
     let resolveCalls = 0;
     const readRecordCalls = new Map<string, number>();
     const usageIdentityCalls = new Map<string, number>();
-    const encryptionModeCalls = vi.fn(async () => 'plain' as const);
+    const encryptionModeCalls = vi.fn(createAccountEncryptionCurrentnessRequestFixture({ token: 'token', encryption: null }));
 
     const store = createProviderAccountUsageStore();
     const hydrationPromise = hydrateProviderAccountUsageStoreFromCurrentSources({
@@ -132,7 +133,7 @@ describe('connected services CLI/daemon performance cost contracts (W30-D)', () 
         return { providerId: match.providerId };
       },
       api: {
-        getAccountEncryptionMode: encryptionModeCalls,
+        currentnessRequest: encryptionModeCalls,
         readProviderAccountUsageRecord: async ({ recordId }) => {
           readRecordCalls.set(recordId, (readRecordCalls.get(recordId) ?? 0) + 1);
           const snap = snapshotsByRecordId.get(recordId)!;

@@ -1,3 +1,5 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { describe, expect, it, vi } from 'vitest';
 import { createStore } from 'zustand/vanilla';
 import { ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema, buildProjectAccountRowPhysicalKeyV1, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -5,6 +7,7 @@ import { setProjectVisibilityV1 } from '@happier-dev/protocol/projects/projectVi
 import { createProjectAccountRowsDomain, type ProjectAccountRowsDomain } from '@/sync/store/domains/projectAccountRows';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { createProjectAccountRowsSync } from '@/sync/engine/projects/projectAccountRowsSync';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createUiProjectAccountRowsClient } from './projectAccountRowsClient';
 
 const store = createStore<ProjectAccountRowsDomain>()((set, get) => createProjectAccountRowsDomain({ set, get }));
@@ -22,7 +25,7 @@ describe('Project rows Actions for the app Account', () => {
   it('read the app owner held rows (row-level hints included) and never re-open rows through a second reader', async () => {
     const scope = { serverId: 'home-a', accountId: 'account-a' };
     store.getState().clearProjectAccountRowsScope(); store.getState().activateProjectAccountRowsScope(scope);
-    const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(3) },
+    const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(3) },
       randomBytes: length => new Uint8Array(length).fill(4) });
     let opens = 0;
     const counted = { ...cipher, open: (...args: Parameters<typeof cipher.open>) => { opens++; return cipher.open(...args); } };
@@ -86,6 +89,7 @@ describe('Project visibility through the real UI row transport and store', () =>
       assertCurrent: () => { if (!current) throw new Error('retired'); },
       resolveAccountEncryption: async () => ({ accountMode: 'plain' as const, encryption: null }),
       request: async (path, init) => {
+        if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) return Response.json(createPlainAccountEncryptionCurrentnessFixture());
         expect(init?.signal).toBe(signal);
         operations.push(path);
         const body: unknown = JSON.parse(String(init?.body));
@@ -124,6 +128,7 @@ describe('Project visibility through the real UI row transport and store', () =>
     const client = createUiProjectAccountRowsClient({ ...scope, credentials: { token: 'plain-token' }, assertCurrent: () => {},
       resolveAccountEncryption: async () => ({ accountMode: 'plain' as const, encryption: null }),
       request: async path => {
+        if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) return Response.json(createPlainAccountEncryptionCurrentnessFixture());
         if (path.endsWith('/list')) return new Response(JSON.stringify({ status: 'listed', coverage: 'complete', rows: [{ key, revision: 0,
           content: { t: 'plain', v: { key, value: { id: 'ref', serverId: scope.serverId, machineId: 'machine', rootPath: '/repo', createdAtMs: 1 } } } }] }));
         abort.abort(); throw new DOMException('Request aborted after issuance', 'AbortError');
@@ -145,6 +150,7 @@ describe('Project visibility through the real UI row transport and store', () =>
     const client = createUiProjectAccountRowsClient({ ...scope, credentials: { token: 'plain-token' }, assertCurrent: () => {},
       resolveAccountEncryption: async () => ({ accountMode: 'plain' as const, encryption: null }),
       request: async (path, init) => {
+        if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) return Response.json(createPlainAccountEncryptionCurrentnessFixture());
         if (path.endsWith('/list')) return new Response(JSON.stringify({ status: 'listed', coverage: 'complete', rows: [...rows.values()] }));
         const input = ProjectAccountRowMutationRequestV1Schema.parse(JSON.parse(String(init?.body)));
         for (const mutation of input.mutations) {
@@ -191,8 +197,9 @@ describe('Project visibility through the real UI row transport and store', () =>
       workspaceRefs: [{ ...ref, lastOpenedAtMs: 111 }], organizations: [], relationships: [], revisionsByPhysicalKey: {} });
     const client = createUiProjectAccountRowsClient({ ...scope, credentials: { token: 'plain-token' }, assertCurrent: () => {},
       resolveAccountEncryption: async () => ({ accountMode: 'plain' as const, encryption: null }),
-      request: async () => new Response(JSON.stringify({ status: 'listed', coverage: 'complete',
-        rows: [{ key, revision: 0, content: { t: 'plain', v: { key, value: ref } } }] })),
+      request: async path => path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1
+        ? Response.json(createPlainAccountEncryptionCurrentnessFixture())
+        : Response.json({ status: 'listed', coverage: 'complete', rows: [{ key, revision: 0, content: { t: 'plain', v: { key, value: ref } } }] }),
     });
     expect((await client.read()).workspaceRefs[0]?.lastOpenedAtMs).toBe(111);
     expect(store.getState().projectAccountRows?.workspaceRefs[0]?.lastOpenedAtMs).toBe(111);
@@ -208,6 +215,7 @@ describe('Project visibility through the real UI row transport and store', () =>
       assertCurrent: () => {}, resolveAccountEncryption: async () => ({ accountMode: 'plain' as const, encryption: null }),
       // HTTP is the genuine external boundary. Cipher, CAS intent and store stay real.
       request: async (path, init) => {
+        if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) return Response.json(createPlainAccountEncryptionCurrentnessFixture());
         if (path.endsWith('/list')) return new Response(JSON.stringify({ status: 'listed', coverage: 'complete', rows: [row] }));
         if (path.endsWith('/read')) {
           expect(ProjectAccountRowReadRequestV1Schema.parse(JSON.parse(String(init?.body))).key).toEqual(key);

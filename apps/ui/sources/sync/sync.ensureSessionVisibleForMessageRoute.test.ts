@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import * as React from 'react';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
@@ -513,6 +514,7 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
                         return writer.getSessionEncryption(sessionId)!.encryptRaw(JSON.parse(plain.metadata));
                     })(),
                     ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                         material: resolveAccountScopedCryptoMaterialFromCredentials(credentials),
                         ownerMetadata: plain.ownerMetadata!.t === 'plain' ? plain.ownerMetadata!.v : { v: 1 },
                         randomBytes: length => new Uint8Array(length).fill(3),

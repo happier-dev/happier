@@ -12,7 +12,9 @@ import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js"
 import type { PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 
 import { StoredJsonContentEnvelopeSchema } from '../storage/storedJsonContentEnvelope.js';
-import type { AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { ProviderAccountUsageReadErrorV1 } from './providerAccountUsagePrimitives.js';
+import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
+import type { AccountScopedContentCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import {
   ConnectedServiceAuthGroupIdSchema,
   ConnectedServiceCredentialHealthV1Schema,
@@ -25,6 +27,7 @@ import {
   ProviderAccountUsageRecordWriteV1Schema,
   ProviderAccountUsageSnapshotV1Schema,
   openProviderAccountUsageEncryptedContentV4,
+  hasProviderAccountUsageEncryptedContentPurposeV4,
   projectProviderAccountUsageSnapshotToQuotaFieldsV1,
   type ProviderAccountUsageSnapshotV1,
 } from './accountUsage.js';
@@ -400,7 +403,9 @@ export function openQualifiedConnectedAccountQuotaResponseV4(
   params: Readonly<{
     response: QualifiedConnectedAccountQuotaResponseV4;
     expectedRef: QualifiedConnectedAccountRef;
-    material?: AccountScopedCryptoMaterial | null;
+    material?: AccountScopedContentCryptoMaterial | null;
+    predecessorHistory?: RecoverySelectedResealHistory | null;
+    requireDecryptable?: true;
   }>,
 ): QualifiedConnectedAccountQuotaSnapshotV4 | null {
   const response =
@@ -429,8 +434,13 @@ export function openQualifiedConnectedAccountQuotaResponseV4(
   if (!params.material) return null;
   const snapshot = openProviderAccountUsageEncryptedContentV4({
     material: params.material,
+    predecessorHistory: params.predecessorHistory,
     content: response.data.content,
   });
+  if (!snapshot && params.requireDecryptable) {
+    throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable',
+      hasProviderAccountUsageEncryptedContentPurposeV4(response.data.content));
+  }
   if (
     !snapshot
     || snapshot.recordId

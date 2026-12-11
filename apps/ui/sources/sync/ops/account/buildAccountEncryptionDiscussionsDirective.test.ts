@@ -2,7 +2,6 @@ import { makeSignedAccountResourceRecipient, saveAccountResourceRecipientTestHom
 import { describe, expect, it } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { DiscussionAccountEncryptionInventoryV1Schema } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import { Encryption } from '@/sync/encryption/encryption';
@@ -16,9 +15,6 @@ async function prepareDiscussionTransitionTarget() {
     const homeId = 'srv_discussion_conversion_test';
     const accountId = 'owner';
     const encryption = await Encryption.create(recoverySecret);
-    if (!pqcWriterActivationEnabled) {
-        return { encryption, scope: { scope: { serverId: 'home', accountId }, isCurrent: () => true } };
-    }
     const serverId = await saveAccountResourceRecipientTestHome(homeId);
     const { verified } = await makeSignedAccountResourceRecipient({ homeId, accountId, recoverySecret });
     return { encryption, targetAccountRecipient: verified, scope: { scope: { serverId, accountId }, isCurrent: () => true } };
@@ -42,7 +38,7 @@ describe('Account Discussion conversion client', () => {
             sourceEncryption: null, targetEncryption: encryption, targetAccountRecipient, scope });
         const converted = encrypted.items[0]!;
         expect(readEncryptedDataKeyEnvelopeV1Base64Tag(converted.dataEncryptionKey))
-            .toBe(pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG);
+            .toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
         const [change] = converted.messages[0]!.reactions ?? [];
         expect(change?.expected).toEqual(source);
         expect(change?.replacement).toMatchObject({ targetKind: 'discussion_message', targetId: 'message', actorId: 'teammate',

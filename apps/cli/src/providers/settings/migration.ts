@@ -146,6 +146,7 @@ async function prepareCapturedLegacyProfileMigrationSource(params: Readonly<{
       try {
         mutation = await prepareProfileEnvironmentVariableSavedSecretPromotionForOperation({ credentials: params.credentials, accountId,
           accountMode: source.mode, rawSettings: source.raw, expectedSettingsVersion: source.version, source: selected,
+          writePolicy: source.writePolicy, material: source.material,
           profileCatalog: capturedCatalog, artifactsById,
           referenceCatalogs: referenceCatalogs.catalogs,
           referenceCensus: { accountMode: source.mode, profileTransferRevision: catalog.controlRevision,
@@ -218,7 +219,7 @@ async function commitActiveMigrationSource(input: Readonly<{
       secretBindings: Object.hasOwn(bindings, record.id) ? Reflect.get(bindings, record.id) : {},
     });
     if (!isDeepStrictEqual(record, nextRecord)) mutations.push({ id: record.id, operation: 'update', expectedRevision: revision,
-      content: sealProfileRecordContentV1({ mode: captured.source.mode, material: captured.source.material, record: nextRecord }),
+      content: sealProfileRecordContentV1({ mode: captured.source.mode, material: captured.source.material, writePolicy: captured.source.writePolicy, record: nextRecord }),
       // Artifact records are excluded above; this conversion only carries private bindings.
       referencedSavedSecretIds: [...new Set(Object.values(resolveEffectiveProfileSecretBindingsV1({}, nextRecord.secretBindings)))],
       artifactRevision: null });
@@ -250,11 +251,11 @@ async function commitActiveMigrationSource(input: Readonly<{
   };
   const providerMutation = { expectedRevision: captured.providerCatalog.revision,
     ...(captured.providerCatalog.revision === 'absent' ? { sourceSettingsVersion: captured.source.version } : {}),
-    content: sealProviderConnectionsContentV1({ mode: captured.source.mode, material: captured.source.material, catalog: nextProviderCatalog }),
+    content: sealProviderConnectionsContentV1({ mode: captured.source.mode, material: captured.source.material, writePolicy: captured.source.writePolicy, catalog: nextProviderCatalog }),
     referencedSavedSecretIds: [...new Set(providerReferences)], savedSecretRevisions: revisionsFor(providerReferences) };
   const result = await replaceAccountSettingsV2RawForOwnerCutover({ credentials: input.credentials,
     expectedVersion: captured.source.version, envelopeKind: captured.source.envelopeKind, raw: nextSettings,
-    deps: { ...input.deps, resolveAccountEncryptionMode: async () => captured.source.mode,
+    deps: { ...input.deps, resolveAccountSettingsWriteAuthority: async () => captured.source,
       updateSettings: async ({ expectedVersion, content }) => {
         captured.store.assertCurrent();
         captured.providerStore.assertCurrent();

@@ -945,7 +945,7 @@ describe('managed catalog original Account transport', () => {
       return { ok: true, result: createExternalActionDaemonDispatchResponse(result.prepared) };
     } }) });
     if (surface === 'voice' || kind === 'plan' || 'rerunSetup' in scenario) {
-      const content = prepareAccountSettingsV2Content({ credentials: software.credentials, envelopeKind: mode === 'e2ee' ? 'encrypted' : 'plain',
+      const content = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: software.credentials, envelopeKind: mode === 'e2ee' ? 'encrypted' : 'plain',
         raw: { ...(surface === 'voice' ? { voice: { ...settingsDefaults.voice, canApproveRequests: true } } : {}),
           ...(kind === 'plan' ? { actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
             actions: { [SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan.action]: { approvalRequiredSurfaces: ['agent'] } } }) } : {}),
@@ -2637,7 +2637,7 @@ describe('managed catalog original Account transport', () => {
     const installedCredentials: StoredCredentials = { token: await createAccountTokenForTests(account.id,
       { kind: 'terminal', authority: 'account_automation' }),
       encryption: machineKey && publicKey ? { type: 'dataKey', machineKey, publicKey } : null };
-    const settingsContent = prepareAccountSettingsV2Content({ credentials: installedCredentials,
+    const settingsContent = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: installedCredentials,
       raw: { actionsSettingsV1: logsPolicy }, envelopeKind: mode === 'plain' ? 'plain' : 'encrypted' });
     const serverUrl = 'https://logs-account-home.example';
     const uiServerId = await home.addHome({ name: 'Logs Account', serverUrl, serverIdentityId: homeId,
@@ -3101,7 +3101,7 @@ describe('managed catalog original Account transport', () => {
       restoreHttp = installAxiosFastifyAdapter({ app, origin: serverUrl });
       const written = await app.inject({ method: 'POST', url: '/v2/account/settings',
         headers: { authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
-        payload: { expectedVersion: 0, content: prepareAccountSettingsV2Content({ credentials: installedCredentials,
+        payload: { expectedVersion: 0, content: prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: installedCredentials,
           raw: {}, envelopeKind: mode === 'plain' ? 'plain' : 'encrypted' }) } });
       expect(written.statusCode, written.body).toBe(200);
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {

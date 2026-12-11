@@ -8,7 +8,7 @@ import { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, ProfileRowsListRespons
   parseProfileRecordForMutationV1,
   PROFILE_PROVIDER_CONVERSION_ROUTE_V1, ProfileProviderConversionMutationV1Schema, ProfileProviderConversionResponseV1Schema,
   type ProfileProviderConversionMutationV1, type ProfileRecordV1, type ProfileRowMutationV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { StoredCredentials } from '@/persistence';
@@ -98,7 +98,7 @@ function createCapturedCliProfileStore(input: Readonly<{
   };
   const readStorageContext = async (usage: 'identity' | 'fresh-authority' = 'fresh-authority') => {
     await verifyCurrent();
-    const context = await resolveCliAccountStorageContext({ credentials: input.credentials, serverBaseUrl: base, usage,
+    const context = await resolveCliAccountContentStorageContext({ credentials: input.credentials, serverBaseUrl: base, usage,
       signal: input.signal, shouldContinue: () => {
         assertCurrent();
         return true;
@@ -162,16 +162,16 @@ function createCapturedCliProfileStore(input: Readonly<{
   const readSourceSnapshot = async (admitted?: Awaited<ReturnType<typeof readStorageContext>>) => {
     const context = admitted ?? await readStorageContext();
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
-      resolveAccountEncryptionMode: async () => context.mode,
+      resolveAccountSettingsWriteAuthority: async () => ({ mode: context.mode, writePolicy: context.admittedWritePolicy }),
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
     } });
     await verifyCurrent();
-    return { ...source, ...context };
+    return { ...source, ...context, writePolicy: context.admittedWritePolicy };
   };
   const sealSettingsCleanup = (source: Awaited<ReturnType<typeof readSourceSnapshot>>, raw: Readonly<Record<string, unknown>>) => ({
     expectedSettingsVersion: source.version,
     nextSettings: source.mode === 'plain' ? { t: 'plain' as const, v: raw } : { t: 'encrypted' as const,
-      c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: source.material, payload: raw,
+      c: sealAccountScopedBlobCiphertext({ writePolicy: source.writePolicy, kind: 'account_settings', material: source.material, payload: raw,
         randomBytes: (length) => new Uint8Array(randomBytes(length)) }) },
   });
   const readCatalog = async () => {
@@ -199,7 +199,7 @@ function createCapturedCliProfileStore(input: Readonly<{
       const context = await readStorageContext();
       const response = await replaceAccountSettingsV2RawForOwnerCutover({ credentials: input.credentials, ...value,
         envelopeKind: context.mode === 'plain' ? 'plain' : 'encrypted', signal: input.signal, deps: {
-          resolveAccountEncryptionMode: async () => context.mode,
+          resolveAccountSettingsWriteAuthority: async () => ({ mode: context.mode, writePolicy: context.admittedWritePolicy }),
           updateSettings: async mutation => AccountSettingsV2UpdateResponseSchema.parse(await request('/v2/account/settings', mutation)),
         } });
       return response.success ? { status: 'applied' as const, settingsVersion: response.version }
@@ -286,7 +286,7 @@ function createCapturedCliProfileStore(input: Readonly<{
         await verifyCurrent();
       }
       return await mutateRecord({ id: record.id, operation: value.operation, expectedRevision: value.expectedRevision,
-        content: sealProfileRecordContentV1({ ...context, record }),
+        content: sealProfileRecordContentV1({ ...context, writePolicy: context.admittedWritePolicy, record }),
         referencedSavedSecretIds, savedSecretRevisions,
         artifactRevision: artifactId && artifact?.revision ? { artifactId,
           headerVersion: artifact.revision.headerVersion, bodyVersion: artifact.revision.bodyVersion } : null,

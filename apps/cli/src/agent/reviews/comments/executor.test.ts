@@ -5,7 +5,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { encryptWithDataKey, encodeBase64 } from '@/api/encryption';
 import { sealReviewCommentSensitiveEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
-import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, resolveAccountContentSecretKey, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactHeaderV1Schema, ReviewArtifactBodyV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 
@@ -34,9 +38,14 @@ import {
 
 const axiosPostMock = vi.mocked(axios.post);
 
+const fixtureAccountStorage = (mode: 'plain' | 'e2ee', material: AccountScopedContentCryptoMaterial | null = null) => ({
+    mode, material, admittedWritePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+});
+const e2eeMaterial = { type: 'legacy' as const, secret: new Uint8Array(32).fill(5) };
+
 const plainEventStorageParams = {
     resolveAccountId: () => 'account-1',
-    resolveAccountEncryptionMode: async () => 'plain' as const,
+    resolveAccountStorage: async () => fixtureAccountStorage('plain'),
 };
 
 vi.mock('axios', () => ({
@@ -138,8 +147,8 @@ function settlementResponseFor(body: unknown): unknown {
 
 describe('createCliReviewCommentActionExecutorFromCredentials', () => {
     it('retains the server refusal reason and request reference through the RPC adapter', async () => {
-        vi.mocked(axios.get).mockResolvedValueOnce({ status: 200, data: { mode: 'plain', updatedAt: 1 } })
-            .mockResolvedValueOnce({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+        vi.mocked(axios.get).mockResolvedValueOnce({ status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) })
+            .mockResolvedValueOnce({ status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) });
         axiosPostMock.mockResolvedValueOnce({ status: 403, data: {
             error: 'review_comment_permission_denied', message: 'Review Edit access is required to publish findings',
             requestId: 'review-request-1',
@@ -154,8 +163,8 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
     });
 
     it('carries a typed transport refusal intact through the RPC adapter', async () => {
-        vi.mocked(axios.get).mockResolvedValueOnce({ status: 200, data: { mode: 'plain', updatedAt: 1 } })
-            .mockResolvedValueOnce({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+        vi.mocked(axios.get).mockResolvedValueOnce({ status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) })
+            .mockResolvedValueOnce({ status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) });
         const failure = { ok: false as const, errorCode: 'review_comment_permission_denied', error: 'Review Edit access is required',
             requestId: 'review-request-2', details: { reviewId: 'review-1' }, effectAttempted: false,
             failureCause: { phase: 'review.transport', errorClass: 'HttpStatusError', errorCode: 'review_comment_permission_denied', httpStatus: 403 } } satisfies ActionExecuteFailure;
@@ -184,6 +193,7 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
+        vi.mocked(axios.get).mockReset();
     });
 
     it.each([true, false])('reads shared Review content through the admitted Artifact codec (explicit Review scope: %s)', async scoped => {
@@ -214,7 +224,7 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
         });
         try {
             const execute = createCliReviewCommentActionExecutorFromCredentials({ credentials, resolveAccountId: () => 'recipient',
-                resolveAccountEncryptionMode: async () => { throw new Error('Comment reads use the admitted resource mode'); } });
+                resolveAccountStorage: async () => { throw new Error('Comment reads use the admitted resource mode'); } });
             await expect(execute('reviews.comments.get', { commentId: source.id, ...(scoped ? { reviewId: source.reviewId } : {}) }))
                 .resolves.toEqual({ comment: source });
             expect(reads).toEqual(scoped
@@ -232,7 +242,7 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
             threadId: 'private-comment', transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 };
         const { structural, sensitive } = splitReviewCommentV1(comment);
         const sensitiveEnvelope = sealReviewCommentSensitiveEnvelopeV1({
-            structural, sensitive, mode: 'e2ee', material: original, randomBytes: size => new Uint8Array(size).fill(23),
+            structural, sensitive, mode: 'e2ee', material: original, writePolicy: fixtureAccountStorage('e2ee').admittedWritePolicy, randomBytes: size => new Uint8Array(size).fill(23),
         });
         vi.mocked(axios.get).mockReset().mockResolvedValue({ status: 200, data: { comment: { v: 1, structural, sensitiveEnvelope } } });
         const execute = createCliReviewCommentActionExecutorFromCredentials({
@@ -240,7 +250,10 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
                 type: 'legacy', secret: new Uint8Array(32).fill(29), recoveryLocator: new Uint8Array(32).fill(31),
                 legacyContentKey: resolveAccountContentSecretKey(original),
             } },
-            resolveAccountId: () => 'owner', resolveAccountEncryptionMode: async () => 'e2ee',
+            resolveAccountId: () => 'owner', resolveAccountStorage: async () => fixtureAccountStorage('e2ee', rotation === 'before' ? original : {
+                type: 'dataKey', machineKey: resolveAccountContentSecretKey(original), predecessorReadOnly: true,
+                contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(29)),
+            }),
         });
         try {
             await expect(execute('reviews.comments.get', { commentId: comment.id })).resolves.toMatchObject({ comment: { body: comment.body } });
@@ -249,7 +262,15 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
         }
     });
 
-    it('creates an E2EE comment through authorized structure and sealed content without leaking sensitive HTTP bytes', async () => {
+    it.each([null, 100])('creates an E2EE comment in the frame admitted by Home (%s) without leaking sensitive HTTP bytes', async accountScopedWriteV2At => {
+        const secret = new Uint8Array(32).fill(5);
+        const material = { type: 'legacy' as const, secret, contentRoot: deriveAccountContentRootV2(secret) };
+        const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material });
+        const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', version: 1,
+            signingKeyFingerprint: 'signing', accountScopedWriteV2At,
+            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint) });
+        vi.mocked(axios.get).mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/currentness')
+            ? currentness : { mode: currentness.mode, updatedAt: currentness.updatedAt } }));
         const input = {
             projectId: 'project-1', anchor: publicationPlan.entries[0]!.anchor,
             snapshot: publicationPlan.entries[0]!.snapshot, body: publicationPlan.entries[0]!.body,
@@ -274,15 +295,19 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
                         event: { clientMutationId: input.clientMutationId } } }], replayed: false, failed: [] } };
             }
             const request = ReviewCommentCommitMutationRequestV1Schema.parse(body);
-            const stored = { v: 1 as const, structural, sensitiveEnvelope: request.records[0]!.sensitiveEnvelope };
-            expect(openStoredReviewCommentV1({ stored, mode: 'e2ee', material: {
-                type: 'legacy', secret: new Uint8Array(32).fill(5),
-            } })).toMatchObject({ status: 'available', comment: { body: input.body, metadata: input.metadata } });
+            const { sensitiveEnvelope, eventEnvelope } = request.records[0]!;
+            for (const envelope of [sensitiveEnvelope, eventEnvelope]) {
+                expect(envelope?.t).toBe('encrypted');
+                expect(envelope?.t === 'encrypted' && envelope.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)).toBe(accountScopedWriteV2At !== null);
+            }
+            const stored = { v: 1 as const, structural, sensitiveEnvelope };
+            expect(openStoredReviewCommentV1({ stored, mode: 'e2ee', material }))
+                .toMatchObject({ status: 'available', comment: { body: input.body, metadata: input.metadata } });
             return { status: 200, data: { v: 1, comments: [stored], replayed: false, failed: [] } };
         });
         const executor = createCliReviewCommentActionExecutorFromCredentials({
-            credentials: { token: 'token-1', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(5) } },
-            resolveAccountId: () => 'account-1', resolveAccountEncryptionMode: async () => 'e2ee',
+            credentials: { token: 'token-1', encryption: { type: 'legacy', secret } },
+            resolveAccountId: () => 'account-1',
         });
         const result = ReviewCommentActionOutputSchemasV1['reviews.comments.create'].parse(await executor('reviews.comments.create', input));
         // Create omitted optional evidence; the canonical sensitive mutation
@@ -313,7 +338,7 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
         const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
         const executor = createCliReviewCommentActionExecutorFromCredentials({
             credentials: { token: 'token-1', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(5) } },
-            resolveAccountId: () => 'account-1', resolveAccountEncryptionMode: async () => 'e2ee',
+            resolveAccountId: () => 'account-1', resolveAccountStorage: async () => fixtureAccountStorage('e2ee', e2eeMaterial),
             resolvePrincipalSigningContext: async () => ({ machineId: 'machine-1', installationId: 'installation-1',
                 privateKeyBase64Url: Buffer.from(keys.secretKey).toString('base64url') }),
             assertPrincipalCurrent: (observed) => {
@@ -440,7 +465,7 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
         const executor = createCliReviewCommentActionExecutorFromCredentials({
             credentials: { token: 'token-1', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(5) } },
             resolveAccountId: () => 'account-1',
-            resolveAccountEncryptionMode: async () => 'e2ee',
+            resolveAccountStorage: async () => fixtureAccountStorage('e2ee', e2eeMaterial),
         });
         await executor('reviews.comments.claimPublicationDispatch', {
             target: {
@@ -477,7 +502,7 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
         const executor = createCliReviewCommentActionExecutorFromCredentials({
             credentials: { token: 'token-1', encryption: null },
             resolveAccountId: () => 'account-1',
-            resolveAccountEncryptionMode: async () => 'e2ee',
+            resolveAccountStorage: async () => fixtureAccountStorage('e2ee'),
         });
         await expect(executor('reviews.comments.claimPublicationDispatch', {
             target: {
@@ -756,16 +781,16 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
     it('dispatches a plaintext-Account publication claim opaquely and without an event-envelope mutation', async () => {
         axiosPostMock.mockImplementationOnce(async (_url, body) => ({ status: 200, data: dispatchResponseFor(body) }));
         // The Account mode now decides the claim encoding, so it must be resolved before the POST.
-        const resolveAccountEncryptionMode = vi.fn(async () => 'plain' as const);
+        const resolveAccountStorage = vi.fn(async () => fixtureAccountStorage('plain'));
         const executor = createCliReviewCommentActionExecutorFromCredentials({
             credentials: { token: 'token-1', encryption: null },
             resolveAccountId: () => 'account-1',
-            resolveAccountEncryptionMode,
+            resolveAccountStorage,
         });
 
         const claim = await executor('reviews.comments.claimPublicationDispatch', publicationPlan);
 
-        expect(resolveAccountEncryptionMode.mock.calls).toEqual([
+        expect(resolveAccountStorage.mock.calls).toEqual([
             [{ usage: 'identity' }], [{ usage: 'fresh-authority' }],
         ]);
         expect(axiosPostMock).toHaveBeenCalledTimes(1);
@@ -807,7 +832,7 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
         const executor = createCliReviewCommentActionExecutorFromCredentials({
             credentials: { token: 'token-1', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(5) } },
             resolveAccountId: () => 'account-1',
-            resolveAccountEncryptionMode: async () => 'e2ee',
+            resolveAccountStorage: async () => fixtureAccountStorage('e2ee', e2eeMaterial),
         });
 
         const claim = await executor(
@@ -876,7 +901,7 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
         const executor = createCliReviewCommentActionExecutorFromCredentials({
             credentials: { token: 'token-1', encryption: null },
             resolveAccountId: () => 'account-1',
-            resolveAccountEncryptionMode: async () => 'plain',
+            resolveAccountStorage: async () => fixtureAccountStorage('plain'),
         });
 
         await expect(executor('reviews.comments.claimPublicationDispatch', publicationPlan))
@@ -888,7 +913,7 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
         const executor = createCliReviewCommentActionExecutorFromCredentials({
             credentials: { token: 'token-1', encryption: null },
             resolveAccountId: () => 'account-1',
-            resolveAccountEncryptionMode: async () => 'e2ee',
+            resolveAccountStorage: async () => fixtureAccountStorage('e2ee'),
         });
 
         await expect(executor('reviews.comments.create', {

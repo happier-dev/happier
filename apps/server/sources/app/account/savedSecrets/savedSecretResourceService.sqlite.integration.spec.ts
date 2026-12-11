@@ -5,8 +5,6 @@ import {
     promotePersonalSavedSecretReference,
     sealEncryptedDataKeyEnvelopeV1,
     sealSavedSecretResourceStoredContentV1,
-    signAccountContentKeyBindingV1,
-    verifyAccountContentKeyBindingV1,
 } from "@happier-dev/protocol";
 import { buildConnectedServicesAccountChangeV1 } from "@happier-dev/protocol/changes";
 import tweetnacl from "tweetnacl";
@@ -14,11 +12,14 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { getActivePrismaRuntime } from "@/storage/prisma";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { openPlainAccountSettingsDbValue } from "@/app/encryption/accountSettingsStorage";
 import * as accountCurrentness from "@/app/encryption/accountContentKeyAdmission";
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
+import { createSavedSecretWriteRecipient, SAVED_SECRET_FIXTURE_DATA_KEY } from "@/testkit/savedSecretWriteRecipient";
 import { sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 
 import {
@@ -49,7 +50,7 @@ import { mutateRemoteHostCatalogRowInTx } from '@/app/account/remoteHosts/remote
 import { sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { readMcpServerCatalogRowInTx, mutateMcpServerCatalogRowInTx } from '@/app/account/mcp/serverRows';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { readProviderConnectionsRowInTx } from '@/app/account/providers/connectionRows';
@@ -65,10 +66,13 @@ import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machin
 import { SavedSecretResourceStoredContentV1Schema } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
 import { decodeSensitiveContentFromAtRestStorage, encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 
-import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
     createManagedMachinePresetSavedSecretReferenceRewriteV1,
     openManagedMachinePresetContentV1,
+    openManagedMachinePresetRecipientProjectionWithDataKeyV1,
     projectManagedMachinePresetForRecipientV1,
     rewriteManagedMachinePresetSavedSecretReferencesV1,
     sealManagedMachinePresetContentV1,
@@ -83,41 +87,11 @@ const HOME_OFFERS_EMAIL_PASSWORD = {
 };
 
 function createE2eeAccountMaterial() {
-    const signing = tweetnacl.sign.keyPair();
-    const content = tweetnacl.box.keyPair();
-    const contentPublicKeySig = signAccountContentKeyBindingV1({
-        accountSigningSecretKey: signing.secretKey,
-        contentPublicKey: content.publicKey,
-    });
-    const verified = verifyAccountContentKeyBindingV1({
-        accountSigningPublicKey: signing.publicKey,
-        contentPublicKey: content.publicKey,
-        signature: contentPublicKeySig,
-    });
-    if (!verified) throw new Error("test binding must verify");
+    const { publicKey: contentPublicKey } = tweetnacl.box.keyPair();
     return {
-        account: {
-            encryptionMode: "e2ee" as const,
-            publicKey: Buffer.from(signing.publicKey).toString("hex"),
-            contentPublicKey: Buffer.from(content.publicKey),
-            contentPublicKeySig: Buffer.from(contentPublicKeySig),
-        },
-        contentPublicKey: content.publicKey,
-        fingerprint: verified.contentPublicKeyFingerprint,
-        contentSecretKey: content.secretKey,
+        account: { encryptionMode: "e2ee", ...createSignedAccountContentBinding(contentPublicKey) },
+        contentPublicKey,
     };
-}
-
-function managedPresetRecipientCensus(accountId: string, material: ReturnType<typeof createE2eeAccountMaterial>) {
-    return [SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
-        account: { kind: 'account', accountId, firstName: accountId, lastName: null, username: accountId, avatarUrl: null },
-        readiness: {
-            status: 'available',
-            contentPublicKey: Buffer.from(material.contentPublicKey).toString('base64'),
-            contentPublicKeyFingerprint: material.fingerprint,
-        },
-        envelopeStatus: 'missing',
-    })];
 }
 
 function managedPresetRandomBytes(initialValue: number): (length: number) => Uint8Array {
@@ -129,7 +103,7 @@ function sealTestDataKey(recipientPublicKey: Uint8Array): Uint8Array {
     return sealEncryptedDataKeyEnvelopeV1({
         purpose: 'saved-secret',
         suite: 'legacy',
-        dataKey: new Uint8Array(32).fill(7),
+        dataKey: SAVED_SECRET_FIXTURE_DATA_KEY,
         recipientPublicKey,
         randomBytes: (length) => new Uint8Array(length).fill(9),
     });
@@ -139,7 +113,7 @@ function sealTestResource(resourceId: string, name = "Shared token") {
     return sealSavedSecretResourceStoredContentV1({
         resourceId,
         mode: "e2ee",
-        resourceDataKey: new Uint8Array(32).fill(7),
+        resourceDataKey: SAVED_SECRET_FIXTURE_DATA_KEY,
         content: { v: 1, name, kind: "token", value: "secret-value" },
         randomBytes: (length) => new Uint8Array(length).fill(8),
     });
@@ -194,8 +168,11 @@ describe("Saved Secret resource service (SQLite integration)", () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('lists value-free storage descriptors without opening %s content', async mode => {
-        const material = createE2eeAccountMaterial();
-        const owner = await db.account.create({ data: mode === 'e2ee' ? material.account : { encryptionMode: mode } });
+        const ownerMaterial = mode === 'e2ee' ? await createSavedSecretWriteRecipient(120) : null;
+        const owner = ownerMaterial
+            ? await db.account.findUniqueOrThrow({ where: { id: ownerMaterial.id } })
+            : await db.account.create({ data: { encryptionMode: mode } });
+        const ownerEnvelope = await ownerMaterial?.seal();
         const provider = { pluginId: 'happier.secret-source.onepassword', localId: 'onepassword' };
         const variants: readonly Readonly<{ content: SavedSecretResourceContentV1; storage: object }>[] = [
             { content: { v: 1, name: 'Value', kind: 'token', value: 'private-value-sentinel' }, storage: { kind: 'value' } },
@@ -209,12 +186,10 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         for (const [index, variant] of variants.entries()) {
             const resourceId = `storage-${mode}-${index}`;
             const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId, mode, content: variant.content,
-                resourceDataKey: new Uint8Array(32).fill(7), randomBytes: length => new Uint8Array(length).fill(8) });
+                resourceDataKey: SAVED_SECRET_FIXTURE_DATA_KEY, randomBytes: length => new Uint8Array(length).fill(8) });
             expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: owner.id, resourceId,
                 displayName: variant.content.name, kind: variant.content.kind, encryptionMode: mode, storedContent,
-                ...(mode === 'e2ee' ? { keyEnvelopes: [{ recipientAccountId: owner.id,
-                    encryptedDataKey: sealTestDataKey(material.contentPublicKey),
-                    recipientContentPublicKeyFingerprint: material.fingerprint }] } : {}) }))).toMatchObject({ ok: true });
+                ...(ownerEnvelope ? { keyEnvelopes: [ownerEnvelope] } : {}) }))).toMatchObject({ ok: true });
             const row = await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } });
             // The incumbent default codec is the pre-descriptor reader: it drops
             // the additive header and still returns the exact original material.
@@ -223,7 +198,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             expect(legacyEnvelope).not.toHaveProperty('storage');
             if (mode === 'e2ee') expect(JSON.stringify(legacyEnvelope)).not.toContain('private-value-sentinel');
             expect(openSavedSecretResourceStoredContentV1({ resourceId, mode, storedContent: legacyEnvelope,
-                resourceDataKey: new Uint8Array(32).fill(7) })).toEqual(variant.content);
+                resourceDataKey: SAVED_SECRET_FIXTURE_DATA_KEY })).toEqual(variant.content);
         }
         const entries = await inTx(tx => listSavedSecretResourcesForAccountInTx(tx, owner.id));
         const wire = SharedSavedSecretListOutputV1Schema.parse({ resources: entries });
@@ -241,7 +216,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         expect(await inTx(tx => updateSavedSecretResourceInTx(tx, { accountId: owner.id, resourceId,
             expectedRevision: 1, displayName: replacement.name, kind: replacement.kind,
             storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode, content: replacement,
-                resourceDataKey: new Uint8Array(32).fill(7), randomBytes: length => new Uint8Array(length).fill(9) }) })))
+                resourceDataKey: SAVED_SECRET_FIXTURE_DATA_KEY, randomBytes: length => new Uint8Array(length).fill(9) }) })))
             .toMatchObject({ ok: true });
         const updated = await inTx(tx => listSavedSecretResourcesForAccountInTx(tx, owner.id));
         expect(updated.find(entry => 'name' in entry && entry.name === replacement.name))
@@ -330,8 +305,11 @@ describe("Saved Secret resource service (SQLite integration)", () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('creates and retries a resource-only external-reference batch in a %s Account without changing Settings or catalogs', async mode => {
-        const material = createE2eeAccountMaterial();
-        const owner = await db.account.create({ data: mode === 'e2ee' ? material.account : { encryptionMode: mode } });
+        const ownerMaterial = mode === 'e2ee' ? await createSavedSecretWriteRecipient(120) : null;
+        const owner = ownerMaterial
+            ? await db.account.findUniqueOrThrow({ where: { id: ownerMaterial.id } })
+            : await db.account.create({ data: { encryptionMode: mode } });
+        const ownerEnvelope = await ownerMaterial?.seal();
         const resource = (field: string) => {
             const resourceId = `vault-bulk-${mode}-${field}`;
             const content = { v: 2 as const, name: field, kind: 'token' as const,
@@ -339,10 +317,8 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                     account: 'personal', reference: `vault://item/${field}` } };
             return { resourceId, displayName: content.name, kind: content.kind, encryptionMode: mode,
                 storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode, content,
-                    resourceDataKey: new Uint8Array(32).fill(7), randomBytes: length => new Uint8Array(length).fill(8) }),
-                ...(mode === 'e2ee' ? { keyEnvelopes: [{ recipientAccountId: owner.id,
-                    encryptedDataKey: sealTestDataKey(material.contentPublicKey),
-                    recipientContentPublicKeyFingerprint: material.fingerprint }] } : {}) };
+                    resourceDataKey: SAVED_SECRET_FIXTURE_DATA_KEY, randomBytes: length => new Uint8Array(length).fill(8) }),
+                ...(ownerEnvelope ? { keyEnvelopes: [ownerEnvelope] } : {}) };
         };
         const first = resource('username');
         const second = resource('password');
@@ -361,7 +337,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             const storedContent = decodeSensitiveContentFromAtRestStorage({
                 keyPath: ['storage', 'saved_secret_resource', created.resourceId, 'v1'], value: row.storedContent });
             const opened = openSavedSecretResourceStoredContentV1({ resourceId: created.resourceId, mode, storedContent,
-                resourceDataKey: new Uint8Array(32).fill(7) });
+                resourceDataKey: SAVED_SECRET_FIXTURE_DATA_KEY });
             expect(opened).toMatchObject({ v: 2, source: { kind: 'external', reference: `vault://item/${created.displayName}` } });
             expect(opened).not.toHaveProperty('value');
         }
@@ -401,7 +377,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: owner.id, resourceId,
             displayName: 'Token', kind: 'token', encryptionMode: 'plain', storedContent: {
                 t: 'plain', v: { v: 1, name: 'Token', kind: 'token', value: 'private' } } }));
-        const content = sealPromptLibraryContentV1({ mode: 'plain', material: null, record: { key: 'registry-sources', value: {
+        const content = sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), mode: 'plain', material: null, record: { key: 'registry-sources', value: {
             v: 2, disabledSourceIds: [], sources: [{ id: 'registry:private', title: 'Private', format: 'git', kinds: ['skill'],
                 url: 'https://github.com/acme/private', enabled: false, addedAt: 1, token: { secretRef: formatSharedSavedSecretRefV1(resourceId) } }] } } });
         expect(await inTx(tx => mutatePromptLibraryRowInTx(tx, { accountId: owner.id, key: 'registry-sources',
@@ -428,7 +404,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
 
     it('admits personal MCP references and current owned resources while refusing missing shared references', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
-        const personalContent = sealMcpServerCatalogContentV1({ mode: 'plain', material: null, catalog: { v: 1,
+        const personalContent = sealMcpServerCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), mode: 'plain', material: null, catalog: { v: 1,
             servers: [{ id: 'personal', name: 'personal', transport: 'stdio', stdio: { command: 'server', args: [] },
                 env: { TOKEN: { t: 'savedSecret', secretId: 'personal-key' } }, createdAt: 1, updatedAt: 1 }], bindings: [],
         } });
@@ -447,7 +423,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         expect(resource).toEqual({ ok: true, value: { resourceId: 'owned_mcp_secret', revision: 1 } });
         if (!resource.ok || personalContent.t !== 'plain') throw new Error('Expected a plain owned resource fixture');
         const ownedRef = formatSharedSavedSecretRefV1(resource.value.resourceId);
-        const content = sealMcpServerCatalogContentV1({ mode: 'plain', material: null, catalog: {
+        const content = sealMcpServerCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), mode: 'plain', material: null, catalog: {
             ...personalContent.v, servers: personalContent.v.servers.map(server => ({ ...server,
                 env: { TOKEN: { t: 'savedSecret' as const, secretId: ownedRef } },
             })),
@@ -958,8 +934,10 @@ describe("Saved Secret resource service (SQLite integration)", () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('refuses deletion when a keyholding opaque Preset census reports a sealed %s reference', async (accountMode) => {
-        const material = createE2eeAccountMaterial();
-        const owner = await db.account.create({ data: accountMode === 'e2ee' ? material.account : { encryptionMode: 'plain' }, select: { id: true } });
+        const ownerMaterial = accountMode === 'e2ee' ? await createSavedSecretWriteRecipient(120) : null;
+        const owner = ownerMaterial
+            ?? await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const ownerEnvelope = await ownerMaterial?.seal();
         const resourceId = `preset-setup-${accountMode}`;
         expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
             accountId: owner.id,
@@ -970,24 +948,21 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             storedContent: accountMode === 'plain'
                 ? { t: 'plain', v: { v: 1, name: 'Setup token', kind: 'token', value: 'private' } }
                 : sealTestResource(resourceId, 'Setup token'),
-            ...(accountMode === 'e2ee' ? { keyEnvelopes: [{
-                recipientAccountId: owner.id,
-                encryptedDataKey: sealTestDataKey(material.contentPublicKey),
-                recipientContentPublicKeyFingerprint: material.fingerprint,
-            }] } : {}),
+            ...(ownerEnvelope ? { keyEnvelopes: [ownerEnvelope] } : {}),
         }))).toEqual({ ok: true, value: { resourceId, revision: 1 } });
 
         const presetId = `preset-setup-${accountMode}`;
         const privateContent = { v: 1 as const, name: 'Archived preset', setup: {
             secretRefs: { v: 1 as const, bindings: { TOKEN: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 1 } } },
         } };
-        const sealed = accountMode === 'plain'
-            ? sealManagedMachinePresetContentV1({ presetId, mode: 'plain', content: privateContent })
-            : sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content: privateContent,
-                recipientCensus: managedPresetRecipientCensus(owner.id, material), randomBytes: managedPresetRandomBytes(21) });
+        const sealed = ownerMaterial
+            ? await sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content: privateContent,
+                homeId: ownerMaterial.homeId, actor: null, recipientCensus: [ownerMaterial.presetCensus],
+                randomBytes: managedPresetRandomBytes(21) })
+            : sealManagedMachinePresetContentV1({ presetId, mode: 'plain', content: privateContent });
         await db.managedMachinePreset.create({ data: {
             id: presetId,
-            homeId: 'preset-home',
+            homeId: ownerMaterial?.homeId ?? 'preset-home',
             name: '',
             custodianAccountId: owner.id,
             launch: storeOpaquePresetLaunch({ contentEncryptionMode: accountMode, content: sealed.content, recipients: sealed.recipients }),
@@ -1049,14 +1024,13 @@ describe("Saved Secret resource service (SQLite integration)", () => {
 
     it.each(['mcp', 'providerConnections', 'connectedConfigurations', 'connectedPurposes'] as const)(
         'refuses a captured encrypted %s census with a visible unclassified reference before resource deletion', async arm => {
-        const material = createE2eeAccountMaterial();
-        const owner = await db.account.create({ data: material.account, select: { id: true } });
+        const owner = await createSavedSecretWriteRecipient(120);
         const resourceId = `resource_${arm}_outer_census`;
+        const ownerEnvelope = await owner.seal();
         expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
             accountId: owner.id, resourceId, displayName: 'Token', kind: 'token',
             encryptionMode: 'e2ee', storedContent: sealTestResource(resourceId, 'Token'),
-            keyEnvelopes: [{ recipientAccountId: owner.id, encryptedDataKey: sealTestDataKey(material.contentPublicKey),
-                recipientContentPublicKeyFingerprint: material.fingerprint }],
+            keyEnvelopes: [ownerEnvelope],
         }))).toMatchObject({ ok: true });
         const key = arm === 'mcp' ? '@happier/account/mcp/v1/catalog'
             : arm === 'providerConnections' ? '@happier/account/provider-connections/v1/catalog'
@@ -1064,11 +1038,11 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             : '@happier/account/connected-purposes/v1/catalog';
         const cryptoMaterial = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(4) };
         const content = arm === 'mcp'
-            ? sealMcpServerCatalogContentV1({ mode: 'e2ee', material: cryptoMaterial, catalog: { v: 1, servers: [], bindings: [] } })
+            ? sealMcpServerCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material: cryptoMaterial, catalog: { v: 1, servers: [], bindings: [] } })
             : arm === 'providerConnections'
-                ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_provider_connections',
+                ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_provider_connections',
                     material: cryptoMaterial, payload: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, randomBytes: tweetnacl.randomBytes }) }
-                : sealConnectedAccountCatalogContentV1({ mode: 'e2ee', material: cryptoMaterial,
+                : sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material: cryptoMaterial,
                     record: arm === 'connectedConfigurations'
                         ? { key: 'configurations', value: { v: 1, entries: [] } }
                         : { key: 'purposes', value: { v: 1, bindings: [] } } });
@@ -1420,16 +1394,15 @@ describe("Saved Secret resource service (SQLite integration)", () => {
     });
 
     it('refuses an E2EE phantom Profile reference inserted after a complete census', async () => {
-        const material = createE2eeAccountMaterial();
-        const owner = await db.account.create({ data: material.account, select: { id: true } });
+        const owner = await createSavedSecretWriteRecipient(120);
+        const ownerEnvelope = await owner.seal();
         await inTx(tx => createSavedSecretResourceInTx(tx, {
             accountId: owner.id, resourceId: 'phantom-reference', displayName: 'Token', kind: 'token',
             encryptionMode: 'e2ee', storedContent: sealTestResource('phantom-reference', 'Token'),
-            keyEnvelopes: [{ recipientAccountId: owner.id, encryptedDataKey: sealTestDataKey(material.contentPublicKey),
-                recipientContentPublicKeyFingerprint: material.fingerprint }],
+            keyEnvelopes: [ownerEnvelope],
         }));
         const captured = { accountMode: 'e2ee' as const, profiles: { referenceGuardRevision: 'absent' as const, rows: [] } };
-        const content = sealProfileRecordContentV1({ mode: 'e2ee', material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(4) },
+        const content = sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(4) },
             record: { v: 1, id: 'inserted-profile', definition: { kind: 'artifact', artifactId: 'profile-artifact' },
                 enabled: true, promptStack: [], skillSeeds: [], secretBindings: { TOKEN: formatSharedSavedSecretRefV1('phantom-reference') } } });
         await db.userKVStore.createMany({ data: [
@@ -1453,7 +1426,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             v: 2 as const, id, name: 'Opaque inline', extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {},
             defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1,
         } }, enabled: true, promptStack: [], skillSeeds: [], secretBindings: {} };
-        const content = sealProfileRecordContentV1({ mode: 'e2ee', material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(4) }, record });
+        const content = sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(4) }, record });
         const mutation = { id, operation: 'create' as const, expectedRevision: 'absent' as const, content, referencedSavedSecretIds: [] };
         expect(await inTx(tx => mutateProfileRowsInTx(tx, { accountId: owner.id, mutations: [mutation] })))
             .toMatchObject({ status: 'invalid-reference' });
@@ -1614,7 +1587,6 @@ describe("Saved Secret resource service (SQLite integration)", () => {
     it.each(['plain', 'e2ee'] as const)('atomically rewrites captured opaque source and retained Preset references for a %s promotion retry', async (accountMode) => {
         const resourceId = `resource_lost_response_retry_${accountMode}`;
         const personalSecretId = `personal_before_lost_response_${accountMode}`;
-        const material = createE2eeAccountMaterial();
         const settings = {
             secrets: [{ id: personalSecretId, name: 'Shared token', kind: 'token' as const,
                 encryptedValue: { _isSecretValue: true as const, value: 'promoted-value' }, createdAt: 1, updatedAt: 7 }],
@@ -1625,7 +1597,10 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         }).settings;
         const owner = await db.account.create({ data: accountMode === 'plain'
             ? { encryptionMode: 'plain', settingsVersion: 1, settings: JSON.stringify({ t: 'plain', v: settings }) }
-            : { ...material.account, settingsVersion: 1, settings: 'captured-e2ee-settings-before' }, select: { id: true } });
+            : { encryptionMode: 'e2ee', settingsVersion: 1, settings: 'captured-e2ee-settings-before' }, select: { id: true } });
+        const ownerMaterial = accountMode === 'e2ee' ? await createSavedSecretWriteRecipient(120, owner.id) : null;
+        const ownerEnvelope = await ownerMaterial?.seal();
+        const homeId = ownerMaterial?.homeId ?? 'promotion-home';
         const presetId = `promotion-source-${accountMode}`;
         const unlistedPresetId = `promotion-unlisted-${accountMode}`;
         const privateContent = { v: 1 as const, name: 'Promotion source', setup: {
@@ -1634,39 +1609,53 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                 UNRELATED: { ref: 'unrelated-personal' },
             } },
         } };
-        const sealForOwner = (id: string, content: typeof privateContent, seed: number) => accountMode === 'plain'
-            ? sealManagedMachinePresetContentV1({ presetId: id, mode: 'plain', content })
-            : sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content,
-                recipientCensus: managedPresetRecipientCensus(owner.id, material), randomBytes: managedPresetRandomBytes(seed) });
-        const initial = sealForOwner(presetId, privateContent, 41);
-        const unlisted = sealForOwner(unlistedPresetId, privateContent, 61);
-        const opened = accountMode === 'plain'
-            ? openManagedMachinePresetContentV1({ presetId, mode: 'plain', content: initial.content })
-            : openManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content: initial.content, recipients: initial.recipients,
-                accountId: owner.id, accountKey: material.contentSecretKey });
+        const sealForOwner = (id: string, content: typeof privateContent, seed: number, copyDataKey?: Uint8Array) =>
+            ownerMaterial
+                ? sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content,
+                    homeId: ownerMaterial.homeId, actor: null, recipientCensus: [ownerMaterial.presetCensus],
+                    copyDataKey, randomBytes: managedPresetRandomBytes(seed) })
+                : sealManagedMachinePresetContentV1({ presetId: id, mode: 'plain', content });
+        const snapshotKey = new Uint8Array(32).fill(41);
+        let initial = await sealForOwner(presetId, privateContent, 42, snapshotKey);
+        if (ownerMaterial?.rotated) {
+            // The retained snapshot predates current-recipient writes and still wraps its original DEK.
+            const encryptedDataKey = sealEncryptedDataKeyEnvelopeV1({
+                suite: 'legacy', purpose: 'machine-preset', dataKey: snapshotKey,
+                recipientPublicKey: ownerMaterial.classical.publicKey, randomBytes: managedPresetRandomBytes(40),
+            });
+            initial = { ...initial, recipients: [{ accountId: owner.id, envelope: {
+                encryptedDataKey: encodeBase64(encryptedDataKey),
+                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(ownerMaterial.classical.publicKey),
+            } }] };
+        }
+        const unlisted = await sealForOwner(unlistedPresetId, privateContent, 61);
+        const opened = ownerMaterial
+            ? openManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content: initial.content, recipients: initial.recipients,
+                accountId: owner.id, accountKey: ownerMaterial.classical.secretKey })
+            : openManagedMachinePresetContentV1({ presetId, mode: 'plain', content: initial.content });
         if (!opened) throw new Error('expected client-openable source Preset');
         const rewrites = [{ personalSecretId, resourceId, resourceRevision: 1 }];
         const rewrittenSource = rewriteManagedMachinePresetSavedSecretReferencesV1({ content: opened, rewrites });
         if (!rewrittenSource) throw new Error('expected client source rewrite');
-        const replacement = sealForOwner(presetId, rewrittenSource, 81);
+        const replacement = await sealForOwner(presetId, rewrittenSource, 81);
         const projection = projectManagedMachinePresetForRecipientV1({
             content: initial.content, recipients: initial.recipients, recipientAccountId: owner.id,
         });
-        const snapshotOverride = accountMode === 'plain'
-            ? createManagedMachinePresetSavedSecretReferenceRewriteV1({ presetId, mode: 'plain', projection, rewrites })
-            : createManagedMachinePresetSavedSecretReferenceRewriteV1({ presetId, mode: 'e2ee', projection, rewrites,
-                accountId: owner.id, accountKey: material.contentSecretKey, randomBytes: managedPresetRandomBytes(101) });
+        const snapshotOverride = ownerMaterial
+            ? createManagedMachinePresetSavedSecretReferenceRewriteV1({ presetId, mode: 'e2ee', projection, rewrites,
+                accountId: owner.id, accountKey: ownerMaterial.classical.secretKey, randomBytes: managedPresetRandomBytes(101) })
+            : createManagedMachinePresetSavedSecretReferenceRewriteV1({ presetId, mode: 'plain', projection, rewrites });
         if (!snapshotOverride) throw new Error('expected client retained snapshot rewrite');
         const preset = await db.managedMachinePreset.create({ data: {
-            id: presetId, homeId: 'promotion-home', name: '', custodianAccountId: owner.id, revision: 4,
+            id: presetId, homeId, name: '', custodianAccountId: owner.id, revision: 4,
             launch: storeOpaquePresetLaunch({ contentEncryptionMode: accountMode, content: initial.content, recipients: initial.recipients }),
         } });
         await db.managedMachinePreset.create({ data: {
-            id: unlistedPresetId, homeId: 'promotion-home', name: '', custodianAccountId: owner.id, revision: 7,
+            id: unlistedPresetId, homeId, name: '', custodianAccountId: owner.id, revision: 7,
             launch: storeOpaquePresetLaunch({ contentEncryptionMode: accountMode, content: unlisted.content, recipients: unlisted.recipients }),
         } });
         const managed = await db.managedMachine.create({ data: {
-            homeId: 'promotion-home', custodianAccountId: owner.id, admittedActionRequestId: `promotion-snapshot-${accountMode}`,
+            homeId, custodianAccountId: owner.id, admittedActionRequestId: `promotion-snapshot-${accountMode}`,
             admittedInput: {}, presetId, presetRevision: 4,
             launch: storeOpaquePresetLaunch({ contentEncryptionMode: accountMode, content: initial.content, recipients: initial.recipients }),
             allocation: 'may-exist', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
@@ -1680,11 +1669,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             storedContent: accountMode === 'plain'
                 ? { t: 'plain' as const, v: { v: 1 as const, name: 'Shared token', kind: 'token' as const, value: 'promoted-value' } }
                 : sealTestResource(resourceId, 'Shared token'),
-            ...(accountMode === 'e2ee' ? { keyEnvelopes: [{
-                recipientAccountId: owner.id,
-                encryptedDataKey: sealTestDataKey(material.contentPublicKey),
-                recipientContentPublicKeyFingerprint: material.fingerprint,
-            }] } : {}),
+            ...(ownerEnvelope ? { keyEnvelopes: [ownerEnvelope] } : {}),
             expectedSettingsVersion: 1,
             nextSettings: accountMode === 'plain'
                 ? { t: 'plain' as const, v: nextPlainSettings }
@@ -1712,20 +1697,27 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         const sourceStored = readStoredOpaquePresetLaunch(sourceRow.launch);
         expect(sourceRow.revision).toBe(5);
         expect(sourceStored).toMatchObject({ content: replacement.content, recipients: replacement.recipients });
-        const sourceOpened = accountMode === 'plain'
-            ? openManagedMachinePresetContentV1({ presetId, mode: 'plain', content: sourceStored.content })
-            : openManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content: sourceStored.content, recipients: sourceStored.recipients,
-                accountId: owner.id, accountKey: material.contentSecretKey });
+        const rotated = ownerMaterial?.rotated;
+        const sourceOpened = rotated
+            ? await openManagedMachinePresetRecipientProjectionWithDataKeyV1({
+                presetId, projection: projectManagedMachinePresetForRecipientV1({ ...sourceStored, recipientAccountId: owner.id }),
+                openDataKey: async envelope => openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope),
+                    purpose: 'machine-preset', recipient: rotated.currentRecipient, kem: await loadXWingDraft11() }),
+            })
+            : ownerMaterial
+                ? openManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content: sourceStored.content, recipients: sourceStored.recipients,
+                    accountId: owner.id, accountKey: ownerMaterial.classical.secretKey })
+                : openManagedMachinePresetContentV1({ presetId, mode: 'plain', content: sourceStored.content });
         expect(sourceOpened?.setup?.secretRefs?.bindings).toMatchObject({
             TOKEN: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 1 },
             UNRELATED: { ref: 'unrelated-personal' },
         });
         const snapshotStored = readStoredOpaquePresetLaunch((await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).launch);
         expect(snapshotStored).toMatchObject({ content: snapshotOverride.content, recipients: initial.recipients });
-        const snapshotOpened = accountMode === 'plain'
-            ? openManagedMachinePresetContentV1({ presetId, mode: 'plain', content: snapshotStored.content })
-            : openManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content: snapshotStored.content, recipients: snapshotStored.recipients,
-                accountId: owner.id, accountKey: material.contentSecretKey });
+        const snapshotOpened = ownerMaterial
+            ? openManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content: snapshotStored.content, recipients: snapshotStored.recipients,
+                accountId: owner.id, accountKey: ownerMaterial.classical.secretKey })
+            : openManagedMachinePresetContentV1({ presetId, mode: 'plain', content: snapshotStored.content });
         expect(snapshotOpened?.setup?.secretRefs?.bindings).toMatchObject({
             TOKEN: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 1 },
             UNRELATED: { ref: 'unrelated-personal' },
@@ -1737,7 +1729,6 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         await expect(inTx(tx => promoteSavedSecretResourceInTx(tx, input))).resolves.toEqual({
             ok: true, value: { resourceId, settingsVersion: 2 },
         });
-        const ownerEnvelope = input.keyEnvelopes?.[0];
         if (ownerEnvelope) {
             const encryptedDataKey = Uint8Array.from(ownerEnvelope.encryptedDataKey);
             encryptedDataKey[encryptedDataKey.length - 1] ^= 1;
@@ -2454,16 +2445,16 @@ describe("Saved Secret resource service (SQLite integration)", () => {
     });
 
     it("degrades a mixed E2EE audience per recipient without rejecting its Plain recipient", async () => {
-        const ownerMaterial = createE2eeAccountMaterial();
-        const recipientMaterial = createE2eeAccountMaterial();
-        const owner = await db.account.create({ data: ownerMaterial.account, select: { id: true } });
-        const encryptedRecipient = await db.account.create({ data: recipientMaterial.account, select: { id: true } });
+        const owner = await createSavedSecretWriteRecipient(120);
+        const encryptedRecipient = await createSavedSecretWriteRecipient(121);
         const plainRecipient = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
         await db.userRelationship.createMany({ data: [
             { fromUserId: owner.id, toUserId: encryptedRecipient.id, status: "friend" },
             { fromUserId: owner.id, toUserId: plainRecipient.id, status: "friend" },
         ] });
 
+        const ownerEnvelope = await owner.seal();
+        const recipientEnvelope = await encryptedRecipient.seal();
         const created = await inTx((tx) => createSavedSecretResourceInTx(tx, {
             accountId: owner.id,
             resourceId: "resource_mixed_mode",
@@ -2472,15 +2463,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             encryptionMode: "e2ee",
             storedContent: sealTestResource("resource_mixed_mode"),
             accountGrants: [encryptedRecipient.id, plainRecipient.id],
-            keyEnvelopes: [{
-                recipientAccountId: owner.id,
-                encryptedDataKey: sealTestDataKey(ownerMaterial.contentPublicKey),
-                recipientContentPublicKeyFingerprint: ownerMaterial.fingerprint,
-            }, {
-                recipientAccountId: encryptedRecipient.id,
-                encryptedDataKey: sealTestDataKey(recipientMaterial.contentPublicKey),
-                recipientContentPublicKeyFingerprint: recipientMaterial.fingerprint,
-            }],
+            keyEnvelopes: [ownerEnvelope, recipientEnvelope],
         }));
 
         expect(created).toMatchObject({ ok: true });
@@ -2491,13 +2474,13 @@ describe("Saved Secret resource service (SQLite integration)", () => {
     });
 
     it("atomically adds current E2EE recipient material with the audience revision", async () => {
-        const ownerMaterial = createE2eeAccountMaterial();
-        const recipientMaterial = createE2eeAccountMaterial();
-        const owner = await db.account.create({ data: ownerMaterial.account, select: { id: true } });
-        const recipient = await db.account.create({ data: recipientMaterial.account, select: { id: true } });
+        const owner = await createSavedSecretWriteRecipient(120);
+        const recipient = await createSavedSecretWriteRecipient(121);
         await db.userRelationship.create({
             data: { fromUserId: owner.id, toUserId: recipient.id, status: "friend" },
         });
+        const ownerEnvelope = await owner.seal();
+        const recipientEnvelope = await recipient.seal();
         await inTx((tx) => createSavedSecretResourceInTx(tx, {
             accountId: owner.id,
             resourceId: "resource_grant_material",
@@ -2505,11 +2488,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             kind: "token",
             encryptionMode: "e2ee",
             storedContent: sealTestResource("resource_grant_material"),
-            keyEnvelopes: [{
-                recipientAccountId: owner.id,
-                encryptedDataKey: sealTestDataKey(ownerMaterial.contentPublicKey),
-                recipientContentPublicKeyFingerprint: ownerMaterial.fingerprint,
-            }],
+            keyEnvelopes: [ownerEnvelope],
         }));
 
         const changed = await inTx((tx) => setSavedSecretResourceGrantsInTx(tx, {
@@ -2519,11 +2498,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             accountGrants: [recipient.id],
             teamGrants: [],
             groupGrants: [],
-            keyEnvelopes: [{
-                recipientAccountId: recipient.id,
-                encryptedDataKey: sealTestDataKey(recipientMaterial.contentPublicKey),
-                recipientContentPublicKeyFingerprint: recipientMaterial.fingerprint,
-            }],
+            keyEnvelopes: [recipientEnvelope],
         }));
 
         expect(changed).toEqual({
@@ -2534,19 +2509,18 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         expect(material[0]).toMatchObject({
             resourceId: "resource_grant_material",
             entry: { materialStatus: "ready", revision: 2 },
-            recipientContentPublicKeyFingerprint: recipientMaterial.fingerprint,
+            recipientContentPublicKeyFingerprint: recipientEnvelope.recipientContentPublicKeyFingerprint,
         });
     });
 
     it("matches the stored envelope fingerprint to the caller's current verified binding", async () => {
-        const ownerMaterial = createE2eeAccountMaterial();
-        const recipientMaterial = createE2eeAccountMaterial();
-        const replacementMaterial = createE2eeAccountMaterial();
-        const owner = await db.account.create({ data: ownerMaterial.account, select: { id: true } });
-        const recipient = await db.account.create({ data: recipientMaterial.account, select: { id: true } });
+        const owner = await createSavedSecretWriteRecipient(120);
+        const recipient = await createSavedSecretWriteRecipient(121);
         await db.userRelationship.create({
             data: { fromUserId: owner.id, toUserId: recipient.id, status: "friend" },
         });
+        const ownerEnvelope = await owner.seal();
+        const recipientEnvelope = await recipient.seal();
         await inTx((tx) => createSavedSecretResourceInTx(tx, {
             accountId: owner.id,
             resourceId: "resource_stale_envelope",
@@ -2555,15 +2529,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             encryptionMode: "e2ee",
             storedContent: sealTestResource("resource_stale_envelope"),
             accountGrants: [recipient.id],
-            keyEnvelopes: [{
-                recipientAccountId: owner.id,
-                encryptedDataKey: sealTestDataKey(ownerMaterial.contentPublicKey),
-                recipientContentPublicKeyFingerprint: ownerMaterial.fingerprint,
-            }, {
-                recipientAccountId: recipient.id,
-                encryptedDataKey: sealTestDataKey(recipientMaterial.contentPublicKey),
-                recipientContentPublicKeyFingerprint: recipientMaterial.fingerprint,
-            }],
+            keyEnvelopes: [ownerEnvelope, recipientEnvelope],
         }));
 
         const current = await inTx((tx) => listSavedSecretResourceMaterialsForAccountInTx(tx, recipient.id));
@@ -2573,14 +2539,16 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             savedSecretRevisions: [{ resourceId: 'resource_stale_envelope', expectedRevision: 1 }],
         }));
         expect(await validateReference()).toBe(true);
-        await db.account.update({
-            where: { id: recipient.id },
-            data: {
-                publicKey: replacementMaterial.account.publicKey,
-                contentPublicKey: replacementMaterial.account.contentPublicKey,
-                contentPublicKeySig: replacementMaterial.account.contentPublicKeySig,
-            },
-        });
+        if (recipient.rotated) {
+            const { DbNull } = getActivePrismaRuntime();
+            await db.account.update({ where: { id: recipient.id }, data: {
+                pqSigningPublicKey: null, xWingContentPublicKey: null, pqRecoveryHistoryCapsule: null,
+                pqRecoveryRotationProofV1: DbNull, pqEnrollmentPredecessorInstallations: DbNull,
+                pqEnrollmentIncumbentSignature: null, pqEnrollmentPossessionSignature: null,
+            } });
+        }
+        // Replace the binding with independently verified recipient material and keep the old envelope.
+        await createSavedSecretWriteRecipient(122, recipient.id);
 
         const stale = await inTx((tx) => listSavedSecretResourceMaterialsForAccountInTx(tx, recipient.id));
         expect(stale[0]?.entry.materialStatus).toBe("preparing_encrypted_access");
@@ -2588,13 +2556,13 @@ describe("Saved Secret resource service (SQLite integration)", () => {
     });
 
     it("repairs newly eligible E2EE recipient material at the exact resource revision", async () => {
-        const ownerMaterial = createE2eeAccountMaterial();
-        const recipientMaterial = createE2eeAccountMaterial();
-        const owner = await db.account.create({ data: ownerMaterial.account, select: { id: true } });
-        const recipient = await db.account.create({ data: recipientMaterial.account, select: { id: true } });
+        const owner = await createSavedSecretWriteRecipient(120);
+        const recipient = await createSavedSecretWriteRecipient(121);
         await db.userRelationship.create({
             data: { fromUserId: owner.id, toUserId: recipient.id, status: "friend" },
         });
+        const ownerEnvelope = await owner.seal();
+        const recipientEnvelope = await recipient.seal();
         await inTx((tx) => createSavedSecretResourceInTx(tx, {
             accountId: owner.id,
             resourceId: "resource_envelope_repair",
@@ -2602,11 +2570,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             kind: "token",
             encryptionMode: "e2ee",
             storedContent: sealTestResource("resource_envelope_repair"),
-            keyEnvelopes: [{
-                recipientAccountId: owner.id,
-                encryptedDataKey: sealTestDataKey(ownerMaterial.contentPublicKey),
-                recipientContentPublicKeyFingerprint: ownerMaterial.fingerprint,
-            }],
+            keyEnvelopes: [ownerEnvelope],
         }));
         await inTx((tx) => setSavedSecretResourceGrantsInTx(tx, {
             accountId: owner.id,
@@ -2621,11 +2585,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             accountId: owner.id,
             resourceId: "resource_envelope_repair",
             expectedRevision: 2,
-            keyEnvelopes: [{
-                recipientAccountId: recipient.id,
-                encryptedDataKey: sealTestDataKey(recipientMaterial.contentPublicKey),
-                recipientContentPublicKeyFingerprint: recipientMaterial.fingerprint,
-            }],
+            keyEnvelopes: [recipientEnvelope],
         }));
 
         expect(repaired).toEqual({
@@ -2643,9 +2603,9 @@ describe("Saved Secret resource service (SQLite integration)", () => {
     });
 
     it("rejects an E2EE envelope that does not match the recipient's current verified binding", async () => {
-        const ownerMaterial = createE2eeAccountMaterial();
-        const owner = await db.account.create({ data: ownerMaterial.account, select: { id: true } });
+        const owner = await createSavedSecretWriteRecipient(120);
 
+        const ownerEnvelope = await owner.seal();
         const result = await inTx((tx) => createSavedSecretResourceInTx(tx, {
             accountId: owner.id,
             resourceId: "resource_wrong_envelope_binding",
@@ -2654,8 +2614,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             encryptionMode: "e2ee",
             storedContent: sealTestResource("resource_wrong_envelope_binding"),
             keyEnvelopes: [{
-                recipientAccountId: owner.id,
-                encryptedDataKey: sealTestDataKey(ownerMaterial.contentPublicKey),
+                ...ownerEnvelope,
                 recipientContentPublicKeyFingerprint: "sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             }],
         }));
@@ -2667,13 +2626,13 @@ describe("Saved Secret resource service (SQLite integration)", () => {
     });
 
     it("isolates malformed resource content and invalid recipient bindings from healthy catalog rows", async () => {
-        const ownerMaterial = createE2eeAccountMaterial();
-        const recipientMaterial = createE2eeAccountMaterial();
-        const owner = await db.account.create({ data: ownerMaterial.account, select: { id: true } });
-        const recipient = await db.account.create({ data: recipientMaterial.account, select: { id: true } });
+        const owner = await createSavedSecretWriteRecipient(120);
+        const recipient = await createSavedSecretWriteRecipient(121);
         await db.userRelationship.create({
             data: { fromUserId: owner.id, toUserId: recipient.id, status: "friend" },
         });
+        const ownerEnvelope = await owner.seal();
+        const recipientEnvelope = await recipient.seal();
         for (const resourceId of ["resource_binding_repair", "resource_healthy_sibling"]) {
             await inTx((tx) => createSavedSecretResourceInTx(tx, {
                 accountId: owner.id,
@@ -2683,15 +2642,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                 encryptionMode: "e2ee",
                 storedContent: sealTestResource(resourceId, resourceId),
                 accountGrants: [recipient.id],
-                keyEnvelopes: [{
-                    recipientAccountId: owner.id,
-                    encryptedDataKey: sealTestDataKey(ownerMaterial.contentPublicKey),
-                    recipientContentPublicKeyFingerprint: ownerMaterial.fingerprint,
-                }, {
-                    recipientAccountId: recipient.id,
-                    encryptedDataKey: sealTestDataKey(recipientMaterial.contentPublicKey),
-                    recipientContentPublicKeyFingerprint: recipientMaterial.fingerprint,
-                }],
+                keyEnvelopes: [ownerEnvelope, recipientEnvelope],
             }));
         }
         await db.savedSecretResource.update({
@@ -2717,7 +2668,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
 
         await db.account.update({
             where: { id: recipient.id },
-            data: { contentPublicKeySig: null },
+            data: { contentPublicKeySig: null, xWingContentPublicKey: null },
         });
         const afterBindingDamage = await inTx((tx) => listSavedSecretResourceMaterialsForAccountInTx(tx, recipient.id));
         expect(afterBindingDamage.find((row) => "resourceId" in row && row.resourceId === "resource_healthy_sibling")?.entry.materialStatus)
@@ -2794,13 +2745,13 @@ describe("Saved Secret resource service (SQLite integration)", () => {
 
     it("converts an owned E2EE resource to Plain in place, keeping its identity, audience and revision line", async () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
-        const ownerMaterial = createE2eeAccountMaterial();
-        const recipientMaterial = createE2eeAccountMaterial();
-        const owner = await db.account.create({ data: ownerMaterial.account, select: { id: true } });
-        const recipient = await db.account.create({ data: recipientMaterial.account, select: { id: true } });
+        const owner = await createSavedSecretWriteRecipient(120);
+        const recipient = await createSavedSecretWriteRecipient(121);
         await db.userRelationship.create({
             data: { fromUserId: owner.id, toUserId: recipient.id, status: "friend" },
         });
+        const ownerEnvelope = await owner.seal();
+        const recipientEnvelope = await recipient.seal();
         await inTx((tx) => createSavedSecretResourceInTx(tx, {
             accountId: owner.id,
             resourceId: "resource_mode_to_plain",
@@ -2809,15 +2760,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             encryptionMode: "e2ee",
             storedContent: sealTestResource("resource_mode_to_plain"),
             accountGrants: [recipient.id],
-            keyEnvelopes: [{
-                recipientAccountId: owner.id,
-                encryptedDataKey: sealTestDataKey(ownerMaterial.contentPublicKey),
-                recipientContentPublicKeyFingerprint: ownerMaterial.fingerprint,
-            }, {
-                recipientAccountId: recipient.id,
-                encryptedDataKey: sealTestDataKey(recipientMaterial.contentPublicKey),
-                recipientContentPublicKeyFingerprint: recipientMaterial.fingerprint,
-            }],
+            keyEnvelopes: [ownerEnvelope, recipientEnvelope],
         }));
 
         const stale = await inTx((tx) => updateSavedSecretResourceInTx(tx, {
@@ -2889,8 +2832,8 @@ describe("Saved Secret resource service (SQLite integration)", () => {
     // with the same mode decision Session storage already applies.
     it("refuses a conversion into a mode the Home storage policy does not allow", async () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "required_e2ee" });
-        const ownerMaterial = createE2eeAccountMaterial();
-        const owner = await db.account.create({ data: ownerMaterial.account, select: { id: true } });
+        const owner = await createSavedSecretWriteRecipient(120);
+        const ownerEnvelope = await owner.seal();
         await inTx((tx) => createSavedSecretResourceInTx(tx, {
             accountId: owner.id,
             resourceId: "resource_policy_keeps_e2ee",
@@ -2898,11 +2841,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             kind: "token",
             encryptionMode: "e2ee",
             storedContent: sealTestResource("resource_policy_keeps_e2ee"),
-            keyEnvelopes: [{
-                recipientAccountId: owner.id,
-                encryptedDataKey: sealTestDataKey(ownerMaterial.contentPublicKey),
-                recipientContentPublicKeyFingerprint: ownerMaterial.fingerprint,
-            }],
+            keyEnvelopes: [ownerEnvelope],
         }));
 
         const refused = await inTx((tx) => updateSavedSecretResourceInTx(tx, {
@@ -2942,11 +2881,9 @@ describe("Saved Secret resource service (SQLite integration)", () => {
     });
 
     it("converts an owned Plain resource to E2EE with the owner envelope, and refuses one without it", async () => {
-        const ownerMaterial = createE2eeAccountMaterial();
-        const recipientMaterial = createE2eeAccountMaterial();
         // A Plain resource on an E2EE Account exists only when a Plain-to-E2EE switch left a shared one Plain.
-        const owner = await db.account.create({ data: { ...ownerMaterial.account, encryptionMode: "plain" }, select: { id: true } });
-        const recipient = await db.account.create({ data: recipientMaterial.account, select: { id: true } });
+        const owner = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
+        const recipient = await createSavedSecretWriteRecipient(121);
         const plainRecipient = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
         await db.userRelationship.createMany({
             data: [
@@ -2966,10 +2903,12 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             },
             accountGrants: [recipient.id, plainRecipient.id],
         }));
-        await db.account.update({ where: { id: owner.id }, data: { encryptionMode: "e2ee" } });
+        const ownerMaterial = await createSavedSecretWriteRecipient(120, owner.id);
 
         // A Plain recipient can hold no envelope, so naming one is refused
         // rather than silently dropped.
+        const ownerEnvelope = await ownerMaterial.seal();
+        const recipientEnvelope = await recipient.seal();
         expect(await inTx((tx) => updateSavedSecretResourceInTx(tx, {
             accountId: owner.id,
             resourceId: "resource_mode_to_e2ee",
@@ -2978,15 +2917,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             kind: "token",
             toMode: "e2ee",
             storedContent: sealTestResource("resource_mode_to_e2ee"),
-            keyEnvelopes: [{
-                recipientAccountId: owner.id,
-                encryptedDataKey: sealTestDataKey(ownerMaterial.contentPublicKey),
-                recipientContentPublicKeyFingerprint: ownerMaterial.fingerprint,
-            }, {
-                recipientAccountId: plainRecipient.id,
-                encryptedDataKey: sealTestDataKey(recipientMaterial.contentPublicKey),
-                recipientContentPublicKeyFingerprint: recipientMaterial.fingerprint,
-            }],
+            keyEnvelopes: [ownerEnvelope, { ...recipientEnvelope, recipientAccountId: plainRecipient.id }],
         }))).toEqual({ ok: false, error: "invalid_resource" });
 
         const withoutOwnerEnvelope = await inTx((tx) => updateSavedSecretResourceInTx(tx, {
@@ -3008,15 +2939,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             kind: "token",
             toMode: "e2ee",
             storedContent: sealTestResource("resource_mode_to_e2ee"),
-            keyEnvelopes: [{
-                recipientAccountId: owner.id,
-                encryptedDataKey: sealTestDataKey(ownerMaterial.contentPublicKey),
-                recipientContentPublicKeyFingerprint: ownerMaterial.fingerprint,
-            }, {
-                recipientAccountId: recipient.id,
-                encryptedDataKey: sealTestDataKey(recipientMaterial.contentPublicKey),
-                recipientContentPublicKeyFingerprint: recipientMaterial.fingerprint,
-            }],
+            keyEnvelopes: [ownerEnvelope, recipientEnvelope],
         }));
         expect(converted).toEqual({ ok: true, value: { resourceId: "resource_mode_to_e2ee", revision: 2 } });
 

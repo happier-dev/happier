@@ -8,7 +8,7 @@ import { openAutomationConversationReplyContextStoredEnvelopeV1 } from '@happier
 import type { PluginWebhookConversationOriginV1, PluginWebhookInvocationReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import type { Prisma } from "@prisma/client";
 
-import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
 import { validateCurrentPluginWebhookInvocationReferenceTxV1 } from "@/app/plugins/webhooks/claimStore";
 import { linkPluginWebhookAutomationRunInTx, readPluginWebhookConversationOriginInTx, type PluginWebhookAutomationOrigin } from "@/app/plugins/webhooks/automationCustody";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
@@ -496,6 +496,7 @@ type ConversationWebhookAdmissionEvidence = Readonly<{
 async function createConversationRunTx(params: Readonly<{
     tx: Tx;
     accountId: string;
+    accountFence: ReadyAccountEncryptionTransitionFence;
     caller: AutomationConversationAdmissionCallerV1;
     plan: ConversationRunAdmissionPlanV1;
     webhookOrigin: PluginWebhookAutomationOrigin | null;
@@ -549,6 +550,7 @@ async function createConversationRunTx(params: Readonly<{
     const result = await admitAutomationRunTx({
         tx,
         accountId: params.accountId,
+        accountFence: params.accountFence,
         automationId: plan.automationId,
         ...(params.presetPoolSelections ? { presetPoolSelections: params.presetPoolSelections } : {}),
         knownAbsentOccurrences: plan.scopedTrigger === undefined,
@@ -696,12 +698,14 @@ export async function admitEncryptedAutomationConversationV1(params: Readonly<{
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "exclusive");
         // The sealed arm is only meaningful for an Account whose persisted mode
         // is E2EE under the exact content key the host sealed with.
-        if (!matchesAutomationAccountContentIdentityAtFence(accountFence, hostEvidence.accountCurrentness)) {
+        if (accountFence.status !== "ready"
+            || !matchesAutomationAccountContentIdentityAtFence(accountFence, hostEvidence.accountCurrentness)) {
             return blocked("temporarilyUnavailable");
         }
         return await createConversationRunTx({
             tx,
             accountId: params.accountId,
+            accountFence,
             caller: params.caller,
             webhookOrigin,
             ...(presetPoolSelections ? { presetPoolSelections } : {}),
@@ -801,6 +805,7 @@ export async function admitAutomationConversationV1(params: Readonly<{
         return await createConversationRunTx({
             tx,
             accountId: params.accountId,
+            accountFence,
             caller: params.caller,
             webhookOrigin,
             ...(presetPoolSelections ? { presetPoolSelections } : {}),

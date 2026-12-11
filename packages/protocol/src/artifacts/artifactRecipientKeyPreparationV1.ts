@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
 import { AccountRecipientKeyUnavailableError, resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey, isResourceRecipientEnvelopeOwedV1, prepareOwedResourceRecipientKeysV1, prepareVerifiedResourceRecipientEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import type {
   ArtifactAccessRecipientCensusResponseV1,
@@ -47,7 +46,6 @@ export function prepareArtifactRecipientKeyEnvelopesV1(params: Readonly<{
 /** Prepare both Artifact channels from one verified, admitted recipient. */
 export async function sealArtifactRecipientKeyEnvelopesV1(params: Parameters<typeof prepareArtifactRecipientKeyEnvelopesV1>[0]
   & Readonly<{ homeId?: string; contentPurpose?: 'artifact' | 'account-notice' }>): Promise<ArtifactRecipientKeyEnvelopeInputV1[]> {
-  if (!pqcWriterActivationEnabled) return prepareArtifactRecipientKeyEnvelopesV1(params);
   const prepared: ArtifactRecipientKeyEnvelopeInputV1[] = [];
   for (const row of params.recipients) {
     if (row.contentKey.status === 'unavailable' && !row.signedXWingRecipient) continue;

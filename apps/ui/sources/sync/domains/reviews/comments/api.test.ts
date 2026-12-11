@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { computeCanonicalDomainSeparatedKeyedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 
 import {
     ReviewCommentPublicationTransportRequestV1Schema,
@@ -77,7 +80,10 @@ const publicationPlan: ReviewCommentPublicationPlanV1 = {
     verdict: { kind: 'comment', body: 'PRIVATE-verdict-body' },
 };
 
-const e2eeMaterial: AccountScopedCryptoMaterial = { type: 'legacy', secret: new Uint8Array(32).fill(5) };
+const plainWritePolicy = admitAccountWritePolicy({ mode: 'plain' });
+const predecessorWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+const legacySecret = new Uint8Array(32).fill(5);
+const e2eeMaterial = { type: 'legacy' as const, secret: legacySecret, contentRoot: deriveAccountContentRootV2(legacySecret) };
 
 /** Distinct bytes per call so every seal gets its own nonce. */
 function countingRandomBytes(): (length: number) => Uint8Array {
@@ -167,7 +173,7 @@ function storedComment(value: ReviewCommentV1, mode: 'plain' | 'e2ee' = 'e2ee'):
             ...split,
             ...(mode === 'plain'
                 ? { mode: 'plain' as const }
-                : { mode: 'e2ee' as const, material: e2eeMaterial, randomBytes: fixtureRandomBytes }),
+                : { mode: 'e2ee' as const, material: e2eeMaterial, writePolicy: predecessorWritePolicy, randomBytes: fixtureRandomBytes }),
         }),
     };
 }
@@ -268,7 +274,7 @@ describe('review comments HTTP action executor', () => {
         const { createReviewCommentsHttpActionExecutor } = await import('./api');
 
         const execute = createReviewCommentsHttpActionExecutor({
-            resolveEventStorageContext: async () => ({ accountId: 'account-1', mode: 'plain' }),
+            resolveEventStorageContext: async () => ({ accountId: 'account-1', mode: 'plain', writePolicy: plainWritePolicy }),
         });
         await expect(execute('reviews.comments.list', {
             projectId: 'project-1',
@@ -305,7 +311,7 @@ describe('review comments HTTP action executor', () => {
             .mockResolvedValueOnce(jsonResponse({ items: [stored], cursor: null }));
         const { createReviewCommentsHttpActionExecutor } = await import('./api');
         const execute = createReviewCommentsHttpActionExecutor({
-            resolveEventStorageContext: async () => ({ accountId: 'account-1', mode: 'e2ee', material: e2eeMaterial }),
+            resolveEventStorageContext: async () => ({ accountId: 'account-1', mode: 'e2ee', material: e2eeMaterial, writePolicy: predecessorWritePolicy }),
         });
 
         await expect(execute('reviews.comments.get', { commentId: 'comment-1', includeHistory: true }))
@@ -339,7 +345,7 @@ describe('review comments HTTP action executor', () => {
         for (const testCase of cases) {
             serverFetchSpy.mockReset();
             serverFetchSpy.mockResolvedValueOnce(jsonResponse({ comment: testCase.stored }));
-            const execute = createReviewCommentsHttpActionExecutor({ resolveEventStorageContext: async () => testCase.context });
+            const execute = createReviewCommentsHttpActionExecutor({ resolveEventStorageContext: async () => ({ ...testCase.context, writePolicy: testCase.context.mode === 'plain' ? plainWritePolicy : predecessorWritePolicy }) });
             await expect(execute('reviews.comments.get', { commentId: 'comment-1', includeHistory: true }))
                 .rejects.toMatchObject({ code: testCase.code });
         }
@@ -353,7 +359,7 @@ describe('review comments HTTP action executor', () => {
             .mockResolvedValueOnce(jsonResponse({ items: [storedComment(matched)], cursor: null }));
         const { createReviewCommentsHttpActionExecutor } = await import('./api');
         const execute = createReviewCommentsHttpActionExecutor({
-            resolveEventStorageContext: async () => ({ accountId: 'account-1', mode: 'e2ee', material: e2eeMaterial }),
+            resolveEventStorageContext: async () => ({ accountId: 'account-1', mode: 'e2ee', material: e2eeMaterial, writePolicy: predecessorWritePolicy }),
         });
 
         const first = await execute('reviews.comments.list', {
@@ -379,7 +385,7 @@ describe('review comments HTTP action executor', () => {
         const execute = createReviewCommentsHttpActionExecutor({
             resolveEventStorageContext: async usage => {
                 contextReads.push(usage);
-                return { accountId: 'account-1', mode: 'plain' };
+                return { accountId: 'account-1', mode: 'plain', writePolicy: plainWritePolicy };
             },
         });
         await expect(execute('reviews.comments.transition', {
@@ -436,6 +442,7 @@ describe('review comments HTTP action executor', () => {
             resolveEventStorageContext: async () => ({
                 accountId: 'account-1',
                 mode: 'e2ee',
+                writePolicy: predecessorWritePolicy,
             }),
         });
 
@@ -453,7 +460,7 @@ describe('review comments HTTP action executor', () => {
         const { createReviewCommentsHttpActionExecutor } = await import('./api');
         const boundary = installEncryptedMutationHttpBoundary();
         const execute = createReviewCommentsHttpActionExecutor({
-            resolveEventStorageContext: async () => ({ accountId: 'account-1', mode: 'e2ee', material: e2eeMaterial }),
+            resolveEventStorageContext: async () => ({ accountId: 'account-1', mode: 'e2ee', material: e2eeMaterial, writePolicy: predecessorWritePolicy }),
             randomBytes: countingRandomBytes(),
         });
         const controller = new AbortController();
@@ -515,7 +522,7 @@ describe('review comments HTTP action executor', () => {
         serverFetchSpy.mockResolvedValueOnce(jsonResponse({ error: 'review_comment_conflict', message: 'Current revision changed' }, 409));
         const { createReviewCommentsHttpActionExecutor } = await import('./api');
         const execute = createReviewCommentsHttpActionExecutor({
-            resolveEventStorageContext: async () => ({ accountId: 'account-1', mode: 'e2ee', material: e2eeMaterial }),
+            resolveEventStorageContext: async () => ({ accountId: 'account-1', mode: 'e2ee', material: e2eeMaterial, writePolicy: predecessorWritePolicy }),
             randomBytes: countingRandomBytes(),
         });
         await expect(execute('reviews.comments.setDisposition', {
@@ -532,7 +539,7 @@ describe('review comments HTTP action executor', () => {
         const { createReviewCommentsHttpActionExecutor } = await import('./api');
 
         const execute = createReviewCommentsHttpActionExecutor({
-            resolveEventStorageContext: async () => ({ accountId: 'account-1', mode: 'plain' }),
+            resolveEventStorageContext: async () => ({ accountId: 'account-1', mode: 'plain', writePolicy: plainWritePolicy }),
             randomBytes: countingRandomBytes(),
         });
         const claim = await execute('reviews.comments.claimPublicationDispatch', publicationPlan);
@@ -564,7 +571,7 @@ describe('review comments HTTP action executor', () => {
         });
     });
 
-    it('settles an E2EE publication without putting provider references or failure text on the wire', async () => {
+    it.each([null, 100])('settles an E2EE publication in the frame admitted by Home (%s) without disclosing outcomes', async accountScopedWriteV2At => {
         serverFetchSpy
             .mockImplementationOnce(async (_path: string, init: RequestInit) =>
                 jsonResponse(publicationResponseFor(init.body, false)))
@@ -580,7 +587,8 @@ describe('review comments HTTP action executor', () => {
             ],
         };
         const execute = createReviewCommentsHttpActionExecutor({
-            resolveEventStorageContext: async () => ({ accountId: 'account-1', mode: 'e2ee', material: e2eeMaterial }),
+            resolveEventStorageContext: async () => ({ accountId: 'account-1', mode: 'e2ee', material: e2eeMaterial,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At }) }),
             randomBytes: countingRandomBytes(),
         });
 
@@ -628,13 +636,15 @@ describe('review comments HTTP action executor', () => {
             ...('kind' in wire.settlement!.result.verdict ? [] : [wire.settlement!.result.verdict.outcome]),
         ];
         expect(outcomes.map((outcome) => outcome.content?.t)).toEqual(['encrypted', 'encrypted', 'encrypted']);
+        expect(outcomes.every(outcome => outcome.content?.t === 'encrypted'
+            && outcome.content.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX) === (accountScopedWriteV2At !== null))).toBe(true);
         expect(settled.priorResult).toEqual(result);
     });
 
     it('fails a token-only E2EE publication claim before POST', async () => {
         const { createReviewCommentsHttpActionExecutor } = await import('./api');
         const execute = createReviewCommentsHttpActionExecutor({
-            resolveEventStorageContext: async () => ({ accountId: 'account-1', mode: 'e2ee' }),
+            resolveEventStorageContext: async () => ({ accountId: 'account-1', mode: 'e2ee', writePolicy: predecessorWritePolicy }),
         });
 
         await expect(execute('reviews.comments.claimPublicationDispatch', publicationPlan))
@@ -654,7 +664,7 @@ describe('review comments HTTP action executor', () => {
         }));
         const { createReviewCommentsHttpActionExecutor } = await import('./api');
         const execute = createReviewCommentsHttpActionExecutor({
-            resolveEventStorageContext: async () => ({ accountId: 'account-1', mode: 'plain' }),
+            resolveEventStorageContext: async () => ({ accountId: 'account-1', mode: 'plain', writePolicy: plainWritePolicy }),
         });
 
         await expect(execute('reviews.comments.claimPublicationDispatch', publicationPlan))

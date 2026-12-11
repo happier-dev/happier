@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -220,6 +221,7 @@ describe('snapshotSync.fetchSessionSnapshotUpdateFromServer', () => {
       },
     };
     const tuple = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials: ownerCredentials,
       accountEncryptionMode: 'e2ee',
       metadata: authoritativeMetadata,
@@ -308,6 +310,7 @@ describe('snapshotSync.fetchSessionSnapshotUpdateFromServer', () => {
     };
     const authoritativeAgentState = { controlledByUser: false };
     const tuple = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
       credentials: tokenOnlyCredentials,
       accountEncryptionMode: 'plain',
       metadata: authoritativeMetadata,
@@ -361,6 +364,7 @@ describe('snapshotSync.fetchSessionSnapshotUpdateFromServer', () => {
     const getSpy = vi.spyOn(axios, 'get');
     const ownerMetadata = createTestMetadata({ path: '/owner-path' });
     const ownerTuple = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials: ownerCredentials,
       accountEncryptionMode: 'e2ee',
       metadata: ownerMetadata,

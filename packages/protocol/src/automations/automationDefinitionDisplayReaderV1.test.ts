@@ -3,12 +3,16 @@ import { describe, expect, it } from 'vitest';
 
 import {
   createAccountScopedCryptoMaterialSnapshotV1,
+  resolveAccountContentSecretKey,
   sealAccountScopedBlobCiphertext,
 } from '../crypto/accountScopedCipher.js';
 import {
   hasPrivateAutomationDefinitionDisplayCarrierV1,
+  materializeAutomationDefinitionDisplaysV1,
   readAutomationDefinitionDisplayV1,
 } from './automationDefinitionDisplayReaderV1.js';
+import { openAccountRecoveryHistoryV1, sealAccountRecoveryHistoryV1 } from '../auth/recoveryHistoryV1.js';
+import { deriveAccountContentRootV2 } from '../crypto/keyDerivation.js';
 import { HOME_MONITOR_EVENT_REFS_V1 } from '../deployments/healthCheckV1.js';
 import { HomeMonitorStoredDefinitionV1Schema } from '../deployments/healthCheckSourceV1.js';
 import {
@@ -56,7 +60,7 @@ describe('Automation definition display reader V1', () => {
       const envelope = mode === 'plain'
         ? { t: 'plain' as const, v: workflow }
         : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
-          writeRule: 'predecessor',
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
           kind: 'automation_template_payload', material: material.material, payload: workflow,
           randomBytes: length => new Uint8Array(length).fill(5),
         }) };
@@ -76,6 +80,52 @@ describe('Automation definition display reader V1', () => {
       });
     },
   );
+
+  it('opens private displays under current custody using one authenticated predecessor history lease', async () => {
+    const randomBytes = (length: number) => new Uint8Array(length).fill(5);
+    const secret = new Uint8Array(32).fill(7);
+    const previousRoot = deriveAccountContentRootV2(secret);
+    const recoverySecret = new Uint8Array(32).fill(8);
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    const previous = { type: 'legacy' as const, secret, contentRoot: previousRoot };
+    const scope = { homeId: 'home', accountId: 'account', locator: new Uint8Array(32).fill(9) };
+    const capsule = sealAccountRecoveryHistoryV1({
+      scope, recoverySecret, legacyContentKey: resolveAccountContentSecretKey(previous),
+      legacySecretboxKey: secret, predecessorContentRoots: [previousRoot], randomBytes,
+    });
+    const predecessorHistory = openAccountRecoveryHistoryV1({ scope, capsule, contentRoot });
+    if (!predecessorHistory) throw new Error('Expected authenticated Account history');
+    const material = createAccountScopedCryptoMaterialSnapshotV1({
+      accountEncryptionMode: 'e2ee', material: { type: 'contentRoot', contentRoot },
+    });
+    const encryption = { kind: 'available' as const, material,
+      witness: { mode: 'e2ee' as const, version: 2, contentKeyFingerprint: 'current' } };
+    const definitions = [null, 1].map((accountScopedWriteV2At, index) => {
+      const c = sealAccountScopedBlobCiphertext({
+        kind: 'automation_template_payload', material: previous, payload: workflow, randomBytes,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At }),
+      });
+      const definition = { id: `automation-${index}`, name: 'Automation', description: null, triggers: [],
+        executionRecipe: { v: 2, workflow: { t: 'encrypted', c } } };
+      expect(readAutomationDefinitionDisplayV1({ definition, encryption }).kind).toBe('contentInvalid');
+      const readWithHistory = { definition, encryption, predecessorHistory };
+      expect(readAutomationDefinitionDisplayV1(readWithHistory)).toEqual({
+        kind: 'available', source: 'workflowDefinition', display: workflow.display,
+      });
+      return definition;
+    });
+    let count = 0;
+    const openedDisplays = await materializeAutomationDefinitionDisplaysV1(definitions, {
+      ...encryption, readPredecessorHistory: async () => {
+        count += 1;
+        return predecessorHistory;
+      },
+    });
+    expect(openedDisplays.map(({ name }) => name)).toEqual([workflow.display.name, workflow.display.name]);
+    expect(count).toBe(1);
+    expect(predecessorHistory.legacyContentKey).toEqual(new Uint8Array(32));
+    expect(predecessorHistory.predecessorContentRoots).toEqual([new Uint8Array(32)]);
+  });
 
   it('retains a released raw row label only when the V2 display field is absent', () => {
     expect(readAutomationDefinitionDisplayV1({
@@ -98,7 +148,7 @@ describe('Automation definition display reader V1', () => {
     });
     const encryption = mode === 'plain'
       ? { kind: 'available' as const, witness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null } }
-      : { kind: 'available' as const, witness: { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'current' }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material };
+      : { kind: 'available' as const, witness: { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'current' }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material };
     const template = sealAutomationStoredActionDefinitionTemplateV1({
       template: { v: 1, prompt: '', actionInput: { kind: 'literal', value: { incident: 'INC-42' } }, display },
       encryption,

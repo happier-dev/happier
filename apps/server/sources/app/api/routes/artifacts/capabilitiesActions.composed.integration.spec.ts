@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import * as z from 'zod/mini';
 import Fastify from 'fastify';
@@ -302,7 +303,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         const created = await app.inject({ method: 'POST', url: '/v1/sessions', headers: {
             authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
         }, payload: { tag: 'dollar-pick-session', encryptionMode: 'plain', dataEncryptionKey: null,
-            ...buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+            ...buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
                 metadata: writeRuntimeDescriptorV1ToMetadata({ path: tmpdir(), host: 'capabilities-test' }, { v: 1, agentId: 'claude', agent: {} }), agentState: null }),
         } });
         expect(created.statusCode).toBe(200);
@@ -344,7 +345,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         };
         const writeRecord = async (input: { record: PromptLibraryRecordV1; expectedRevision: number | 'absent'; sourceSettingsVersion?: number }) => {
             const mutation = PromptLibraryRowMutationV1Schema.parse({ expectedRevision: input.expectedRevision,
-                content: sealPromptLibraryContentV1({ mode: 'plain', material: null, record: input.record }),
+                content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), mode: 'plain', material: null, record: input.record }),
                 ...(input.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: input.sourceSettingsVersion }) });
             // The production registration parses this producer output through
             // asServerProtocolZod, then the reserved row owner commits SQLite.
@@ -357,7 +358,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         // First activation goes through the batched row route, as the production clients do.
         const initializeRecords = async (input: { records: readonly PromptLibraryRecordV1[]; sourceSettingsVersion: number }) => {
             const initialization = PromptLibraryRowsInitializationV1Schema.parse({ sourceSettingsVersion: input.sourceSettingsVersion,
-                rows: input.records.map(record => ({ key: record.key, content: sealPromptLibraryContentV1({ mode: 'plain', material: null, record }) })) });
+                rows: input.records.map(record => ({ key: record.key, content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), mode: 'plain', material: null, record }) })) });
             const response = await fetch(`${origin}${PROMPT_LIBRARY_ROWS_ROUTE_V1}`, { method: 'POST', headers, body: JSON.stringify(initialization) });
             expect(response.status, await response.clone().text()).toBe(200);
             return PromptLibraryRowsInitializationResponseV1Schema.parse(await response.json());
@@ -1097,7 +1098,7 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
         if (!recorded) throw new Error('Expected usage producer write');
         const mutation = PromptLibraryRowMutationV1Schema.parse({
             expectedRevision: wire.status === 'present' || wire.status === 'deleted' ? wire.revision : 'absent',
-            content: sealPromptLibraryContentV1({ mode: 'plain', material: null,
+            content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), mode: 'plain', material: null,
                 record: { key: 'skill-usage', value: recorded } }),
             ...(wire.status === 'absent' ? { sourceSettingsVersion: (await db.account.findUniqueOrThrow({ where: { id: accountId } })).settingsVersion } : {}),
         });
@@ -1190,7 +1191,7 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
             const response = await app.inject({ method: 'POST', url: '/v1/sessions', headers: {
                 authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
             }, payload: { tag, encryptionMode: 'plain', dataEncryptionKey: null,
-                ...buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata: initialMetadata, agentState: null }),
+                ...buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata: initialMetadata, agentState: null }),
             } });
             expect(response.statusCode).toBe(200);
             const session = await db.session.findFirstOrThrow({ where: { accountId, tag } });

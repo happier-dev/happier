@@ -8,11 +8,11 @@ export { QualifiedConnectedAccountCredentialKeyV1Schema } from './qualifiedConne
 
 import {
   openAccountScopedBlobCiphertext,
+  openAccountScopedBlobCiphertextWithHistory,
   sealAccountScopedBlobCiphertext,
-  resolveAccountScopedWriteRule,
   type AccountScopedBlobKind,
   type AccountScopedContentCryptoMaterial,
-  type AccountScopedWritePolicy,
+  type AdmittedAccountWritePolicy,
 } from '../crypto/accountScopedCipher.js';
 import {
   StoredJsonContentEnvelopeSchema,
@@ -156,13 +156,14 @@ type SealParams =
       payload: unknown;
       randomBytes: (length: number) => Uint8Array;
     }>
-  | (Readonly<{
+  | Readonly<{
       kind: QualifiedConnectedAccountContentKind;
       accountMode: 'e2ee';
       material: AccountScopedContentCryptoMaterial;
+      writePolicy: AdmittedAccountWritePolicy;
       payload: unknown;
       randomBytes: (length: number) => Uint8Array;
-    }> & AccountScopedWritePolicy);
+    }>;
 
 type OpenParams =
   | Readonly<{
@@ -187,13 +188,28 @@ export function sealQualifiedConnectedAccountContentEnvelope(
     });
   }
   const ciphertext = sealAccountScopedBlobCiphertext({
-    ...params, writeRule: resolveAccountScopedWriteRule(params),
+    ...params,
     kind: accountScopedBlobKindByContent[params.kind],
   });
   return StoredJsonContentEnvelopeSchema.parse({
     t: 'encrypted',
     c: ciphertext,
   });
+}
+
+export async function openQualifiedConnectedAccountContentEnvelopeResultWithHistory(
+  params: OpenParams & Pick<Parameters<typeof openAccountScopedBlobCiphertextWithHistory>[0], 'readPredecessorHistory'>,
+): Promise<ReturnType<typeof openQualifiedConnectedAccountContentEnvelopeResult>> {
+  if (!params.readPredecessorHistory || params.accountMode === 'plain') return openQualifiedConnectedAccountContentEnvelopeResult(params);
+  const envelope = StoredJsonContentEnvelopeSchema.parse(params.envelope);
+  if (envelope.t !== 'encrypted') return { status: 'unavailable' };
+  const opened = await openAccountScopedBlobCiphertextWithHistory({
+    kind: accountScopedBlobKindByContent[params.kind],
+    material: params.material,
+    ciphertext: envelope.c,
+    readPredecessorHistory: params.readPredecessorHistory,
+  });
+  return opened ? { status: 'opened', value: opened.value } : { status: 'unavailable' };
 }
 
 export function openQualifiedConnectedAccountContentEnvelope(

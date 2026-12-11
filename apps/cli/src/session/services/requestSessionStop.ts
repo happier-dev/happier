@@ -1,5 +1,6 @@
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import type { StoredCredentials } from '@/persistence';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { configuration } from '@/configuration';
 import { stopDaemonSession } from '@/daemon/controlClient';
 import { listSessionMarkers, removeSessionMarkerIfOwned } from '@/daemon/sessionRegistry';
@@ -262,10 +263,9 @@ async function stopSessionViaMarkersBestEffort(params: Readonly<{
       let spawnOptions: ReturnType<typeof buildSpawnSessionOptionsFromRespawnDescriptorV1> | undefined;
       if (marker.respawn) {
         try {
+          const encryptionMaterial = resolveCliAccountScopedCryptoMaterial(params.credentials);
           spawnOptions = buildSpawnSessionOptionsFromRespawnDescriptorV1(marker.respawn, {
-            ...(params.credentials.encryption
-              ? { encryptionMaterial: params.credentials.encryption }
-              : {}),
+            ...(encryptionMaterial ? { encryptionMaterial } : {}),
             ...(deviceLocalSecretStorage ? { deviceLocalSecretStorage } : {}),
           });
         } catch (error) {

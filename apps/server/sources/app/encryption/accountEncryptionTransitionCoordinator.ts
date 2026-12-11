@@ -4,7 +4,6 @@ import type { Prisma } from "@prisma/client";
 import { ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS, type AccountEncryptionMigrateCollectionInventoryItem, type AccountEncryptionMigrateCollectionStageItem, type AccountEncryptionMigrateTransitionPrepareRequest, type AccountEncryptionMigrateTransitionPrepareResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { AccountPqCurrentBindingProofSchema, type AccountPqCurrentBindingProof } from "@happier-dev/protocol/crypto/accountPqCurrentBinding";
-import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import { projectVerifiedOtherResourceRecipientV1, type VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { parseAccountPasswordCredentialV1, type AccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
@@ -2476,8 +2475,7 @@ export async function stageAccountEncryptionTransitionCollectionsCoordinatorInTx
     }
     const requestedTarget = params.targetAccountRecipient;
     let targetRecipient: VerifiedOtherResourceRecipientV1 | undefined;
-    if (source.toMode === "e2ee"
-        && (pqcWriterActivationEnabled || requestedTarget || transition.targetAccountRecipient !== null)) {
+    if (source.toMode === "e2ee") {
         const admittedTarget = await readAccountPqModeConversionBindingInTx(params.tx, params.accountId, requestedTarget);
         if (!admittedTarget) return { status: "recipient_key_unavailable" };
         if (transition.targetAccountRecipient !== null
@@ -3173,7 +3171,7 @@ export async function activateAccountEncryptionTransitionCoordinatorInTx(
     }
     let targetRecipient: VerifiedOtherResourceRecipientV1 | undefined;
     if (source.toMode === "e2ee"
-        && (transition.targetAccountRecipient !== null || (pqcWriterActivationEnabled && directiveItems.length > 0))) {
+        && (transition.targetAccountRecipient !== null || (directiveItems.length > 0))) {
         const stagedTarget = AccountPqCurrentBindingProofSchema.safeParse(transition.targetAccountRecipient);
         const admittedTarget = stagedTarget.success
             ? await readAccountPqModeConversionBindingInTx(params.tx, params.accountId, stagedTarget.data)

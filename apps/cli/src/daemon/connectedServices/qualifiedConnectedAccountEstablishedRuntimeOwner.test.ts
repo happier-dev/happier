@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { redactTranscriptSecrets, registerSessionTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -746,7 +747,7 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
     const accountCredentials: StoredCredentials = { token: 'account-token', encryption: accountMode === 'e2ee'
       ? { type: 'dataKey', publicKey: new Uint8Array(32), machineKey: new Uint8Array(32).fill(7) } : null };
     const envelope = (kind: 'credential' | 'configuration', payload: unknown) => accountMode === 'plain' ? plainEnvelope(kind, payload)
-      : sealQualifiedConnectedAccountContentEnvelope({ kind, accountMode,
+      : sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind, accountMode,
         material: requireConnectedAccountCryptoMaterial(accountCredentials, resolveConnectedAccountCryptoMaterial(accountCredentials)),
         payload, randomBytes: length => new Uint8Array(length) });
     const mcpAccount = { service: HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1, accountId: 'server-1' };
@@ -1238,7 +1239,7 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
         } };
         if (path === '/v1/account/entity-rows/connected-accounts/configurations') return serviceCatalogAvailable
           ? { status: 200, data: { status: 'present', revision: serviceCatalogRevision,
-            content: sealConnectedAccountCatalogContentV1({ mode: 'plain', material: null,
+            content: sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null,
               record: { key: 'configurations', value: { v: 1, entries: [serviceConfiguration] } } }) } }
           : { status: 503, data: {} };
         if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };

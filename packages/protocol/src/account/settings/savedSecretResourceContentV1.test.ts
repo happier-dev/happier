@@ -6,7 +6,6 @@ import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '../../crypto/accountPqEnrollment.js';
 import { openEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '../../crypto/keyDerivation.js';
-import { pqcWriterActivationEnabled } from '../../crypto/pqcWriterActivation.js';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '../../crypto/xWingDraft11.js';
 import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from './savedSecretCatalogV1.js';
 import { ACCOUNT_SETTING_MAX_STRING_BYTES } from './catalog/accountSettingBounds.js';
@@ -46,7 +45,7 @@ function sealRawPayload(payload: unknown, resourceDataKey: Uint8Array): string {
 }
 
 describe('savedSecretResourceContentV1', () => {
-  it.runIf(pqcWriterActivationEnabled)('rewraps an owed key only to the independently bound current Account', async () => {
+  it('rewraps an owed key only to the independently bound current Account', async () => {
     const recoverySecret = new Uint8Array(32).fill(17);
     const homeId = 'srv_12345678901234567890123456789012';
     const accountId = 'secret-owner';

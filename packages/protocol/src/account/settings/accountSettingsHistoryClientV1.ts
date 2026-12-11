@@ -9,7 +9,10 @@ import type { SavedSecretCatalogResourceV1 } from './savedSecretCatalogV1.js';
 import type { AccountSettingsStoredContentEnvelope } from './accountSettingsStoredContentEnvelope.js';
 import type { AccountSettingsPersistedObject } from './accountSettings.js';
 import type { AccountEncryptionCurrentnessResponse } from '../encryptionMode.js';
-import type { AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
+import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
+import { createAccountScopedStoredContentHistoryReader, openAccountScopedStoredContentWithHistory, type AccountScopedBlobKind, type AccountScopedContentCryptoMaterial,
+  type ReadAccountScopedPredecessorHistory } from '../../crypto/accountScopedCipher.js';
+import { PROFILE_TRANSFER_ACCOUNT_SCOPED_BLOB_KIND_V1 } from '../../profiles/profileTransferSchemaV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema, openProfileTransferContentV1 } from '../../profiles/profileTransferV1.js';
 import { PROFILE_TRANSFERRED_SOURCE_ROOTS_V1, listTransferredProfileIdsV1 } from '../../profiles/read.js';
@@ -17,19 +20,19 @@ import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema,
   type PromptLibraryCatalogKeyV1 } from '../../prompts/library/promptLibraryRowsV1.js';
 import { loadPromptLibraryCatalogV1, PROMPT_LIBRARY_RETAINED_ROOTS_V1 } from '../../prompts/library/promptLibraryCatalogV1.js';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV1Schema,
-  openProviderConnectionsContentV1 } from '../../providers/connections/connectionRowsV1.js';
+  openProviderConnectionsContentV1, PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1 } from '../../providers/connections/connectionRowsV1.js';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema,
-  openAcpCatalogContentV1 } from '../../acp/catalog/catalogRowsV1.js';
+  openAcpCatalogContentV1, ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1 } from '../../acp/catalog/catalogRowsV1.js';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema,
-  openMcpServerCatalogContentV1 } from '../../mcp/servers/serverRowsV1.js';
+  openMcpServerCatalogContentV1, MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1 } from '../../mcp/servers/serverRowsV1.js';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1,
   CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1, ConnectedAccountCatalogRowReadResponseV1Schema,
-  openConnectedAccountCatalogContentV1 } from '../../connect/connectedAccountConfigurationRowsV1.js';
+  openConnectedAccountCatalogContentV1, CONNECTED_CONFIGURATION_ACCOUNT_CIPHER_KIND_V1, CONNECTED_PURPOSE_ACCOUNT_CIPHER_KIND_V1 } from '../../connect/connectedAccountConfigurationRowsV1.js';
 import type { AccountSettingsHistoryPrivateCatalogRevisionsV1 } from './accountSettingsApiV2.js';
 import { REMOTE_HOST_ROWS_ROUTE_V1, RemoteHostCatalogRowReadResponseV1Schema,
-  openRemoteHostCatalogContentV1, isCompleteRetainedRemoteHostCatalogV1, readRetainedRemoteHostCatalogV1 } from '../../remoteHosts/remoteHostRecordV1.js';
+  REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1, openRemoteHostCatalogContentV1, isCompleteRetainedRemoteHostCatalogV1, readRetainedRemoteHostCatalogV1 } from '../../remoteHosts/remoteHostRecordV1.js';
 import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogReadResponseV1Schema,
-  openNotificationChannelCatalogContentV1, isCompleteLegacyNotificationChannelSourceV1,
+  NOTIFICATION_CHANNELS_CIPHER_KIND_V1, openNotificationChannelCatalogContentV1, isCompleteLegacyNotificationChannelSourceV1,
   readLegacyNotificationChannelInventoryV1 } from './notificationChannelRecordV1.js';
 import { prepareLegacyNotificationChannelCatalogV1 } from './notificationChannelCatalogV1.js';
 import { hasConfiguredSecretStringValue } from './notificationChannels.js';
@@ -37,16 +40,22 @@ import { deriveSettingsSecretsKeySetV1, decryptSecretValueWithKeysV1 } from '../
 import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1,
   ConnectedPresentationRowReadResponseV1Schema, ConnectedAcknowledgementsRowReadResponseV1Schema,
   openConnectedPresentationContentV1, openConnectedAcknowledgementsContentV1,
+  CONNECTED_PRESENTATION_ACCOUNT_CIPHER_KIND_V1, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_CIPHER_KIND_V1,
   CONNECTED_PRESENTATION_SOURCE_ROOTS_V1, CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1,
 } from '../../connect/connectedAccountPresentationRowsV1.js';
 
 async function capturePrivateCatalogAuthority(ports: CapturePorts, currentness: AccountEncryptionCurrentnessResponse,
-  roots: Set<string>): Promise<AccountSettingsHistoryPrivateCatalogRevisionsV1> {
+  storage: TransferStorage, roots: Set<string>): Promise<AccountSettingsHistoryPrivateCatalogRevisionsV1> {
   const revisions: AccountSettingsHistoryPrivateCatalogRevisionsV1 = {};
-  const material = await ports.resolveTransferMaterial(currentness.mode);
+  const { mode } = currentness;
+  const { material } = storage;
+  const history = createAccountScopedStoredContentHistoryReader(storage.readPredecessorHistory);
   type PrivateRow = Readonly<{ status: string; revision?: number; content?: unknown }>;
   const capture = async (path: string, field: keyof AccountSettingsHistoryPrivateCatalogRevisionsV1, sourceRoots: readonly string[],
-    parse: (data: unknown) => PrivateRow, opens: (content: unknown) => boolean) => {
+    parse: (data: unknown) => PrivateRow, kind: AccountScopedBlobKind,
+    open: (input: Readonly<{ mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; content: unknown;
+      predecessorHistory?: RecoverySelectedResealHistory }>) => Readonly<{ status: string }>,
+    successStatus = 'opened') => {
     const response = await ports.request(path, { method: 'GET' });
     await assertCurrent(ports);
     if (response.status === 404) return;
@@ -58,44 +67,49 @@ async function capturePrivateCatalogAuthority(ports: CapturePorts, currentness: 
     if ((row.status !== 'present' && row.status !== 'deleted') || row.revision === undefined) {
       return ports.unavailable(0, 'Private catalog authority unavailable');
     }
-    if (row.status === 'present' && !opens(row.content)) return ports.unavailable(0, 'Private catalog authority cannot be opened');
+    if (row.status === 'present') {
+      const { content } = row;
+      const opened = await history.open({ kind, mode, content },
+        predecessorHistory => open({ mode, material, content, predecessorHistory }));
+      if (opened.status !== successStatus) return ports.unavailable(0, 'Private catalog authority cannot be opened');
+    }
     await assertCurrent(ports);
     return { field, revision: row.revision, sourceRoots };
   };
-  const observed = await Promise.all([
-    capture(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, 'providerConnections', ['providerSettingsV1'],
-      data => ProviderConnectionsRowReadResponseV1Schema.parse(data), content => openProviderConnectionsContentV1({
-        mode: currentness.mode, material, content }).status === 'opened'),
-    capture(ACP_CATALOG_ROWS_ROUTE_V1, 'acp', ['acpCatalogSettingsV1'], data => AcpCatalogRowReadResponseV1Schema.parse(data),
-      content => openAcpCatalogContentV1({ mode: currentness.mode, material, content }).status === 'opened'),
-    capture(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, 'mcp', ['mcpServersSettingsV1'], data => McpServerCatalogRowReadResponseV1Schema.parse(data),
-      content => openMcpServerCatalogContentV1({ mode: currentness.mode, material, content }).status === 'opened'),
-    ...(['configurations', 'purposes'] as const).map(key => capture(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/${key}`,
-      key === 'configurations' ? 'connectedConfigurations' : 'connectedPurposes',
-      [CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1[key], ...CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1[key]],
-      data => ConnectedAccountCatalogRowReadResponseV1Schema.parse(data), content => openConnectedAccountCatalogContentV1({
-        key, mode: currentness.mode, material, content }).status === 'opened')),
-    capture(CONNECTED_PRESENTATION_ROWS_ROUTE_V1, 'connectedPresentation', CONNECTED_PRESENTATION_SOURCE_ROOTS_V1,
-      data => ConnectedPresentationRowReadResponseV1Schema.parse(data), content => openConnectedPresentationContentV1({
-        mode: currentness.mode, material, content }).status === 'opened'),
-    capture(CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, 'connectedAcknowledgements', CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1,
-      data => ConnectedAcknowledgementsRowReadResponseV1Schema.parse(data), content => openConnectedAcknowledgementsContentV1({
-        mode: currentness.mode, material, content }).status === 'opened'),
-    capture(NOTIFICATION_CHANNELS_ROUTE_V1, 'notificationChannels', ['notificationChannelsV1'],
-      data => NotificationChannelCatalogReadResponseV1Schema.parse(data), content => openNotificationChannelCatalogContentV1({
-        mode: currentness.mode, material, content }).status === 'opened'),
-    capture(REMOTE_HOST_ROWS_ROUTE_V1, 'remoteHosts', ['remoteHostsV1'],
-      data => RemoteHostCatalogRowReadResponseV1Schema.parse(data), content => openRemoteHostCatalogContentV1({
-        mode: currentness.mode, material, content }).status === 'ready'),
-  ]);
-  await assertCurrent(ports);
-  // Keep the authority and checkpoint order stable regardless of network completion order.
-  for (const row of observed) {
-    if (!row) continue;
-    revisions[row.field] = row.revision;
-    for (const root of row.sourceRoots) roots.add(root);
+  try {
+    const observed = await Promise.all([
+      capture(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, 'providerConnections', ['providerSettingsV1'],
+        data => ProviderConnectionsRowReadResponseV1Schema.parse(data), PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1, openProviderConnectionsContentV1),
+      capture(ACP_CATALOG_ROWS_ROUTE_V1, 'acp', ['acpCatalogSettingsV1'], data => AcpCatalogRowReadResponseV1Schema.parse(data),
+        ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, openAcpCatalogContentV1),
+      capture(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, 'mcp', ['mcpServersSettingsV1'], data => McpServerCatalogRowReadResponseV1Schema.parse(data),
+        MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1, openMcpServerCatalogContentV1),
+      ...(['configurations', 'purposes'] as const).map(key => capture(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/${key}`,
+        key === 'configurations' ? 'connectedConfigurations' : 'connectedPurposes',
+        [CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1[key], ...CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1[key]],
+        data => ConnectedAccountCatalogRowReadResponseV1Schema.parse(data),
+        key === 'configurations' ? CONNECTED_CONFIGURATION_ACCOUNT_CIPHER_KIND_V1 : CONNECTED_PURPOSE_ACCOUNT_CIPHER_KIND_V1,
+        input => openConnectedAccountCatalogContentV1({ ...input, key }))),
+      capture(CONNECTED_PRESENTATION_ROWS_ROUTE_V1, 'connectedPresentation', CONNECTED_PRESENTATION_SOURCE_ROOTS_V1,
+        data => ConnectedPresentationRowReadResponseV1Schema.parse(data), CONNECTED_PRESENTATION_ACCOUNT_CIPHER_KIND_V1, openConnectedPresentationContentV1),
+      capture(CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, 'connectedAcknowledgements', CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1,
+        data => ConnectedAcknowledgementsRowReadResponseV1Schema.parse(data), CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_CIPHER_KIND_V1, openConnectedAcknowledgementsContentV1),
+      capture(NOTIFICATION_CHANNELS_ROUTE_V1, 'notificationChannels', ['notificationChannelsV1'],
+        data => NotificationChannelCatalogReadResponseV1Schema.parse(data), NOTIFICATION_CHANNELS_CIPHER_KIND_V1, openNotificationChannelCatalogContentV1),
+      capture(REMOTE_HOST_ROWS_ROUTE_V1, 'remoteHosts', ['remoteHostsV1'],
+        data => RemoteHostCatalogRowReadResponseV1Schema.parse(data), REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1, openRemoteHostCatalogContentV1, 'ready'),
+    ]);
+    await assertCurrent(ports);
+    // Keep the authority and checkpoint order stable regardless of network completion order.
+    for (const row of observed) {
+      if (!row) continue;
+      revisions[row.field] = row.revision;
+      for (const root of row.sourceRoots) roots.add(root);
+    }
+    return revisions;
+  } finally {
+    history.dispose();
   }
-  return revisions;
 }
 
 export type AccountSettingsHistoryCleanupResultV1 = Readonly<{ status: 'complete' }>
@@ -155,6 +169,11 @@ export function areAccountSettingsHistoryRecoveryInputsEqualV1(
     && Boolean(a.resolveResourceValue) === Boolean(b.resolveResourceValue);
 }
 
+type TransferStorage = Readonly<{
+  material: AccountScopedContentCryptoMaterial | null;
+  readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
+}>;
+
 /** Platform adapters supply captured transport, lifetime and existing crypto owners only. */
 export type AccountSettingsHistoryClientPortsV1 = Readonly<{
   request(path: string, input: Readonly<{ method: 'GET' | 'POST'; body?: unknown }>): Promise<Readonly<{ status: number; data: unknown }>>;
@@ -162,8 +181,8 @@ export type AccountSettingsHistoryClientPortsV1 = Readonly<{
   /** Optional live encryption witness paired with an independently observed Settings head. */
   readObservedCurrentness?(): Promise<AccountEncryptionCurrentnessResponse | null>;
   isCurrent(): boolean | Promise<boolean>;
-  resolveTransferMaterial(mode: 'plain' | 'e2ee'): AccountScopedCryptoMaterial | null | Promise<AccountScopedCryptoMaterial | null>;
-  openSnapshot(content: AccountSettingsStoredContentEnvelope): AccountSettingsPersistedObject | Promise<AccountSettingsPersistedObject>;
+  resolveTransferStorage(currentness: AccountEncryptionCurrentnessResponse): TransferStorage | Promise<TransferStorage>;
+  openSnapshot(content: AccountSettingsStoredContentEnvelope, currentness: AccountEncryptionCurrentnessResponse): AccountSettingsPersistedObject | Promise<AccountSettingsPersistedObject>;
   resealSnapshot(
     raw: AccountSettingsPersistedObject,
     recorded: AccountSettingsStoredContentEnvelope,
@@ -172,7 +191,7 @@ export type AccountSettingsHistoryClientPortsV1 = Readonly<{
   unavailable(status: number, message: string): never;
 }>;
 
-type CapturePorts = Pick<AccountSettingsHistoryClientPortsV1, 'request' | 'readCurrentness' | 'isCurrent' | 'resolveTransferMaterial' | 'unavailable'>;
+type CapturePorts = Pick<AccountSettingsHistoryClientPortsV1, 'request' | 'readCurrentness' | 'isCurrent' | 'resolveTransferStorage' | 'unavailable'>;
 
 async function assertCurrent(ports: CapturePorts): Promise<void> {
   if (!await ports.isCurrent()) ports.unavailable(0, 'Captured Account Settings scope retired');
@@ -356,11 +375,15 @@ export async function captureAccountSettingsHistoryDestinationAuthorityV1(input:
   const legacyRoleArtifactTransfers = input.destinationAuthority?.legacyRoleArtifactTransfers?.map(receipt =>
     AccountSettingsHistoryLegacyRoleArtifactTransferV1Schema.parse(receipt));
   if (legacyRoleArtifactTransfers !== undefined) LEGACY_ROLE_GUIDANCE_HISTORY_ROOTS_V1.forEach(root => roots.add(root));
+  const currentness = input.currentness ?? await ports.readCurrentness();
+  const { mode } = currentness;
+  const storage = await ports.resolveTransferStorage(currentness);
+  const { material, readPredecessorHistory } = storage;
   let activeTransferredProfileIds: readonly string[] | undefined;
   if (control.status === 'present') {
-    const currentness = input.currentness ?? await ports.readCurrentness();
-    const opened = openProfileTransferContentV1({ mode: currentness.mode,
-      material: await ports.resolveTransferMaterial(currentness.mode), content: control.content });
+    const opened = await openAccountScopedStoredContentWithHistory({ kind: PROFILE_TRANSFER_ACCOUNT_SCOPED_BLOB_KIND_V1,
+      mode, content: control.content, readPredecessorHistory },
+    predecessorHistory => openProfileTransferContentV1({ mode, material, content: control.content, predecessorHistory }));
     await assertCurrent(ports);
     if (opened.status !== 'opened') return ports.unavailable(0, 'Profile transfer authority cannot be opened');
     if (opened.record.phase === 'active') {
@@ -374,9 +397,7 @@ export async function captureAccountSettingsHistoryDestinationAuthorityV1(input:
   // A supported older Home without this domain cannot have activated its rows.
   if (promptResponse.status !== 404) {
     if (promptResponse.status < 200 || promptResponse.status >= 300) ports.unavailable(promptResponse.status, 'Prompt catalog authority unavailable');
-    const currentness = input.currentness ?? await ports.readCurrentness();
-    const catalog = await loadPromptLibraryCatalogV1({ mode: currentness.mode,
-      material: await ports.resolveTransferMaterial(currentness.mode),
+    const catalog = await loadPromptLibraryCatalogV1({ mode, material, readPredecessorHistory,
       readRows: async () => PromptLibraryRowsListResponseV1Schema.parse(promptResponse.data) });
     await assertCurrent(ports);
     if (catalog.status !== 'ready' && catalog.status !== 'partial') return ports.unavailable(0, 'Prompt catalog authority cannot be opened');
@@ -386,8 +407,7 @@ export async function captureAccountSettingsHistoryDestinationAuthorityV1(input:
       if (key !== 'coding' && key !== 'voice' && root !== null) roots.add(root);
     }
   }
-  const activePrivateCatalogRevisions = await capturePrivateCatalogAuthority(ports,
-    input.currentness ?? await ports.readCurrentness(), roots);
+  const activePrivateCatalogRevisions = await capturePrivateCatalogAuthority(ports, currentness, { material, readPredecessorHistory }, roots);
   return { expectedProfileTransferRevision: control.status === 'absent' ? 'absent' as const : control.revision,
     authority: { activeTransferredRoots: [...roots], ...(activeTransferredProfileIds === undefined ? {} : { activeTransferredProfileIds }),
       ...(activePromptLibraryKeys === undefined ? {} : { activePromptLibraryKeys }),
@@ -485,12 +505,12 @@ export async function normalizeAccountSettingsHistoryClientV1(input: Readonly<{
       const detail = AccountSettingsV2HistoryDetailResponseSchema.parse(detailResponse.data);
       if (detail.content === null) { verified?.add(snapshot.version); continue; }
       decidedByRecordedBytes = true;
-      const raw = await ports.openSnapshot(detail.content);
+      const raw = await ports.openSnapshot(detail.content, currentness);
       decidedByRecordedBytes = false;
       const material = input.savedSecretRecovery?.resolveResourceValue && (Object.hasOwn(raw, 'notificationChannelsV1') || Object.hasOwn(raw, 'remoteHostsV1'))
-        ? await ports.resolveTransferMaterial(currentness.mode) : null;
+        ? (await ports.resolveTransferStorage(currentness)).material : null;
       const authority = await recoverSavedSecretHistoryAuthority(raw, destination.authority,
-        settingsVersion, input.savedSecretRecovery, material ? deriveSettingsSecretsKeySetV1(material).readKeys : []);
+        settingsVersion, input.savedSecretRecovery, material && material.type !== 'contentRoot' ? deriveSettingsSecretsKeySetV1(material).readKeys : []);
       const application = normalizeTransferredAccountSettingsHistoryV1(raw, authority);
       if (application.status === 'invalid') { pending.add(snapshot.version); continue; }
       if (application.cleanupPending) pending.add(snapshot.version);

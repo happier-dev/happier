@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
@@ -46,7 +47,7 @@ describe('ApiSessionClient authenticated question Session facts', () => {
         const layout = input.layout ?? 1;
         const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy', secret } };
         const metadata = { ...createTestMetadata(), ...input.metadata };
-        const fields = layout === 1 ? buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: mode,
+        const fields = layout === 1 ? buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode,
             metadata, agentState: null, ...(mode === 'plain' ? { storedContentMode: 'plain' }
                 : { storedContentMode: 'e2ee', encryptionKey: secret, encryptionVariant: 'legacy' }) }) : null;
         let raw = createSessionNotificationContextFixture('worker');

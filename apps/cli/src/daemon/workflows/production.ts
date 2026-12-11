@@ -28,7 +28,6 @@ import { AutomationEventAdmitDefinitionSelectorV1Schema, type AutomationEventAdm
 import { readAdmittedEventTriageEntryV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { ScmHostingPullRequestLifecycleV1Schema, type ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
-import { openAutomationTemplateStoredV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
 import { convertLegacyAutomationRecipeToInlineWorkflowV1 } from '@happier-dev/protocol/automations/automationLegacyWorkflowV1';
 import { WorkflowAcceptedSnapshotV1Schema, WorkflowResolvedInputsV1Schema, type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { materializeWorkflowAcceptedSnapshotV1, workflowRequiresMachineStartCapacityV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -60,7 +59,7 @@ import { createWorkflowInteractionCapacityError } from '@/agent/permissions/inte
 import { runWithWorkspaceSourceDemand } from '@/workspaces/source/workspaceSource';
 import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
 import { readWorkflowRunStorageFailure } from './workflowRunStorageClient';
-import { openAutomationStoredContent } from './openAutomationStoredContent';
+import { createAutomationStoredContentReader } from './openAutomationStoredContent';
 import { readWorkflowDiscussionRoundBindingV1, WorkflowDiscussionRoundProjectResultV1Schema,
   type WorkflowDiscussionRoundBindingV1, type WorkflowDiscussionRoundProgressV1 } from '@happier-dev/protocol/workflows';
 
@@ -2220,8 +2219,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const accountEncryption = restricted ? undefined : await params.resolveAccountEncryption(claim.signal);
     const accountWitness = restricted?.accountCurrentness ?? accountEncryption?.witness;
     if (!accountWitness) return refuseWorkflowTriggerAdmission('content_unavailable');
-    const openAccountContent = (serialized: string, kind: Parameters<typeof openAutomationStoredContent>[0]['kind']) =>
-      accountEncryption ? openAutomationStoredContent({ serialized, kind, encryption: accountEncryption }) : null;
     // The claim owns this Run/attempt, not the Account-wide change cursor.
     // Unrelated publications can advance that cursor before we open content;
     // mode/key identity plus the storage and accepted-authority fences govern it.
@@ -2274,37 +2271,50 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ? code : 'source_unavailable', undefined, thrown.details);
       };
       if (!claim.automationId || !claim.automationCause) return refuse('claim', 'content_unavailable');
+      const { definitionEnvelope } = claim;
       let storedInput: unknown;
-      try { storedInput = JSON.parse(claim.definitionEnvelope); } catch { storedInput = null; }
+      try { storedInput = JSON.parse(definitionEnvelope); } catch { storedInput = null; }
       const frozen = createStoredReadSchema(AutomationRunExecutionInputV1Schema).safeParse(storedInput);
-      let definitionContent: unknown;
-      if (restricted) {
-        definitionContent = restricted.definition;
-      } else if (frozen.success && accountEncryption) {
-        if (!sameStrictJsonValue(frozen.data.origin, toAutomationRunExecutionInputV1Origin(claim.automationCause))) {
-          return refuse('definition_payload', 'content_unavailable');
+      if (!restricted && frozen.success && !sameStrictJsonValue(frozen.data.origin, toAutomationRunExecutionInputV1Origin(claim.automationCause))) {
+        return refuse('definition_payload', 'content_unavailable');
+      }
+      const openedContent = await (async () => {
+        if (restricted) return { definition: restricted.definition, legacyTemplate: null,
+          triggerEvidence: restricted.triggerEvidence, triggerDefinition: restricted.triggerDefinition };
+        if (!accountEncryption) return null;
+        const reader = createAutomationStoredContentReader(accountEncryption, claim.signal);
+        try {
+          return {
+            definition: frozen.success ? null : await reader.open(definitionEnvelope, 'automation_template_payload'),
+            legacyTemplate: frozen.success ? await reader.openLegacyTemplate(frozen.data.templateCiphertext) : null,
+            triggerEvidence: claim.automationEvidenceEnvelope == null ? null
+              : await reader.open(claim.automationEvidenceEnvelope, 'automation_trigger_evidence'),
+            triggerDefinition: claim.triggerDefinitionEnvelope == null ? null
+              : await reader.open(claim.triggerDefinitionEnvelope, 'automation_trigger_definition'),
+          };
+        } finally {
+          reader.dispose();
         }
+      })();
+      claim.signal?.throwIfAborted();
+      if (!openedContent) return refuse('definition_payload', 'content_unavailable');
+      let definitionContent = openedContent.definition;
+      if (frozen.success && !restricted) {
         // Unattended admission has Account custody only. In particular, a later
         // device Save cannot grant consent to open this Run's retained ciphertext.
-        const opened = openAutomationTemplateStoredV1({ templateCiphertext: frozen.data.templateCiphertext,
-          accountMode: accountEncryption.witness.mode,
-          ...(isAvailableE2eeAutomationAccountEncryptionV1(accountEncryption)
-            ? { material: accountEncryption.material.material } : {}),
-        });
-        if (!opened.ok) return refuse('definition_payload', 'content_unavailable');
-        const session = frozen.data.targetType === 'existing_session' && opened.template.existingSessionId
-          ? await params.execution.resolveExistingSessionConversation({ sessionId: opened.template.existingSessionId,
+        const template = openedContent.legacyTemplate;
+        if (!template) return refuse('definition_payload', 'content_unavailable');
+        const session = frozen.data.targetType === 'existing_session' && template.existingSessionId
+          ? await params.execution.resolveExistingSessionConversation({ sessionId: template.existingSessionId,
             machineId: params.machineId, ...(claim.signal ? { signal: claim.signal } : {}) }) : null;
         const converted = convertLegacyAutomationRecipeToInlineWorkflowV1({
-          legacyTemplate: { template: opened.template, targetType: frozen.data.targetType }, machineId: params.machineId,
+          legacyTemplate: { template, targetType: frozen.data.targetType }, machineId: params.machineId,
           ...(session ? { session: { project: { machineId: session.machineId, directory: session.directory },
             executionSelection: { ...session.runtimeSelection, ...(session.agentTarget ? { agentTarget: session.agentTarget } : {}) } } } : {}),
         });
         if (converted.kind !== 'available') return refuse('legacy_source', 'source_unavailable');
         const { machineId: _machineId, ...workspace } = converted.project;
         definitionContent = { workspace, executionTarget: converted.executionTarget, inlineDefinition: converted.definition };
-      } else {
-        definitionContent = openAccountContent(claim.definitionEnvelope, 'automation_template_payload');
       }
       // A frozen predecessor owns its exact source and has no mutable scope/ref.
       const scopeSessionId = frozen.success ? null : claim.scopeSessionId;
@@ -2325,9 +2335,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ? { directory: '~' } : undefined
       );
       if (!claimWorkspace) return refuse('definition_payload', 'source_unavailable');
-      const evidenceContent = restricted ? restricted.triggerEvidence
-        : claim.automationEvidenceEnvelope == null ? null
-          : openAccountContent(claim.automationEvidenceEnvelope, 'automation_trigger_evidence');
+      const evidenceContent = openedContent.triggerEvidence;
       const pluginEvent = claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'pluginEvent'
         ? AutomationRunPluginEventTriggerEvidenceV1Schema.safeParse(evidenceContent) : undefined;
       const occurrence = pluginEvent?.success === false
@@ -2486,18 +2494,14 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? projectWorkflowActionTriggerEventOccurrenceV1(actionEvidence)
         : pluginEventOccurrence;
       let triggerDefaultApprovalProfileId: string | null | undefined;
-      if (restricted?.triggerDefinition != null || claim.triggerDefinitionEnvelope != null) {
-        const triggerDefContent = restricted ? restricted.triggerDefinition
-          : claim.triggerDefinitionEnvelope == null ? null
-            : openAccountContent(claim.triggerDefinitionEnvelope, 'automation_trigger_definition');
-        if (triggerDefContent && typeof triggerDefContent === 'object' && !Array.isArray(triggerDefContent)) {
-          const rawProfileId = (triggerDefContent as Record<string, unknown>).defaultApprovalProfileId;
-          if (rawProfileId === null) {
-            triggerDefaultApprovalProfileId = null;
-          } else {
-            const parsedProfileId = ApprovalProfileIdV1Schema.safeParse(rawProfileId);
-            if (parsedProfileId.success) triggerDefaultApprovalProfileId = parsedProfileId.data;
-          }
+      const triggerDefContent = inputs.triggerDefinition;
+      if (triggerDefContent && typeof triggerDefContent === 'object' && !Array.isArray(triggerDefContent)) {
+        const rawProfileId = (triggerDefContent as Record<string, unknown>).defaultApprovalProfileId;
+        if (rawProfileId === null) {
+          triggerDefaultApprovalProfileId = null;
+        } else {
+          const parsedProfileId = ApprovalProfileIdV1Schema.safeParse(rawProfileId);
+          if (parsedProfileId.success) triggerDefaultApprovalProfileId = parsedProfileId.data;
         }
       }
       const admissionSourceKind: SessionOriginSourceKindV1 = claim.automationCause.kind === 'trigger'

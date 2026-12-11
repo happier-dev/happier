@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { encodeBase64 } from '../crypto/base64.js';
 import tweetnacl from 'tweetnacl';
-import { deriveAccountMachineKeyFromRecoverySecret } from '../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '../crypto/accountScopedCipher.js';
 import { createMachineDataEncryptionKeyV1, isMachineDataEncryptionKeyTransferableV1 } from './machineStoredContent.js';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { decodeBase64 } from '../crypto/base64.js';
@@ -319,6 +319,7 @@ describe('machineStoredContent', () => {
     const carried = {
       ...binding,
       creatorVerifierFactCiphertext: sealRunnerMachineContentKeyVerifierFactV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         payload: {
           v: 1,
           activationId: payload.activationId,
@@ -627,6 +628,7 @@ describe('machineStoredContent', () => {
         activationSigningSecretKey: activationSigning.secretKey,
       }),
       creatorVerifierFactCiphertext: sealRunnerMachineContentKeyVerifierFactV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         payload: { v: 1, activationId, machineId: 'machine-one', activationSigningPublicKey: signingPublicKey },
         material,
         randomBytes: (length: number) => new Uint8Array(length).fill(3),

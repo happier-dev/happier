@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -23,7 +24,7 @@ describe("CLI model-intent to Home Team witness contraction (SQLite)", () => {
         const transport = await import("../../../../../cli/src/session/transport/http/sessionsHttp");
         const credentials = { token: "test-recipient-token", encryption: null };
         const agentTargetKey = "agent:happier.agent.codex/codex";
-        const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: "plain",
+        const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: "plain", accountScopedWriteV2At: null }), credentials, accountEncryptionMode: "plain",
             metadata: { flavor: "codex", ...(hasTeamIntent ? { modelSelectionIntentV2: { v: 2, updatedAt: 10, ref: {
                 source: "team_resource", teamId: current.team.id, resourceId: current.resource.id,
                 expectedResourceRevision: current.resource.revision, deliveryMode: "brokered",

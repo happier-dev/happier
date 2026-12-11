@@ -22,6 +22,7 @@ export async function upsertSessionLabel(params: Readonly<{
         ...params.request,
         display: await prepareSessionOrganizationDisplayEnvelopeForWrite({
             credentials: params.credentials,
+            serverId: params.serverId,
             serverUrl: params.serverUrl,
             request: params.requestAtEndpoint,
             envelope: params.request.display,
@@ -29,6 +30,9 @@ export async function upsertSessionLabel(params: Readonly<{
     };
     const openedDisplay = await openSessionOrganizationDisplayEnvelope({
         credentials: params.credentials,
+        serverId: params.serverId,
+        serverUrl: params.serverUrl,
+        request: params.requestAtEndpoint,
         envelope: request.display,
     });
     params.assertCurrent?.();
@@ -50,6 +54,9 @@ export async function upsertSessionLabel(params: Readonly<{
         });
         const label = await openSessionOrganizationLabelDisplay({
             credentials: params.credentials,
+            serverId: params.serverId,
+            serverUrl: params.serverUrl,
+            request: params.requestAtEndpoint,
             label: response.label,
         });
         params.assertCurrent?.();

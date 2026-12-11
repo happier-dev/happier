@@ -6,7 +6,6 @@ import { createTaskResourceClientV1, executeInternalTaskAction, executeInternalT
 import { TaskResourceV1Schema, TaskAccessGrantSetRequestV1Schema, TaskAccessRecipientCensusResponseV1Schema, type TaskResourceV1 } from './taskResourceV1.js';
 import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
 import { openEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
-import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
 import { packSessionDataKeyBundleV0, readSessionDataKeyBundleV0 } from '../crypto/sessionDataKeyBundleV0.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
@@ -80,7 +79,7 @@ function fixture(mode: 'plain' | 'e2ee') {
 }
 
 describe('resource-aware task operations', () => {
-  it.skipIf(!pqcWriterActivationEnabled)('refuses Task promotion when the owner census only has a predecessor recipient', async () => {
+  it('refuses Task promotion when the owner census only has a predecessor recipient', async () => {
     const state = fixture('e2ee');
     const client = createTaskResourceClientV1(state.options('owner'));
     const address = { ownerAccountId: 'owner', taskId: 'task' };

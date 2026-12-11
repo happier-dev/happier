@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import { projectVerifiedOtherResourceRecipientV1,
     type VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { InactiveAccountError } from "@/app/auth/accountStatus";
@@ -1542,7 +1541,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 }
 
                 let targetRecipient: VerifiedOtherResourceRecipientV1 | undefined;
-                if (toMode === "e2ee" && (pqcWriterActivationEnabled || migrationRequest.targetAccountRecipient)) {
+                if (toMode === "e2ee") {
                     const proof = await readAccountPqModeConversionBindingInTx(tx, userId, migrationRequest.targetAccountRecipient);
                     if (!proof) return {
                         type: "invalid-params" as const,
@@ -1783,6 +1782,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         accountId: userId,
                         toMode,
                         directive: sessionDrafts,
+                        fence,
                     });
                 if (sessionDraftMigration.status !== "applied") {
                     throw new AccountEncryptionMigrationSessionDraftRejectedError(
@@ -1793,10 +1793,11 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 const sessionMigration =
                     await migrateSessionAccountEncryptionInTx({
                         tx,
-                accountId: userId,
-                fromMode: currentMode,
+                        accountId: userId,
+                        fromMode: currentMode,
                         toMode,
                         directive: sessions,
+                        fence,
                     });
                 if (sessionMigration.status !== "applied") {
                     // The one-time password-mutation proof was consumed and the
@@ -2031,6 +2032,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         accountId: userId,
                         toMode,
                         directive: sessionOrganization,
+                        fence,
                     });
                 if (
                     sessionOrganizationMigration.status

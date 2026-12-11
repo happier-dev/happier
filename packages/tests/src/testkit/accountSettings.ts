@@ -10,7 +10,7 @@ import {
   buildAccountStoredContentCompatibilityHttpHeadersV1,
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import {
+import { admitAccountWritePolicy,
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
   type AccountScopedCryptoMaterial,
@@ -168,7 +168,7 @@ export async function upsertEncryptedAccountSettingsV2(params: Readonly<{
       content: {
         t: 'encrypted',
         c: sealAccountScopedBlobCiphertext({
-          writeRule: 'predecessor',
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
           kind: 'account_settings',
           material: resolveAccountSettingsMaterial(params),
           payload: params.settings,

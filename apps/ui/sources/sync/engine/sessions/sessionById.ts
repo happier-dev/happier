@@ -1,4 +1,4 @@
-import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
+import { createSessionListOwnerContentReader } from '@/sync/encryption/sessionDisplayCrypto';
 import { isSessionAccessOwner, normalizeSessionAccessProjection } from './normalizeSessionAccessProjection';
 import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed/embedSessionOptionsV1';
 import { StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -94,6 +94,7 @@ type SessionEncryption = {
 
 export type SessionByIdEncryption = {
   borrowAdmittedRotatedContentRoot?: Encryption['borrowAdmittedRotatedContentRoot'];
+  readAdmittedAccountResealHistory?: Encryption['readAdmittedAccountResealHistory'];
   decryptEncryptionKey: Encryption['decryptEncryptionKey'];
   initializeSessions: (
     sessionKeys: Map<string, Uint8Array | null>,
@@ -659,6 +660,25 @@ export async function fetchAndApplySessionById(params: Readonly<{
     return { ok: false, session: null, errorCode: 'client_e2ee_required' };
   }
 
+  const prepareRotatedOwnerContent = async (accountCurrentness: AccountEncryptionIdentity | undefined) => {
+    if (accountCurrentness?.mode !== 'e2ee' || !accountCurrentness.rotatedContentKeyFingerprint
+      || readSessionMetadataLayoutVersion(row.metadataLayoutVersion) !== 1
+      || access?.role !== 'owner' || row.ownerMetadata?.t !== 'encrypted'
+      || params.composerOptionsInput !== undefined) return undefined;
+    const reader = createSessionListOwnerContentReader({ credentials: params.credentials, serverId: params.serverId });
+    reader.setCurrentness(accountCurrentness);
+    try {
+      await reader.prepareRotatedMaterial(params.encryption, params.signal);
+      const previous = params.getExistingSession?.(sessionId)?.[SESSION_OWNER_METADATA_PROJECTION]
+        ?? params.ownerMetadataProjectionBaseline;
+      if (isCurrent() && !previous?.canReuse?.({ credentials: params.credentials, accountMode: accountCurrentness.mode,
+        accountCurrentness, ownerMetadataEnvelope: row.ownerMetadata })) {
+        await reader.prepareAccountOwnerMetadata(row.ownerMetadata.c);
+      }
+      return reader;
+    } finally { reader.disposeHistory(); }
+  };
+
   if (params.contentDemand === 'list-projection') {
     let accountCurrentness: AccountEncryptionIdentity | undefined = params.accountCurrentness;
     if (!accountCurrentness && readSessionMetadataLayoutVersion(row.metadataLayoutVersion) === 1 && access?.role === 'owner') {
@@ -677,10 +697,14 @@ export async function fetchAndApplySessionById(params: Readonly<{
       }
     }
     if (!isCurrent()) return staleResult();
+    const ownerContentReader = accountCurrentness?.rotatedContentKeyFingerprint
+      ? await prepareRotatedOwnerContent(accountCurrentness) : undefined;
+    if (!isCurrent()) return staleResult();
     const sessionListRenderable = buildRenderableFromRowAndCache(
       row, params.credentials, accountCurrentness, undefined,
       params.getExistingSession?.(sessionId), params.getCurrentSessionListRenderable?.(sessionId),
       resolveSessionListDocumentAdmissionScopes(params.serverId, params.credentials, accountCurrentness),
+      ownerContentReader,
     );
     await ensureAccountCurrentness();
     if (!isCurrent()) return staleResult();
@@ -869,19 +893,15 @@ export async function fetchAndApplySessionById(params: Readonly<{
   }
   const accountMode = params.accountMode ?? accountCurrentness?.mode;
   const rotatedFingerprint = accountCurrentness?.rotatedContentKeyFingerprint;
-  const rotatedOwnerRoot = rotatedFingerprint && accountMode === 'e2ee' && metadataLayoutVersion === 1
-    && !recipientAuthority && row.ownerMetadata?.t === 'encrypted'
-    && row.ownerMetadata.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
-    ? await params.encryption.borrowAdmittedRotatedContentRoot?.(rotatedFingerprint) : undefined;
+  const ownerContentReader = rotatedFingerprint ? await prepareRotatedOwnerContent(accountCurrentness) : undefined;
   if (!isHydrationCurrent()) return staleResult();
   const ownerMetadataRead = metadataLayoutVersion === 1
     ? readSessionLayout1OwnerMetadata({
         access,
         accountMode,
         accountCurrentness,
-        readAccountMaterial: rotatedFingerprint
-          ? () => rotatedOwnerRoot ? { type: 'contentRoot', contentRoot: rotatedOwnerRoot } : null
-          : params.readAccountMaterial,
+        readAccountMaterial: ownerContentReader?.readAccountMaterial ?? (rotatedFingerprint ? () => null : params.readAccountMaterial),
+        openAccountOwnerMetadata: ownerContentReader?.openAccountOwnerMetadata,
         ownerMetadataAdmission: 'stored',
         ownerMetadataEnvelope: row.ownerMetadata,
         credentials: params.credentials,

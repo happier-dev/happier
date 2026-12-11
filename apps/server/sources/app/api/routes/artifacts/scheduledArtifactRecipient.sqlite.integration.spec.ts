@@ -4,7 +4,6 @@ import fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from 'privacy-kit';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { ScheduledMediaWorkerRecipientSchema } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
@@ -38,7 +37,7 @@ it('projects only the configured worker public key to an authenticated Account a
         const request = () => app.inject({ url, headers: { authorization: `Bearer ${token}` } });
         expect((await request()).statusCode).toBe(503);
         process.env.HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY = publicKey;
-        if (pqcWriterActivationEnabled) {
+        {
             const refused = await request();
             expect(refused.statusCode).toBe(503);
             expect(refused.json()).toEqual({ error: 'growth_worker_recipient_unavailable' });

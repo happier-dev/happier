@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import fastify, { type FastifyInstance } from 'fastify';
@@ -54,6 +55,7 @@ const metadata = {
 };
 function createStoredSessionRecord(sessionId: string, ownerMetadata: unknown) {
     const fields = buildSessionMetadataEnvelopeFields({
+        writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
         credentials,
         accountEncryptionMode: 'plain',
         storedContentMode: 'plain',

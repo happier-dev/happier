@@ -4,7 +4,6 @@ import type { ResourceAccessLevelV1, ResourceCallerAccessV1, ResourceRecipientKe
     ResourceRecipientCensusRowV1, ResourceRecipientKeyEnvelopeCommitResponseV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG,
     readEncryptedDataKeyEnvelopeV1Base64Tag, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -570,8 +569,7 @@ export function projectResourceRecipientEnvelope(account: ResourceRecipientReadA
 export function projectCurrentResourceRecipientEnvelope(account: ResourceRecipientReadAccount, envelope: ResourceStoredRecipientEnvelope,
     readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account),
     currentRecipient?: CurrentAccountResourceRecipient): Uint8Array<ArrayBuffer> | null {
-    if ((pqcWriterActivationEnabled || currentRecipient)
-        && readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) !== ENCRYPTED_DATA_KEY_OTHER_TAG) return null;
+    if (readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) !== ENCRYPTED_DATA_KEY_OTHER_TAG) return null;
     return projectResourceRecipientEnvelope(account, envelope, readiness, currentRecipient);
 }
 
@@ -588,7 +586,7 @@ export function projectResourceRecipientCensusRow(input: Readonly<{
     const e2ee = access.encryptionMode === 'e2ee';
     const currentRecipient = admittedOtherRecipient(account, input.currentRecipient) ? input.currentRecipient : undefined;
     const classicalFingerprint = readiness.status === 'available' ? readiness.binding.contentPublicKeyFingerprint : null;
-    const fingerprint = currentRecipient?.recipient.bindingFingerprint ?? (pqcWriterActivationEnabled ? null : classicalFingerprint);
+    const fingerprint = currentRecipient?.recipient.bindingFingerprint ?? (null);
     const ownerTag = account.id === access.ownerAccountId && e2ee ? readEncryptedDataKeyEnvelopeV1Tag(input.ownerDataEncryptionKey) : null;
     const prepared = e2ee && envelope ? projectCurrentResourceRecipientEnvelope(account, envelope, readiness, currentRecipient) : null;
     return {
@@ -666,18 +664,14 @@ export async function validateResourceAccountEncryptionMigrationKeysInTx(tx: Tx,
     if (input.toMode === 'plain') return envelopes.length === 0;
     const owner = envelopes.find(envelope => envelope.recipientAccountId === input.ownerAccountId);
     const target = input.targetRecipient;
-    const protectedWrite = pqcWriterActivationEnabled || target !== undefined;
-    const tag = protectedWrite ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG;
-    const ownerFingerprint = protectedWrite
-        ? target?.recipientAccountId === input.ownerAccountId ? target.bindingFingerprint : null
-        : input.ownerContentPublicKeyFingerprint;
+    const tag = ENCRYPTED_DATA_KEY_OTHER_TAG;
+    const ownerFingerprint = target?.recipientAccountId === input.ownerAccountId ? target.bindingFingerprint : null;
     if (!owner || !ownerFingerprint || owner.recipientContentPublicKeyFingerprint !== ownerFingerprint) return false;
     const audience = input.recipients.filter(recipient => recipient.recipientAccountId !== input.ownerAccountId);
-    const current = protectedWrite ? await readCurrentAccountResourceRecipientsInTx(tx, audience.map(row => row.recipientAccountId)) : null;
+    const current = await readCurrentAccountResourceRecipientsInTx(tx, audience.map(row => row.recipientAccountId));
     const expected = new Map<string, string>([[input.ownerAccountId, ownerFingerprint]]);
     for (const row of audience) {
-        const fingerprint = protectedWrite ? current?.get(row.recipientAccountId)?.recipient.bindingFingerprint
-            : row.contentKey.status === 'available' ? row.contentPublicKeyFingerprint : null;
+        const fingerprint = current.get(row.recipientAccountId)?.recipient.bindingFingerprint;
         if (fingerprint) expected.set(row.recipientAccountId, fingerprint);
     }
     if (envelopes.length !== expected.size) return false;
@@ -711,7 +705,7 @@ export async function applyResourceRecipientKeyEnvelopesInTx<Envelope extends Re
     const getIds = (tag: typeof ENCRYPTED_DATA_KEY_LEGACY_TAG | typeof ENCRYPTED_DATA_KEY_OTHER_TAG) =>
         [...new Set(input.recipientKeyEnvelopes.filter(envelope => tags.get(envelope) === tag).map(row => row.recipientAccountId))];
     const current = await readCurrentAccountResourceRecipientsInTx(tx, getIds(ENCRYPTED_DATA_KEY_OTHER_TAG));
-    const legacyIds = pqcWriterActivationEnabled ? [] : getIds(ENCRYPTED_DATA_KEY_LEGACY_TAG);
+    const legacyIds = [];
     const legacyAccounts = legacyIds.length ? await tx.account.findMany({
         where: { id: { in: legacyIds } }, select: { ...RECIPIENT_READINESS_SELECT, pqRecoveryRotationProofV1: true },
     }) : [];

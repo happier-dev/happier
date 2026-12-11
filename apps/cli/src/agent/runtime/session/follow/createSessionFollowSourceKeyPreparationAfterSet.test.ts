@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 
@@ -115,6 +116,7 @@ async function useRealRunnerPreparation(credentials: Parameters<typeof createPre
       recipientPublicKey: nacl.box.keyPair.fromSecretKey(seed).publicKey, randomBytes })),
     runnerContentKeyBinding: { ...signRunnerMachineContentKeyBindingV1({ payload, activationSigningSecretKey: signing.secretKey }),
       creatorVerifierFactCiphertext: sealRunnerMachineContentKeyVerifierFactV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         payload: { v: 1, activationId: payload.activationId, machineId: 'machine-1',
           activationSigningPublicKey: encodeBase64(signing.publicKey, 'base64url') }, material: encryption, randomBytes }),
     },

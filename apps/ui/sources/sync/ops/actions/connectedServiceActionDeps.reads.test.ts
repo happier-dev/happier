@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Linking } from 'react-native';
 import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
@@ -275,7 +276,7 @@ it('reads brokered quota over the requester’s encrypted Machine RPC from a fre
   if (baseSession.ownerMetadata?.t !== 'plain') throw new Error('Expected the plain Session fixture owner envelope');
   const [sessionMetadata] = await new SecretBoxEncryption(secret).encrypt([JSON.parse(baseSession.metadata)]);
   const session = { ...baseSession, encryptionMode: 'e2ee' as const, metadata: Buffer.from(sessionMetadata!).toString('base64'),
-    ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret }, ownerMetadata: baseSession.ownerMetadata.v,
+    ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret }, ownerMetadata: baseSession.ownerMetadata.v,
       randomBytes: length => new Uint8Array(length).fill(3) }) };
   const machineKey = new Uint8Array(32).fill(29);
   const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),

@@ -1,5 +1,6 @@
+import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 import tweetnacl from 'tweetnacl';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1 } from '../providers/migrations/legacyProfilesV1.js';
 import type { ProviderContributionV1 } from '../providers/contributions/v1.js';
 import {
@@ -36,7 +37,7 @@ export function assertProfileRecordSecretMaterialPromotedV1(record: ProfileRecor
 
 /** Identity is authenticated inside the Account payload, never inferred from ciphertext. */
 export function openProfileRecordContentV1(input: Readonly<{
-  mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null;
+  mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; predecessorHistory?: RecoverySelectedResealHistory | null;
   expectedId: string; content: unknown;
 }>): Readonly<{ status: 'opened'; record: ProfileRecordV1 }> | Readonly<{
   status: 'unavailable'; reason: 'account-mode-mismatch' | 'encryption-material-unavailable' | 'invalid-stored-content';
@@ -50,7 +51,7 @@ export function openProfileRecordContentV1(input: Readonly<{
   if (content.t === 'plain') payload = content.v;
   else {
     if (!input.material) return { status: 'unavailable', reason: 'encryption-material-unavailable' };
-    payload = openAccountScopedBlobCiphertext({ kind: PROFILE_RECORD_ACCOUNT_SCOPED_BLOB_KIND_V1, material: input.material, ciphertext: content.c })?.value;
+    payload = openAccountScopedBlobCiphertext({ kind: PROFILE_RECORD_ACCOUNT_SCOPED_BLOB_KIND_V1, material: input.material, predecessorHistory: input.predecessorHistory, ciphertext: content.c })?.value;
   }
   const record = StoredProfileRecordV1Schema.safeParse(payload);
   return record.success && record.data.id === input.expectedId && !hasUnsupportedLegacyProfileDefinitionVersionV1(payload)
@@ -60,7 +61,7 @@ export function openProfileRecordContentV1(input: Readonly<{
 }
 
 export function sealProfileRecordContentV1(input: Readonly<{
-  mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null;
+  mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; writePolicy: AdmittedAccountWritePolicy;
   record: ProfileRecordV1; randomBytes?: (length: number) => Uint8Array;
   providerContributions?: readonly Pick<ProviderContributionV1, 'legacyProfileMigrations'>[];
 }>): ProfileRecordContentV1 {
@@ -72,7 +73,7 @@ export function sealProfileRecordContentV1(input: Readonly<{
   }
   if (!input.material) throw new Error('encryption-material-unavailable');
   return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-    writeRule: 'predecessor',
+    writePolicy: input.writePolicy,
     kind: PROFILE_RECORD_ACCOUNT_SCOPED_BLOB_KIND_V1, material: input.material,
     payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes,
   }) };

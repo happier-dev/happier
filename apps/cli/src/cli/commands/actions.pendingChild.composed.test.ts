@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
@@ -52,7 +52,7 @@ it.each([false, true])('prints a separately held child Ask with --yes --json and
     publishSnapshot: snapshot => {
       const payload = projectActionOperationSnapshotForV1Reader(snapshot);
       const content = accountEncryption ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'action_operation_snapshot', material: accountEncryption, payload,
         randomBytes: length => new Uint8Array(randomBytes(length)),
       }) } : { t: 'plain', v: payload };

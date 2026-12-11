@@ -1090,7 +1090,9 @@ function createClient(
                 code: 'invalid_encrypted_envelope', requestId,
               });
             }
-            writePolicy = admitAccountWritePolicy(currentness?.data ?? { mode: 'e2ee' });
+            writePolicy = admitAccountWritePolicy({
+              mode: 'e2ee', accountScopedWriteV2At: currentness?.data.accountScopedWriteV2At ?? null,
+            });
             if (currentness?.data.rotatedContentKeyFingerprint !== fingerprint
                 || writePolicy.writeRule === 'current' && !material.contentRoot) {
               throw new HappierTransportError('The API credential needs current Account encryption material.', {

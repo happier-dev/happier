@@ -1,4 +1,5 @@
 import {
+    admitAccountWritePolicy,
     SESSION_SERVER_START_DAEMON_RPC_METHOD_V1,
     convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
     createAccountScopedCryptoMaterialSnapshotV1,
@@ -280,7 +281,7 @@ describe("registerSessionServerStartRpcHandler", () => {
                 requestEnvelope: sealAutomationSessionStartRequestEnvelopeV1({
                     mode: 'e2ee',
                     input: validatedPlainSpawnInput,
-                    writeRule: 'predecessor', material: material.material,
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: material.material,
                     randomBytes: (length) => new Uint8Array(length).fill(34),
                 }),
             },
@@ -331,7 +332,7 @@ describe("registerSessionServerStartRpcHandler", () => {
                 requestEnvelope: sealAutomationSessionStartRequestEnvelopeV1({
                     mode: 'e2ee',
                     input: validatedPlainSpawnInput,
-                    writeRule: 'predecessor', material: material.material,
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: material.material,
                     randomBytes: (length) => new Uint8Array(length).fill(36),
                 }),
             },

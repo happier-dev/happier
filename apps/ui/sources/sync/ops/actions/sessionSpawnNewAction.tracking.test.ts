@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     RPC_ERROR_CODES} from '@happier-dev/protocol/rpcErrors';
@@ -335,7 +336,7 @@ describe('executeSessionSpawnNewAction tracking', () => {
             const repository = createSessionDraftRepository({ storage: {
                 getString: key => values.get(key), getAllKeys: () => [...values.keys()], set: (key, value) => { values.set(key, value); }, delete: key => { values.delete(key); },
             }, cipher: createSessionDraftCipher({
-                accountMode: 'plain', accountCryptoMaterial: null, getSessionContext: () => null,
+                accountStorage: createSessionDraftAccountStorageFixture('plain'), getSessionContext: () => null,
                 randomBytes: length => new Uint8Array(length),
             }), syncEnabled: false });
             const text = 'Keep this first turn and its file';

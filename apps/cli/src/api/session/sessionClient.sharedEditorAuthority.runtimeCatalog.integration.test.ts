@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -109,7 +110,7 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
         const metadata = createTestMetadata({ flavor: 'codex', modelSelectionIntentV1: { v: 1 as const, updatedAt: 10, selection } });
         const session = createPlainSessionFixture({ id: 'session-team-witness', metadataLayoutVersion: 1,
             metadataVersion: 4, agentStateVersion: 2, metadata });
-        const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+        const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
             metadata, agentState: null, storedContentMode: 'plain' });
         const acceptedTeamCredentialBinding = sessionModelSelectionV2TeamBindingIntent(SessionModelSelectionV2Schema.parse({
             v: 2, updatedAt: 10, ref: { source: 'team_resource', teamId: 'team-1', resourceId: 'resource-1',
@@ -160,7 +161,7 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
         } }));
         const session = createPlainSessionFixture({ id: 'session-team-startup-cas', metadataLayoutVersion: 1,
             metadataVersion: 4, agentStateVersion: 2, metadata });
-        const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+        const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
             metadata, agentState: null, storedContentMode: 'plain' });
         const rawSession = { ...session, metadata: fields.sharedMetadata.ciphertext,
             ownerMetadata: fields.ownerMetadata, agentState: null, dataEncryptionKey: null,

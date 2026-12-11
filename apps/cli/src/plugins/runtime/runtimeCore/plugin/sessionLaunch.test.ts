@@ -95,7 +95,7 @@ describe('plugin session launch binding', () => {
       } } };
     // Device settings I/O is the boundary; retained Home and exact profile
     // qualification still pass through their actual canonical owners.
-    vi.spyOn(persistence, 'readSettings').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true,
+    vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true,
       servers: { 'profile-normalizer': { id: 'profile-normalizer', name: 'Normalizer',
         serverUrl: scope.serverHttpBaseUrl, webappUrl: scope.serverHttpBaseUrl, createdAt: 1, updatedAt: 1,
         homeConnectionDescriptor: { v: 1, homeServerIdentityId: 'srv_normalizer', canonicalServerUrl: scope.serverHttpBaseUrl,
@@ -139,6 +139,17 @@ describe('plugin session launch binding', () => {
     expect(() => buildPluginSessionBindingInput({ credentials: { token: source.token, encryption: {
       ...encryption, recoveryLocator: new Uint8Array(0),
     } } })).toThrow();
+  });
+
+  it('preserves historical Account custody for a rotated plugin launch credential', () => {
+    const source = {
+      token: 'historical-rotated-fixture',
+      encryption: { type: 'rotatedContent' as const, contentRoot: new Uint8Array(32).fill(17),
+        recoveryLocator: new Uint8Array(32).fill(21) },
+      accountE2eeCustody: 'historical' as const,
+    };
+    const runtime = buildPluginHostSessionRuntimeOptions(buildPluginSessionBindingInput({ credentials: source }));
+    expect(runtime.credentials).toMatchObject(source);
   });
 
   it('rejects malformed access instead of silently dropping creation authority', () => {

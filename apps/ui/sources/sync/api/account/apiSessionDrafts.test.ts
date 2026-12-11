@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -108,7 +109,7 @@ describe('apiSessionDrafts', () => {
         const { createSessionDraftCipher } = await import('@/sync/encryption/sessionDraftEncryption');
         const values = new Map<string, string>();
         const scope = { serverId: 'home-a', accountId: 'account-a' };
-        const cipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => ({ mode: 'plain' }), randomBytes: size => new Uint8Array(size) });
         const repository = createSessionDraftRepository({
             storage: { getString: key => values.get(key), getAllKeys: () => [...values.keys()], set: (key, value) => { values.set(key, value); },

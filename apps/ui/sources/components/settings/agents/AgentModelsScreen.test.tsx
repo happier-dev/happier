@@ -1,3 +1,4 @@
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -827,6 +828,7 @@ describe('AgentModelsScreen provider settings safety', () => {
               status: 'present',
               revision,
               content: sealProviderConnectionsContentV1({
+                writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE,
                 mode,
                 material,
                 catalog,

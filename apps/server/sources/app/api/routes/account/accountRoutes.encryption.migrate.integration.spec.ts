@@ -7,7 +7,7 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import { matchSessionAccountEncryptionMigrationPostStateInTx, migrateSessionAccountEncryptionInTx } from '@/app/session/sessionWriteService';
-import { projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1,
+import { admitAccountWritePolicy, projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1,
     sealSessionDataKeyBundleV0 as sealDisplaySessionPayloadV0 } from '@happier-dev/protocol';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import {
@@ -159,14 +159,14 @@ function encodePluginEventTriggerDefinitionEnvelope(params: Readonly<{
             mode: "e2ee",
             binding,
             definition,
-            writeRule: 'predecessor', material: AUTOMATION_TRIGGER_DEFINITION_MATERIAL,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: AUTOMATION_TRIGGER_DEFINITION_MATERIAL,
             randomBytes: (length) => new Uint8Array(length).fill(3),
         }));
 }
 
 function sealOwnerMetadata(marker: string): string {
     return sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: "session_owner_metadata",
         material: SESSION_OWNER_MATERIAL,
         payload: { v: 1, marker },
@@ -5163,7 +5163,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         const targetEnvelope = { t: 'encrypted' as const, c: sealOwnerMetadata('source-owner') };
         const semantic = projectSessionDisplayV1({ sharedMetadata: { v: 1 }, ownerMetadata: sourceEnvelope.v });
         const shared = await sealSessionSharedDisplayEnvelopeV1({ sessionMode: 'plain', display: semantic.shared });
-        const privateDisplay = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', display: semantic.owner! });
+        const privateDisplay = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), accountMode: 'plain', display: semantic.owner! });
         if (!shared.ok || !privateDisplay.ok) throw new Error('Canonical source display producer failed');
         const displayProjectionV1 = JSON.stringify({ v: 1, sourceMetadataVersion: 0, metadataLayoutVersion: 1,
             shared: shared.envelope, owner: privateDisplay.envelope });
@@ -5232,9 +5232,9 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             ownerMetadata: { v: 1, workspace: { name: 'source-owner' } } });
         const sharedDisplay = await sealSessionSharedDisplayEnvelopeV1({ sessionMode: 'e2ee', display: display.shared,
             encryptPayload: async payload => privacyKit.encodeBase64(await sealDisplaySessionPayloadV0(payload, new Uint8Array(32).fill(8)), 'base64') });
-        const ownerDisplay = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', display: display.owner!,
+        const ownerDisplay = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountMode: 'e2ee', display: display.owner!,
             material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) }, randomBytes: length => new Uint8Array(length).fill(4) });
-        const targetOwnerDisplay = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', display: display.owner! });
+        const targetOwnerDisplay = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), accountMode: 'plain', display: display.owner! });
         if (!sharedDisplay.ok || !ownerDisplay.ok || !targetOwnerDisplay.ok) throw new Error('Canonical Account transition display producer failed');
         const displayProjectionV1 = { v: 1 as const, sourceMetadataVersion: 4, metadataLayoutVersion: 1 as const,
             shared: sharedDisplay.envelope, owner: ownerDisplay.envelope };
@@ -5300,7 +5300,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             expect((await db.session.findUniqueOrThrow({ where: { id: unavailableShared.id } })).displayProjectionV1).toBeNull();
             await expect(inTx(tx => matchSessionAccountEncryptionMigrationPostStateInTx({ tx, accountId: owner.id,
                 toMode: 'plain', directive: sessions }))).resolves.toEqual({ status: 'matched' });
-            const otherOwner = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', display: { v: 1, name: 'Foreign replay owner' } });
+            const otherOwner = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), accountMode: 'plain', display: { v: 1, name: 'Foreign replay owner' } });
             if (!otherOwner.ok) throw new Error('Canonical replay display producer failed');
             await db.session.update({ where: { id: session.id }, data: { displayProjectionV1: JSON.stringify({
                 ...displayProjectionV1, owner: otherOwner.envelope,

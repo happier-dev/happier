@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -113,7 +114,7 @@ describe('built-in Happier exceptions Triage source', () => {
     const pageSize = 5;
     let opened = 0;
     const material = { type: 'dataKey' as const, machineKey: randomBytes(32) };
-    const seal = (value: ExceptionIssueRecord) => sealPluginCollectionPrivatePayloadV1({ writeRule: 'predecessor', material, payload: value, randomBytes });
+    const seal = (value: ExceptionIssueRecord) => sealPluginCollectionPrivatePayloadV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, payload: value, randomBytes });
     const own = Array.from({ length: inventory }, (_, i) => ({
       rowId: `own-${i}`, revision: 1, body: seal(record(`own-${i}`, 'open', i)),
     })).reverse();

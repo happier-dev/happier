@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -121,7 +122,7 @@ describe('inactive session control adapters for an externally contributed Agent'
     expect(fixture!.registry.agentRuntimesByAgentId.has(AGENT_ID), JSON.stringify(activation)).toBe(true);
     const credentials = { token: 'goal-token', encryption: null };
     const sessionId = 'c123456789012345678901234';
-    const tuple = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+    const tuple = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       metadata: { machineId: 'goal-machine', path: '/repo', runtimeDescriptorV1: { v: 1, agentId: AGENT_ID, agent: {} } }, agentState: null });
     const row = createSessionRecordFixture({ id: sessionId, active: false, machineId: 'goal-machine', encryptionMode: 'plain',
       metadataLayoutVersion: 1, metadata: tuple.sharedMetadata.ciphertext, ownerMetadata: tuple.ownerMetadata,

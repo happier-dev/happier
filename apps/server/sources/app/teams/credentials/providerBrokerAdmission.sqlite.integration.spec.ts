@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { Server, type Socket } from 'socket.io';
@@ -107,6 +108,8 @@ import {
     mutateQualifiedConnectedServiceCredential, readQualifiedConnectedAccountSourceIdentityInTx,
 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { writeQualifiedProviderAccountUsageRecord } from '@/app/api/routes/connect/qualifiedConnectedAccounts/usageRepository';
+
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 // Observe the real database boundary: each invocation traverses signed
 // Account and Session authority once, in its deciding transaction.
@@ -509,7 +512,7 @@ describe('Team credential Provider broker admission', () => {
                 expectedCredentialRevision: credential.credentialRevision, expectedConfigurationRevision: null,
                 recordId: snapshot.recordId, recordKey, status: 'ok', fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs,
                 ...(encrypted ? { payloadMode: 'sealed_account_scoped_v1' as const,
-                    sealedPayload: sealProviderAccountUsageSnapshot({ material, snapshot, randomBytes: length => new Uint8Array(length).fill(3) }),
+                    sealedPayload: sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, material, snapshot, randomBytes: length => new Uint8Array(length).fill(3) }),
                 } : { payloadMode: 'plain_json_v1' as const, snapshot }),
             })).toMatchObject({ sourceOutcome: { status: 'linked' } });
             return { resource, recordId: snapshot.recordId, fetchedAtMs: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs };

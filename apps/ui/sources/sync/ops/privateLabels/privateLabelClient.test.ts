@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import tweetnacl from 'tweetnacl';
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -61,7 +60,7 @@ it('opens a directory Team Group label through the captured Account after rotati
     }
 });
 
-it.runIf(pqcWriterActivationEnabled)('seals an ordinary Home Action label for its signed current Account', async () => {
+it('seals an ordinary Home Action label for its signed current Account', async () => {
     const homeId = 'srv_12345678901234567890123456789012';
     const accountId = 'owner';
     const recoverySecret = new Uint8Array(32).fill(17);

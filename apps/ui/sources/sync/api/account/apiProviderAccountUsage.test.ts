@@ -3,12 +3,15 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ConnectedServiceQuotaGetResultV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { sealProviderAccountUsageSnapshot, openSealedProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { isServerFetchConnectivityProbeRequest, withLegacyProviderAccountUsageRoutes } from '@/dev/testkit/mocks/serverFetch';
 import {
     ProviderAccountUsageSnapshotV1Schema,
     buildProviderAccountUsageRecordId,
     type ProviderAccountUsageSnapshotV1,
 } from '@happier-dev/protocol/connect/account-usage-primitives';
+
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 // Warm the API graph outside the first test's request lifetime. Each test still
 // installs its HTTP boundaries before acquiring the API and resets afterwards.
@@ -141,7 +144,7 @@ describe('apiProviderAccountUsage', () => {
         let summaryReads = 0;
         const content = (snapshot: ProviderAccountUsageSnapshotV1) => {
             if (accountMode === 'plain') return { t: 'plain', v: snapshot };
-            const sealed = sealProviderAccountUsageSnapshot({ material, snapshot, randomBytes });
+            const sealed = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, material, snapshot, randomBytes });
             return { t: 'encrypted', c: sealed.ciphertext, subscription: sealed.subscription, recoveryCreditDetails: sealed.recoveryCreditDetails };
         };
         const record = (snapshot: ProviderAccountUsageSnapshotV1) => ({ content: content(snapshot),
@@ -167,7 +170,7 @@ describe('apiProviderAccountUsage', () => {
                     dayStartAtMs: summary.dayStartAtMs,
                     payload: { v: 1, coverage: coverage(summary.dayStartAtMs, summary.lastSnapshot.fetchedAtMs),
                         content: accountMode === 'plain' ? { t: 'plain', v: summary }
-                            : sealProviderAccountUsageDaySummaryV1({ summary, material, randomBytes }) },
+                            : sealProviderAccountUsageDaySummaryV1({ writePolicy: predecessorUsageWritePolicy, summary, material, randomBytes }) },
                 })), missingDays: pending ? [{ dayStartAtMs: day, coverage: coverage(day, current.fetchedAtMs) }] : [] });
             }
             return Response.json({ entries: accepted.filter(snapshot => query.history.range.startAtMs <= snapshot.fetchedAtMs
@@ -232,7 +235,7 @@ describe('apiProviderAccountUsage', () => {
         const source = { bindingKind: 'account' as const, ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId: 'account' } };
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
         const summary = buildProviderAccountUsageDaySummaryV1({ recordId: snapshot.recordId, dayStartAtMs: 0, snapshots: [snapshot] });
-        const sealed = sealProviderAccountUsageSnapshot({ material, snapshot, randomBytes: n => new Uint8Array(n).fill(3) });
+        const sealed = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, material, snapshot, randomBytes: n => new Uint8Array(n).fill(3) });
         let summaryReads = 0;
         const request = vi.fn(async (input: string, init?: RequestInit) => {
             if (isServerFetchConnectivityProbeRequest(input)) return Response.json({ ok: true });
@@ -240,7 +243,7 @@ describe('apiProviderAccountUsage', () => {
             if (path.endsWith('/sources/resolve')) return Response.json({ source, recordId: snapshot.recordId, providerAccountId: snapshot.recordKey.accountSubjectId, fetchedAt: 1, staleAfterMs: 2 });
             if (path.endsWith('/day-summaries')) { summaryReads++; return Response.json({ summaries: [{ dayStartAtMs: 0,
                 payload: { v: 1, coverage: { observationCount: 0, frontier: null }, content: accountMode === 'plain'
-                    ? { t: 'plain', v: summary } : sealProviderAccountUsageDaySummaryV1({ summary, material, randomBytes: n => new Uint8Array(n).fill(3) }) } }], missingDays: [] }); }
+                    ? { t: 'plain', v: summary } : sealProviderAccountUsageDaySummaryV1({ writePolicy: predecessorUsageWritePolicy, summary, material, randomBytes: n => new Uint8Array(n).fill(3) }) } }], missingDays: [] }); }
             if (path.endsWith('/history')) {
                 if (init?.method === 'PUT') return Response.json({ success: true });
                 const query = JSON.parse(new URL(input, 'https://test.invalid').searchParams.get('query')!);
@@ -253,7 +256,7 @@ describe('apiProviderAccountUsage', () => {
         const range = { startAtMs: 0, endAtMs: 86_400_000 };
         const reading = (await loadApi({ daySummaries: true })).getProviderAccountUsageQuota(credentials,
             { source, ...(readKind === 'history' ? { history: { range, pageSize: 100 } } : { projection: { range, resolution: 'accepted_observations' as const } }) },
-            { accountMode, material, request, includePendingWork: false });
+            { accountMode, material, writePolicy: predecessorUsageWritePolicy, request, includePendingWork: false });
         try {
             await vi.waitFor(() => expect(summaryReads).toBe(1));
         } finally {
@@ -300,7 +303,7 @@ describe('apiProviderAccountUsage', () => {
             precedingSnapshot: samples.filter(snapshot => snapshot.fetchedAtMs < dayStartAtMs).at(-1) }));
         const sealed = (snapshot: ProviderAccountUsageSnapshotV1) => {
             if (accountMode === 'plain') return { t: 'plain' as const, v: snapshot };
-            const value = sealProviderAccountUsageSnapshot({ material, snapshot, randomBytes: n => new Uint8Array(n).fill(3) });
+            const value = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, material, snapshot, randomBytes: n => new Uint8Array(n).fill(3) });
             return { t: 'encrypted' as const, c: value.ciphertext, subscription: value.subscription, recoveryCreditDetails: value.recoveryCreditDetails };
         };
         const record = (snapshot: ProviderAccountUsageSnapshotV1) => ({ content: sealed(snapshot),
@@ -321,7 +324,7 @@ describe('apiProviderAccountUsage', () => {
                     frontier: (() => { const last = entries.filter(entry => Math.floor(entry.observedAtMs / day) * day === summary.dayStartAtMs).at(-1)!;
                         return { id: last.id, observedAtMs: last.observedAtMs }; })() },
                 content: accountMode === 'plain' ? { t: 'plain', v: summary }
-                    : sealProviderAccountUsageDaySummaryV1({ summary, material, randomBytes: n => new Uint8Array(n).fill(3) }) } })),
+                    : sealProviderAccountUsageDaySummaryV1({ writePolicy: predecessorUsageWritePolicy, summary, material, randomBytes: n => new Uint8Array(n).fill(3) }) } })),
                 missingDays: missingCoverage ? [{ dayStartAtMs: day, coverage: { observationCount: 2,
                     frontier: { id: entries[4]!.id, observedAtMs: entries[4]!.observedAtMs } } }] : [] });
             }
@@ -342,7 +345,7 @@ describe('apiProviderAccountUsage', () => {
             }
             throw new Error(`Unexpected daily read path: ${parsed.pathname}`);
         });
-        const options = { accountMode, material, request, historyView: 'daily' as const, includePendingWork: false, nowMs: current.observedAtMs,
+        const options = { accountMode, material, writePolicy: predecessorUsageWritePolicy, request, historyView: 'daily' as const, includePendingWork: false, nowMs: current.observedAtMs,
             readAllHistory: { onProgress: () => {} } };
         const reading = (await loadApi({ daySummaries: true })).getProviderAccountUsageQuota(credentials, input, options);
         if (wire === 'truncated') {
@@ -388,7 +391,7 @@ describe('apiProviderAccountUsage', () => {
         const samples = Array.from({ length: 256 }, (_, index) => ({ ...snapshot, fetchedAtMs: index + 1, observedAtMs: index + 1,
             meters: snapshot.meters.map(meter => ({ ...meter, used: index, utilizationPct: index / 10 })) }));
         const record = (value: ProviderAccountUsageSnapshotV1) => {
-            const sealed = accountMode === 'e2ee' ? sealProviderAccountUsageSnapshot({ snapshot: value, material,
+            const sealed = accountMode === 'e2ee' ? sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot: value, material,
                 randomBytes: length => new Uint8Array(length).fill(9) }) : null;
             return { content: sealed ? { t: 'encrypted', c: sealed.ciphertext, recoveryCreditDetails: sealed.recoveryCreditDetails }
                 : { t: 'plain', v: value }, metadata: { fetchedAt: value.fetchedAtMs, staleAfterMs: value.staleAfterMs, status: 'ok' }, sources: [source] };
@@ -433,7 +436,7 @@ describe('apiProviderAccountUsage', () => {
         const projectionDocuments: import('./apiProviderAccountUsage').ProviderAccountUsageProjectionDocuments = new Map();
         const reading = getProviderAccountUsageQuota(credentials,
             { source, projection: { range: { startAtMs: 0, endAtMs: 1_000 }, resolution: 'accepted_observations' } },
-            { accountMode, material, request, projectionDocuments, includePendingWork: false, nowMs: 256 });
+            { accountMode, material, writePolicy: predecessorUsageWritePolicy, request, projectionDocuments, includePendingWork: false, nowMs: 256 });
         if (wire === 'truncated') {
             await expect(reading).rejects.toMatchObject({ code: 'provider_account_usage_content_unavailable' });
             expect(projectionDocuments.size, 'incomplete streams cannot publish complete projection coverage').toBe(0);
@@ -574,7 +577,7 @@ describe('apiProviderAccountUsage', () => {
         const snapshot = makeSnapshot();
         const source = { bindingKind: 'account' as const, ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId: 'account' } };
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-        const sealed = sealProviderAccountUsageSnapshot({ snapshot, material, randomBytes: length => new Uint8Array(length).fill(9) });
+        const sealed = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot, material, randomBytes: length => new Uint8Array(length).fill(9) });
         const record = { content: accountMode === 'plain' ? { t: 'plain', v: snapshot }
             : { t: 'encrypted', c: sealed.ciphertext, recoveryCreditDetails: sealed.recoveryCreditDetails },
             metadata: { fetchedAt: 1, staleAfterMs: 2, status: 'ok' }, sources: [source] };
@@ -597,7 +600,7 @@ describe('apiProviderAccountUsage', () => {
         const { getProviderAccountUsageQuota } = await loadApi();
         const projectionDocuments: import('./apiProviderAccountUsage').ProviderAccountUsageProjectionDocuments = new Map();
         const input = { source, projection: { range: { startAtMs: 0, endAtMs: 5 }, resolution: 'accepted_observations' as const } };
-        const options = { accountMode, material, request, nowMs: 1, includePendingWork: false, projectionDocuments };
+        const options = { accountMode, material, writePolicy: predecessorUsageWritePolicy, request, nowMs: 1, includePendingWork: false, projectionDocuments };
         // Randomness is the crypto boundary. Each independent writer seals its
         // submission; canonical server CAS, not a client queue, deduplicates storage.
         const cryptoRandom = await import('@/platform/cryptoRandom');
@@ -635,7 +638,7 @@ describe('apiProviderAccountUsage', () => {
         const projectionRequests: string[] = [];
         let includeCurrent = true;
         const record = () => {
-            const sealed = sealProviderAccountUsageSnapshot({ snapshot, material, randomBytes: length => new Uint8Array(length).fill(9) });
+            const sealed = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot, material, randomBytes: length => new Uint8Array(length).fill(9) });
             return { content: mode === 'plain' ? { t: 'plain', v: snapshot } : { t: 'encrypted', c: sealed.ciphertext,
                 subscription: sealed.subscription, recoveryCreditDetails: sealed.recoveryCreditDetails },
                 metadata: { fetchedAt: 1, staleAfterMs: 2, status: 'ok' }, sources: [source] };
@@ -650,8 +653,9 @@ describe('apiProviderAccountUsage', () => {
                     history: { entries: [{ id: 'accepted', observedAtMs: 1, snapshot }], nextCursor: null } });
                 return Response.json({ projection: { recordId: snapshot.recordId, demand: { range, resolution: 'accepted_observations' },
                     observationCount: 1, frontier: { id: 'accepted', observedAtMs: 1 },
-                    content: sealProviderAccountUsagePageProjectionV1({ projection, accountMode,
-                        material, randomBytes: length => new Uint8Array(length).fill(9) }) }, complete: true }, { headers: { etag } });
+                    content: sealProviderAccountUsagePageProjectionV1({ projection, ...((accountMode) === 'plain'
+                        ? { accountMode: 'plain' as const }
+                        : { accountMode: 'e2ee' as const, material, writePolicy: predecessorUsageWritePolicy, randomBytes: length => new Uint8Array(length).fill(9) }) }) }, complete: true }, { headers: { etag } });
             }
             if (path.includes('/record?') && !includeCurrent) return new Response(null, { status: 404 });
             return Response.json(path.includes('/sources/resolve') ? { source, recordId: snapshot.recordId,
@@ -659,7 +663,7 @@ describe('apiProviderAccountUsage', () => {
         };
         const { getProviderAccountUsageQuota } = await loadApi();
         const projectionDocuments: import('./apiProviderAccountUsage').ProviderAccountUsageProjectionDocuments = new Map();
-        const options = { accountMode, material, request, projectionDocuments, nowMs: 1, includePendingWork: false };
+        const options = { accountMode, material, writePolicy: predecessorUsageWritePolicy, request, projectionDocuments, nowMs: 1, includePendingWork: false };
         const input = { source, projection: { range, resolution: 'accepted_observations' as const } };
         const first = await getProviderAccountUsageQuota({ token: 'test-token' }, input, options);
         expect(first.pageFacts?.resetWitness?.id).toBe('accepted');
@@ -730,7 +734,7 @@ describe('apiProviderAccountUsage', () => {
         const source = { ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId: 'account' }, bindingKind: 'account' as const };
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
         const record = (value: ProviderAccountUsageSnapshotV1) => {
-            const sealed = sealProviderAccountUsageSnapshot({ snapshot: value, material, randomBytes: length => new Uint8Array(length).fill(9) });
+            const sealed = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot: value, material, randomBytes: length => new Uint8Array(length).fill(9) });
             return { content: { t: 'encrypted' as const, c: sealed.ciphertext, recoveryCreditDetails: sealed.recoveryCreditDetails },
                 metadata: { fetchedAt: value.fetchedAtMs, staleAfterMs: value.staleAfterMs, status: 'ok' }, sources: [source] };
         };
@@ -762,7 +766,7 @@ describe('apiProviderAccountUsage', () => {
                 return Response.json({ projection: { recordId: snapshot.recordId,
                     demand: { range, resolution: 'accepted_observations' }, observationCount: entries.length,
                     frontier: { id: 'accepted-90', observedAtMs: 90 },
-                    content: sealProviderAccountUsagePageProjectionV1({ projection, accountMode: 'e2ee', material,
+                    content: sealProviderAccountUsagePageProjectionV1({ writePolicy: predecessorUsageWritePolicy, projection, accountMode: 'e2ee', material,
                         randomBytes: length => new Uint8Array(length).fill(9) }) }, complete: true },
                 { headers: { etag: `"generation-${projectionReads}"` } });
             }
@@ -788,7 +792,7 @@ describe('apiProviderAccountUsage', () => {
         const read = async (range: typeof ranges[number]) => {
             const result = await getProviderAccountUsageQuota(credentials,
                 { source, projection: { range, resolution: 'accepted_observations' } },
-                { accountMode: 'e2ee', material, request, projectionDocuments, includePendingWork: false, nowMs: 90 });
+                { accountMode: 'e2ee', material, writePolicy: predecessorUsageWritePolicy, request, projectionDocuments, includePendingWork: false, nowMs: 90 });
             expect(result.current?.fetchedAtMs).toBe(90);
             expect(result.pageFacts?.resetWitness?.id).toBe('accepted-90');
             expect(result.history).toBeUndefined();
@@ -850,8 +854,9 @@ describe('apiProviderAccountUsage', () => {
         const range = { startAtMs: 0, endAtMs: 500 };
         const projection = buildProviderAccountUsagePageProjectionV1({ recordId: snapshot.recordId, range,
             history: { entries: [{ id: 'accepted', observedAtMs: 1, snapshot }], nextCursor: null } });
-        const content = sealProviderAccountUsagePageProjectionV1({ projection, accountMode, material,
-            randomBytes: length => new Uint8Array(length).fill(9) });
+        const content = sealProviderAccountUsagePageProjectionV1({ projection, ...((accountMode) === 'plain'
+                        ? { accountMode: 'plain' as const }
+                        : { accountMode: 'e2ee' as const, material, writePolicy: predecessorUsageWritePolicy, randomBytes: length => new Uint8Array(length).fill(9) }) });
         let bodyReads = 0;
         let backfill = false;
         let writes = 0;
@@ -874,7 +879,7 @@ describe('apiProviderAccountUsage', () => {
                             contentMode: accountMode === 'plain' ? 'plain' : 'encrypted' },
                     })) } : {}) } });
             }
-            const sealed = sealProviderAccountUsageSnapshot({ snapshot, material, randomBytes: length => new Uint8Array(length).fill(9) });
+            const sealed = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot, material, randomBytes: length => new Uint8Array(length).fill(9) });
             return Response.json(path.includes('/sources/resolve') ? { source, recordId: snapshot.recordId,
                 providerAccountId: snapshot.recordKey.accountSubjectId, fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs }
                 : { content: accountMode === 'plain' ? { t: 'plain', v: snapshot } : { t: 'encrypted', c: sealed.ciphertext,
@@ -883,7 +888,7 @@ describe('apiProviderAccountUsage', () => {
         };
         const { getProviderAccountUsageQuota } = await loadApi();
         const projectionDocuments: import('./apiProviderAccountUsage').ProviderAccountUsageProjectionDocuments = new Map();
-        const options = { accountMode, material, request, projectionDocuments, includePendingWork: false };
+        const options = { accountMode, material, writePolicy: predecessorUsageWritePolicy, request, projectionDocuments, includePendingWork: false };
         const read = (nowMs: number, startAtMs = 0, endAtMs = 5) => getProviderAccountUsageQuota({ token: 'test-token' },
             { source, projection: { range: { startAtMs, endAtMs }, resolution: 'accepted_observations' } }, { ...options, nowMs });
         const first = await read(1);
@@ -943,8 +948,7 @@ describe('apiProviderAccountUsage', () => {
                     history: { entries: [{ id: 'accepted', observedAtMs: 1, snapshot }], nextCursor: null } });
                 return Response.json({ projection: { recordId: snapshot.recordId, demand: { range, resolution: 'accepted_observations' },
                     observationCount: 1, frontier: { id: 'accepted', observedAtMs: 1 },
-                    content: sealProviderAccountUsagePageProjectionV1({ projection, accountMode: 'plain',
-                        material: undefined, randomBytes: length => new Uint8Array(length).fill(9) }) }, complete: true }, { headers: { etag: '"one"' } });
+                    content: sealProviderAccountUsagePageProjectionV1({ projection, accountMode: 'plain' }) }, complete: true }, { headers: { etag: '"one"' } });
             }
             return Response.json(path.includes('/sources/resolve') ? { source, recordId: snapshot.recordId,
                 providerAccountId: snapshot.recordKey.accountSubjectId, fetchedAt: 1, staleAfterMs: 2 }
@@ -971,7 +975,7 @@ describe('apiProviderAccountUsage', () => {
         const snapshot = makeSnapshot();
         const source = { ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId: 'account' }, bindingKind: 'account' as const };
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-        const sealed = sealProviderAccountUsageSnapshot({ snapshot, material, randomBytes: length => new Uint8Array(length).fill(9) });
+        const sealed = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot, material, randomBytes: length => new Uint8Array(length).fill(9) });
         const record = { content: accountMode === 'plain' ? { t: 'plain', v: snapshot } : { t: 'encrypted', c: sealed.ciphertext, recoveryCreditDetails: sealed.recoveryCreditDetails },
             metadata: { fetchedAt: 1, staleAfterMs: 2, status: 'ok' }, sources: [source] };
         let persisted: ReturnType<typeof ProviderAccountUsagePageProjectionWriteV1Schema.parse> | null = null;
@@ -1007,7 +1011,7 @@ describe('apiProviderAccountUsage', () => {
         };
         const { getProviderAccountUsageQuota } = await loadApi();
         const input = { source, projection: { range: { startAtMs: 0, endAtMs: 5 }, resolution: 'accepted_observations' as const } };
-        const options = { accountMode, material, request, nowMs: 1, includePendingWork: false };
+        const options = { accountMode, material, writePolicy: predecessorUsageWritePolicy, request, nowMs: 1, includePendingWork: false };
         const first = await getProviderAccountUsageQuota({ token: 'test-token' }, input, options);
         expect(first.pageFacts?.historyStatus).toBe('complete');
         expect(projectionReads).toBe(2);
@@ -1042,9 +1046,9 @@ describe('apiProviderAccountUsage', () => {
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
         const malformed = { v: 1, recordId: snapshot.recordId, encoding: 'meter_readings_runs_v1' };
         const content = accountMode === 'plain' ? { t: 'plain', v: malformed } : { t: 'encrypted',
-            c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_page_projection', material,
+            c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'provider_account_usage_page_projection', material,
                 randomBytes: length => new Uint8Array(length).fill(9), payload: malformed }) };
-        const sealed = sealProviderAccountUsageSnapshot({ snapshot, material, randomBytes: length => new Uint8Array(length).fill(9) });
+        const sealed = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot, material, randomBytes: length => new Uint8Array(length).fill(9) });
         let writes = 0;
         const request = async (path: string, init?: RequestInit) => {
             if (init?.method === 'PUT') { writes++; throw new Error('Invalid content must not be replaced'); }
@@ -1064,7 +1068,8 @@ describe('apiProviderAccountUsage', () => {
         expect(writes).toBe(0);
     });
 
-    it.each(['plain', 'e2ee'] as const)('backfills a protected %s page projection once and reuses it without replaying exact history', async accountMode => {
+    it.each(['plain', 'e2ee', 'activated'] as const)('backfills a protected %s page projection once and reuses it without replaying exact history', async fixtureMode => {
+        const accountMode = fixtureMode === 'plain' ? 'plain' : 'e2ee';
         await activateTestHome();
         const { ProviderAccountUsagePageProjectionWriteV1Schema } = await import('@happier-dev/protocol/connect/providerAccountUsagePageProjection');
         const { openProviderAccountUsagePageProjectionV1 } = await import('@happier-dev/protocol/connect/providerAccountUsagePageProjectionCrypto');
@@ -1073,8 +1078,11 @@ describe('apiProviderAccountUsage', () => {
         const snapshot = makeSnapshot();
         const observations = [1, 2, 3, 4].map(at => ({ ...snapshot, observedAtMs: at, fetchedAtMs: at }));
         const source = { ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId: 'account' }, bindingKind: 'account' as const };
-        const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-        const sealed = sealProviderAccountUsageSnapshot({ snapshot, material, randomBytes: length => new Uint8Array(length).fill(9) });
+        const contentRoot = new Uint8Array(32).fill(8);
+        const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7),
+            ...(fixtureMode === 'activated' ? { contentRoot } : {}) };
+        const writePolicy = admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: fixtureMode === 'activated' ? 1 : null });
+        const sealed = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot, material, randomBytes: length => new Uint8Array(length).fill(9) });
         const record = { content: accountMode === 'plain' ? { t: 'plain', v: snapshot } : { t: 'encrypted', c: sealed.ciphertext, recoveryCreditDetails: sealed.recoveryCreditDetails },
             metadata: { fetchedAt: 1, staleAfterMs: 2, status: 'ok' }, sources: [source] };
         const persisted: { value: ReturnType<typeof ProviderAccountUsagePageProjectionWriteV1Schema.parse> | null } = { value: null };
@@ -1094,7 +1102,7 @@ describe('apiProviderAccountUsage', () => {
                 cursors.push(query.history.cursor);
                 exactPages++;
                 return Response.json({ entries: observations.filter(value => value.fetchedAtMs > (query.history.cursor?.observedAtMs ?? 0)).map(value => {
-                    const sealed = sealProviderAccountUsageSnapshot({ snapshot: value, material, randomBytes: length => new Uint8Array(length).fill(9) });
+                    const sealed = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot: value, material, randomBytes: length => new Uint8Array(length).fill(9) });
                     return { id: `witness-${value.fetchedAtMs}`, observedAtMs: value.fetchedAtMs, record: {
                         ...record, content: accountMode === 'plain' ? { t: 'plain', v: value }
                             : { t: 'encrypted', c: sealed.ciphertext, recoveryCreditDetails: sealed.recoveryCreditDetails },
@@ -1113,7 +1121,7 @@ describe('apiProviderAccountUsage', () => {
         const enteredPrice = { amount: 25, currency: 'USD', enteredAtMs: 1 };
         const price = createDeferred<typeof enteredPrice>();
         const progress: ConnectedServiceQuotaGetResultV1[] = [];
-        const options = { accountMode, material, nowMs: 1, includePendingWork: false,
+        const options = { accountMode, material, writePolicy, nowMs: 1, includePendingWork: false,
             readEnteredMonthlyPrice: () => price.promise,
             readAllHistory: { onProgress: (value: ConnectedServiceQuotaGetResultV1) => {
                 progress.push(value);
@@ -1128,7 +1136,8 @@ describe('apiProviderAccountUsage', () => {
         expect(first.pageFacts).toBe(progress.at(-1)?.pageFacts);
         expect(first.history).toBeUndefined();
         expect(first.pageProjection).toBeUndefined();
-        expect(openProviderAccountUsagePageProjectionV1({ recordId: snapshot.recordId, accountMode, material,
+        const publishedMaterial = fixtureMode === 'activated' ? { type: 'contentRoot' as const, contentRoot } : material;
+        expect(openProviderAccountUsagePageProjectionV1({ recordId: snapshot.recordId, accountMode, material: publishedMaterial,
             content: persisted.value!.content }).history).toEqual({ entries: observations.map(value => ({
             id: `witness-${value.fetchedAtMs}`, observedAtMs: value.fetchedAtMs, snapshot: value,
         })), nextCursor: null });
@@ -1156,7 +1165,7 @@ describe('apiProviderAccountUsage', () => {
         }));
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
         const record = (snapshot: ProviderAccountUsageSnapshotV1) => {
-            const sealed = accountMode === 'e2ee' ? sealProviderAccountUsageSnapshot({ snapshot, material,
+            const sealed = accountMode === 'e2ee' ? sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot, material,
                 randomBytes: length => new Uint8Array(length).fill(9) }) : null;
             return { content: sealed ? { t: 'encrypted', c: sealed.ciphertext, recoveryCreditDetails: sealed.recoveryCreditDetails }
                 : { t: 'plain', v: snapshot }, metadata: { fetchedAt: snapshot.fetchedAtMs, staleAfterMs: 2, status: 'ok' }, sources: [source] };
@@ -1217,7 +1226,7 @@ describe('apiProviderAccountUsage', () => {
         const { sealProviderAccountUsageSnapshot } = await import('@happier-dev/protocol/connect/accountUsage');
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
         const record = (snapshot: ProviderAccountUsageSnapshotV1) => {
-            const sealed = accountMode === 'e2ee' ? sealProviderAccountUsageSnapshot({ snapshot, material,
+            const sealed = accountMode === 'e2ee' ? sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot, material,
                 randomBytes: length => new Uint8Array(length).fill(9) }) : null;
             return { content: sealed ? { t: 'encrypted', c: sealed.ciphertext, recoveryCreditDetails: sealed.recoveryCreditDetails }
                 : { t: 'plain', v: snapshot }, metadata: { fetchedAt: snapshot.fetchedAtMs, staleAfterMs: 2, status: 'ok' }, sources: [source] };
@@ -1496,7 +1505,7 @@ describe('apiProviderAccountUsage', () => {
     it.each([false, true])('gets a plaintext provider account usage snapshot by record id (retained extras: %s)', async retainedExtras => {
         await activateTestHome();
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-        const snapshot = openSealedProviderAccountUsageSnapshot({ material, sealed: sealProviderAccountUsageSnapshot({
+        const snapshot = openSealedProviderAccountUsageSnapshot({ material, sealed: sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy,
             material, snapshot: makeSnapshot(), randomBytes: length => new Uint8Array(length).fill(9),
         }) });
         if (!snapshot) throw new Error('Canonical usage writer did not produce readable content');

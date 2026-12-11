@@ -14,7 +14,7 @@ import {
 } from "@happier-dev/protocol/account/encryptionMigrate";
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2HistoryDetailResponseSchema } from "@happier-dev/protocol/account/settings/accountSettingsApiV2";
 import { AccountSettingsStoredContentEnvelopeSchema, type AccountSettingsStoredContentEnvelope } from "@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope";
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { accountSettingsSnapshotToContent } from "@/app/accountSettings/accountSettingsHistoryContent";
 import { deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
 import { db } from "@/storage/db";
@@ -114,7 +114,7 @@ export async function exerciseSettingsHistoryEncryptionMigrationContract(transpo
             if (!plain.success) throw new Error("History fixture payload is not a plain envelope");
             return plain.data;
         }
-        return { t: "encrypted", c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: "account_settings", material,
+        return { t: "encrypted", c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: "account_settings", material,
             payload: value, randomBytes: length => tweetnacl.randomBytes(length) }) };
     };
     const readInventory = async (beforeVersion?: number) => {
@@ -254,7 +254,7 @@ export async function exerciseSettingsHistoryMigrationPagingContract(transport: 
     await db.accountSettingsSnapshot.createMany({ data: Array.from({ length: total }, (_, index) => ({
         accountId: account.id, version: index + 1, createdAt: new Date(1_700_000_000_000 + index),
         encryptionMode: "e2ee", contentKind: "encrypted",
-        settingsDbValue: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: "account_settings", material,
+        settingsDbValue: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: "account_settings", material,
             payload: { futureHistoryValue: index }, randomBytes: length => tweetnacl.randomBytes(length) }),
     })) });
     const before = await db.accountSettingsSnapshot.findMany({ where: { accountId: account.id },

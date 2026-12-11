@@ -1,6 +1,8 @@
 import {
     CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1,
     CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1,
+    CONNECTED_PRESENTATION_ACCOUNT_CIPHER_KIND_V1,
+    CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_CIPHER_KIND_V1,
     ConnectedPresentationContentV1Schema,
     ConnectedAcknowledgementsContentV1Schema,
     StoredConnectedPresentationContentV1Schema,
@@ -20,6 +22,7 @@ import {
 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import {
+    projectEncryptedReservedAccountScopedKvWrite,
     readReservedAccountScopedKvRowInSnapshot,
     mutateReservedAccountScopedKvRowInTx,
     type ReservedAccountScopedKvRowDomain,
@@ -47,6 +50,7 @@ export const connectedPresentationRowDomain: ReservedAccountScopedKvRowDomain<St
         return record.success ? { t: 'plain', v: record.data } : null;
     },
     assertEnvelopeForMode: assertConnectedPresentationContentForModeV1,
+    readAccountScopedCiphertext: projectEncryptedReservedAccountScopedKvWrite(CONNECTED_PRESENTATION_ACCOUNT_CIPHER_KIND_V1),
 };
 
 export const connectedAcknowledgementsRowDomain: ReservedAccountScopedKvRowDomain<StoredConnectedAcknowledgementsContentV1> = {
@@ -67,6 +71,7 @@ export const connectedAcknowledgementsRowDomain: ReservedAccountScopedKvRowDomai
         return record.success ? { t: 'plain', v: record.data } : null;
     },
     assertEnvelopeForMode: assertConnectedAcknowledgementsContentForModeV1,
+    readAccountScopedCiphertext: projectEncryptedReservedAccountScopedKvWrite(CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_CIPHER_KIND_V1),
 };
 
 export function markConnectedPresentationRowChangedInTx(tx: Tx, input: Readonly<{ accountId: string; revision: number }>): ReturnType<typeof markAccountChanged> {

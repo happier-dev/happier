@@ -1,5 +1,9 @@
 import type { z } from '../zodRuntimePolicy.js';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import {
+  AccountScopedContentRootRequiredError, createAccountScopedBlobHistoryReader, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext,
+  type AccountScopedContentCryptoMaterial, type AccountScopedOpenResult, type AdmittedAccountWritePolicy,
+} from '../crypto/accountScopedCipher.js';
+import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 import {
   compareWorkspaceWorkerPreferenceMutationV1, createDefaultWorkspaceWorkerPreferenceV1,
   projectWorkspaceWorkerPreferenceV1, workspaceWorkerPreferencesEqualV1,
@@ -35,35 +39,70 @@ export class WorkspaceExecutionConfigContentErrorV1 extends Error {
   }
 }
 
-/** Shared row codec: persisted Account mode chooses the envelope; the private row binding is verified after opening. */
-export function openWorkspaceExecutionConfigContentV1(input: Readonly<{
-  rowId: string; mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; content: unknown;
-}>): WorkspaceExecutionSettingsV1 {
+type WorkspaceExecutionConfigReadOptions = Readonly<{
+  mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null;
+  readPredecessorHistory?: () => Promise<RecoverySelectedResealHistory | null>;
+}>;
+type WorkspaceExecutionConfigOpenInput = WorkspaceExecutionConfigReadOptions & Readonly<{ rowId: string; content: unknown }>;
+type WorkspaceExecutionConfigSealOptions = WorkspaceExecutionConfigReadOptions & (
+  | Readonly<{ mode: 'plain'; writePolicy?: AdmittedAccountWritePolicy; randomBytes?: (length: number) => Uint8Array }>
+  | Readonly<{ mode: 'e2ee'; material: null; writePolicy?: never; randomBytes?: never }>
+  | Readonly<{ writePolicy: AdmittedAccountWritePolicy; randomBytes(length: number): Uint8Array }>
+);
+
+/** Prepare the same mode and row binding checks for direct opens and authenticated stored reads. */
+function prepareWorkspaceExecutionConfigOpen<T>(input: WorkspaceExecutionConfigOpenInput,
+  open: (params: Parameters<typeof openAccountScopedBlobCiphertext>[0], validate: (opened: AccountScopedOpenResult) => WorkspaceExecutionSettingsV1) => T,
+): WorkspaceExecutionSettingsV1 | T {
   const content = StoredWorkspaceExecutionConfigContentV1Schema.safeParse(input.content);
   if (!content.success || (input.mode === 'plain') !== (content.data.t === 'plain')) {
     throw new WorkspaceExecutionConfigContentErrorV1('invalid');
   }
   if (content.data.t === 'plain') return content.data.v;
   if (!input.material) throw new WorkspaceExecutionConfigContentErrorV1('locked');
-  const opened = openAccountScopedBlobCiphertext({
+  return open({
     kind: WORKSPACE_EXECUTION_CONFIG_ACCOUNT_SCOPED_BLOB_KIND_V1, material: input.material, ciphertext: content.data.c,
+  }, (opened) => {
+    const payload = StoredWorkspaceExecutionConfigPrivatePayloadV1Schema.safeParse(opened?.value);
+    if (opened?.kindTag !== 'canonical' || !payload.success || payload.data.rowId !== input.rowId) {
+      throw new WorkspaceExecutionConfigContentErrorV1('invalid');
+    }
+    return payload.data.value;
   });
-  const payload = StoredWorkspaceExecutionConfigPrivatePayloadV1Schema.safeParse(opened?.value);
-  if (opened?.kindTag !== 'canonical' || !payload.success || payload.data.rowId !== input.rowId) {
-    throw new WorkspaceExecutionConfigContentErrorV1('invalid');
-  }
-  return payload.data.value;
 }
 
-export function sealWorkspaceExecutionConfigContentV1(input: Readonly<{
-  rowId: string; mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null;
-  value: WorkspaceExecutionSettingsV1; randomBytes(length: number): Uint8Array;
+export function openWorkspaceExecutionConfigContentV1(input: WorkspaceExecutionConfigOpenInput): WorkspaceExecutionSettingsV1 {
+  return prepareWorkspaceExecutionConfigOpen(input, (params, validate) => validate(openAccountScopedBlobCiphertext(params)));
+}
+
+export async function openStoredWorkspaceExecutionConfigContentV1(input: WorkspaceExecutionConfigOpenInput): Promise<WorkspaceExecutionSettingsV1> {
+  const reader = createStoredWorkspaceExecutionConfigContentReaderV1(input);
+  try {
+    return await reader.open(input.rowId, input.content);
+  } finally {
+    reader.dispose();
+  }
+}
+
+export function createStoredWorkspaceExecutionConfigContentReaderV1(options: WorkspaceExecutionConfigReadOptions) {
+  const history = createAccountScopedBlobHistoryReader(options.readPredecessorHistory);
+  return {
+    async open(rowId: string, content: unknown): Promise<WorkspaceExecutionSettingsV1> {
+      return await prepareWorkspaceExecutionConfigOpen({ ...options, rowId, content },
+        async (params, validate) => validate(await history.open(params)));
+    },
+    dispose: history.dispose,
+  };
+}
+
+export function sealWorkspaceExecutionConfigContentV1(input: WorkspaceExecutionConfigSealOptions & Readonly<{
+  rowId: string; value: WorkspaceExecutionSettingsV1;
 }>): WorkspaceExecutionConfigContentV1 {
   const value = WorkspaceExecutionSettingsV1Schema.parse(input.value);
   if (input.mode === 'plain') return { t: 'plain', v: value };
-  if (!input.material) throw new WorkspaceExecutionConfigContentErrorV1('locked');
+  if (!input.material || !input.writePolicy || !input.randomBytes) throw new WorkspaceExecutionConfigContentErrorV1('locked');
   return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-    writeRule: 'predecessor',
+    writePolicy: input.writePolicy,
     kind: WORKSPACE_EXECUTION_CONFIG_ACCOUNT_SCOPED_BLOB_KIND_V1, material: input.material,
     payload: WorkspaceExecutionConfigPrivatePayloadV1Schema.parse({ rowId: input.rowId, value }), randomBytes: input.randomBytes,
   }) };
@@ -77,9 +116,8 @@ type MutationInput = Readonly<{
 }>;
 
 /** No cache or loader: both clients use this semantic operation at their captured Account/Home boundary. */
-export function createWorkspaceExecutionConfigClientV1(options: Readonly<{
-  mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; transport: WorkspaceExecutionConfigTransportV1;
-  randomBytes(length: number): Uint8Array; isCurrent(): boolean | Promise<boolean>; signal?: AbortSignal;
+export function createWorkspaceExecutionConfigClientV1(options: WorkspaceExecutionConfigSealOptions & Readonly<{
+  transport: WorkspaceExecutionConfigTransportV1; isCurrent(): boolean | Promise<boolean>; signal?: AbortSignal;
 }>) {
   const current = async () => !options.signal?.aborted && await options.isCurrent();
   const cryptoStatus = (): 'locked' | null => options.mode === 'e2ee' && !options.material ? 'locked' : null;
@@ -100,9 +138,10 @@ export function createWorkspaceExecutionConfigClientV1(options: Readonly<{
     if (response.data.status === 'absent') return { status: 'ready', value: null, revision: 'absent' };
     if (response.data.status === 'deleted') return { status: 'ready', value: null, revision: response.data.revision };
     try {
-      return { status: 'ready', revision: response.data.revision, value: openWorkspaceExecutionConfigContentV1({
-        rowId: buildWorkspaceExecutionConfigRowIdV1(workspace), mode: options.mode, material: options.material, content: response.data.content,
-      }) };
+      const input = { ...options, rowId: buildWorkspaceExecutionConfigRowIdV1(workspace), content: response.data.content };
+      const value = options.readPredecessorHistory ? await openStoredWorkspaceExecutionConfigContentV1(input) : openWorkspaceExecutionConfigContentV1(input);
+      if (options.readPredecessorHistory && !await current()) return { status: 'cancelled' };
+      return { status: 'ready', revision: response.data.revision, value };
     } catch (error) {
       return { status: error instanceof WorkspaceExecutionConfigContentErrorV1 ? error.status : 'invalid' };
     }
@@ -134,10 +173,15 @@ export function createWorkspaceExecutionConfigClientV1(options: Readonly<{
       if (observed.status !== 'ready') return observed;
       const compared = semantic.compare(observed.value);
       if (compared.status !== 'apply') return { status: compared.status, ...semantic.observation(compared.value, observed.revision) };
-      const content = sealWorkspaceExecutionConfigContentV1({
-        rowId: buildWorkspaceExecutionConfigRowIdV1(workspace), mode: options.mode, material: options.material,
-        value: compared.value, randomBytes: options.randomBytes,
-      });
+      let content: WorkspaceExecutionConfigContentV1;
+      try {
+        content = sealWorkspaceExecutionConfigContentV1({ ...options,
+          rowId: buildWorkspaceExecutionConfigRowIdV1(workspace), value: compared.value,
+        });
+      } catch (error) {
+        if (error instanceof WorkspaceExecutionConfigContentErrorV1 || error instanceof AccountScopedContentRootRequiredError) return { status: 'locked' };
+        throw error;
+      }
       if (!await current()) return { status: 'cancelled' };
       let raw: unknown;
       try {

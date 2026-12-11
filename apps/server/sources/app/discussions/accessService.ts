@@ -7,7 +7,6 @@ import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/ca
 import { normalizeSessionCreationSelectionIdentityV1 } from "@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1";
 import * as privacyKit from "privacy-kit";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
-import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import type { PrincipalRefV1 } from "@happier-dev/protocol/teams/principal";
 import type { ResourceRecipientKeyEnvelopeInputV1 } from "@happier-dev/protocol/teams/resourceGrantAccessV1";
 import type { DiscussionCreateRequestV1 } from "@happier-dev/protocol/discussions/api";
@@ -109,27 +108,6 @@ export async function validateInitialDiscussionGrantsInTx(tx: Tx, input: Readonl
     const recipients = await readExplicitResourceRecipientAccountsInTx(tx, [input.actorAccountId, ...initialAccountIds]);
     const recipientsById = new Map(recipients.map(account => [account.id, account]));
     const ownerKey = privacyKit.decodeBase64(input.request.dataEncryptionKey);
-    if (!pqcWriterActivationEnabled) {
-        const currentOwner = recipientsById.get(input.actorAccountId);
-        if (!currentOwner) return discussionFailure("recipient_key_unavailable");
-        const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(currentOwner);
-        if (readiness.status !== "available"
-            || readiness.binding.contentPublicKeyFingerprint !== input.request.expectedOwnerContentPublicKeyFingerprint) {
-            return discussionFailure("recipient_key_unavailable");
-        }
-        if (!projectResourceRecipientEnvelope(currentOwner, { encryptedDataKey: ownerKey,
-            recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint }, readiness)) {
-            return discussionFailure("discussion_invalid_recipient_envelope");
-        }
-        for (const envelope of envelopes) {
-            const recipient = recipientsById.get(envelope.recipientAccountId);
-            if (!recipient || !projectResourceRecipientEnvelope(recipient, { ...envelope,
-                encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey) })) {
-                return discussionFailure("discussion_invalid_recipient_envelope");
-            }
-        }
-        return discussionSuccess({ storageMode: "e2ee", dataEncryptionKey: ownerKey, participantAccountIds: initialAccountIds, recipientKeyEnvelopes: envelopes });
-    }
     const ownerRejection = readResourceRecipientEnvelopeRejectionV1({ recipientsById, envelopes: [{
         accountId: input.actorAccountId,
         encryptedDataKey: ownerKey,
@@ -647,7 +625,7 @@ export async function readDiscussionRecipientCensusInTx(tx: Tx, input: Discussio
         tx.discussion.findUniqueOrThrow({ where: { id: input.discussionId }, select: { dataEncryptionKey: true } }),
         tx.account.findMany({ where: { id: { in: audience } }, select: RECIPIENT_READINESS_SELECT, orderBy: { id: "asc" } }),
         tx.discussionKeyEnvelope.findMany({ where: { discussionId: input.discussionId } }),
-        pqcWriterActivationEnabled && context.storageMode === "e2ee" ? readCurrentAccountResourceRecipientsInTx(tx, audience) : undefined,
+        context.storageMode === "e2ee" ? readCurrentAccountResourceRecipientsInTx(tx, audience) : undefined,
     ]);
     const census = projectResourceRecipientCensus({ access: context.access, ownerDataEncryptionKey: row.dataEncryptionKey,
         callerDataEncryptionKey: context.dataEncryptionKey ? privacyKit.decodeBase64(context.dataEncryptionKey) : null,

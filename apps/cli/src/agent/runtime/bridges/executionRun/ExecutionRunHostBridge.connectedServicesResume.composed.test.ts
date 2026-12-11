@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
@@ -378,7 +379,7 @@ else if (args[0] === 'review') {
         const reviewComments = isCodeRabbit ? createReviewRunCommentService({ cwd: repository.rootPath,
           scope: { workspace: { machineId: 'fixture-machine', path: repository.rootPath } }, reviewRecords: records!,
           execute: createCliReviewCommentActionExecutorFromCredentials({ credentials, resolveAccountId: () => 'owner',
-            resolveAccountEncryptionMode: async () => 'plain', resolvePrincipalSigningContext: async () => ({
+            resolveAccountStorage: async () => ({ mode: 'plain', material: null, admittedWritePolicy: admitAccountWritePolicy({ mode: 'plain' }) }), resolvePrincipalSigningContext: async () => ({
               machineId: 'fixture-machine', installationId: 'fixture-installation',
               privateKeyBase64Url: Buffer.from(signingKeys.secretKey).toString('base64url'),
             }) }),

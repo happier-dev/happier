@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it } from 'vitest';
 import { createPlainSessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { sealSessionOwnerMetadataEnvelopeV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -30,7 +31,7 @@ describe('scoped bounded plain composer hydration', () => {
                         metadata: JSON.stringify(layout === 0 ? { path: '/private', host: 'private', flavor: 'codex', ...controls }
                             : { v: 1, agentPresentation: { agentId: 'codex' } }),
                         ...(layout === 1 ? { ownerMetadata: accountMode === 'plain' ? createPlainSessionOwnerMetadataEnvelopeV1(owner)
-                            : sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: owner, material: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
+                            : sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata: owner, material: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
                                 randomBytes: (length) => new Uint8Array(length).fill(7) }) } : {}),
                         agentStateVersion: 0, agentState: null, share: null,
                     } }),

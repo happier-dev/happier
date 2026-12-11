@@ -1,10 +1,11 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios, { AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildWorkspaceExecutionConfigRowIdV1, WORKSPACE_EXECUTION_CONFIG_ROUTE_V1, WorkspaceExecutionConfigMutationRequestV1Schema,
   WorkspaceExecutionConfigReadRequestV1Schema } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
 import { createAccountServerWorkspaceWorkerPreferenceClient } from './workspaceWorkerPreferences';
 import { AccountSettingsSchema } from '@happier-dev/protocol';
-import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedCryptoMaterialSnapshotV1, resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealWorkspaceExecutionConfigContentV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { createAutomationAccountEncryptionMaterialSnapshotV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
@@ -14,6 +15,10 @@ import { clearActiveAccountSettingsSnapshot } from '@/settings/accountSettings/a
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { assertActionOutputContract } from '@/testkit/actionOutputContract';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 const workspace = { serverId: 'home-a', refId: 'checkout-a' };
 const preference = { enabled: false as const, unavailable: 'ask' as const, allowAdHoc: false, scriptOverrides: {} };
@@ -32,7 +37,7 @@ describe('captured Account workspace preference carrier', () => {
     let row: unknown = { t: 'plain', v: { ...preference, services: {} } };
     let revision = 1;
     vi.spyOn(axios, 'request').mockImplementation(async config => {
-      if (config.url?.endsWith('/v1/account/encryption')) return response({ mode: 'plain', updatedAt: 1 });
+      if (config.url?.endsWith('/v1/account/encryption/currentness')) return response(createAccountEncryptionCurrentnessFixture());
       if (config.url?.endsWith('/read')) return response(row === null ? { status: 'absent' }
         : { status: 'present', revision, content: row });
       if (!config.url?.endsWith('/mutate')) throw new Error(`Unexpected HTTP ${config.url}`);
@@ -65,7 +70,7 @@ describe('captured Account workspace preference carrier', () => {
     const request = vi.spyOn(axios, 'request').mockImplementation(async config => {
       expect(config.headers?.['x-requester-proof']).toBe('bob-proof');
       expect(config.headers?.Authorization).toBeUndefined();
-      return response(config.url?.endsWith('/v1/account/encryption') ? { mode: 'plain', updatedAt: 1 }
+      return response(config.url?.endsWith('/v1/account/encryption/currentness') ? createAccountEncryptionCurrentnessFixture()
         : { status: 'present', revision: 1, content: { t: 'plain', v: { ...preference, allowAdHoc: true, services: {} } } });
     });
     const client = await createAccountServerWorkspaceWorkerPreferenceClient({ ...input, credentials, token: credentials.token,
@@ -85,7 +90,7 @@ describe('captured Account workspace preference carrier', () => {
     const request = vi.spyOn(axios, 'request').mockImplementation(async (config) => {
       expect(config.headers?.Authorization).toBe('Bearer account-token');
       expect(config.url?.startsWith(input.serverHttpBaseUrl)).toBe(true);
-      if (config.url?.endsWith('/v1/account/encryption')) return response({ mode: 'plain', updatedAt: 1 });
+      if (config.url?.endsWith('/v1/account/encryption/currentness')) return response(createAccountEncryptionCurrentnessFixture());
       expect(config.url).toContain(WORKSPACE_EXECUTION_CONFIG_ROUTE_V1);
       expect(WorkspaceExecutionConfigReadRequestV1Schema.parse({ address: config.data && typeof config.data === 'object'
         && 'address' in config.data ? config.data.address : undefined }).address).toEqual(workspace);
@@ -109,7 +114,7 @@ describe('captured Account workspace preference carrier', () => {
     let current = true;
     let writes = 0;
     vi.spyOn(axios, 'request').mockImplementation(async (config) => {
-      if (config.url?.endsWith('/v1/account/encryption')) return response({ mode: 'plain', updatedAt: 1 });
+      if (config.url?.endsWith('/v1/account/encryption/currentness')) return response(createAccountEncryptionCurrentnessFixture());
       if (config.url?.endsWith('/mutate')) writes++;
       current = false;
       return response({ status: 'present', revision: 1, content: { t: 'plain', v: { ...preference, allowAdHoc: true, services: {} } } });
@@ -134,11 +139,23 @@ describe('captured Account workspace preference carrier', () => {
       },
     };
     const content = sealWorkspaceExecutionConfigContentV1({
-      rowId: buildWorkspaceExecutionConfigRowIdV1(workspace), mode: 'e2ee', material: incumbentMaterial,
+      rowId: buildWorkspaceExecutionConfigRowIdV1(workspace), mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: incumbentMaterial,
       value: { ...preference, services: {} }, randomBytes: size => new Uint8Array(size).fill(11),
     });
+    const previous = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: incumbentMaterial });
+    const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(previous.contentPublicKeyFingerprint);
+    let rotatedCurrentness = {};
+    if (state === 'after rotation') {
+      const current = resolveCliAccountScopedCryptoMaterial(credentials);
+      if (!current?.contentRoot) throw new Error('Expected rotated content root');
+      const { publicKey, secretKey } = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(current.contentRoot));
+      secretKey.fill(0);
+      rotatedCurrentness = { accountScopedWriteV2At: 1, rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey) };
+    }
     vi.spyOn(axios, 'request').mockImplementation(async config => {
-      if (config.url?.endsWith('/v1/account/encryption')) return response({ mode: 'e2ee', updatedAt: 1 });
+      if (config.url?.endsWith('/v1/account/encryption/currentness')) return response(createAccountEncryptionCurrentnessFixture({
+        mode: 'e2ee', contentKeyFingerprint, ...rotatedCurrentness,
+      }));
       if (config.url?.endsWith('/read')) return response({ status: 'present', revision: 1, content });
       throw new Error(`Unexpected HTTP ${config.url}`);
     });
@@ -152,9 +169,9 @@ describe('captured Account workspace preference carrier', () => {
   it('refuses unknown Account mode and missing E2EE material before reading or defaulting config', async () => {
     const request = vi.spyOn(axios, 'request').mockResolvedValue(response({ mode: 'invalid', updatedAt: 1 }));
     expect(await createAccountServerWorkspaceWorkerPreferenceClient(input)).toBeNull();
-    request.mockResolvedValue(response({ mode: 'e2ee', updatedAt: 1 }));
+    request.mockResolvedValue(response(createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' })));
     const client = await createAccountServerWorkspaceWorkerPreferenceClient(input);
     expect(await client!.get({ workspace })).toEqual({ status: 'locked' });
-    expect(request.mock.calls.every(([config]) => config.url?.endsWith('/v1/account/encryption'))).toBe(true);
+    expect(request.mock.calls.every(([config]) => config.url?.endsWith('/v1/account/encryption/currentness'))).toBe(true);
   });
 });

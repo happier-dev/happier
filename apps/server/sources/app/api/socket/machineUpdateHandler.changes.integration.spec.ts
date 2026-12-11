@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDbMocks, installDbModuleMock } from "../testkit/dbMocks";
 import { createInTxHarness } from "../testkit/txHarness";
@@ -34,13 +35,14 @@ vi.mock("@/app/monitoring/metrics/index", () => ({
 vi.mock("@/utils/logging/log", () => ({ log: vi.fn() }));
 
 let machineRevokedAt: Date | null = null;
+let accountScopedWriteV2At: Date | null;
 let accountMode: 'plain' | 'e2ee' = 'e2ee';
 let tokenEpoch = 0;
 let signedToken = '';
-let retireDuringModeRead = false;
 // Socket transport is external; signed credential verification and Account mode stay real.
 const createFakeSocket = (overrides: Parameters<typeof createSocketBoundary>[0] = {}) => ({
-    ...createSocketBoundary(overrides), handshake: { auth: { token: signedToken } }, disconnect: vi.fn(),
+    ...createSocketBoundary({ ...overrides, data: { tokenEpoch, ...overrides.data } }),
+    handshake: { auth: { token: signedToken } }, disconnect: vi.fn(),
 });
 const txDbMocks = createDbMocks({
     machine: ["findFirst", "findUnique", "updateMany"],
@@ -49,13 +51,16 @@ const txDbMocks = createDbMocks({
 
 installDbModuleMock(() => ({ db: txDbMocks.db }));
 
-vi.mock("@/storage/inTx", () => {
+vi.mock("@/storage/inTx", async importOriginal => {
+    const real = await importOriginal<typeof import("@/storage/inTx")>();
     const { inTx, afterTx } = createInTxHarness(() => ({
         account: txDbMocks.db.account,
         machine: txDbMocks.db.machine,
+        $queryRawUnsafe: vi.fn(async () => [{ id: "u1" }]),
+        $executeRawUnsafe: vi.fn(async () => 1),
     }));
 
-    return { afterTx, inTx };
+    return { ...real, afterTx, inTx };
 });
 
 const machineUpdateHandlerOptions = {
@@ -70,16 +75,10 @@ describe("machineUpdateHandler (AccountChange integration)", () => {
     beforeEach(async () => {
         vi.clearAllMocks();
         machineRevokedAt = null;
-        accountMode = 'e2ee'; tokenEpoch = 0; retireDuringModeRead = false;
+        accountMode = 'e2ee'; tokenEpoch = 0; accountScopedWriteV2At = null;
         txDbMocks.reset();
-        txDbMocks.db.account.findUnique.mockImplementation(async (args: {
-            where: { id: string }; select?: { encryptionMode?: boolean };
-        }) => {
-            if (args.where.id !== 'u1') return null;
-            const row = { id: 'u1', status: 'active', tokenEpoch, encryptionMode: accountMode };
-            if (args.select?.encryptionMode && retireDuringModeRead) tokenEpoch += 1;
-            return row;
-        });
+        txDbMocks.db.account.findUnique.mockImplementation(async (args: { where: { id: string } }) =>
+            args.where.id === 'u1' ? { id: 'u1', status: 'active', tokenEpoch, encryptionMode: accountMode, accountScopedWriteV2At } : null);
         vi.stubEnv('HANDY_MASTER_SECRET', 'operation-publication-signed-test-secret');
         const { auth } = await import('@/app/auth/auth');
         await auth.init();
@@ -121,7 +120,7 @@ describe("machineUpdateHandler (AccountChange integration)", () => {
         await push(raw);
         accountMode = 'plain';
         await push({ ...raw, content: { t: 'plain', v: { ...snapshot, scope: { accountId: 'custodian', machineId: 'm1' } } } });
-        retireDuringModeRead = true;
+        tokenEpoch += 1;
         await push(raw);
         expect(emitEphemeral).not.toHaveBeenCalled();
         expect(tokenEpoch).toBeGreaterThan(0);
@@ -130,7 +129,7 @@ describe("machineUpdateHandler (AccountChange integration)", () => {
     it("accepts and rebroadcasts the immutable released 0.2.11 Action operation envelope", async () => {
         const { machineUpdateHandler } = await import("./machineUpdateHandler");
         const ciphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: "action_operation_snapshot",
             material: { type: "legacy", secret: new Uint8Array(32).fill(7) },
             payload: { operationId: "operation-1" },
@@ -161,7 +160,7 @@ describe("machineUpdateHandler (AccountChange integration)", () => {
     it("drains pre-release current-dev Action operation ingress into only the released 0.2.11 broadcast", async () => {
         const { machineUpdateHandler } = await import("./machineUpdateHandler");
         const ciphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: "action_operation_snapshot",
             material: { type: "legacy", secret: new Uint8Array(32).fill(7) },
             payload: { operationId: "operation-1" },
@@ -188,6 +187,30 @@ describe("machineUpdateHandler (AccountChange integration)", () => {
             },
             recipientFilter: { type: "user-scoped-only" },
         });
+    });
+
+    it('refuses predecessor observations on both ingress events after Account rotation', async () => {
+        const { machineUpdateHandler } = await import('./machineUpdateHandler');
+        const socket = createFakeSocket({ data: { clientType: 'machine-scoped', machineId: 'm1' } });
+        machineUpdateHandler('u1', socket as any, machineUpdateHandlerOptions);
+        accountScopedWriteV2At = new Date();
+        const ciphertext = (current: boolean) => sealAccountScopedBlobCiphertext({
+            kind: 'action_operation_snapshot', payload: { operationId: 'operation-1' },
+            randomBytes: length => new Uint8Array(length).fill(3),
+            material: current ? { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(7) }
+                : { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: current ? accountScopedWriteV2At!.getTime() : null }),
+        });
+        const old = ciphertext(false);
+        const acknowledge = vi.fn();
+        await getSocketHandler(socket, 'action-operation-updated')({ type: 'action-operation-updated', machineId: 'm1',
+            content: { t: 'encrypted', c: old } }, acknowledge);
+        await getSocketHandler(socket, 'action-operation-snapshot.v1')({ v: 1, machineId: 'm1', ciphertext: old }, acknowledge);
+        expect(emitEphemeral).not.toHaveBeenCalled();
+        expect(acknowledge.mock.calls).toEqual([[false], [false]]);
+        await getSocketHandler(socket, 'action-operation-snapshot.v1')({ v: 1, machineId: 'm1', ciphertext: ciphertext(true) }, acknowledge);
+        expect(acknowledge).toHaveBeenLastCalledWith(true);
+        expect(emitEphemeral).toHaveBeenCalledOnce();
     });
 
     it("returns machine-not-found when the machine disappears during a metadata compare-and-swap", async () => {

@@ -1,12 +1,10 @@
 import {
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
-  resolveAccountScopedWriteRule,
-  usesAccountScopedV2Writes,
   type AccountScopedContentCryptoMaterial,
   type AccountScopedCryptoMaterial,
   type AccountScopedOpenResult,
-  type AccountScopedWritePolicy,
+  type AdmittedAccountWritePolicy,
 } from '../crypto/accountScopedCipher.js';
 import type { SealedConnectedServiceCredentialV1 } from './connectedServiceSchemas.js';
 
@@ -14,9 +12,10 @@ export function sealConnectedServiceCredentialCiphertext(params: Readonly<{
   material: AccountScopedContentCryptoMaterial;
   payload: unknown;
   randomBytes: (length: number) => Uint8Array;
-}> & AccountScopedWritePolicy): string {
+  writePolicy: AdmittedAccountWritePolicy;
+}>): string {
   return sealAccountScopedBlobCiphertext({
-    ...params, writeRule: resolveAccountScopedWriteRule(params),
+    ...params,
     kind: 'connected_service_credential',
   });
 }
@@ -37,10 +36,11 @@ export function prepareConnectedServiceCredentialReseal(params: Readonly<{
   snapshot: Readonly<{ credentialRevision: string; sealed: SealedConnectedServiceCredentialV1 }> | null;
   material: AccountScopedCryptoMaterial;
   randomBytes: (length: number) => Uint8Array;
-}> & AccountScopedWritePolicy):
+  writePolicy: AdmittedAccountWritePolicy;
+}>):
     | Readonly<{ status: 'inactive' | 'current' | 'unreadable' }>
     | Readonly<{ status: 'replace'; expectedCredentialRevision: string; sealed: SealedConnectedServiceCredentialV1 }> {
-  if (!usesAccountScopedV2Writes(params)) return { status: 'inactive' };
+  if (params.writePolicy.writeRule !== 'current') return { status: 'inactive' };
   const { snapshot } = params;
   if (!snapshot) return { status: 'current' };
 

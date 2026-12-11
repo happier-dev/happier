@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { projectSessionOwnerCompatibilityViewV1, readSessionModesMetadata, SessionMetadataTuplePatchV1Schema, StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol';
@@ -13,7 +14,7 @@ import { createContextFixture } from '../../../../../../packages/plugins/opencod
 function createTupleMetadataSession(sessionId: string, initialMetadata: Metadata) {
   const credentials = { token: 'modes-test-token', encryption: null };
   let metadata = initialMetadata;
-  let fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+  let fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
     storedContentMode: 'plain', metadata, agentState: null });
   let version = 1;
   let wire: unknown;

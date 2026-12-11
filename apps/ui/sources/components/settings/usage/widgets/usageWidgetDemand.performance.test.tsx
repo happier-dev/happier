@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -380,7 +381,7 @@ it('shares opened E2EE pages across mounted Overview and Coach consumers and unc
     if (base.ownerMetadata?.t !== 'plain' || typeof base.metadata !== 'string') throw new Error('Expected plain author fixture');
     return [id, { ...base, encryptionMode: 'e2ee' as const, dataEncryptionKey: id === 'legacy-owner' ? null : envelope,
       metadata: await cipher.encryptRaw(JSON.parse(base.metadata)),
-      ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
+      ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret },
         ownerMetadata: base.ownerMetadata.v, randomBytes: getRandomBytes }),
       agentState: await cipher.encryptRaw({}),
     }] as const;

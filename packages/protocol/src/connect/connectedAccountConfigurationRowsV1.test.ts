@@ -10,7 +10,7 @@ import {
 } from './connectedAccountConfigurationRowsV1.js';
 import { loadConnectedAccountCatalogV1, readRetainedConnectedAccountCatalogRecordV1 } from './connectedAccountCatalogV1.js';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
-import { sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
 import { connectedAccountCatalogCipherKindV1 } from './connectedAccountConfigurationRowsV1.js';
 import type { AgentDefaultChoiceAgent } from './agentDefaultChoices.js';
 
@@ -57,7 +57,7 @@ describe('Connected Account private catalogs', () => {
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(21) };
     for (const mode of ['plain', 'e2ee'] as const) {
       const content = mode === 'plain' ? plain : { t: 'encrypted' as const, retainedEnvelope: plain.retainedEnvelope,
-        c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: connectedAccountCatalogCipherKindV1(record.key), material, payload,
+        c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: connectedAccountCatalogCipherKindV1(record.key), material, payload,
           randomBytes: length => new Uint8Array(length).fill(9) }) };
       const input = { key: record.key, mode, material: mode === 'plain' ? null : material, content, admission: 'migration' as const };
       const opened = openConnectedAccountCatalogContentV1(input);
@@ -65,7 +65,7 @@ describe('Connected Account private catalogs', () => {
         migrationSource: { content, payload } });
       if (opened.status !== 'opened') throw new Error('Complete retained conversion source required');
       const targetMode = mode === 'plain' ? 'e2ee' : 'plain';
-      const converted = sealConnectedAccountCatalogMigrationContentV1({ source: opened.migrationSource,
+      const converted = sealConnectedAccountCatalogMigrationContentV1({ writePolicy: admitAccountWritePolicy({ mode: targetMode, accountScopedWriteV2At: null }), source: opened.migrationSource,
         mode: targetMode, material: targetMode === 'plain' ? null : material, randomBytes: length => new Uint8Array(length).fill(7) });
       expect(converted.retainedEnvelope).toEqual(plain.retainedEnvelope);
       expect(openConnectedAccountCatalogContentV1({ key: record.key, mode: targetMode,
@@ -155,7 +155,7 @@ describe('Connected Account private catalogs', () => {
   });
   it.each(['plain', 'e2ee'] as const)('reads retained %s envelope metadata but denies outer reference authority', async mode => {
     const material = mode === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(21) };
-    const current = sealConnectedAccountCatalogContentV1({ record: purpose, mode, material });
+    const current = sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), record: purpose, mode, material });
     const retained = { ...current, futureMetadata: { retained: true } };
     expect(openConnectedAccountCatalogContentV1({ key: purpose.key, mode, material, content: retained }))
       .toEqual({ status: 'opened', record: purpose });
@@ -185,11 +185,11 @@ describe('Connected Account private catalogs', () => {
       const diagnostics = [{ path: 'entries[1].secretRefs.token', reason: 'invalid-stored-content' }];
       for (const mode of ['plain', 'e2ee'] as const) {
         const content = mode === 'plain' ? { t: 'plain' as const, v: record } : { t: 'encrypted' as const,
-          c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: connectedAccountCatalogCipherKindV1('configurations'), material, payload: record,
+          c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: connectedAccountCatalogCipherKindV1('configurations'), material, payload: record,
             randomBytes: length => new Uint8Array(length).fill(9) }) };
         expect(openConnectedAccountCatalogContentV1({ key: 'configurations', mode, material: mode === 'plain' ? null : material, content }))
           .toEqual({ status: 'partial', record, diagnostics });
-        expect(() => sealConnectedAccountCatalogContentV1({ record, mode, material: mode === 'plain' ? null : material })).toThrow();
+        expect(() => sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), record, mode, material: mode === 'plain' ? null : material })).toThrow();
       }
       expect(parseStoredConnectedAccountCatalogContentV1({ t: 'plain', v: record })).toBeNull();
       expect(readRetainedConnectedAccountCatalogRecordV1({ connectedAccountServiceConfigurationsV1: record.value }, 'configurations'))
@@ -301,7 +301,7 @@ describe('Connected Account private catalogs', () => {
   it.each([configuration, purpose])('opens keyless Plain and bound E2EE without crossing domain identity (%s)', record => {
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(21) };
     for (const mode of ['plain', 'e2ee'] as const) {
-      const content = sealConnectedAccountCatalogContentV1({ record, mode, material: mode === 'plain' ? null : material });
+      const content = sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), record, mode, material: mode === 'plain' ? null : material });
       expect(openConnectedAccountCatalogContentV1({ key: record.key, content, mode, material: mode === 'plain' ? null : material }))
         .toEqual({ status: 'opened', record });
       expect(openConnectedAccountCatalogContentV1({ key: record.key === 'purposes' ? 'configurations' : 'purposes', content, mode,
@@ -325,7 +325,7 @@ describe('Connected Account private catalogs', () => {
     let writes = 0;
     const base = { key: 'configurations' as const, mode: 'plain' as const, material: null,
       readRow: async () => row === 'absent' ? { status: 'absent' as const } : { status: 'present' as const, revision: 8,
-        content: sealConnectedAccountCatalogContentV1({ record: configuration, mode: 'plain', material: null }) },
+        content: sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), record: configuration, mode: 'plain', material: null }) },
       transfer: { readSourceSnapshot: async () => ({ raw: original, version: 3 }), initializeRecord: async () => {
         writes++; return { status: 'conflict' as const, revision: 0 };
       } },

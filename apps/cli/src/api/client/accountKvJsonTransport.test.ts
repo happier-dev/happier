@@ -1,11 +1,16 @@
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createCliAccountKvJsonCollectionTransport, createCliAccountKvJsonTransport, resolveCliAccountStorageContext } from './accountKvJsonTransport';
+import { createCliAccountKvJsonCollectionTransport, createCliAccountKvJsonTransport, resolveCliAccountContentStorageContext } from './accountKvJsonTransport';
+import { createCliTaskResourceOptions } from './taskResourceTransport';
 import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { deriveAccountMachineKeyFromRecoverySecret, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1,
+    createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { legacyAccountKvVectors } from '../../../../../packages/protocol/src/crypto/fixtures/accountKvLegacyV0';
 import { decryptResult, decodeBase64, encrypt, encodeBase64 } from '@/api/encryption';
@@ -14,6 +19,8 @@ import tweetnacl from 'tweetnacl';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { machineOutcomeSummaryAddress, readMachineOutcomeSummaries, retainMachineOutcomeSummary } from '@happier-dev/protocol/machines/resources/machineOutcomeSummaryV1';
+import { sealConnectedAccountCredentialForWrite } from '@/daemon/connectedServices/accountScopedCryptoMaterial';
+import { openQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 
 afterEach(() => vi.restoreAllMocks());
 it('writes, reads and lists keyless plain rows through protocol-admitted Account KV HTTP', async () => {
@@ -78,7 +85,7 @@ it.each(['fresh-authority', 'identity'] as const)('admits %s storage using in-ha
             vi.resetModules();
             const persistence = await import('@/persistence');
             const { configuration } = await import('@/configuration');
-            const { resolveCliAccountStorageContext: resolveStorage } = await import('./accountKvJsonTransport');
+            const { resolveCliAccountContentStorageContext: resolveStorage } = await import('./accountKvJsonTransport');
             const network = (await import('axios')).default;
             // HTTP is redirected; real persistence and Account mode admission remain in the path.
             vi.spyOn(network, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', version: 2,
@@ -88,7 +95,7 @@ it.each(['fresh-authority', 'identity'] as const)('admits %s storage using in-ha
             const plain: StoredCredentials = { token, encryption: null };
             await persistence.writeStoredCredentialsForServerId(configuration.activeServerId, active);
             await expect(resolveStorage({ credentials: plain, serverBaseUrl: 'https://requester-storage.test', usage }))
-                .resolves.toEqual({ mode: 'plain', material: null });
+                .resolves.toMatchObject({ mode: 'plain', material: null });
             await persistence.writeStoredCredentialsForServerId(configuration.activeServerId, plain);
             await expect(resolveStorage({ credentials: active, serverBaseUrl: 'https://requester-storage.test', usage }))
                 .rejects.toMatchObject({ code: 'account_mode_downgrade_unverified', canTryAgain: false });
@@ -106,12 +113,12 @@ it('settles invalid Account material as the existing storage refusal without mas
         { type: 'legacy' as const, secret: new Uint8Array(31) },
         { type: 'dataKey' as const, machineKey, publicKey: new Uint8Array(32) },
     ]) {
-        await expect(resolveCliAccountStorageContext({ credentials: { token: 'token', encryption },
+        await expect(resolveCliAccountContentStorageContext({ credentials: { token: 'token', encryption },
             serverBaseUrl: 'https://material-home.test', authorizationHeaders: { 'x-admitted-root': 'fixture' } }))
             .rejects.toMatchObject({ code: 'account_storage_currentness_unavailable' });
     }
     get.mockRejectedValue(Object.assign(new Error('connection reset'), { code: 'ECONNRESET' }));
-    await expect(resolveCliAccountStorageContext({ credentials: { token: 'token', encryption: null },
+    await expect(resolveCliAccountContentStorageContext({ credentials: { token: 'token', encryption: null },
         serverBaseUrl: 'https://material-home.test', authorizationHeaders: { 'x-admitted-root': 'fixture' } }))
         .rejects.toMatchObject({ code: 'account_encryption_currentness_unavailable' });
 });
@@ -134,15 +141,15 @@ it('authorizes the exact encoded CAS body, not an empty-body signature', async (
 
 const secret = new Uint8Array(32).fill(7);
 const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
-const legacy: StoredCredentials = { token: 'token', encryption: { type: 'legacy', secret } };
-const dataKey: StoredCredentials = { token: 'token', encryption: { type: 'dataKey', machineKey,
-    publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey } };
+const legacy = { token: 'token', encryption: { type: 'legacy', secret } } satisfies StoredCredentials;
+const dataKey = { token: 'token', encryption: { type: 'dataKey', machineKey,
+    publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey } } satisfies StoredCredentials;
 const fingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-    createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: legacy.encryption! }).contentPublicKeyFingerprint);
+    createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: legacy.encryption }).contentPublicKeyFingerprint);
 
 // Axios is the network boundary; cipher selection, opening, and CAS handling are real.
 function accountKvHttp(initial: readonly { key: string; encoded: string }[],
-    writePolicy: Readonly<{ accountScopedWriteV2At?: number; rotatedContentKeyFingerprint?: string }> = {}) {
+    writePolicy: Readonly<{ accountScopedWriteV2At?: number; rotatedContentKeyFingerprint?: string; signingKeyFingerprint?: string }> = {}) {
     const rows = new Map(initial.map(row => [row.key, { value: row.encoded, version: 6 }]));
     vi.spyOn(axios, 'get').mockImplementation(async url => {
         if (url.endsWith('/currentness')) return { status: 200, data: { mode: 'e2ee', version: 1,
@@ -201,6 +208,21 @@ it('admits only the current content root on a rotated terminal and reads back it
     await expect(transport.read()).resolves.toEqual({ value, version: 0 });
 });
 
+it('reseals a refreshed connected credential after re-pairing with only the rotated content root', async () => {
+    const contentRoot = new Uint8Array(32).fill(89);
+    const { publicKey, secretKey } = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+    secretKey.fill(0);
+    const credentials = { token: 'token', encryption: { type: 'rotatedContent' as const,
+        contentRoot, recoveryLocator: new Uint8Array(32).fill(7) } };
+    accountKvHttp([], { accountScopedWriteV2At: 940,
+        rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey) });
+    const payload = { v: 1, values: { accessToken: 'replacement-credential' } };
+    const envelope = await sealConnectedAccountCredentialForWrite({ credentials, payload, randomBytes: tweetnacl.randomBytes });
+    expect(envelope).toMatchObject({ t: 'encrypted', c: expect.stringMatching(/^pqc2:/) });
+    expect(openQualifiedConnectedAccountContentEnvelope({ accountMode: 'e2ee', kind: 'credential', envelope,
+        material: { type: 'contentRoot', contentRoot } })).toEqual(payload);
+});
+
 it('opens pinned predecessor rows at their existing revisions without posting a mutation', async () => {
     const http = accountKvHttp(legacyAccountKvVectors);
     for (const row of legacyAccountKvVectors) {
@@ -208,6 +230,75 @@ it('opens pinned predecessor rows at their existing revisions without posting a 
         expect(http.rows.get(row.key)).toEqual({ value: row.encoded, version: 6 });
     }
     expect(http.post).not.toHaveBeenCalled();
+});
+
+it.each([
+    { source: 'a re-paired terminal', carriesLocator: true, trustedHistory: true },
+    { source: 'native recovery-key sign-in', carriesLocator: false, trustedHistory: true },
+    { source: 'native recovery-key sign-in with a mismatched recovery binding', carriesLocator: false, trustedHistory: false },
+])('opens a retained Account KV row only through authenticated history with $source', async ({ source, carriesLocator, trustedHistory }) => {
+    const recoverySecret = new Uint8Array(32).fill(89);
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    const { publicKey, secretKey } = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+    secretKey.fill(0);
+    const locator = tweetnacl.sign.keyPair.fromSeed(secret).publicKey;
+    const scope = { homeId: 'srv_task_home', accountId: 'rotated-account', locator };
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: scope.accountId, sid: source })).toString('base64url')}.sig`;
+    const credentials: StoredCredentials = { token, encryption: carriesLocator
+        ? { type: 'rotatedContent', contentRoot, recoveryLocator: locator }
+        : { ...dataKey.encryption, contentRoot } };
+    const payload = { title: 'Retained under the predecessor key' };
+    const encoded = encodeBase64(encrypt(machineKey, 'dataKey', payload));
+    const { rows, post } = accountKvHttp([{ key: 'todo.retained', encoded }], { accountScopedWriteV2At: 940,
+        signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(trustedHistory ? locator : new Uint8Array(32).fill(11)),
+        rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey) });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+        expect(String(url)).toBe('https://task-home.test/v1/features/authenticated');
+        expect(new Headers(options?.headers).get('authorization')).toBe(`Bearer ${token}`);
+        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: scope.homeId } } });
+    });
+    const capsule = sealAccountRecoveryHistoryV1({ scope, recoverySecret, legacyContentKey: machineKey, legacySecretboxKey: secret,
+        predecessorContentRoots: [deriveAccountContentRootV2(secret)], randomBytes: tweetnacl.randomBytes });
+    const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
+    const wire = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+    const binding = { v: 2 as const, homeId: scope.homeId, accountId: scope.accountId, ed25519Pk: wire(locator),
+        xWingDraft11Pk: wire(publicKey), mlDsa65Pk: wire(await deriveAccountMlDsa65PublicKey(signingSeed)),
+        previousBindingDigest: wire(new Uint8Array(32).fill(5)), historyDigest: computeAccountRecoveryHistoryDigestV1(capsule),
+        expectedPasswordRevision: null, passwordEnvelopeDigest: null };
+    const possessionSignature = wire(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(binding),
+        signingSeed, tweetnacl.randomBytes));
+    post.mockImplementation(async (url, body, options) => {
+        expect(url).toBe(`https://task-home.test${ACCOUNT_RECOVERY_HISTORY_PATH_V1}`);
+        expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
+        expect(body).toEqual({ homeId: scope.homeId, accountId: scope.accountId, ...(carriesLocator ? { locator: wire(locator) } : {}) });
+        return { status: 200, data: { binding, possessionSignature, historyCapsule: wire(capsule) } };
+    });
+    const transport = createCliAccountKvJsonTransport({ credentials, key: 'todo.retained', serverBaseUrl: 'https://task-home.test',
+        resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${token}` }) });
+    if (trustedHistory) await expect(transport.read()).resolves.toEqual({ value: payload, version: 6 });
+    else await expect(transport.read()).rejects.toMatchObject({ code: 'account_kv_content_unreadable' });
+    expect(rows.get('todo.retained')).toEqual({ value: encoded, version: 6 });
+});
+
+it('round trips a Task through a re-paired terminal using only rotated Account custody', async () => {
+    const contentRoot = new Uint8Array(32).fill(89);
+    const { publicKey, secretKey } = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+    secretKey.fill(0);
+    accountKvHttp([], { accountScopedWriteV2At: 940,
+        rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey) });
+    const { crypto } = createCliTaskResourceOptions({
+        credentials: { token: 'token', encryption: {
+            type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32).fill(7),
+        } },
+        accountId: 'rotated-account',
+        serverBaseUrl: 'https://task-home.test',
+        requireCurrent: () => {},
+        resolveAuthorizationHeaders: () => ({ Authorization: 'Bearer token' }),
+    });
+    const task = { title: 'After rotation' };
+    const sealed = await crypto.sealAccount(task);
+    expect(sealed).toMatch(/^pqc2:/);
+    expect(await crypto.openAccount(sealed)).toEqual({ value: task });
 });
 
 it('writes from recovery-secret credentials using the data key', async () => {

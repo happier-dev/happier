@@ -16,12 +16,11 @@ import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeD
 import { readSavedSecretCatalog, readSavedSecretCatalogInContext, readSavedSecretReferenceInContext,
     type SavedSecretReferenceRevisionProof } from '@/sync/api/account/apiSavedSecretCatalog';
 import { prepareRemoteHostCatalogMutationInContext, readRemoteHostCatalogRowInContext } from '@/sync/api/account/apiRemoteHostCatalog';
-import { openRemoteHostCatalogContentV1, RemoteHostCatalogRecordV1Schema,
+import { openRemoteHostCatalogContentV1, REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1, RemoteHostCatalogRecordV1Schema,
     type RemoteHostCatalogRowMutationV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { prepareNotificationChannelCatalogMutationInContext, readNotificationChannelCatalogRowInContext } from '@/sync/api/account/apiNotificationChannelCatalog';
 import { NotificationChannelCatalogRecordV1Schema, type NotificationChannelCatalogMutationV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { withProfileAccount, admitProfileAccount, readProfileCatalogInContext, readProfileTransferSourceInContext, prepareProfileRecordMutationsInContext, type ProfileAccountContext } from '@/sync/api/account/apiProfileCatalog';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { loadAiLaunchProfileArtifacts, resolveProfileCatalogAuthorityV1, removeTransferredProfileSourcesV1, listTransferredProfileIdsV1 } from '@happier-dev/protocol/profiles/read';
 import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { requireOneShotAccountSettingsMutationApplied, syncSettings } from '@/sync/engine/settings/syncSettings';
@@ -50,7 +49,8 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
 import { isTeamActionApprovalPendingError, runTeamAction, type HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
 import { captureSavedSecretReferenceCatalogsInContext, captureSavedSecretNotificationChannelsInContext, prepareSavedSecretReferenceCatalogMutationsInContext,
-    publishAcknowledgedSavedSecretReferenceCatalogsInContext,
+    publishAcknowledgedSavedSecretReferenceCatalogsInContext, resolveSavedSecretReferenceContentInContext,
+    type SavedSecretReferenceContent, type SavedSecretReferenceStorage,
     type SavedSecretReferenceCatalogFacets, type SavedSecretReferenceCatalogKey } from './savedSecretReferenceCatalogs';
 import type { SavedSecretCatalogRevisionsV1, SavedSecretReferenceCensusV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -173,18 +173,17 @@ export function operationFailureReason(kind: 'conflict' | 'outcome_unknown' | st
 }
 
 type RemoteHostReferenceCapture = NonNullable<SavedSecretReferenceCensusV1['remoteHosts']>;
-async function captureRemoteHostReferences(context: ProfileAccountContext, accountMode: 'plain' | 'e2ee'): Promise<Readonly<{
+async function captureRemoteHostReferences(context: ProfileAccountContext, { mode, material, history }: SavedSecretReferenceContent): Promise<Readonly<{
     hosts: SavedSecretReferenceCatalogsV1['remoteHostRecords']; capture: RemoteHostReferenceCapture;
 }> | null> {
     // Consumes the caller's admitted mode; Home's census fence decides it again at the write.
     context.assertCurrent();
-    const mode = accountMode;
-    const material = mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials);
     const row = await readRemoteHostCatalogRowInContext(context);
     if (row.status === 'absent') return { hosts: undefined, capture: { revision: 'absent', resourceRefs: [] } };
     if (row.status === 'deleted') return { hosts: null, capture: { revision: row.revision, resourceRefs: [] } };
     if (row.status !== 'present') return null;
-    const opened = openRemoteHostCatalogContentV1({ content: row.content, mode, material });
+    const opened = await history.open({ kind: REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1, mode, content: row.content },
+        predecessorHistory => openRemoteHostCatalogContentV1({ content: row.content, mode, material, predecessorHistory }));
     if (opened.status !== 'ready') return null;
     context.assertCurrent();
     return { hosts: opened.hosts, capture: { revision: row.revision,
@@ -220,16 +219,17 @@ export type SavedSecretReferenceStateCaptureResult =
 /** One complete captured source/reference inventory for composite credential mutations. */
 export async function captureSavedSecretReferenceStateInContext(context: ProfileAccountContext, accountMode: 'plain' | 'e2ee',
     expected: Readonly<{ expectedSettingsVersion?: number; expectedProfileTransferRevision?: number | 'absent';
-        onProfilePage?: NonNullable<Parameters<typeof readProfileCatalogInContext>[2]>['onPage'] }> = {},
+        onProfilePage?: NonNullable<Parameters<typeof readProfileCatalogInContext>[2]>['onPage']; storage?: SavedSecretReferenceStorage }> = {},
 ): Promise<SavedSecretReferenceStateCaptureResult> {
     try {
+        const content = await resolveSavedSecretReferenceContentInContext(context, accountMode, expected.storage);
         const [profiles, remoteHosts, referenceCatalogs, notificationChannels, baseline] = await Promise.all([
             readProfileCatalogInContext(context, undefined, { readSourceBaseline: true, onPage: expected.onProfilePage }),
-            captureRemoteHostReferences(context, accountMode),
-            captureSavedSecretReferenceCatalogsInContext(context, accountMode),
-            captureSavedSecretNotificationChannelsInContext(context, accountMode),
+            captureRemoteHostReferences(context, content),
+            captureSavedSecretReferenceCatalogsInContext(context, content),
+            captureSavedSecretNotificationChannelsInContext(context, content),
             readProfileTransferSourceInContext(context),
-        ]);
+        ]).finally(content.history.dispose);
         context.assertCurrent();
         if (profiles.status !== 'ready' || !remoteHosts || !referenceCatalogs || !notificationChannels) return { ok: false, reason: 'unavailable' };
         if (baseline.mode !== accountMode
@@ -557,7 +557,8 @@ function catalogCreationOutcomeVerifier<TSuccess extends Extract<SavedSecretCata
             if (context.accountId !== params.scope.accountId
                 || resolveAuthCredentialsScopeKey(context.credentials) !== credentialScopeKey
                 || await context.resolveAccountMode() !== mode) return unknown();
-            const catalogs = await captureSavedSecretReferenceCatalogsInContext(context, mode, keys);
+            const content = await resolveSavedSecretReferenceContentInContext(context, mode);
+            const catalogs = await captureSavedSecretReferenceCatalogsInContext(context, content, keys).finally(content.history.dispose);
             if (!catalogs || keys.some(key => {
                 const mutation = mutations[key];
                 return !mutation || catalogs.revisions[key] !== (mutation.expectedRevision === 'absent' ? 0 : mutation.expectedRevision + 1)
@@ -861,8 +862,8 @@ export async function createSavedSecretResourcesWithCatalogMutationInContext(
             if (!params.resources.length || new Set(params.resources.map(resource => resource.id)).size !== params.resources.length) {
                 return { ok: false, reason: 'unavailable' };
             }
-            return await admitProfileAccount<SavedSecretFullReferenceResourceCreationResult>(context, async (_context, accountMode) => {
-                const captured = await captureSavedSecretReferenceStateInContext(context, accountMode);
+            return await admitProfileAccount<SavedSecretFullReferenceResourceCreationResult>(context, async (_context, accountMode, material, _policy, readPredecessorHistory) => {
+                const captured = await captureSavedSecretReferenceStateInContext(context, accountMode, { storage: { mode: accountMode, material, readPredecessorHistory } });
                 if (!captured.ok) return captured;
                 const { catalogs, profiles, baseline, referenceCensus } = captured;
                 if (params.originalSource && (params.originalSource.settingsVersion !== baseline.source.version
@@ -1028,8 +1029,9 @@ export async function createSavedSecretResourcesWithCatalogMutationInContext(
             || new Set(params.resources.map(resource => resource.id)).size !== params.resources.length) {
             return { ok: false, reason: 'unavailable' };
         }
-        return await admitProfileAccount<SavedSecretCatalogResourceCreationResult>(context, async (_context, accountMode) => {
-            const captured = await captureSavedSecretReferenceCatalogsInContext(context, accountMode, params.catalogKeys);
+        return await admitProfileAccount<SavedSecretCatalogResourceCreationResult>(context, async (_context, accountMode, material, _policy, readPredecessorHistory) => {
+            const content = await resolveSavedSecretReferenceContentInContext(context, accountMode, { mode: accountMode, material, readPredecessorHistory });
+            const captured = await captureSavedSecretReferenceCatalogsInContext(context, content, params.catalogKeys).finally(content.history.dispose);
             if (!captured || params.catalogKeys.some(key => typeof captured.revisions[key] !== 'number'
                 || captured.catalogs[key] == null)) return { ok: false, reason: 'unavailable' };
             const resourceRefs = new Map(params.resources.map(resource => [resource.id,

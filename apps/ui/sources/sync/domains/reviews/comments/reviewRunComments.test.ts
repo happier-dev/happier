@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { ReviewCommentListRequestV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
@@ -83,7 +84,7 @@ describe('review run comments (one cache, bound to its Home and Account)', () =>
         let finish!: () => void;
         const held = new Promise<void>(resolve => { finish = resolve; });
         const execute = createReviewCommentsHttpActionExecutor({
-            resolveEventStorageContext: async () => ({ accountId: 'account-b', mode: 'plain' }),
+            resolveEventStorageContext: async () => ({ accountId: 'account-b', mode: 'plain', writePolicy: admitAccountWritePolicy({ mode: 'plain' }) }),
             request: async (path) => {
                 if (path.endsWith('/transition')) {
                     await held;
@@ -119,7 +120,7 @@ describe('review run comments (one cache, bound to its Home and Account)', () =>
         const held = new Promise<void>(resolve => { finish = resolve; });
         const requests: string[][] = [];
         const execute = createReviewCommentsHttpActionExecutor({
-            resolveEventStorageContext: async () => ({ accountId: 'account-b', mode: 'plain' }),
+            resolveEventStorageContext: async () => ({ accountId: 'account-b', mode: 'plain', writePolicy: admitAccountWritePolicy({ mode: 'plain' }) }),
             request: async (path, init) => {
                 if (!path.endsWith('/bulkTransition')) return Response.json({ items: roots.map(storePlainReviewCommentFixture), cursor: null });
                 const input = JSON.parse(String(init?.body)) as { commentIds: string[] };
@@ -380,7 +381,7 @@ describe('review run comments (one cache, bound to its Home and Account)', () =>
         const held = new Promise<void>(resolve => { finish = resolve; });
         const requests: string[] = [];
         const execute = createReviewCommentsHttpActionExecutor({
-            resolveEventStorageContext: async () => ({ accountId: 'account-b', mode: 'plain' }),
+            resolveEventStorageContext: async () => ({ accountId: 'account-b', mode: 'plain', writePolicy: admitAccountWritePolicy({ mode: 'plain' }) }),
             request: async path => {
                 const id = new URL(path, 'https://home.test').pathname.split('/').at(-1);
                 if (id === 'comments') return Response.json({ items: [], cursor: null });

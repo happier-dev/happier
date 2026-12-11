@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountScopedCipher";
 
 import {
     BoundReviewCommentEventSensitiveEnvelopeV1Schema,
@@ -91,6 +92,7 @@ describe("Review Comment authoritative event owner", () => {
             payload: { v: 1, requestBinding: requestBinding(source), details: source.event },
             mode: "e2ee",
             material: { type: "dataKey", machineKey: new Uint8Array(32).fill(7) },
+            writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
             randomBytes: (length) => new Uint8Array(length).fill(4),
         });
         const bound = bindReviewCommentEventSensitiveForStorage({

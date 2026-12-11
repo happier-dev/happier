@@ -1,3 +1,5 @@
+import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
+import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { requestAccountPqEnrollmentAtHome } from '@/auth/flows/enrollCreatedAccountPq';
 import { authChallengeProofV3 } from '@/auth/flows/challenge';
 import { KeyChallengeV2IssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
@@ -7,7 +9,6 @@ import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domain
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { AccountRecipientKeyUnavailableError, projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { ConnectedServiceIdSchema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { z } from 'zod/mini';
 import { Modal } from '@/modal';
@@ -278,7 +279,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 : null;
         requireCurrentScope();
         let recipientProof: Parameters<typeof buildAccountEncryptionMigrateToE2eeRequest>[0]['recipientProof'];
-        if (pqcWriterActivationEnabled && preparedE2eeKey) {
+        if (preparedE2eeKey) {
             const expectedAudience = resolveHomeKeyChallengeExpectedAudience({ kind: 'saved_profile', profileRef: target.serverId });
             if (!expectedAudience || preparedE2eeKey.requiresExternalAuthProof || isTokenOnlyAuthCredentials(credentials)) {
                 throw new AccountRecipientKeyUnavailableError('update_required');
@@ -380,8 +381,9 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             id: row.automationId, templateVersion: row.expectedTemplateVersion,
             templateCiphertext: row.templateCiphertext,
         }));
-        // V4 re-protection starts from the Home's Plain witness.
-        const targetWritePolicy = nextMode === 'e2ee' ? admitAccountWritePolicy(currentness) : undefined;
+        const targetWritePolicy = admitAccountWritePolicy({
+            mode: nextMode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null,
+        });
         const storageDirectives =
             await buildAccountEncryptionMigrationStorageDirectives({
                 sourceAccountCurrentness: currentness,
@@ -448,17 +450,22 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 sessionDraftScope,
             )
             : [];
+        const sourceStorage = await resolveAccountScopedStorageContext(credentials, {
+            encryption: sourceEncryption, request: homeRequest, serverId: capturedRequest.scope.serverId, usage: 'identity',
+            readIdentity: async () => projectAccountEncryptionIdentity(currentness),
+        });
         const authoringMemory = await fetchAccountEncryptionAuthoringMemoryMigrationCandidates({
-            credentials, mode: currentness.mode, request: homeRequest,
+            storage: sourceStorage,
+            request: homeRequest,
         });
         const sessionFollowRules = await fetchAccountEncryptionSessionFollowRulesMigrationCandidates({
             credentials, mode: currentness.mode, request: homeRequest, assertCurrent: requireCurrentScope,
         });
         const projectRows = await fetchAccountEncryptionProjectRowsMigrationCandidates({
-            credentials, mode: currentness.mode, request: homeRequest,
+            storage: sourceStorage, request: homeRequest,
         });
         const workspaceExecutionConfig = await fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates({
-            credentials, mode: currentness.mode, request: homeRequest,
+            storage: sourceStorage, request: homeRequest,
         });
         const profileRows = await readProfileCatalog(capturedRequest.scope);
         const promptLibraryProjection = await readPromptLibraryCatalogProjection(capturedRequest.scope);

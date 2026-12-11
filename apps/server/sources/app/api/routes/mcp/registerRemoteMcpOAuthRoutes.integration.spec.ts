@@ -1071,13 +1071,10 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         const { signAccountContentKeyBindingV1 } = await import("@happier-dev/protocol/crypto/accountContentKeyBindingV1");
         const tweetnacl = (await import("tweetnacl")).default;
         const { PrivateLabelStoredV1Schema, openPrivateLabelV1 } = await import("@happier-dev/protocol/crypto/privateLabelV1");
-        const { pqcWriterActivationEnabled } = await import("@happier-dev/protocol/crypto/pqcWriterActivation");
-        const rotated = pqcWriterActivationEnabled
-            ? await (await import("@/testkit/rotatedAccount")).createRotatedE2eeAccount({ seed: 86 })
-            : null;
+        const rotated = await (await import("@/testkit/rotatedAccount")).createRotatedE2eeAccount({ seed: 86 });
         const signingKeyPair = tweetnacl.sign.keyPair();
         const contentKeyPair = tweetnacl.box.keyPair();
-        const account = rotated ? { id: rotated.accountId } : await db.account.create({
+        const accountId = rotated?.accountId ?? (await db.account.create({
             data: {
                 publicKey: Buffer.from(signingKeyPair.publicKey).toString("hex"),
                 encryptionMode: "e2ee",
@@ -1087,8 +1084,9 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                     contentPublicKey: contentKeyPair.publicKey,
                 }),
             },
-        });
-        const userSessionToken = await auth.createToken(account.id, undefined, {
+            select: { id: true },
+        })).id;
+        const userSessionToken = await auth.createToken(accountId, undefined, {
             signIn: "new",
             kind: "account",
             authority: "present_user",
@@ -1187,7 +1185,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             const storedLabel = PrivateLabelStoredV1Schema.parse(JSON.parse(storedRow.label));
             expect(storedLabel.content.t).toBe("encrypted");
             expect(storedLabel.recipients).toHaveLength(1);
-            expect(storedLabel.recipients[0]!.accountId).toBe(account.id);
+            expect(storedLabel.recipients[0]!.accountId).toBe(accountId);
             if (rotated) {
                 const { decodeBase64 } = await import("@happier-dev/protocol/crypto/base64");
                 const { openEncryptedDataKeyEnvelopeV1 } = await import("@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1");

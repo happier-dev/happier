@@ -1,5 +1,5 @@
 import { createAccountKvCipher } from '@happier-dev/protocol/crypto/accountKvCipher';
-import type { AccountScopedContentCryptoMaterial, AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { parseSessionDataKeyValue, serializeSessionDataKeyValue } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -12,7 +12,7 @@ const sharedTextDecoder = new TextDecoder();
 export function createUiAccountKvCipher(
     mode: 'plain' | 'e2ee',
     material: AccountScopedContentCryptoMaterial | null,
-    options?: AccountScopedWritePolicy & Pick<Parameters<typeof createAccountKvCipher>[0], 'readPredecessorHistory'>,
+    options?: Pick<Parameters<typeof createAccountKvCipher>[0], 'writePolicy' | 'readPredecessorHistory'>,
 ) {
     return createAccountKvCipher({ mode, material, ...options, randomBytes: getRandomBytes, dataKeyCipher: key => {
         const aes = new AES256Encryption(key);

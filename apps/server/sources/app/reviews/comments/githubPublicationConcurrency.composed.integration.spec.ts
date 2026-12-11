@@ -7,6 +7,7 @@ import { buildReviewCommentPublicationEntryV1, ReviewCommentCreateResponseV1Sche
     ReviewCommentTransitionResponseV1Schema, type ReviewCommentPublicationPlanV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
 import { buildReviewCommentPublicationTransportRequestV1, openReviewCommentPublicationTransportResponseV1 } from '@happier-dev/protocol/reviews/comments/publicationTransport';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
 import { createAccountTokenForTests } from '@/testkit/lightSqliteHarness';
@@ -86,7 +87,8 @@ describe('GitHub publication through registered Reviews routes and the SQL claim
         await db.reviewMetadata.create({ data: { artifactId: reviewId, subjectKind: 'comparison', sourceKind: 'direct',
             state: 'completed', currentRoundOrdinal: 1, startedAt: new Date(1), finishedAt: new Date(2) } });
         const headers = { authorization: `Bearer ${await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' })}` };
-        const context = { accountId: account.id, mode: 'plain' as const, material: null };
+        const context = { accountId: account.id, mode: 'plain' as const, material: null,
+            writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }) };
         const route = { owner: GITHUB_FIXTURE_OWNER, name: GITHUB_FIXTURE_OTHER_REPOSITORY };
         const localRef = { kindId: 'issue' as const, collisionScope: `github:${GITHUB_FIXTURE_OTHER_REPOSITORY_ID}`, entryId: '7' };
         const issuePath = `/repos/${route.owner}/${route.name}/issues/7`;
@@ -231,7 +233,7 @@ describe('GitHub publication through registered Reviews routes and the SQL claim
             const credentials = { token: await createAccountTokenForTests(recipient.id, { kind: 'account', authority: 'present_user' }),
                 encryption: null, credentialProvenance: 'stored_session' as const };
             const sessionId = 'cmwygn62d039i1bmc2l8o2h8u';
-            const sessionMetadata = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+            const sessionMetadata = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
                 storedContentMode: 'plain', agentState: null, metadata: {
                     machineId: machine.id, path: '/publication-fixture', permissionMode: 'default',
                 } });

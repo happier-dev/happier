@@ -2,14 +2,14 @@ import axios from '@/api/client/credentialAxios';
 import { randomBytes } from 'node:crypto';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, AcpCatalogRowReadResponseV1Schema,
+import { ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, AcpCatalogRowReadResponseV1Schema,
   AcpCatalogRowMutationV1Schema, AcpCatalogRowMutationResponseV1Schema, readFreshAcpCatalogSourceV1,
   openAcpCatalogContentV1, sealAcpCatalogContentV1, listAcpCatalogSavedSecretRefsV1,
   type AcpCatalogRecordV1, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { prepareAcpCatalogTransferV2, readAcpCatalogTransferSourceV2 } from '@happier-dev/protocol/acp/catalog/transferAcpCatalogV2';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { StoredCredentials } from '@/persistence';
@@ -22,6 +22,7 @@ import { type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecr
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import type { AcpCatalogCleanupV1 } from '@happier-dev/protocol/acp/catalog/catalogMutationsV1';
 import { AcpCatalogUnavailableError, requireReadyAcpCatalog } from './configured/resolveBackend';
+import { openAccountScopedStoredContentWithHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 
 /** The existing Account custody supplies admission; the row is the sole ACP persistence owner. */
@@ -69,16 +70,16 @@ export function createCliAcpCatalogStore(input: Readonly<{
   };
   const readStorageContext = async (usage: 'identity' | 'fresh-authority' = 'fresh-authority') => {
     await admitCurrent();
-    const context = await resolveCliAccountStorageContext({ credentials: input.credentials, serverBaseUrl: base, usage,
+    const context = await resolveCliAccountContentStorageContext({ credentials: input.credentials, serverBaseUrl: base, usage,
       signal: input.signal, authorizationHeaders: headers, shouldContinue: () => { assertCurrent(); return true; } });
     await admitCurrent();
     return context;
   };
   /** No activation, source read or write: complete censuses consume this exact absent/tombstone distinction. */
   const readRow = async () => AcpCatalogRowReadResponseV1Schema.parse(await request(ACP_CATALOG_ROWS_ROUTE_V1));
-  const readSourceSnapshot = async (mode: 'plain' | 'e2ee') => {
+  const readSourceSnapshot = async (storage: Awaited<ReturnType<typeof readStorageContext>>) => {
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
-      resolveAccountEncryptionMode: async () => mode,
+      resolveAccountSettingsWriteAuthority: async () => ({ mode: storage.mode, writePolicy: storage.admittedWritePolicy }),
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
     } });
     await admitCurrent();
@@ -93,7 +94,7 @@ export function createCliAcpCatalogStore(input: Readonly<{
       } else commitActiveAccountSettingsSnapshot(next);
     })();
     if (snapshot()?.settingsVersion !== source.version) throw new AcpCatalogUnavailableError('source-stale');
-    capturedSource = { ...source, mode };
+    capturedSource = { ...source, mode: storage.mode };
     return source;
   };
   const prepareCatalog = async (): Promise<AcpCatalogSnapshotV1> => {
@@ -101,12 +102,13 @@ export function createCliAcpCatalogStore(input: Readonly<{
     const row = await readRow();
     let catalog: AcpCatalogSnapshotV1;
     if (row.status === 'present') {
-      const opened = openAcpCatalogContentV1({ ...storage, content: row.content });
+      const opened = await openAccountScopedStoredContentWithHistory({ ...storage, kind: ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, content: row.content },
+        predecessorHistory => openAcpCatalogContentV1({ ...storage, content: row.content, predecessorHistory }));
       catalog = opened.status === 'opened' ? { status: 'ready', record: opened.record, revision: row.revision }
         : { ...opened, revision: row.revision };
     } else if (row.status === 'deleted') catalog = { status: 'ready', revision: row.revision, record: { v: 1, definitions: [] } };
     else if (row.status === 'absent') {
-      const source = await readSourceSnapshot(storage.mode);
+      const source = await readSourceSnapshot(storage);
       const fresh = readFreshAcpCatalogSourceV1(source.raw);
       if (fresh.status === 'ready') catalog = { status: 'ready', record: fresh.record, revision: 'absent', source: 'fresh',
         sourceSettingsVersion: source.version };
@@ -149,11 +151,12 @@ export function createCliAcpCatalogStore(input: Readonly<{
         delete nextSettings.acpCatalogSettingsV1;
         settingsCleanup = { expectedSettingsVersion: capturedSource.version,
           nextSettings: sealAccountSettingsV2RawContent({ credentials: input.credentials, raw: nextSettings,
+            writePolicy: storage.admittedWritePolicy,
             envelopeKind: storage.mode === 'plain' ? 'plain' : 'encrypted', randomBytes: n => new Uint8Array(randomBytes(n)) }) };
       }
     }
     const mutation = AcpCatalogRowMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
-      content: sealAcpCatalogContentV1({ ...storage, record }), ...proofs,
+      content: sealAcpCatalogContentV1({ ...storage, writePolicy: storage.admittedWritePolicy, record }), ...proofs,
       ...(settingsCleanup ? { settingsCleanup } : {}),
       ...(value.expectedRevision === 'absent' ? { sourceSettingsVersion: value.sourceSettingsVersion, source: value.source } : {}) });
     const result = AcpCatalogRowMutationResponseV1Schema.safeParse(await request(ACP_CATALOG_ROWS_ROUTE_V1, mutation));

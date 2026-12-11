@@ -1,3 +1,4 @@
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -674,6 +675,7 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
         const payload = { v: 1, values: { token: 'synthetic-github-account-credential' } };
         const content = e2eeSecret
             ? sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee',
+                writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE,
                 material: { type: 'legacy', secret: e2eeSecret }, payload, randomBytes: length => new Uint8Array(length).fill(11) })
             : sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', payload,
                 randomBytes: length => new Uint8Array(length).fill(11) });

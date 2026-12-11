@@ -1,3 +1,4 @@
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { normalizeAcquiredProviderAccountUsageSnapshot, type AcquiredProviderAccountUsageSnapshot } from './acquiredSnapshot';
 import { resolveProviderAccountUsageAuthoritativeSource } from './runtimeSource';
 import { buildProviderAccountUsageIdentityFromQualifiedAccount } from './qualifiedAccountIdentity';
@@ -116,7 +117,7 @@ afterEach(() => {
 
 function createPersistence(): ProviderAccountUsagePersistenceScheduler {
     const scheduler = createProviderAccountUsagePersistenceScheduler({
-        api: { getAccountEncryptionMode: async () => 'plain' },
+        currentnessRequest: createAccountEncryptionCurrentnessRequestFixture({ token: 'token', encryption: null }),
         credentials: { token: 'token', encryption: null },
         now: () => 2_000, fingerprintKey: new Uint8Array(32).fill(3),
     });
@@ -173,7 +174,7 @@ describe('recordProviderAccountUsageSnapshotForSession', () => {
         const snapshot = createSnapshot();
         const target = createTarget();
         const persistence = createProviderAccountUsagePersistenceScheduler({
-            api: { getAccountEncryptionMode: async () => mode }, credentials, now: Date.now,
+            currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(credentials), credentials, now: Date.now,
             fingerprintKey: new Uint8Array(32).fill(3), randomBytes: length => new Uint8Array(length).fill(9),
         });
         const store = createProviderAccountUsageStore();
@@ -203,7 +204,7 @@ describe('recordProviderAccountUsageSnapshotForSession', () => {
                         metadata: { fetchedAt: write.fetchedAt, staleAfterMs: write.staleAfterMs, status: write.status }, sources: [target.source] },
             }));
             const read = await readProviderAccountUsageQuotaV4({ source: target.source }, {
-                credentials, accountMode: mode, nowMs: Date.now(), includePendingWork: false,
+                credentials, accountMode: mode, material: credentials.encryption ?? undefined, nowMs: Date.now(), includePendingWork: false,
             });
             expect(read.current).toEqual(snapshot);
             expect(await record()).toMatchObject({ persisted: true });
@@ -280,7 +281,7 @@ describe('recordProviderAccountUsageSnapshotForSession', () => {
         };
         const encryption = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
         const persistence = createProviderAccountUsagePersistenceScheduler({
-            api: { getAccountEncryptionMode: async () => mode },
+            currentnessRequest: createAccountEncryptionCurrentnessRequestFixture({ token: 'token', encryption: mode === 'plain' ? null : encryption }),
             credentials: { token: 'token', encryption: mode === 'plain' ? null : encryption },
             now: () => 2_000, fingerprintKey: new Uint8Array(32).fill(3),
             randomBytes: length => new Uint8Array(length).fill(9),

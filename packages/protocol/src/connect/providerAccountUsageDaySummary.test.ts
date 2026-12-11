@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema, type ProviderAccountUsageSnapshotV1 } from './providerAccountUsagePrimitives.js';
 import { buildProviderAccountUsageDaySummaryV1, deriveProviderAccountUsageDayQuotaHistoryV1, openProviderAccountUsageDaySummaryV1, sealProviderAccountUsageDaySummaryV1, packProviderAccountUsageDaySummaryV1 } from './providerAccountUsageDaySummary.js';
@@ -13,6 +14,16 @@ function sample(at: number, used: number, resetAtMs: number): ProviderAccountUsa
       resetsAt: resetAtMs, windowDurationMs: 1000, unit: 'requests', status: 'ok', details: {} }] };
 }
 describe('provider quota daily summary', () => {
+  it('seals and opens retained quota summaries using the admitted Account root', () => {
+    const root = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(8) };
+    const [summary] = deriveProviderAccountUsageDayQuotaHistoryV1({ recordId, snapshots: [sample(day, 20, day + 1000)] });
+    const content = sealProviderAccountUsageDaySummaryV1({
+      summary: summary!, material: root, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      randomBytes: length => new Uint8Array(length).fill(3),
+    });
+    expect(openProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: day, accountMode: 'e2ee', material: root, content }))
+      .toEqual(summary);
+  });
   it('summarizes every witnessed day of flat weekly usage across a reset without filling gaps', () => {
     const weekly = (observedDay: number, resetDay: number) => {
       const snapshot = sample(observedDay * day, 20, resetDay * day);
@@ -70,7 +81,7 @@ describe('provider quota daily summary', () => {
         + summary.windows.reduce((total, window) => total + size([window.meterId, window.windowStartAtMs, window.resetAtMs,
           window.peakUsed, window.firstObservedAtMs, window.lastObservedAtMs, window.resets]), 0), 0);
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-    const contents = summaries.map(summary => sealProviderAccountUsageDaySummaryV1({ summary, material, randomBytes: n => new Uint8Array(n).fill(3) }));
+    const contents = summaries.map(summary => sealProviderAccountUsageDaySummaryV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), summary, material, randomBytes: n => new Uint8Array(n).fill(3) }));
     contents.forEach((content, index) => expect(openProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: summaries[index]!.dayStartAtMs,
       accountMode: 'e2ee', material, content })).toEqual(summaries[index]));
     const encodedBytes = contents.reduce((bytes, content) => bytes + size(content), 0);
@@ -201,7 +212,7 @@ describe('provider quota daily summary', () => {
     const summary = buildProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: day, snapshots: [sample(day + 100, 20, day + 1000)] });
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
     const content = accountMode === 'plain' ? { t: 'plain' as const, v: packProviderAccountUsageDaySummaryV1(summary) }
-      : sealProviderAccountUsageDaySummaryV1({ summary, material, randomBytes: n => new Uint8Array(n).fill(3) });
+      : sealProviderAccountUsageDaySummaryV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), summary, material, randomBytes: n => new Uint8Array(n).fill(3) });
     expect(openProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: day, accountMode, material, content })).toEqual(summary);
     expect(() => openProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: 0, accountMode, material, content })).toThrow();
     expect(() => openProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: day, accountMode: accountMode === 'plain' ? 'e2ee' : 'plain', material, content })).toThrow();

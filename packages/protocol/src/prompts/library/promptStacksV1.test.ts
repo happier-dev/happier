@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 
 import predecessorPickerStack from '../../../fixtures/0.2-picker-skill-instructions-stack.json';
@@ -36,7 +37,7 @@ describe('PromptStacksV1Schema', () => {
     } }));
     expect(attached.ok && attached.row.promptStack.map(entry => entry.placement)).toEqual([...legacy, 'system_append']);
     if (!attached.ok) throw new Error('Expected current attach to preserve the stored row');
-    const content = sealPromptLibraryContentV1({ mode: 'plain', material: null,
+    const content = sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null,
       record: { key: 'coding', value: { v: 1, scope: { kind: 'coding' }, entries: [...attached.row.promptStack] } } });
     const reopened = openPromptLibraryContentV1({ key: 'coding', mode: 'plain', material: null, content });
     expect(reopened).toMatchObject({ status: 'opened', record: { key: 'coding', value: {

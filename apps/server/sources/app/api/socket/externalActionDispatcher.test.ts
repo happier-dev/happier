@@ -1,7 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from "node:crypto";
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { symbols, type DestinationStream } from 'pino';
 import { Server } from 'socket.io';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent } from "@happier-dev/protocol";
@@ -11,16 +11,19 @@ import {
     createExternalActionDaemonDispatchResponse,
     createExternalActionDaemonDispatchResponseV1,
     createExternalActionResultTooLargeExecutionV1,
+    ExternalActionDaemonDispatchRequestSchema,
     ExternalActionExecutionAuthorizationV1Schema,
     prepareExternalActionResponseEnvelopeV1,
     prepareExternalActionResponseV2,
     sealExternalActionRequestV2,
     type ExternalActionRequestEnvelopeV1,
 } from "@happier-dev/protocol/actions";
+import { RPC_ERROR_CODES } from "@happier-dev/protocol/rpc/errors";
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 import { auth } from "@/app/auth/auth";
 import { db } from "@/storage/db";
-import { createLightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { logger } from '@/utils/logging/log';
 import { TransactionAcquisitionUnavailableError, TransactionConflictExhaustedError } from '@/storage/inTx';
@@ -87,6 +90,12 @@ function dispatchedResponse(value: unknown) {
 }
 
 describe("createExternalActionDaemonDispatcher", () => {
+    let harness: LightSqliteHarness | undefined;
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'external-action-dispatch-', initAuth: true, initEncrypt: true });
+        await db.account.create({ data: { id: principal.accountId, ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
+    });
+    afterAll(async () => await harness?.close());
     afterEach(() => vi.restoreAllMocks());
 
     it('returns a known daemon authorization refusal with its cause before an Action settlement', async () => {
@@ -544,66 +553,57 @@ describe("createExternalActionDaemonDispatcher", () => {
     });
 
     it("retains plaintext V1 main-send compatibility without requiring targeted admission", async () => {
-        const harness = await createLightSqliteHarness({
-            tempDirPrefix: "external-action-v1-send-",
-            initAuth: true,
-            initEncrypt: true,
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(),
+            accountId: account.id,
+            installationId: randomUUID(),
+            metadata: encodePlainMachineStoredContent({ host: "v1-send", platform: "linux" }),
+            dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, "base64")),
+            active: true,
+            lastActiveAt: new Date(),
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+        } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain",
+        } });
+        await db.accessKey.create({ data: {
+            accountId: account.id, machineId: machine.id, sessionId: session.id, data: "opaque-key",
+        } });
+        const credential = await auth.createApiToken({
+            accountId: account.id,
+            tokenId: randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "V1 main-send"),
+            grant: API_TOKEN_FULL_GRANT_V1,
         });
-        try {
-            const account = await db.account.create({ data: { encryptionMode: "plain" } });
-            const machine = await db.machine.create({ data: {
-                id: randomUUID(),
-                accountId: account.id,
-                installationId: randomUUID(),
-                metadata: encodePlainMachineStoredContent({ host: "v1-send", platform: "linux" }),
-                dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, "base64")),
-                active: true,
-                lastActiveAt: new Date(),
-                operationProtocolCapabilitiesRevision: 1,
-                operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
-            } });
-            const session = await db.session.create({ data: {
-                accountId: account.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain",
-            } });
-            await db.accessKey.create({ data: {
-                accountId: account.id, machineId: machine.id, sessionId: session.id, data: "opaque-key",
-            } });
-            const credential = await auth.createApiToken({
-                accountId: account.id,
-                tokenId: randomUUID(),
-                label: await preparePlainAccountApiTokenLabel(account.id, "V1 main-send"),
-                grant: API_TOKEN_FULL_GRANT_V1,
-            });
-            const authenticated = await auth.verifyPat(credential.token);
-            if (!authenticated.ok) throw new Error("Fixture credential could not be verified");
+        const authenticated = await auth.verifyPat(credential.token);
+        if (!authenticated.ok) throw new Error("Fixture credential could not be verified");
 
-            const envelope: ExternalActionRequestEnvelopeV1 = {
-                v: 1,
-                requestId: "request-v1-main-send",
-                target: { kind: "machine", machineId: machine.id },
-                input: { sessionId: session.id, message: "Continue" },
-            };
-            const forwardRpc = vi.fn<ExternalActionForwardRpcCall>(async () => ({
-                ok: true,
-                result: relayResponse("session.message.send", envelope),
-            }));
-            const dispatch = createProductionExternalActionDaemonDispatcher({ io: {} as never, forwardRpc });
+        const envelope: ExternalActionRequestEnvelopeV1 = {
+            v: 1,
+            requestId: "request-v1-main-send",
+            target: { kind: "machine", machineId: machine.id },
+            input: { sessionId: session.id, message: "Continue" },
+        };
+        const forwardRpc = vi.fn<ExternalActionForwardRpcCall>(async () => ({
+            ok: true,
+            result: relayResponse("session.message.send", envelope),
+        }));
+        const dispatch = createProductionExternalActionDaemonDispatcher({ io: {} as never, forwardRpc });
 
-            await expect(dispatch({
-                actionId: "session.message.send",
-                envelope,
-                principal: {
-                    accountId: authenticated.accountId,
-                    principalId: authenticated.principalId,
-                    credentialId: authenticated.credentialId,
-                    grant: authenticated.grant,
-                    authority: authenticated.authority,
-                },
-            })).resolves.toEqual(dispatchedResponse(response("session.message.send", envelope)));
-            expect(forwardRpc).toHaveBeenCalledTimes(1);
-        } finally {
-            await harness.close();
-        }
+        await expect(dispatch({
+            actionId: "session.message.send",
+            envelope,
+            principal: {
+                accountId: authenticated.accountId,
+                principalId: authenticated.principalId,
+                credentialId: authenticated.credentialId,
+                grant: authenticated.grant,
+                authority: authenticated.authority,
+            },
+        })).resolves.toEqual(dispatchedResponse(response("session.message.send", envelope)));
+        expect(forwardRpc).toHaveBeenCalledTimes(1);
     });
 
     it("does not require Session input admission v2 for another opaque V2 Action", async () => {
@@ -1083,6 +1083,38 @@ describe("createExternalActionDaemonDispatcher", () => {
             kind: 'submitted_unknown', cause: { reason: 'daemon_acknowledgement_lost' },
         });
         expect(emit).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])('checks Account transport again before observing Session birth after rotation (%s)', async (rotateAfterSubmission) => {
+        const envelope = {
+            v: 2 as const,
+            requestId: 'protected-birth-recovery',
+            target: { kind: 'machine' as const, machineId: 'machine-1' },
+            payload: { t: 'encrypted' as const, c: 'predecessor-ciphertext' },
+        };
+        const forwardRpc = vi.fn<ExternalActionForwardRpcCall>(async ({ callParams, cancellation, onSubmittedUnknown }) => {
+            if (ExternalActionDaemonDispatchRequestSchema.parse(callParams).observeSessionBirth) {
+                return { ok: false, error: 'Session birth is pending', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN };
+            }
+            cancellation?.onTargetSelected({ id: 'original-daemon' } as never);
+            if (rotateAfterSubmission) {
+                await db.account.update({ where: { id: principal.accountId }, data: { accountScopedWriteV2At: new Date() } });
+            }
+            onSubmittedUnknown?.();
+            return { ok: false, error: 'Original daemon disconnected', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN };
+        });
+        const dispatch = createExternalActionDaemonDispatcher({ io: {} as never, forwardRpc, resolveMachine: async () => 'available' });
+        try {
+            await expect(dispatch({ actionId: 'session.spawn_new', envelope, principal },
+                { signal: new AbortController().signal })).resolves.toEqual({
+                kind: 'submitted_unknown', cause: { reason: 'daemon_acknowledgement_lost' },
+            });
+            expect(forwardRpc).toHaveBeenCalledTimes(rotateAfterSubmission ? 1 : 2);
+        } finally {
+            if (rotateAfterSubmission) {
+                await db.account.update({ where: { id: principal.accountId }, data: { accountScopedWriteV2At: null } });
+            }
+        }
     });
 
     it("preserves the daemon's authenticated V2 cancellation outcome after submission", async () => {

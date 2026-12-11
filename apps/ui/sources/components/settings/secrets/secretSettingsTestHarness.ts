@@ -20,7 +20,7 @@ import {
     computeAccountEncryptionMigrateKeyFingerprintV1} from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import {
     computeContentPublicKeyFingerprint} from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import {
+import { admitAccountWritePolicy,
     sealAccountScopedBlobCiphertext} from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
     sealSavedSecretResourceStoredContentV1,
@@ -148,7 +148,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
     // only after restoration has established this device's real local custody.
     const raw = options.rawSettings ?? normalizeVoiceSettingsServerDelta(stripLocalOnlyAccountSettings(settings));
     let settingsContent = AccountSettingsStoredContentEnvelopeSchema.parse(encryption ? {
-        t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+        t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
             material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() },
             payload: raw, randomBytes: getRandomBytes }),
     } : { t: 'plain', v: raw });
@@ -380,7 +380,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
                 settingsSecretsKey: keys.writeKey, settingsSecretsReadKeys: keys.readKeys,
                 normalizeServerRaw: normalizeVoiceSettingsServerDelta }).value;
             settingsContent = AccountSettingsStoredContentEnvelopeSchema.parse(encryption ? {
-                t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+                t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
                     material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() },
                     payload: nextRaw, randomBytes: getRandomBytes }),
             } : { t: 'plain', v: nextRaw });

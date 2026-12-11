@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -42,7 +43,7 @@ it.each([['plain', true], ['plain', false], ['e2ee', true], ['e2ee', false]] as 
         if (row.ownerMetadata?.t !== 'plain') throw new Error('Expected canonical plain fixture');
         const [ciphertext] = await new SecretBoxEncryption(secret).encrypt([JSON.parse(row.metadata)]);
         row = { ...row, encryptionMode: 'e2ee', dataEncryptionKey: null, metadata: encodeBase64(ciphertext!, 'base64'),
-            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret }, ownerMetadata: row.ownerMetadata.v,
+            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret }, ownerMetadata: row.ownerMetadata.v,
                 randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }) };
     }
     homes.answer(serverId, '/v1/account/encryption/currentness', { body: mode === 'e2ee'
@@ -104,7 +105,7 @@ it.each([
     let row: V2SessionRecord = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, metadata, metadataVersion: 4 });
     const sealOwner = (ownerMetadata: Parameters<typeof createPlainSessionOwnerMetadataEnvelopeV1>[0]) => mode === 'plain'
         ? createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata)
-        : sealSessionOwnerMetadataEnvelopeV1({ material, ownerMetadata, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) });
+        : sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, ownerMetadata, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) });
     if (mode === 'e2ee') {
         if (row.ownerMetadata?.t !== 'plain') throw new Error('Expected canonical plain fixture');
         const [ciphertext] = await new SecretBoxEncryption(secret).encrypt([JSON.parse(row.metadata)]);
@@ -209,7 +210,7 @@ it.each([
         if (scenario === 'stale') row = { ...row, ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({ v: 1, work: metadata.work }) };
         const sealOwner = (ownerMetadata: Parameters<typeof createPlainSessionOwnerMetadataEnvelopeV1>[0]) => mode === 'plain'
             ? createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata)
-            : sealSessionOwnerMetadataEnvelopeV1({ material, ownerMetadata, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) });
+            : sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, ownerMetadata, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) });
         if (mode === 'e2ee') {
             if (row.ownerMetadata?.t !== 'plain') throw new Error('Expected canonical plain fixture');
             const [ciphertext] = await new SecretBoxEncryption(secret).encrypt([JSON.parse(row.metadata)]);

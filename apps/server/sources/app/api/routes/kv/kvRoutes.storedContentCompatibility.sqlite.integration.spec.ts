@@ -5,6 +5,7 @@ import {
     ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION_V2,
 } from "@happier-dev/protocol";
 import { createAccountKvCipher } from '@happier-dev/protocol/crypto/accountKvCipher';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import tweetnacl from "tweetnacl";
 
 import { db } from "@/storage/db";
@@ -115,7 +116,7 @@ describe("kvRoutes Todo stored-content compatibility", () => {
             accountId: account.id, key, value: Buffer.from(RELEASED_SECRETBOX_TODO_VALUE, 'base64'), version: 4,
         } });
         const cipher = createAccountKvCipher({
-            mode: 'e2ee', accountScopedWriteV2At: switchedAt.getTime(),
+            mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: switchedAt.getTime() }),
             material: { type: 'legacy', secret: new Uint8Array(32).fill(1), contentRoot: new Uint8Array(32).fill(2) },
             randomBytes: length => new Uint8Array(length).fill(3),
             dataKeyCipher: () => { throw new Error('Current raw Account KV must use C2'); },

@@ -65,6 +65,7 @@ export function classifyReviewCommentAccountEncryptionMigrationError(
     if (
         error.message === "review_comment_migration_event_binding_mismatch"
         || error.message === "review_comment_migration_comment_binding_mismatch"
+        || error.message === "review_comment_migration_write_policy_mismatch"
     ) {
         return "invalid_content";
     }
@@ -77,6 +78,7 @@ export interface ReviewCommentAccountEncryptionMigrationPersistence {
     /** Rewrites the inventory read by this transaction's persistence instance. */
     rewriteSensitiveEnvelopes(params: Readonly<{
         accountId: string;
+        targetMode: "plain" | "e2ee";
         items: readonly ReviewCommentAccountEncryptionMigrationItem[];
     }>): Promise<void>;
 }
@@ -123,7 +125,7 @@ export async function migrateReviewCommentAccountEncryptionInTx(_params: Readonl
         inventory,
         items: params.directive.items,
     });
-    await params.persistence.rewriteSensitiveEnvelopes({ accountId: params.accountId, items: prepared });
+    await params.persistence.rewriteSensitiveEnvelopes({ accountId: params.accountId, targetMode: params.targetMode, items: prepared });
     return postStateFromItems(prepared);
 }
 

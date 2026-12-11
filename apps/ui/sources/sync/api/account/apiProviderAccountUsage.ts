@@ -1,4 +1,4 @@
-import { isTokenOnlyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { consumeProviderAccountUsageHistoryStream, consumeProviderAccountUsageNdjson } from './providerAccountUsageHistoryStream';
 import {
     createServerFetchForActiveServer,
@@ -6,16 +6,20 @@ import {
 } from '@/sync/http/client';
 import { ConnectedServiceApiError } from './connectedServiceApiError';
 import { HappyError } from '@/utils/errors/errors';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { backoff } from '@/utils/timing/time';
 
 import { ProviderAccountUsageRecordIdSchema, type ProviderAccountUsageRecordId, type ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedProviderAccountUsageOwnershipErrorV4Schema, QualifiedProviderAccountUsageReadErrorV4Schema, QualifiedProviderAccountUsageRecordResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { z } from 'zod/mini';
-import { assertProviderAccountUsagePageProjectionIdentityV1, buildQualifiedProviderAccountUsageHistoryPathV4, ConnectedServiceQuotaGetInputV1Schema, type QualifiedProviderAccountUsageHistoryRequestV4Schema, QualifiedProviderAccountUsageHistoryResponseV4Schema, openProviderAccountUsageRecordV4, createProviderAccountUsageHistoryEntryOpenerV4, projectProviderAccountUsageEnteredPriceV1, projectProviderAccountUsageQuotaReadV1, ProviderAccountUsageReadErrorV1, selectProviderAccountUsageHistoryEntriesV1, type ConnectedServiceQuotaGetInputV1, type ConnectedServiceQuotaGetResultV1, type ProviderAccountUsageHistoryWitnessV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
+import { assertProviderAccountUsagePageProjectionIdentityV1, buildQualifiedProviderAccountUsageHistoryPathV4, createProviderAccountUsageRecoveryReader, ConnectedServiceQuotaGetInputV1Schema, type QualifiedProviderAccountUsageHistoryRequestV4Schema, QualifiedProviderAccountUsageHistoryResponseV4Schema, openProviderAccountUsageRecordV4, createProviderAccountUsageHistoryEntryOpenerV4, projectProviderAccountUsageEnteredPriceV1, projectProviderAccountUsageQuotaReadV1, ProviderAccountUsageReadErrorV1, selectProviderAccountUsageHistoryEntriesV1, type ConnectedServiceQuotaGetInputV1, type ConnectedServiceQuotaGetResultV1, type ProviderAccountUsageHistoryWitnessV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { QualifiedConnectedServiceUsageSourceResolveV4Schema, QualifiedConnectedServiceUsageSourceResolutionV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { resolveAccountScopedStorageContext, type AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
+import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { UsagePacingTargetsV1 } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
 import type { ServerFetch } from '@/sync/http/client';
 import { PENDING_RESET_STARTS_READ_BATCH_PATH, PendingResetStartsReadBatchInputV1Schema, PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema,
@@ -60,7 +64,7 @@ const usageCoverageReads = createScopedBatchResolutionSingleFlight<DaySummaryBat
 type ProjectionCustody = {
     accountMode: 'plain' | 'e2ee';
     credentialScope: string;
-    materialType?: AccountScopedCryptoMaterial['type'];
+    materialType?: AccountScopedContentCryptoMaterial['type'];
     materialBytes?: Uint8Array;
 };
 
@@ -137,10 +141,26 @@ function hasUsageProjectionCustody(prior: ProjectionCustody | undefined, options
             : prior.materialBytes?.length === materialBytes.length && materialBytes.every((byte, index) => byte === prior.materialBytes![index]));
 }
 
+type UsageRecoveryReader = ReturnType<typeof createProviderAccountUsageRecoveryReader>;
+type ReadUsagePredecessorHistory = Parameters<typeof createProviderAccountUsageRecoveryReader>[0];
+
+function usageProjectionCustodyBytes(material?: AccountScopedContentCryptoMaterial) {
+    return material?.contentRoot ?? (material?.type === 'legacy' ? material.secret : material?.type === 'dataKey' ? material.machineKey : undefined);
+}
+
+function openUsageContent<T>(options: Pick<ProviderAccountUsageQuotaReadOptions, 'recoveryReader'>,
+    open: (history?: RecoverySelectedResealHistory) => T | Promise<T>): T | Promise<T> {
+    return options.recoveryReader ? options.recoveryReader.open(open) : open();
+}
+
 export type ProviderAccountUsageQuotaReadOptions = Readonly<{
     accountMode: 'plain' | 'e2ee'; request?: ServerFetch; assertCurrent?: () => void;
     readTransport?: CapturedServerReadTransport;
-    material?: AccountScopedCryptoMaterial; signal?: AbortSignal; nowMs?: number;
+    material?: AccountScopedContentCryptoMaterial; signal?: AbortSignal; nowMs?: number;
+    writePolicy?: AdmittedAccountWritePolicy;
+    readWriteStorage?: () => Promise<AccountScopedStorageContext>;
+    readPredecessorHistory?: ReadUsagePredecessorHistory;
+    recoveryReader?: UsageRecoveryReader;
     expectedActiveServer?: ExpectedActiveServerFetchBasis; targets?: UsagePacingTargetsV1;
     includePendingWork?: boolean;
     refreshPendingWork?: boolean;
@@ -179,9 +199,45 @@ function subtractHistoryRange(range: HistoryRange, removed: HistoryRange): Histo
 }
 
 export async function getProviderAccountUsageQuota(credentials: AuthCredentials, input: ConnectedServiceQuotaGetInputV1,
-    inputOptions: Omit<ProviderAccountUsageQuotaReadOptions, 'accountMode'> & Readonly<{
-        accountMode: ProviderAccountUsageQuotaReadOptions['accountMode'] | Promise<ProviderAccountUsageQuotaReadOptions['accountMode']>;
-    }>): Promise<ConnectedServiceQuotaGetResultV1> {
+    options: ProviderAccountUsageQuotaInputOptions): Promise<ConnectedServiceQuotaGetResultV1> {
+    const recoveryReader = options.recoveryReader ?? createProviderAccountUsageRecoveryReader(async () => {
+        const storage = await options.accountStorage;
+        const read = storage?.mode === 'e2ee' ? storage.readPredecessorHistory : options.readPredecessorHistory;
+        return await read?.() ?? null;
+    });
+    try {
+        return await readProviderAccountUsageQuota(credentials, input, { ...options, recoveryReader });
+    } finally {
+        if (!options.recoveryReader) recoveryReader.dispose();
+    }
+}
+
+export async function resolveProviderAccountUsageActionStorage(
+    account: LazyActionAccountContext,
+    usage: 'identity' | 'fresh-authority',
+    signal?: AbortSignal,
+): Promise<AccountScopedStorageContext> {
+    const { encryption, identity } = await account.resolveAccountEncryption(signal);
+    const storage = await resolveAccountScopedStorageContext(account.credentials, {
+        encryption, usage, request: account.request, readTransport: account.readTransport, serverId: account.serverId, signal,
+        ...(usage === 'identity' ? { allowPredecessorHome: true, ...(identity ? { readIdentity: async () => identity } : {}) } : {}),
+    });
+    signal?.throwIfAborted();
+    account.assertCurrent();
+    return storage;
+}
+
+type ProviderAccountUsageQuotaInputOptions = Omit<ProviderAccountUsageQuotaReadOptions, 'accountMode'> & (
+    | Readonly<{ accountStorage: Promise<AccountScopedStorageContext>; accountMode?: never }>
+    | Readonly<{ accountStorage?: never; accountMode: ProviderAccountUsageQuotaReadOptions['accountMode']
+        | Promise<ProviderAccountUsageQuotaReadOptions['accountMode']> }>
+);
+
+async function readProviderAccountUsageQuota(credentials: AuthCredentials, input: ConnectedServiceQuotaGetInputV1,
+    inputOptions: ProviderAccountUsageQuotaInputOptions): Promise<ConnectedServiceQuotaGetResultV1> {
+    const readStorage = inputOptions.accountStorage ? inputOptions.accountStorage : Promise.resolve(inputOptions.accountMode).then(mode => ({
+        mode, material: mode === 'e2ee' ? inputOptions.material ?? resolveAccountScopedCryptoMaterialFromCredentials(credentials) : undefined,
+    }));
     const transportOptions = { ...inputOptions, request: inputOptions.request ?? createServerFetchForActiveServer(inputOptions.expectedActiveServer) };
     const request = ConnectedServiceQuotaGetInputV1Schema.parse(input);
     const addressed = inputOptions.addressedReads?.get(createCanonicalJsonSigningInput(request.source));
@@ -206,17 +262,16 @@ export async function getProviderAccountUsageQuota(credentials: AuthCredentials,
     };
     // Address resolution and encrypted-byte acquisition need the captured
     // Account, not its mode. Opening still waits for the authoritative mode.
-    const [{ resolution, recordRead, retainedCurrent, publication, reads }, accountMode] = await Promise.all([(async () => {
+    const [{ resolution, recordRead, retainedCurrent, publication, reads }, storage] = await Promise.all([(async () => {
         const day = inputOptions.dayChange;
         const prior = day && inputOptions.projectionDocuments?.get(day.recordId)?.daily;
         let publication: AdmittedDayPublication | undefined;
         if (request.projection && inputOptions.historyView === 'daily' && !inputOptions.exactHistoryRange
             && prior?.current && day?.publication && (prior.throughCursor ?? -1) >= day.publication.afterCursor
             && sameStrictJsonValue(prior.source, request.source)) {
-            const mode = await inputOptions.accountMode;
-            const material = mode === 'e2ee' ? inputOptions.material ?? resolveAccountScopedCryptoMaterialFromCredentials(credentials) : undefined;
-            const materialBytes = material?.type === 'legacy' ? material.secret : material?.machineKey;
-            if (hasUsageProjectionCustody(prior, { ...transportOptions, accountMode: mode, material }, resolveAuthCredentialsScopeKey(credentials), materialBytes)) {
+            const { mode, material } = await readStorage;
+            if (hasUsageProjectionCustody(prior, { ...transportOptions, accountMode: mode, material: material ?? undefined },
+                resolveAuthCredentialsScopeKey(credentials), usageProjectionCustodyBytes(material ?? undefined))) {
                 if (day.publication.kind === 'summary') {
                     return { resolution: null, recordRead: null, retainedCurrent: prior.current, publication: { kind: 'summary' as const, prior }, reads: undefined };
                 }
@@ -240,21 +295,24 @@ export async function getProviderAccountUsageQuota(credentials: AuthCredentials,
         const reads = resolution ? readRecord(resolution.recordId) : undefined;
         const recordRead = reads ? await reads.record : null;
         return { resolution, recordRead, retainedCurrent: null, publication: resolution?.recordId === day?.recordId ? publication : undefined, reads };
-    })(), inputOptions.accountMode]);
+    })(), readStorage]);
+    const { mode: accountMode } = storage;
     // Addressed reads belong to the mounted Usage Resource. Its independent
     // catalog subscription supplies current entered prices during composition.
-    let options: ProviderAccountUsageQuotaReadOptions = { ...transportOptions, accountMode,
+    let options: ProviderAccountUsageQuotaReadOptions = { ...transportOptions, accountMode, material: storage.material ?? undefined,
         readBatchProjection: coverage?.projection,
         ...(addressed ? { readEnteredMonthlyPrice: undefined } : {}) };
     throwIfAborted(options.signal); options.assertCurrent?.();
-    const material = options.accountMode === 'e2ee' ? options.material ?? resolveAccountScopedCryptoMaterialFromCredentials(credentials) : undefined;
+    const material = options.material;
     const progressive = options.readAllHistory && (request.history || request.projection) && resolution;
     if (!request.projection && !progressive && options.readPacingTargets) options = { ...options, targets: await options.readPacingTargets() };
     const recordJson = recordRead?.json ?? null;
     const enteredMonthlyPrice = !request.projection && recordJson !== null && !progressive ? await options.readEnteredMonthlyPrice?.() : undefined;
     options.assertCurrent?.();
     let current = resolution && recordJson !== null
-        ? openProviderAccountUsageRecordV4({ recordId: resolution.recordId, enteredMonthlyPrice, accountMode, material, record: recordJson })
+        ? await openUsageContent(options, predecessorHistory => openProviderAccountUsageRecordV4({
+            recordId: resolution.recordId, enteredMonthlyPrice, accountMode, material, record: recordJson, predecessorHistory,
+        }))
         : retainedCurrent;
     if (current && resolution && 'providerAccountId' in resolution
         && current.recordKey.accountSubjectId !== resolution.providerAccountId) {
@@ -349,7 +407,7 @@ async function readProviderAccountUsageProjectedQuota(credentials: AuthCredentia
     let missingDays: readonly Readonly<{ dayStartAtMs: number }>[] | undefined;
     let dayCoverage: DailyHistoryCoverage | undefined;
     const credentialScope = resolveAuthCredentialsScopeKey(credentials);
-    const materialBytes = options.material?.type === 'legacy' ? options.material.secret : options.material?.machineKey;
+    const materialBytes = usageProjectionCustodyBytes(options.material);
     const heldDaily = publication?.prior ?? options.projectionDocuments?.get(recordId)?.daily;
     const priorDaily = hasUsageProjectionCustody(heldDaily, options, credentialScope, materialBytes) ? heldDaily : undefined;
     const change = options.dayChange?.recordId === recordId ? options.dayChange : undefined;
@@ -660,8 +718,11 @@ async function readProviderAccountUsageProjectedQuota(credentials: AuthCredentia
                     const prior = held?.projection === read.projection ? held?.admitted : undefined;
                     const sameCustody = hasUsageProjectionCustody(prior, options, credentialScope, materialBytes);
                     if (read.projection) {
-                        opened = sameCustody ? prior!.opened : read.opened ?? openProviderAccountUsagePageProjectionV1({ recordId, accountMode: options.accountMode,
-                            material: options.material, content: read.projection.content });
+                        const content = read.projection.content;
+                        opened = sameCustody ? prior!.opened : read.opened ?? await openUsageContent(options, predecessorHistory =>
+                            openProviderAccountUsagePageProjectionV1({ recordId, accountMode: options.accountMode,
+                                material: options.material, content, predecessorHistory }));
+                        assertCurrent();
                     }
                     const stored = read.projection;
                     if (stored && opened) assertProviderAccountUsagePageProjectionIdentityV1({ recordId, stored, opened });
@@ -702,14 +763,30 @@ async function readProviderAccountUsageProjectedQuota(credentials: AuthCredentia
                         const metadata = { recordId, encoding: PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING,
                             demand: { range, resolution: demand.resolution }, frontier: last ? { id: last.id, observedAtMs: last.observedAtMs } : null,
                             observationCount: entries.length };
-                        const materialize = (): z.infer<typeof ProviderAccountUsagePageProjectionWriteV1Schema> => ({ ...metadata,
-                            content: sealProviderAccountUsagePageProjectionV1({ projection, accountMode: options.accountMode,
-                                material: options.material, randomBytes: getRandomBytes }) });
+                        let content: z.infer<typeof ProviderAccountUsagePageProjectionWriteV1Schema>['content'];
+                        if (options.accountMode === 'plain') {
+                            content = sealProviderAccountUsagePageProjectionV1({ projection, accountMode: 'plain' });
+                        } else {
+                            const storage = await options.readWriteStorage?.();
+                            if (!active) return;
+                            assertCurrent();
+                            if (storage?.mode === 'plain') {
+                                throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_mode_mismatch');
+                            }
+                            const material = storage?.material ?? options.material;
+                            const writePolicy = storage?.writePolicy ?? options.writePolicy;
+                            if (!material || !writePolicy) {
+                                throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
+                            }
+                            content = sealProviderAccountUsagePageProjectionV1({
+                                projection, accountMode: 'e2ee', material, writePolicy, randomBytes: getRandomBytes,
+                            });
+                        }
+                        const body: z.infer<typeof ProviderAccountUsagePageProjectionWriteV1Schema> = { ...metadata, content };
                         // The server owns accepted-prefix admission and equivalent
                         // sealed-write deduplication. Independent readers never queue
                         // behind one another or decide another writer's custody.
                         assertCurrent();
-                        const body = materialize();
                         const writeScope = options.readTransport?.scope ?? options.readTransport?.key;
                         if (writeScope) usageHttpReads.invalidate(writeScope);
                         const response = await (options.request ?? createServerFetchForActiveServer(options.expectedActiveServer))('/v4/connect/qualified/provider-account-usage/history', {
@@ -822,8 +899,10 @@ async function requestProviderAccountUsageProjection(credentials: AuthCredential
         return { projection: held.projection, complete: response.complete === 'true' };
     }
     if (response.jsonFailure) throw response.jsonFailure.error;
-    const read = openProviderAccountUsagePageProjectionReadV1({ value: response.json, recordId: query.recordId,
-        accountMode: options.accountMode, material: options.material });
+    const read = await openUsageContent(options, predecessorHistory => openProviderAccountUsagePageProjectionReadV1({
+        value: response.json, recordId: query.recordId, accountMode: options.accountMode, material: options.material, predecessorHistory,
+    }));
+    throwIfAborted(options.signal); options.assertCurrent?.();
     if (held && etag && held.etag === etag && read.projection) return { projection: held.projection, complete: read.complete };
     const prefixHeader = response.prefix;
     if (held && prefixHeader) {
@@ -850,13 +929,17 @@ async function requestProviderAccountUsageProjection(credentials: AuthCredential
 }
 
 function createHistoryPageOpenerWithYield(recordId: string,
-    options: Pick<ProviderAccountUsageQuotaReadOptions, 'accountMode' | 'material' | 'signal' | 'assertCurrent'>) {
-    const openEntry = createProviderAccountUsageHistoryEntryOpenerV4({ recordId, accountMode: options.accountMode, material: options.material });
+    options: Pick<ProviderAccountUsageQuotaReadOptions, 'accountMode' | 'material' | 'signal' | 'assertCurrent' | 'recoveryReader'>) {
     const assertCurrent = () => { throwIfAborted(options.signal); options.assertCurrent?.(); };
     return async (page: z.infer<typeof QualifiedProviderAccountUsageHistoryResponseV4Schema>) => {
-        const entries = await mapCryptoBatchWithYield(page.entries, entry => {
-            assertCurrent();
-            return openEntry(entry);
+        const entries = await openUsageContent(options, predecessorHistory => {
+            const openEntry = createProviderAccountUsageHistoryEntryOpenerV4({
+                recordId, accountMode: options.accountMode, material: options.material, predecessorHistory,
+            });
+            return mapCryptoBatchWithYield(page.entries, entry => {
+                assertCurrent();
+                return openEntry(entry);
+            });
         });
         assertCurrent();
         return { entries, nextCursor: page.nextCursor };
@@ -882,7 +965,7 @@ async function readProviderAccountUsageWaitingWork(credentials: AuthCredentials,
     const documents = throughCursor === undefined ? undefined : options.projectionDocuments;
     const held = projection ? documents?.get(projection.recordId)?.pendingBySource?.get(projection.sourceKey) : undefined;
     const credentialScope = resolveAuthCredentialsScopeKey(credentials);
-    const materialBytes = options.material?.type === 'legacy' ? options.material.secret : options.material?.machineKey;
+    const materialBytes = usageProjectionCustodyBytes(options.material);
     throwIfAborted(options.signal);
     options.assertCurrent?.();
     const readWitness = (entry: PendingResetStartsReadResultV1['entries'][number]) => entry.authorityCurrent
@@ -1329,11 +1412,11 @@ async function openProviderAccountUsageDaySummaries(query: ReturnType<typeof Pro
     if (!read) return null;
     const { summaries, missingDays } = read;
     const assertCurrent = () => { throwIfAborted(options.signal); options.assertCurrent?.(); };
-    const opened = await mapCryptoBatchWithYield(summaries, summary => {
+    const opened = await openUsageContent(options, predecessorHistory => mapCryptoBatchWithYield(summaries, summary => {
         assertCurrent();
-        return openProviderAccountUsageDaySummaryV1({ recordId: query.recordId,
-            dayStartAtMs: summary.dayStartAtMs, accountMode: options.accountMode, material: options.material, content: summary.content });
-    });
+        return openProviderAccountUsageDaySummaryV1({ recordId: query.recordId, dayStartAtMs: summary.dayStartAtMs,
+            accountMode: options.accountMode, material: options.material, content: summary.content, predecessorHistory });
+    }));
     assertCurrent();
     const coverage = query.includeCoverage ? new Map(opened.map((summary, index): [number, DayHistoryEvidence] =>
         [summary.dayStartAtMs, { summary, coverage: summaries[index]!.coverage }])) : undefined;
@@ -1347,10 +1430,15 @@ export async function getProviderAccountUsageHistoryWitness(credentials: AuthCre
     const page = await requestProviderAccountUsageHistoryPage(credentials, input, options, true);
     if (!page) return null;
     const material = options.accountMode === 'e2ee' ? options.material ?? resolveAccountScopedCryptoMaterialFromCredentials(credentials) : undefined;
-    const opened = await createHistoryPageOpenerWithYield(input.recordId, { ...options, material })(page);
-    const entry = opened.entries.find(entry => entry.id === input.witness.id && entry.observedAtMs === input.witness.observedAtMs);
-    if (!entry && opened.entries.length) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
-    return entry?.snapshot ?? null;
+    const recoveryReader = options.recoveryReader ?? createProviderAccountUsageRecoveryReader(options.readPredecessorHistory);
+    try {
+        const opened = await createHistoryPageOpenerWithYield(input.recordId, { ...options, material, recoveryReader })(page);
+        const entry = opened.entries.find(entry => entry.id === input.witness.id && entry.observedAtMs === input.witness.observedAtMs);
+        if (!entry && opened.entries.length) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
+        return entry?.snapshot ?? null;
+    } finally {
+        if (!options.recoveryReader) recoveryReader.dispose();
+    }
 }
 
 function extractErrorCode(json: unknown): string | null {
@@ -1491,15 +1579,43 @@ export async function getAddressedProviderAccountUsageRecord(
         undefined, response => readSnapshotRecord(response, id));
 }
 
-export function openAddressedProviderAccountUsageRecord(
+export async function resolveActiveProviderAccountUsageStorage(
     credentials: AuthCredentials,
+    expectedActiveServer: ExpectedActiveServerFetchBasis,
+    signal?: AbortSignal,
+): Promise<AccountScopedStorageContext> {
+    const target = getActiveServerSnapshot();
+    const assertCurrent = () => {
+        throwIfAborted(signal);
+        const active = getActiveServerSnapshot();
+        if (active.generation !== expectedActiveServer.generation
+            || !areServerProfileIdentifiersEquivalent(active.serverId, expectedActiveServer.serverId)) {
+            throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
+        }
+    };
+    assertCurrent();
+    const storage = await resolveAccountScopedStorageContext(credentials, {
+        serverId: target.serverId, serverUrl: target.serverUrl, signal, usage: 'identity', allowPredecessorHome: true,
+        request: createServerFetchForActiveServer(expectedActiveServer, { credentials }),
+    });
+    assertCurrent();
+    return storage;
+}
+
+export async function openAddressedProviderAccountUsageRecord(
     recordId: ProviderAccountUsageRecordId,
-    accountMode: ProviderAccountUsageQuotaReadOptions['accountMode'],
     record: ProviderAccountUsageRecord,
-): ProviderAccountUsageSnapshotV1 {
-    const material = accountMode === 'e2ee' && !isTokenOnlyAuthCredentials(credentials)
-        ? resolveAccountScopedCryptoMaterialFromCredentials(credentials) : undefined;
-    return openProviderAccountUsageRecordV4({ recordId, accountMode, record, material });
+    storage: AccountScopedStorageContext | ProviderAccountUsageQuotaReadOptions['accountMode'],
+): Promise<ProviderAccountUsageSnapshotV1> {
+    if (typeof storage === 'string') {
+        return openProviderAccountUsageRecordV4({ recordId, accountMode: storage, record });
+    }
+    const recovery = createProviderAccountUsageRecoveryReader(storage.readPredecessorHistory);
+    try {
+        return await recovery.open(predecessorHistory => openProviderAccountUsageRecordV4({
+            recordId, accountMode: storage.mode, record, material: storage.material ?? undefined, predecessorHistory,
+        }));
+    } finally { recovery.dispose(); }
 }
 
 export async function getProviderAccountUsageSnapshotPlain(
@@ -1515,7 +1631,7 @@ export async function getProviderAccountUsageSnapshotPlain(
             return rejectContentModeMismatch(recordId);
         }
 
-        return openAddressedProviderAccountUsageRecord(credentials, recordId, 'plain', parsed);
+        return openProviderAccountUsageRecordV4({ recordId, accountMode: 'plain', record: parsed });
     });
 }
 

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it } from 'vitest';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -31,10 +32,12 @@ describe('Project row Account encryption census and reseal', () => {
         };
         for (const sourceMode of ['plain', 'e2ee'] as const) {
             const candidates = await fetchAccountEncryptionProjectRowsMigrationCandidates({
-                mode: sourceMode, credentials: sourceMode === 'plain' ? { token: 'token' } : credentials, request,
+                storage: { mode: sourceMode, material: sourceMode === 'plain' ? null : material }, request,
             });
             expect(candidates.map(row => row.payload)).toEqual(payloads);
-            const target = sourceMode === 'plain' ? { mode: 'e2ee' as const, material, randomBytes } : { mode: 'plain' as const };
+            const target = sourceMode === 'plain'
+                ? { mode: 'e2ee' as const, material, randomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }
+                : { mode: 'plain' as const };
             const directive = buildAccountEncryptionProjectRowsDirective({ candidates, target });
             expect(directive!.items).toHaveLength(payloads.length);
             const selectedDefaults = directive!.items.find(item => item.key.kind === 'project-session-defaults');
@@ -46,7 +49,7 @@ describe('Project row Account encryption census and reseal', () => {
     });
 
     it('refuses unavailable, incomplete, mixed-mode and misbound rows before a switch', async () => {
-        const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', material, randomBytes });
+        const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, randomBytes });
         const encrypted = cipher.seal(payloads[0]!);
         for (const result of [
             { status: 'account-mode-mismatch' },
@@ -54,9 +57,9 @@ describe('Project row Account encryption census and reseal', () => {
             { status: 'listed', rows: [{ key: payloads[0]!.key, revision: 7, content: { t: 'plain', v: payloads[0] } }], coverage: 'complete' },
             { status: 'listed', rows: [{ key: { kind: 'workspace-ref', serverId: 'other-home', id: 'ref' }, revision: 7, content: encrypted }], coverage: 'complete' },
         ]) await expect(fetchAccountEncryptionProjectRowsMigrationCandidates({
-            mode: 'e2ee', credentials, request: async () => Response.json(result),
+            storage: { mode: 'e2ee', material }, request: async () => Response.json(result),
         })).rejects.toThrow();
-        await expect(fetchAccountEncryptionProjectRowsMigrationCandidates({ mode: 'e2ee', credentials: { token: 'token' },
+        await expect(fetchAccountEncryptionProjectRowsMigrationCandidates({ storage: { mode: 'e2ee', material: null },
             request: async () => Response.json({ status: 'listed', rows: [], coverage: 'complete' }),
         })).rejects.toThrow();
     });

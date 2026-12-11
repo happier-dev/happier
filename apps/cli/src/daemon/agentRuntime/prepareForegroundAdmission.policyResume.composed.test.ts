@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
@@ -46,6 +47,7 @@ describe('foreground resume under organization policy', () => {
       const credentials = await readStoredCredentials();
       if (credentials?.encryption?.type !== 'legacy') throw new Error('Expected the encrypted foreground Account fixture');
       const session = buildSessionMetadataEnvelopeFields({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
         encryptionKey: credentials.encryption.secret, encryptionVariant: 'legacy', agentState: null,
         metadata: { path: fixture.directory, flavor: 'codex', machineId: 'machine-1',

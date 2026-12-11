@@ -528,7 +528,7 @@ describe('admitted requester Event publisher', () => {
                     ? {
                         t: 'encrypted',
                         c: sealAccountScopedBlobCiphertext({
-                            writeRule: 'predecessor',
+                            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                             kind: 'automation_template_payload',
                             material: snapshot.material,
                             payload: { v: 1, prompt: 'contributed settlement e2ee' },
@@ -555,7 +555,7 @@ describe('admitted requester Event publisher', () => {
             const storedDefinitionEnvelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
                 ...(encryptionMode === 'e2ee' && snapshot
                     ? {
-                        mode: 'e2ee' as const, writeRule: 'predecessor' as const,
+                        mode: 'e2ee' as const, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                         material: snapshot.material,
                         randomBytes: length => new Uint8Array(tweetnacl.randomBytes(length)),
                     }
@@ -904,7 +904,7 @@ describe('admitted requester Event publisher', () => {
                             payload: {},
                         });
                         const triggerEvidenceEnvelope = sealAutomationRunTriggerEvidenceEnvelopeV1({
-                            writeRule: 'predecessor', material: snapshot.material,
+                            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: snapshot.material,
                             evidence: {
                                 ...occurrenceEvidence,
                                 sourceInstanceId,

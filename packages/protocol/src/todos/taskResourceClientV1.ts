@@ -1,5 +1,4 @@
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeV1.js';
-import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
 import { AccountRecipientKeyUnavailableError, prepareOwedResourceRecipientKeysV1, sealResourceRecipientKeyEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import type { PrincipalRefV1 } from '../teams/principal.js';
 import type { ResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
@@ -146,7 +145,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
   };
   const prepareRecipientKeys = async (input: Pick<Parameters<typeof sealResourceRecipientKeyEnvelopesV1>[0],
     'dataKey' | 'recipients' | 'replaceExisting'>) => {
-    const homeId = pqcWriterActivationEnabled ? await options.readHomeId?.() : undefined;
+    const homeId = await options.readHomeId?.();
     try {
       return await sealResourceRecipientKeyEnvelopesV1({ ...input, homeId: homeId ?? undefined,
         purpose: 'task', randomBytes: options.crypto.randomBytes });
@@ -175,7 +174,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     try {
       const prepared = await prepareRecipientKeys({ dataKey, recipients: prospective.recipients, replaceExisting: true });
       const ownerKeyEnvelope = prepared.find(item => item.recipientAccountId === resource.ownerAccountId);
-      if (!ownerKeyEnvelope) fail(pqcWriterActivationEnabled ? 'recipient_key_unavailable' : 'resource_encryption_material_unavailable');
+      if (!ownerKeyEnvelope) fail('recipient_key_unavailable');
       const c = await options.crypto.seal(todo, dataKey);
       options.requireCurrent();
       return { dataKey, promotion: {

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -72,6 +73,7 @@ describe('getOrCreateSessionByTag creation placement transport', () => {
         status: 'resolved',
         desiredSessionEncryptionMode: 'plain',
         accountEncryptionCurrentness: plainAccountEncryptionCurrentness,
+        accountWritePolicy: admitAccountWritePolicy(plainAccountEncryptionCurrentness),
         serverSupportsFeatureSnapshot: true,
       })),
     }));

@@ -54,7 +54,6 @@ import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '../../machines/managed/action
 import { formatWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { resolveWorkflowDefinitionRefV1, type WorkflowResolvedRepositoryDefinitionV1 } from '../../workflows/workflowDefinitionResolverV1.js';
 import { WorkflowRunAdmissionPreparationResultV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema, type WorkflowRunRecipientCensusResponseV1, type WorkflowRunExecutionAdmissionV1 } from '../../workflows/workflowRunKeyV1.js';
-import { pqcWriterActivationEnabled } from '../../crypto/pqcWriterActivation.js';
 import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunEncryptionV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
 import { compareWorkflowAuthoredOccurrenceOrderV1, createWorkflowAuthoredOccurrenceLocatorV1,
   resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '../../workflows/workflowInvocationStructureV1.js';
@@ -1103,7 +1102,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
   };
   const resolveCensusHome = async (census: WorkflowRunRecipientCensusResponseV1 | undefined, signal?: AbortSignal) =>
-    pqcWriterActivationEnabled && census?.recipients.some(recipient => recipient.recipientAccountId !== census.ownerAccountId
+    census?.recipients.some(recipient => recipient.recipientAccountId !== census.ownerAccountId
       && recipient.signedXWingRecipient)
       ? await deps.resolveSubjectServerId?.(signal) ?? undefined
       : undefined;

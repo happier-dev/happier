@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { applySessionMemoryCeilingOverrideToMetadata } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
@@ -19,7 +20,7 @@ describe('exact inactive Session metadata mutation', () => {
     const credentials = { token: 'token', encryption: null };
     http.currentness.mockResolvedValue({ mode: 'plain', version: 1, updatedAt: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null });
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
       storedContentMode: 'plain', metadata: { path: '/repo', host: 'host', machineId: 'machine-1' }, agentState: null });
     http.fetch.mockResolvedValue({ id: 'requested-session', encryptionMode: 'plain', metadataLayoutVersion: 1,
       metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
@@ -41,7 +42,7 @@ describe('exact inactive Session metadata mutation', () => {
     const credentials = { token: 'token', encryption: null };
     http.currentness.mockResolvedValue({ mode: 'plain', version: 1, updatedAt: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null });
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
       storedContentMode: 'plain', metadata: { path: '/repo', host: 'host', machineId: 'machine-1' }, agentState: null });
     const raw = { id: 'requested-session-other', encryptionMode: 'plain', metadataLayoutVersion: 1,
       metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
@@ -62,7 +63,7 @@ describe('exact inactive Session metadata mutation', () => {
     const credentials = { token: 'token', encryption: null };
     http.currentness.mockResolvedValue({ mode: 'plain', version: 1, updatedAt: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null });
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
       storedContentMode: 'plain', metadata: { path: '/repo', host: 'host', machineId: 'machine-1' }, agentState: null });
     http.fetch.mockResolvedValue({ id: 'requested-session', encryptionMode: 'plain', metadataLayoutVersion: 1,
       metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,

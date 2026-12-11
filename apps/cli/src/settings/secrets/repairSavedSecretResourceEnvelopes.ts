@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { fetchServerFeaturesSnapshot, readAuthenticatedServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import axios from '@/api/client/credentialAxios';
 
@@ -53,11 +52,11 @@ export async function repairSavedSecretResourceEnvelopesForOperation(input: Read
             recipients.push(...census.recipients);
             cursor = census.nextCursor ?? undefined;
         } while (cursor);
-        const homeId = pqcWriterActivationEnabled ? readAuthenticatedServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
+        const homeId = readAuthenticatedServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
             serverUrl: base, token: input.credentials.token, signal: input.signal,
-        })) : undefined;
+        }));
         const accountId = readAccountIdFromToken(input.credentials.token);
-        if (pqcWriterActivationEnabled && !accountId) return;
+        if (!accountId) return;
         const keyEnvelopes = await sealSavedSecretResourceRecipientEnvelopesV1({
             recipients, resourceDataKey, randomBytes: getRandomBytes, homeId, purpose: 'saved-secret',
             actor: accountId ? { accountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(input.credentials) } : null,

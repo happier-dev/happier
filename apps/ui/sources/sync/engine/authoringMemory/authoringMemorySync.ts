@@ -1,5 +1,6 @@
 import { assertAuthoringMemoryValueForKeyV1, buildProjectLastOpenedMemoryKeyV1, parseProjectLastOpenedMemoryKeyV1, ProjectLastOpenedMemoryValueV1Schema, AuthoringMemoryEngineSelectionsV1Schema, StoredAuthoringMemoryEngineSelectionsV1Schema, type ProjectLastOpenedMemoryAnchorV1, type AuthoringMemoryContentV1, type AuthoringMemoryValueV1 } from '@happier-dev/protocol/account/authoringMemory';
 import { RecentMachinePathsSchema, LastUsedProfileSchema } from '@happier-dev/protocol/account/authoringMemory';
+import type { AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
 import type { AuthoringMemoryCipher } from '@/sync/encryption/authoringMemoryEncryption';
 import {
     normalizeRememberedEngineSelectionScopeKey,
@@ -37,7 +38,7 @@ export type AuthoringMemoryDelta = Partial<Pick<AuthoringMemory, 'recentMachineP
 
 export function createAuthoringMemorySync(options: Readonly<{
     transport: AuthoringMemoryTransport;
-    cipher: AuthoringMemoryCipher;
+    resolveCipher(usage: AccountEncryptionReadUsage): Promise<AuthoringMemoryCipher>;
     isCurrent(): boolean;
     apply(delta: MemoryDelta): void;
     onProjectLastOpenedChanged?(anchor: ProjectLastOpenedMemoryAnchorV1, timestamp: number | undefined): void;
@@ -85,13 +86,12 @@ export function createAuthoringMemorySync(options: Readonly<{
             if (anchor) options.onProjectLastOpenedChanged?.(anchor, value === undefined ? undefined : ProjectLastOpenedMemoryValueV1Schema.parse(value));
         }
     }
-    function observe(row: AuthoringMemoryRow) {
+    function observe(key: string, revision: number, value: AuthoringMemoryValueV1 | undefined) {
         assertCurrent();
-        if ((revisions.get(row.key) ?? -1) >= row.revision) return;
-        const value = row.content === null ? undefined : options.cipher.open(row.key, row.content);
-        revisions.set(row.key, row.revision);
-        if (value === undefined) values.delete(row.key); else values.set(row.key, value);
-        applyKey(row.key, value);
+        if ((revisions.get(key) ?? -1) >= revision) return;
+        revisions.set(key, revision);
+        if (value === undefined) values.delete(key); else values.set(key, value);
+        applyKey(key, value);
     }
     async function refresh(key: string): Promise<void> {
         assertCurrent();
@@ -100,9 +100,12 @@ export function createAuthoringMemorySync(options: Readonly<{
         const task = (async () => {
             const row = await options.transport.read(key);
             assertCurrent();
-            if (row.status === 'present') observe({ key, revision: row.revision, content: row.content });
-            else if (row.status === 'deleted') observe({ key, revision: row.revision, content: null });
-            else { values.delete(key); revisions.delete(key); applyKey(key, undefined); }
+            if (row.status === 'present' && (revisions.get(key) ?? -1) < row.revision) {
+                const cipher = await options.resolveCipher('identity');
+                assertCurrent();
+                observe(key, row.revision, await cipher.open(key, row.content));
+            } else if (row.status === 'deleted') observe(key, row.revision, undefined);
+            else if (row.status === 'absent') { values.delete(key); revisions.delete(key); applyKey(key, undefined); }
         })();
         refreshes.set(key, task);
         try { await task; } finally { if (refreshes.get(key) === task) refreshes.delete(key); }
@@ -115,11 +118,13 @@ export function createAuthoringMemorySync(options: Readonly<{
             assertCurrent();
             // Decode all rows before publishing any snapshot, so a locked row
             // cannot turn an unreadable Account into a partial default projection.
-            const opened = snapshot.rows.map((row) => {
-                const value = row.content === null ? undefined : options.cipher.open(row.key, row.content);
+            const cipher = await options.resolveCipher('identity');
+            assertCurrent();
+            const opened = await Promise.all(snapshot.rows.map(async row => {
+                const value = row.content === null ? undefined : await cipher.open(row.key, row.content);
                 if (value !== undefined && row.key.startsWith('engineSelection:')) engineRow(row.key, value);
                 return { row, value };
-            });
+            }));
             assertCurrent();
             for (const { row, value } of opened) {
                 if ((revisions.get(row.key) ?? -1) > row.revision) continue;
@@ -145,11 +150,12 @@ export function createAuthoringMemorySync(options: Readonly<{
             const winner = values.get(key);
             const proposed = select(winner);
             if (areAccountSettingsJsonValuesEqual(winner, proposed)) return;
-            const content = proposed === undefined ? null : options.cipher.seal(key, proposed);
+            const expectedRevision = revisions.get(key) ?? 'absent';
+            const content = proposed === undefined ? null : (await options.resolveCipher('fresh-authority')).seal(key, proposed);
             assertCurrent();
-            const result = await options.transport.mutate(key, revisions.get(key) ?? 'absent', content);
+            const result = await options.transport.mutate(key, expectedRevision, content);
             assertCurrent();
-            if (result.status === 'updated') { observe({ key, revision: result.revision, content }); return; }
+            if (result.status === 'updated') { observe(key, result.revision, proposed); return; }
             // Reconcile against the next canonical CAS winner, with no second retry budget.
         }
     }

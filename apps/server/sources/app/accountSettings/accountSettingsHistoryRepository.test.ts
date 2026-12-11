@@ -1,7 +1,7 @@
 import { sealProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 
@@ -350,7 +350,7 @@ describe("Account Settings history repository", () => {
             encryptionMode: "e2ee", accountScopedWriteV2At: new Date(12), settings: null, settingsVersion: 9 };
         const keyMaterial = { type: "dataKey" as const, machineKey: new Uint8Array(32).fill(10), contentRoot: new Uint8Array(32).fill(20) };
         const seal = (payload: unknown, accountScopedWriteV2At: number | null) => sealAccountScopedBlobCiphertext({
-            kind: "account_settings", material: keyMaterial, writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At }), payload,
+            kind: "account_settings", material: keyMaterial, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At ?? null }), payload,
             randomBytes: length => new Uint8Array(length),
         });
         const historical = seal({ profiles: [{ id: "moved" }], futurePreference: true }, null);
@@ -359,14 +359,14 @@ describe("Account Settings history repository", () => {
         const tx = { $queryRawUnsafe: async () => [{ id: accountId }], $executeRawUnsafe: async () => 1,
             userKVStore: {
                 findUnique: async () => ({ version: 2, value: new TextEncoder().encode(JSON.stringify(sealProfileTransferContentV1({
-                    mode: "e2ee", material: keyMaterial,
+                    writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), mode: "e2ee", material: keyMaterial,
                     record: { v: 1, phase: "active", sourceSettingsVersion: 8, migratedLogicalRevision: 1, inventory: [] },
                 }))) }),
                 findMany: async (input: { where: { key: { in: string[] } } }) => input.where.key.in.map((key) => ({
                     key,
                     version: 2,
                     value: new TextEncoder().encode(JSON.stringify(sealProfileTransferContentV1({
-                        mode: "e2ee", material: keyMaterial,
+                        writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), mode: "e2ee", material: keyMaterial,
                         record: { v: 1, phase: "active", sourceSettingsVersion: 8, migratedLogicalRevision: 1, inventory: [] },
                     }))),
                 })),

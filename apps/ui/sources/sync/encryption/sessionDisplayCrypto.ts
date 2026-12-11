@@ -5,40 +5,58 @@ import {
     openSessionSharedDisplayEnvelopeV1,
     sealSessionOwnerDisplayEnvelopeV1,
     sealSessionSharedDisplayEnvelopeV1,
+    SESSION_OWNER_DISPLAY_ACCOUNT_SCOPED_KIND,
+    SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND,
     type SessionOwnerDisplayV1,
     type SessionSharedDisplayV1,
 } from '@happier-dev/protocol/sessions';
 import {
     AccountScopedContentRootRequiredError,
+    admitAccountWritePolicy,
     type AccountScopedContentCryptoMaterial,
     type AccountScopedCryptoMaterial,
-    type AccountScopedWritePolicy,
+    type AdmittedAccountWritePolicy,
+    createAccountScopedStoredContentHistoryReader,
     usesAccountScopedV2Writes,
 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveAccountScopedCryptoMaterialFromCredentials, resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
+import type { Encryption } from './encryption';
+
+export type SessionOwnerWriteContent = Readonly<{
+    material: AccountScopedContentCryptoMaterial | null;
+    writePolicy: AdmittedAccountWritePolicy;
+}>;
 
 export async function resolveSessionOwnerContentForWrite(params: Readonly<{
     credentials: AuthCredentials;
-    identity: (Pick<AccountEncryptionIdentity, 'mode'> & Partial<AccountEncryptionIdentity>) | undefined;
+    identity: Pick<AccountEncryptionIdentity, 'mode'> & Partial<AccountEncryptionIdentity>;
     encryption: Readonly<{ borrowAdmittedRotatedContentRoot?(fingerprint: string): Promise<Uint8Array | undefined> }> | null;
     serverId: string;
-}>): Promise<Readonly<{
-    material: AccountScopedContentCryptoMaterial;
-    writePolicy: AccountScopedWritePolicy;
-    release(): void;
-}> | undefined> {
+}>): Promise<SessionOwnerWriteContent & Readonly<{ release?: () => void }>> {
     const { identity } = params;
-    if (identity?.mode !== 'e2ee' || !usesAccountScopedV2Writes(identity)) return undefined;
+    const writePolicy = admitAccountWritePolicy({ mode: identity.mode, accountScopedWriteV2At: identity.accountScopedWriteV2At ?? null });
+    if (identity.mode === 'plain') return { material: null, writePolicy };
+    if (writePolicy.writeRule === 'predecessor') {
+        if (identity.rotatedContentKeyFingerprint) throw new AccountScopedContentRootRequiredError();
+        // A released mode-only Home has no content-fingerprint witness.
+        const material = identity.contentKeyFingerprint === undefined
+            ? resolveAccountScopedCryptoMaterialFromCredentials(params.credentials)
+            : resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials: params.credentials,
+                accountCurrentness: { mode: identity.mode, contentKeyFingerprint: identity.contentKeyFingerprint },
+                serverId: params.serverId })?.material;
+        if (!material) throw new Error('Session owner encryption material is unavailable');
+        return { material, writePolicy };
+    }
     const root = identity.rotatedContentKeyFingerprint
         ? (await params.encryption?.borrowAdmittedRotatedContentRoot?.(identity.rotatedContentKeyFingerprint))?.slice()
         : resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials: params.credentials,
             accountCurrentness: { mode: identity.mode, contentKeyFingerprint: identity.contentKeyFingerprint ?? null },
             serverId: params.serverId, includeContentRoot: true })?.material.contentRoot?.slice();
     if (!root) throw new AccountScopedContentRootRequiredError();
-    return { material: { type: 'contentRoot', contentRoot: root }, writePolicy: identity, release: () => root.fill(0) };
+    return { material: { type: 'contentRoot', contentRoot: root }, writePolicy, release: () => root.fill(0) };
 }
 
 export type SessionDisplayCipher = Readonly<{
@@ -62,43 +80,75 @@ export function createCurrentAccountMaterialReader(params: Readonly<{
 export function createSessionListOwnerContentReader(params: Readonly<{
     credentials: AuthCredentials;
     serverId?: string | null;
-    readCurrentness: () => AccountEncryptionIdentity | undefined;
 }>) {
     let identity: AccountEncryptionIdentity | undefined;
     let readMaterial: ReturnType<typeof createCurrentAccountMaterialReader> | undefined;
     let rotatedMaterial: AccountScopedContentCryptoMaterial | null = null;
     let openDisplay: ReturnType<typeof createSessionOwnerDisplayOpenerV1> | undefined;
     let openMetadata: ReturnType<typeof createSessionOwnerMetadataOpenerV1> | undefined;
-    const syncCurrentness = () => {
-        const observed = params.readCurrentness();
+    let history: ReturnType<typeof createAccountScopedStoredContentHistoryReader> | undefined;
+    const preparedMetadata = new Map<string, ReturnType<ReturnType<typeof createSessionOwnerMetadataOpenerV1>>>();
+    const disposeHistory = () => {
+        history?.dispose();
+        history = undefined;
+    };
+    const syncCurrentness = (observed: AccountEncryptionIdentity | undefined) => {
         if (identity === observed) return;
+        disposeHistory();
         rotatedMaterial = null;
         identity = observed;
+        preparedMetadata.clear();
         readMaterial = identity ? createCurrentAccountMaterialReader({ ...params, accountCurrentness: identity }) : undefined;
         openDisplay = undefined;
         openMetadata = undefined;
     };
+    const openCurrentMetadata = (material: AccountScopedContentCryptoMaterial, ciphertext: string) =>
+        (openMetadata ??= createSessionOwnerMetadataOpenerV1(material))(ciphertext);
     return {
-        async prepareRotatedMaterial(encryption: { borrowAdmittedRotatedContentRoot?(fingerprint: string): Promise<Uint8Array | undefined> } | null) {
-            syncCurrentness();
+        setCurrentness: syncCurrentness,
+        disposeHistory,
+        canReadHistory: () => history !== undefined,
+        async prepareRotatedMaterial(encryption: Partial<Pick<Encryption,
+            'borrowAdmittedRotatedContentRoot' | 'readAdmittedAccountResealHistory'>> | null, signal?: AbortSignal) {
             const captured = identity;
             const fingerprint = captured?.rotatedContentKeyFingerprint;
-            if (!fingerprint || !encryption?.borrowAdmittedRotatedContentRoot || rotatedMaterial) return;
+            if (captured?.mode !== 'e2ee' || !fingerprint || !encryption?.borrowAdmittedRotatedContentRoot || rotatedMaterial) return;
             const root = await encryption.borrowAdmittedRotatedContentRoot(fingerprint);
             if (!root) return;
-            if (captured !== params.readCurrentness()) return;
+            if (captured !== identity || signal?.aborted) return;
             rotatedMaterial = { type: 'contentRoot', contentRoot: root };
+            if (encryption.readAdmittedAccountResealHistory) {
+                history = createAccountScopedStoredContentHistoryReader(
+                    () => encryption.readAdmittedAccountResealHistory!(fingerprint, signal),
+                );
+            }
         },
         readAccountMaterial() {
-            syncCurrentness();
             return identity?.rotatedContentKeyFingerprint ? rotatedMaterial : readMaterial?.() ?? null;
+        },
+        async prepareAccountOwnerMetadata(ciphertext: string) {
+            const captured = identity;
+            const material = rotatedMaterial;
+            if (!history || !material || preparedMetadata.has(ciphertext)) return;
+            const current = openCurrentMetadata(material, ciphertext);
+            if (current) {
+                preparedMetadata.set(ciphertext, current);
+                return;
+            }
+            const opened = await history.open({ kind: SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND, mode: 'e2ee',
+                content: { t: 'encrypted', c: ciphertext } }, predecessorHistory => {
+                const metadata = predecessorHistory
+                    ? createSessionOwnerMetadataOpenerV1(material, predecessorHistory)(ciphertext) : null;
+                return { status: metadata ? 'available' : 'unavailable', metadata };
+            });
+            if (captured === identity) preparedMetadata.set(ciphertext, opened.metadata);
         },
         openAccountOwnerMetadata(material: AccountScopedContentCryptoMaterial, ciphertext: string) {
             // The caller validated the envelope and read this operation's current material above.
-            return (openMetadata ??= createSessionOwnerMetadataOpenerV1(material))(ciphertext);
+            return preparedMetadata.has(ciphertext) ? preparedMetadata.get(ciphertext) ?? null
+                : openCurrentMetadata(material, ciphertext);
         },
         openOwnerDisplay(envelope: unknown) {
-            syncCurrentness();
             if (!identity) return { ok: false as const, reason: 'crypto_unavailable' as const };
             if (!openDisplay) {
                 const material = identity.mode === 'e2ee'
@@ -109,6 +159,18 @@ export function createSessionListOwnerContentReader(params: Readonly<{
             }
             return openDisplay(envelope);
         },
+        async openAccountOwnerDisplayFromHistory(envelope: Readonly<{ t: 'encrypted'; c: string }>) {
+            const captured = identity;
+            const material = rotatedMaterial;
+            if (!history || !material) return null;
+            const opened = await history.open({ kind: SESSION_OWNER_DISPLAY_ACCOUNT_SCOPED_KIND, mode: 'e2ee', content: envelope },
+                predecessorHistory => {
+                    const display = predecessorHistory
+                        ? createSessionOwnerDisplayOpenerV1({ accountMode: 'e2ee', material, predecessorHistory })(envelope) : null;
+                    return { status: display?.ok ? 'available' : 'unavailable', display };
+                });
+            return captured === identity ? opened.display : null;
+        },
     };
 }
 
@@ -118,13 +180,8 @@ export function createSessionDisplayCrypto(params: Readonly<{
     accountMode?: 'plain' | 'e2ee';
     credentials: AuthCredentials;
     sessionEncryption?: SessionDisplayCipher | null;
-    accountOwnerContent?: Readonly<{ material: AccountScopedContentCryptoMaterial; writePolicy: AccountScopedWritePolicy }>;
+    accountOwnerContent?: SessionOwnerWriteContent;
 }>) {
-    const material = (): AccountScopedCryptoMaterial | null => {
-        if (params.accountMode !== 'e2ee') return null;
-        try { return resolveAccountScopedCryptoMaterialFromCredentials(params.credentials); }
-        catch { return null; }
-    };
     return {
         async encodeSharedDisplay(display: SessionSharedDisplayV1) {
             const sealed = await sealSessionSharedDisplayEnvelopeV1({
@@ -138,9 +195,9 @@ export function createSessionDisplayCrypto(params: Readonly<{
         },
         encodeOwnerDisplay(display: SessionOwnerDisplayV1) {
             if (!params.accountMode) throw new Error('Session owner display Account mode unavailable');
+            if (!params.accountOwnerContent) throw new Error('Session owner display Account write policy unavailable');
             const sealed = sealSessionOwnerDisplayEnvelopeV1({
-                accountMode: params.accountMode, display, material: params.accountOwnerContent?.material ?? material(),
-                ...params.accountOwnerContent?.writePolicy, randomBytes: getRandomBytes });
+                accountMode: params.accountMode, display, ...params.accountOwnerContent, randomBytes: getRandomBytes });
             if (!sealed.ok) throw new Error(`Session owner display unavailable: ${sealed.reason}`);
             return sealed.envelope;
         },

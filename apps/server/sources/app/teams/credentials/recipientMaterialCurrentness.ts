@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 
 import {
     deriveAccountEncryptionCurrentnessFromRow,
@@ -32,9 +31,7 @@ export async function readTeamCredentialRecipientBindingsInTx(
     tx: Tx,
     accounts: readonly RecipientAccount[],
 ): Promise<ReadonlyMap<string, TeamDirectRecipientBindings>> {
-    const currentById = pqcWriterActivationEnabled
-        ? await readCurrentAccountResourceRecipientsInTx(tx, accounts.filter(account => account.encryptionMode === "e2ee").map(account => account.id))
-        : undefined;
+    const currentById = await readCurrentAccountResourceRecipientsInTx(tx, accounts.filter(account => account.encryptionMode === "e2ee").map(account => account.id));
     const result = new Map<string, TeamDirectRecipientBindings>();
     for (const account of accounts) {
         const encryption = deriveAccountEncryptionCurrentnessFromRow(account);
@@ -55,7 +52,7 @@ export async function readTeamCredentialRecipientBindingsInTx(
             ? { format: "encrypted-other", mode, fingerprint: current.recipient.bindingFingerprint, current }
             : null;
         result.set(account.id, {
-            write: pqcWriterActivationEnabled ? other : legacy,
+            write: other,
             read: [...(other ? [other] : []), ...(legacy ? [legacy] : [])],
         });
     }

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { mkdir, mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,6 +31,7 @@ import {
 } from '@happier-dev/protocol';
 import type { Credentials, StoredCredentials } from '@/persistence';
 import type { ApiClient } from '@/api/api';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { parseConnectedServicesLaunchAuth, resolveConnectedServicesLaunchAuth } from '@/cli/connectedServicesLaunchAuth';
 import { logger } from '@/utils/logger';
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from './accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
@@ -592,6 +594,7 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
   });
   const api = {
     getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
+    getAccountEncryptionCurrentness: async () => createAccountEncryptionCurrentnessFixture(),
     getConnectedServiceAuthGroup,
     listConnectedServiceProfiles: vi.fn(async () => ({
       serviceId: 'openai-codex' as const,
@@ -1331,7 +1334,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       throw new Error('test fixture expected legacy encryption');
     }
     const ciphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -1466,7 +1469,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       throw new Error('test fixture expected legacy encryption');
     }
     const ciphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -1583,7 +1586,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       throw new Error('test fixture expected legacy encryption');
     }
     const ciphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -1740,7 +1743,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     }
 
     const ciphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -1837,7 +1840,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     }
 
     const ciphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -2006,7 +2009,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     }
 
     const ciphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -2149,14 +2152,14 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     }
     const ciphertextByProfileId = new Map([
       ['primary', sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: primaryRecord,
         randomBytes: (length) => randomBytes(length),
       })],
       ['backup', sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: backupRecord,
@@ -2314,14 +2317,14 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     }
     const ciphertextByProfileId = new Map([
       ['primary', sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: primaryRecord,
         randomBytes: (length) => randomBytes(length),
       })],
       ['backup', sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: backupRecord,
@@ -2894,7 +2897,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       throw new Error('test fixture expected legacy encryption');
     }
     const primaryCiphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: primaryRecord,
@@ -3485,14 +3488,14 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     });
     const ciphertextByProfileId = new Map([
       ['primary', sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: primaryRecord,
         randomBytes: (length) => randomBytes(length),
       })],
       ['backup', sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: backupRecord,
@@ -3710,14 +3713,14 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     });
     const ciphertextByProfileId = new Map([
       ['primary', sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: primaryRecord,
         randomBytes: (length) => randomBytes(length),
       })],
       ['backup', sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: backupRecord,
@@ -3903,21 +3906,21 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     });
     const ciphertextByProfileId = new Map([
       ['primary', sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: primaryRecord,
         randomBytes: (length) => randomBytes(length),
       })],
       ['narrow', sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: narrowRecord,
         randomBytes: (length) => randomBytes(length),
       })],
       ['healthy', sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: healthyRecord,
@@ -4090,21 +4093,21 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     });
     const ciphertextByProfileId = new Map([
       ['narrow-one', sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: narrowOneRecord,
         randomBytes: (length) => randomBytes(length),
       })],
       ['narrow-two', sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: narrowTwoRecord,
         randomBytes: (length) => randomBytes(length),
       })],
       ['healthy', sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: healthyRecord,

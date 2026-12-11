@@ -3,7 +3,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { openPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 import { db } from '@/storage/db';
@@ -16,7 +15,7 @@ import {
     projectTeamGroupNameForRecipient,
 } from './privateLabels';
 
-describe.runIf(pqcWriterActivationEnabled)('directory-written Team Group labels after rotation', () => {
+describe('directory-written Team Group labels after rotation', () => {
     let harness: LightSqliteHarness;
 
     beforeAll(async () => {

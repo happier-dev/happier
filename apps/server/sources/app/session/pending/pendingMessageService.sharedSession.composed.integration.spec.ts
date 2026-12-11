@@ -114,7 +114,7 @@ import { installAxiosFastifyAdapter } from '../../../../../cli/src/testkit/http/
 import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
 import * as cliSessionSockets from '../../../../../cli/src/api/session/sockets';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 type EnqueuePendingMessageParams = Parameters<typeof enqueuePendingMessageWithAction>[0];
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -789,7 +789,7 @@ describe("pendingMessageService (shared sessions)", () => {
         const senderHeaders = { 'x-test-user-id': editor.id, 'x-test-auth-token-kind': 'terminal' };
         const encryptionKey = new Uint8Array(32).fill(3);
         await db.session.update({ where: { id: session.id }, data: { metadataLayoutVersion: 1,
-            ownerMetadata: JSON.stringify({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_metadata',
+            ownerMetadata: JSON.stringify({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'session_owner_metadata',
                 material: { type: 'dataKey', machineKey: ownerKey.secretKey }, payload: { v: 1 }, randomBytes: tweetnacl.randomBytes }) }),
             metadata: encodeBase64(encrypt(encryptionKey, 'dataKey', { v: 1 })) } });
         await db.sessionDataKeyEnvelope.create({ data: { sessionId: session.id, recipientAccountId: editor.id,

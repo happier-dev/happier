@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, createDeferred, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -44,7 +45,7 @@ async function encryptedSessionFixture(id: string, accountId: string, progressBy
     const record = SessionCurrentProjectionRecordV1Schema.parse({ ...plain, encryptionMode: 'e2ee',
         metadata: encodeBase64(metadata!, 'base64'),
         dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64'),
-        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret },
             ownerMetadata: { ...plain.ownerMetadata.v, ...(progressBytes ? { cursors: { externalSessionAttentionV1: {
                 v: 1 as const, observedProgressToken: 'p'.repeat(progressBytes),
             } } } : {}) }, randomBytes: length => new Uint8Array(length).fill(3) }),

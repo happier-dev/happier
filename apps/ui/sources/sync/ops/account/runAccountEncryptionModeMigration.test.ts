@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import type {
   AccountEncryptionMigrateRequest,
@@ -90,7 +91,7 @@ describe('runAccountEncryptionModeMigration', () => {
       expectedSettingsVersion: 1, settings: settingsParse({}), rawSettings: {}, connectedServiceProfiles: [], automations: [],
       storageDirectives: { machines: request.machines, todos: request.todos, artifacts: request.artifacts,
         sessions: request.sessions, reviewComments: request.reviewComments, sessionOrganization: request.sessionOrganization, pets: request.pets } };
-    const encryptedRequest = await buildAccountEncryptionMigrateToE2eeRequest({ ...common, accountId: 'owner', credentials, sessionFollowRules: census,
+    const encryptedRequest = await buildAccountEncryptionMigrateToE2eeRequest({ ...common, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountId: 'owner', credentials, sessionFollowRules: census,
       keyProof: { v: 1, publicKey: Buffer.from(new Uint8Array(32).fill(1)).toString('base64'),
         contentPublicKey: Buffer.from(new Uint8Array(32).fill(2)).toString('base64'), contentPublicKeySig: 'content-signature', sign: () => 'request-signature' },
       fetchConnectedServiceCredentialPlain: async () => { throw new Error('unexpected credential read'); } });
@@ -283,7 +284,7 @@ describe('runAccountEncryptionModeMigration', () => {
       return Response.json({ rows });
     };
     const candidates = await fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates({
-      credentials: { token: credentials.token }, mode: 'plain',
+      storage: { mode: 'plain', material: null },
       request: census([{ rowId, revision: 7, content: { t: 'plain', v: value } }, { rowId: 'b'.repeat(64), revision: 3, content: null }]),
     });
     expect(candidates).toEqual([{ rowId, revision: 7, value }]);
@@ -292,6 +293,7 @@ describe('runAccountEncryptionModeMigration', () => {
     const common = { expectedAccountVersion: 1, expectedSigningKeyFingerprint: null, expectedContentKeyFingerprint: null,
       expectedSettingsVersion: 1, settings: settingsParse({}), rawSettings: {}, connectedServiceProfiles: [], automations: [], storageDirectives };
     const encryptedRequest = await buildAccountEncryptionMigrateToE2eeRequest({
+      targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       ...common, accountId: 'owner', credentials, workspaceExecutionConfig: candidates,
       keyProof: { v: 1, publicKey: Buffer.from(new Uint8Array(32).fill(1)).toString('base64'),
         contentPublicKey: Buffer.from(new Uint8Array(32).fill(2)).toString('base64'),
@@ -307,7 +309,9 @@ describe('runAccountEncryptionModeMigration', () => {
     await runAccountEncryptionModeMigration({ request: encryptedRequest,
       migrate: async () => success({ mode: 'e2ee', workspaceExecutionConfig: { rows: [encryptedRow] } }),
       activateTargetMode, acknowledgeSessionDrafts: vi.fn() });
-    const opened = await fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates({ credentials, mode: 'e2ee', request: census([encryptedRow]) });
+    const opened = await fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates({
+      storage: { mode: 'e2ee', material: resolveAccountScopedCryptoMaterialFromCredentials(credentials) }, request: census([encryptedRow]),
+    });
     const plainRequest = await buildAccountEncryptionMigrateToPlainRequest({ ...common,
       expectedSigningKeyFingerprint: 'signing-key', expectedContentKeyFingerprint: 'content-key',
       credentials: { token: credentials.token }, workspaceExecutionConfig: opened,
@@ -322,14 +326,14 @@ describe('runAccountEncryptionModeMigration', () => {
   });
 
   it('refuses unavailable, partial or unopenable workspace census before it can become an empty conversion participant', async () => {
-    const params = { credentials: { token: 'account-token' }, mode: 'plain' as const };
+    const params = { storage: { mode: 'plain' as const, material: null } };
     for (const body of [{ complete: false, rows: [] }, { rows: [{ rowId: 'a'.repeat(64), revision: 1, content: { t: 'encrypted', c: 'opaque' } }] }]) {
       await expect(fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates({ ...params,
         request: async () => Response.json(body) })).rejects.toThrow();
     }
     await expect(fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates({ ...params,
       request: async () => new Response(null, { status: 503 }) })).rejects.toThrow();
-    await expect(fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates({ ...params, mode: 'e2ee',
+    await expect(fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates({ storage: { mode: 'e2ee', material: null },
       request: async () => Response.json({ rows: [] }) })).rejects.toThrow();
   });
   it('adopts a retained Open draft only with exact Account conversion coverage', async () => {

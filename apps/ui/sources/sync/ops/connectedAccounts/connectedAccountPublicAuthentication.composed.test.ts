@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { encodeBase64 } from '@/encryption/base64';
-import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import type { ConnectedAccountAttemptTransactionRecord } from '@happier-dev/cli-common/connectedAccounts';
 import type { ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
@@ -619,7 +619,7 @@ it.each([
     homes.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
     const record = ConnectedAccountCatalogRecordV1Schema.parse({ key: 'configurations', value: { v: 1, entries: [] } });
     const row = ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
-        content: sealConnectedAccountCatalogContentV1({ record, mode: 'plain', material: null }) });
+        content: sealConnectedAccountCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, record, mode: 'plain', material: null }) });
     let catalogReads = 0;
     let machineReads = 0;
     let machineRpcs = 0;
@@ -777,13 +777,13 @@ it.each([
                 return Response.json([]);
             }
             if (request.pathname === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) { purposeCatalogReads += 1; return Response.json(ConnectedAccountCatalogRowReadResponseV1Schema.parse({
-                status: 'present', revision: 1, content: sealConnectedAccountCatalogContentV1({ mode, material: catalogMaterial,
+                status: 'present', revision: 1, content: sealConnectedAccountCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode, material: catalogMaterial,
                     randomBytes: getRandomBytes, record: { key: 'purposes', value: { v: 1,
                     bindings: defaultAccount ? [{ purpose: { consumer: { pluginId: consumerPluginId, localId: 'inspect' }, purpose: 'provision' },
                         target: { kind: 'account', account: defaultAccount } }] : [] } } }),
             })); }
             if (request.pathname === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/configurations`) return Response.json(ConnectedAccountCatalogRowReadResponseV1Schema.parse({
-                status: 'present', revision: 1, content: sealConnectedAccountCatalogContentV1({ mode, material: catalogMaterial,
+                status: 'present', revision: 1, content: sealConnectedAccountCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode, material: catalogMaterial,
                     randomBytes: getRandomBytes, record: { key: 'configurations', value: { v: 1, entries: [] } } }),
             }));
             if (request.pathname === '/v4/connect/qualified/accounts') return Response.json({ service, accounts: [selected, other].map(ref => ({

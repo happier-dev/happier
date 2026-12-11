@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from "vitest";
 import { UpdateContainerSchema } from "@happier-dev/protocol/updates";
 import { sealSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol';
@@ -305,6 +306,7 @@ describe("eventRouter payloads (protocol container)", () => {
 
     it("buildSessionMetadataRecipientUpdate serializes only the strict recipient tuple", () => {
         const ownerDisplay = sealSessionOwnerDisplayEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             accountMode: 'e2ee', display: { v: 1, name: 'Display-only private name' },
             material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
             randomBytes: length => new Uint8Array(length).fill(4),

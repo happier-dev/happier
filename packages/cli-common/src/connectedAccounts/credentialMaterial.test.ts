@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it } from 'vitest';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import {
@@ -18,7 +19,7 @@ const randomBytes = (length: number) => new Uint8Array(length).fill(3);
 function snapshotFor(payload: QualifiedConnectedAccountCredentialPayloadV1, mode: 'plain' | 'e2ee' = 'plain') {
     const content = mode === 'plain'
         ? sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', payload, randomBytes })
-        : sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', material, payload, randomBytes });
+        : sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee', material, payload, randomBytes });
     return QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
         ref: account, authenticationModeId: 'api-key', revisionSemantics: 'revisioned',
         credentialRevision, configurationRevision: null, metadata: { scopes: [] }, content,

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { AccountEncryptionMigrateAcpCatalogDirectiveV1Schema, ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, AcpCatalogRecordV1Schema, AcpCatalogRowMutationV1Schema, AcpCatalogRowReadResponseV1Schema, listAcpCatalogSavedSecretRefsV1, openAcpCatalogContentV1, readFreshAcpCatalogSourceV1, rewriteAcpCatalogSavedSecretRefsV1, sealAcpCatalogContentV1, sealAcpCatalogMigrationContentV1 } from './catalogRowsV1.js';
-import { sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 
 const definition = { id: 'custom', name: 'custom', title: 'Custom', launch: { kind: 'command' as const, command: 'custom-agent', args: [] }, env: {},
@@ -153,7 +153,7 @@ describe('Account ACP catalog rows', () => {
         const record = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [definition] });
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(9) };
         for (const mode of ['plain', 'e2ee'] as const) {
-            const content = sealAcpCatalogContentV1({ record, mode, material: mode === 'plain' ? null : material });
+            const content = sealAcpCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), record, mode, material: mode === 'plain' ? null : material });
             expect(openAcpCatalogContentV1({ mode, material: mode === 'plain' ? null : material,
                 content: { ...content, futureLabel: 'harmless' },
             })).toEqual({ status: 'opened', record });
@@ -178,7 +178,7 @@ describe('Account ACP catalog rows', () => {
         }] });
         expect(listAcpCatalogSavedSecretRefsV1(record)).toEqual([{ path: 'definitions[0].env.TOKEN', secretId: oldReference }]);
         expect(rewriteAcpCatalogSavedSecretRefsV1(record, oldReference, newReference).definitions[0].env).toEqual({ TOKEN: { t: 'savedSecret', secretId: newReference }, URL: { t: 'literal', v: 'old' } });
-        expect(sealAcpCatalogContentV1({ record, mode: 'plain', material: null })).toEqual({ t: 'plain', v: record });
+        expect(sealAcpCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), record, mode: 'plain', material: null })).toEqual({ t: 'plain', v: record });
         expect(openAcpCatalogContentV1({ mode: 'e2ee', material: null, content: { t: 'plain', v: record } })).toMatchObject({ status: 'unavailable', reason: 'account-mode-mismatch' });
     });
 
@@ -209,13 +209,13 @@ describe('Account ACP catalog rows', () => {
         expect(opened.status).toBe('opened');
         if (opened.status !== 'opened') return;
         expect(AcpCatalogRecordV1Schema.safeParse(payload).success).toBe(false);
-        const encrypted = sealAcpCatalogMigrationContentV1({ source: opened.migrationSource, mode: 'e2ee', material });
+        const encrypted = sealAcpCatalogMigrationContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), source: opened.migrationSource, mode: 'e2ee', material });
         expect(encrypted).toMatchObject({ t: 'encrypted', futureEnvelope: content.futureEnvelope });
         const reopened = openAcpCatalogContentV1({ mode: 'e2ee', material, content: encrypted, admission: 'migration' });
         expect(reopened).toMatchObject({ status: 'opened', migrationSource: { payload } });
         if (reopened.status !== 'opened') return;
-        expect(sealAcpCatalogMigrationContentV1({ source: reopened.migrationSource, mode: 'plain', material: null })).toEqual(content);
-        expect(() => sealAcpCatalogMigrationContentV1({ source: { ...opened.migrationSource,
+        expect(sealAcpCatalogMigrationContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), source: reopened.migrationSource, mode: 'plain', material: null })).toEqual(content);
+        expect(() => sealAcpCatalogMigrationContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), source: { ...opened.migrationSource,
             content: { ...content, c: 'future-metadata-collides-with-target' },
         }, mode: 'e2ee', material })).toThrow('invalid-stored-content');
     });
@@ -225,11 +225,11 @@ describe('Account ACP catalog rows', () => {
             ...definition, id: `custom-${index}`, name: `custom-${index}`,
         })) });
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(9) };
-        const content = sealAcpCatalogContentV1({ record, mode: 'e2ee', material, randomBytes: length => new Uint8Array(length).fill(3) });
+        const content = sealAcpCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), record, mode: 'e2ee', material, randomBytes: length => new Uint8Array(length).fill(3) });
         expect(openAcpCatalogContentV1({ mode: 'e2ee', material, content })).toEqual({ status: 'opened', record });
         expect(openAcpCatalogContentV1({ mode: 'e2ee', material, content, admission: 'migration' })).toMatchObject({ status: 'opened', record });
         const retainedExtension = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, material, payload: { ...record, futureLabel: 'retained' },
             randomBytes: length => new Uint8Array(length).fill(4),
         }) };

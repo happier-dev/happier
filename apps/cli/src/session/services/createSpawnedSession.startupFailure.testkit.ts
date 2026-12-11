@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -133,7 +134,7 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
                 ...(preparationCode === 'opened' ? { agentRuntimeDaemonServiceAuthorityFilePath: '/fixture/native-startup-authority' } : {}),
                 childProcess: child, processStartTimeMs: Date.now() });
             sessionChanges.notifySessionChanged(sessionId);
-            const fields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+            const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
                 storedContentMode: 'plain', agentState: null, metadata: {
                     ...buildCommittedLaunchMetadata({ options, directory: home }), hostPid: child.pid,
                 } });

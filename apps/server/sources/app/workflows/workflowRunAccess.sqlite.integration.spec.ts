@@ -35,10 +35,6 @@ import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protoc
 import { resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 
-const writerSelection = vi.hoisted(() => ({ enabled: false }));
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
-    get pqcWriterActivationEnabled() { return writerSelection.enabled; },
-}));
 
 describe("Workflow Run live Team access (real SQLite)", () => {
     let harness: LightSqliteHarness;
@@ -964,7 +960,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
 
     it('admits a current Team recipient and preserves both Run reader formats across the writer switch', async () => {
         const f = await fixture();
-        writerSelection.enabled = true;
+
         try {
             const owner = await createRotatedE2eeAccount({ existingAccountId: f.owner.id });
             const viewer = await createRotatedE2eeAccount({ existingAccountId: f.viewer.id, seed: 39 });
@@ -1012,11 +1008,11 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 })).resolves.toEqual({ appliedRecipientAccountIds: [viewer.accountId], skippedRecipientAccountIds: [] });
                 const current = await opening({ type: 'legacy', secret: new Uint8Array(32), contentRoot: viewer.rotatedRoot });
                 expect(current).not.toBe(privacyKit.encodeBase64(priorWrap));
-                writerSelection.enabled = false;
+
                 expect(await opening({ type: 'legacy', secret: new Uint8Array(32), contentRoot: viewer.rotatedRoot })).toBe(current);
             });
         } finally {
-            writerSelection.enabled = false;
+
         }
     });
 

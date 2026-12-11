@@ -1,3 +1,4 @@
+import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -408,7 +409,7 @@ describe('saved Session spaces through the mounted query transport', () => {
                 const display = projectSessionDisplayV1({ sharedMetadata: SessionSharedMetadataV1Schema.parse(JSON.parse(full.metadata!)),
                     ownerMetadata: SessionOwnerMetadataV1Schema.parse(full.ownerMetadata.v) });
                 expect(display.shared.agentPresentation).toEqual(metadata.agentPresentation);
-                const crypto = createSessionDisplayCrypto({ sessionMode: 'plain', accountMode: 'plain',
+                const crypto = createSessionDisplayCrypto({ accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('plain', { token: 'plaintext-sealer', secret: '' }), sessionMode: 'plain', accountMode: 'plain',
                     credentials: { token: 'plaintext-sealer', secret: '' } });
                 const displayProjectionV1 = SessionDisplayProjectionV1Schema.parse({ v: 1,
                     sourceMetadataVersion: full.metadataVersion, metadataLayoutVersion: 1,

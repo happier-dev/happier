@@ -104,7 +104,7 @@ export async function convertAccountEncryptionMigrationTemplate(params: Readonly
     const target = params.target;
     return encodeAutomationTemplateForTransport({ accountMode: params.toMode, template,
         ...(target ? { encryptRaw: async (payload: unknown) => sealAccountScopedBlobCiphertext({
-            writeRule: target.writePolicy.writeRule,
+            writePolicy: target.writePolicy,
             kind: 'automation_template_payload', material: target.material, payload, randomBytes: getRandomBytes,
         }) } : {}),
     });
@@ -196,7 +196,7 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
     };
     const seal = (payload: unknown, kind: AccountScopedBlobKind): string => JSON.stringify(
         target === undefined ? { t: 'plain', v: payload } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-            writeRule: target.writePolicy.writeRule,
+            writePolicy: target.writePolicy,
             kind, material: target.material, payload, randomBytes: getRandomBytes,
         }) },
     );

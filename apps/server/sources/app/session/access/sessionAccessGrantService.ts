@@ -2,7 +2,6 @@ import type { Prisma, SessionGrant } from '@prisma/client';
 import { resolveStructuralSessionAccessForAccountsInTx, resolveStructuralSessionAccessForSessionsInTx } from "./sessionAccess";
 import { decodeBase64 } from "privacy-kit";
 import { resolveCurrentSessionRecipientAccountIdsBySessionInTx, resolveCurrentSessionRecipientAccountIdsInTx } from "./sessionRecipients";
-import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import { readClassicalRecipientForEnvelopeWriteInTx, readClassicalRecipientsForEnvelopeWriteBatchInTx, readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { admitDirectSessionRecipientEnvelope, type DirectSessionRecipientEnvelopeAdmission, type DirectSessionRecipientEnvelopeError } from "@/app/session/encryption/sessionDataKeyEnvelopeAdmission";
 import { inTx, type Tx } from "@/storage/inTx";
@@ -861,7 +860,7 @@ export async function prepareSessionGrantRecipientInTx(tx: Tx, params: Readonly<
         select: { accountId: true, primaryTeamId: true, encryptionMode: true },
     });
     if (!session) return { ok: false, error: "session_access_session_not_found" };
-    if (!pqcWriterActivationEnabled || session.encryptionMode !== "e2ee" || !await hasProtectedSessionOwnerEnvelopeInTx(tx, {
+    if (session.encryptionMode !== "e2ee" || !await hasProtectedSessionOwnerEnvelopeInTx(tx, {
         sessionId: params.sessionId,
         ownerAccountId: session.accountId,
     })) return { ok: false, error: "recipient_key_unavailable" };
@@ -1009,7 +1008,7 @@ export async function putSessionAccessGrantInTx(
         });
         storedEnvelope = storedTuple?.encryptedDataKey ?? null;
         storedRecipientFingerprint = storedTuple?.recipientContentPublicKeyFingerprint ?? null;
-        const protectedOwner = pqcWriterActivationEnabled && await hasProtectedSessionOwnerEnvelopeInTx(tx, {
+        const protectedOwner = await hasProtectedSessionOwnerEnvelopeInTx(tx, {
             sessionId: params.sessionId, ownerAccountId: session.accountId,
         });
         if (!protectedOwner && storedEnvelope && readEncryptedDataKeyEnvelopeV1Tag(storedEnvelope) === ENCRYPTED_DATA_KEY_OTHER_TAG) {

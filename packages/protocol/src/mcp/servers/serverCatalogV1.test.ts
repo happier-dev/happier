@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 import { loadMcpServerCatalogV1, applyMcpServerCatalogMutationV1, listMcpServerCatalogSavedSecretRefsV1,
   remapMcpServerCatalogSavedSecretReferencesV1, readMcpServersFromCatalogSnapshotV1 } from './serverCatalogV1.js';
@@ -87,11 +88,11 @@ describe('MCP catalog row authority', () => {
     expect(opened.status).toBe('opened');
     if (opened.status !== 'opened') throw new Error('Complete retained metadata must be available for conversion');
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) };
-    const encrypted = sealMcpServerCatalogMigrationContentV1({ source: opened.migrationSource, mode: 'e2ee', material });
+    const encrypted = sealMcpServerCatalogMigrationContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), source: opened.migrationSource, mode: 'e2ee', material });
     const decrypted = openMcpServerCatalogContentV1({ mode: 'e2ee', material, content: encrypted, admission: 'migration' });
     if (decrypted.status !== 'opened') throw new Error('Resealed metadata must open completely');
     expect(decrypted.migrationSource.payload).toEqual(payload);
-    expect(sealMcpServerCatalogMigrationContentV1({ source: decrypted.migrationSource, mode: 'plain', material: null })).toEqual(content);
+    expect(sealMcpServerCatalogMigrationContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), source: decrypted.migrationSource, mode: 'plain', material: null })).toEqual(content);
   });
 
   it('refuses migration authority for visible envelope references and reserved target-field collisions', () => {
@@ -102,7 +103,7 @@ describe('MCP catalog row authority', () => {
     const reserved = openMcpServerCatalogContentV1({ mode: 'plain', material: null,
       content: { t: 'plain', v: catalog, c: 'retained metadata must not be overwritten' }, admission: 'migration' });
     if (reserved.status !== 'opened') throw new Error('Harmless stored fields remain readable');
-    expect(() => sealMcpServerCatalogMigrationContentV1({ source: reserved.migrationSource, mode: 'e2ee',
+    expect(() => sealMcpServerCatalogMigrationContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), source: reserved.migrationSource, mode: 'e2ee',
       material: { type: 'legacy', secret: new Uint8Array(32).fill(8) } })).toThrow('invalid-stored-content');
   });
 
@@ -264,7 +265,7 @@ describe('MCP catalog row authority', () => {
         expect(input.sourceSettingsVersion).toBe(version);
         expect(Object.hasOwn(raw, 'mcpServersSettingsV1')).toBe(true);
         effects.push('row');
-        row = { status: 'present', revision: 0, content: sealMcpServerCatalogContentV1({ mode: 'plain', material: null, catalog: input.catalog }) };
+        row = { status: 'present', revision: 0, content: sealMcpServerCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, catalog: input.catalog }) };
         return { status: 'updated', revision: 0, cursor: 1 };
       },
       normalizeHistory: async input => {
@@ -309,7 +310,7 @@ describe('MCP catalog row authority', () => {
         return { status: 'applied', settingsVersion: version };
       },
       initializeCatalog: async input => {
-        row = { status: 'present', revision: 0, content: sealMcpServerCatalogContentV1({ mode: 'plain', material: null, catalog: input.catalog }) };
+        row = { status: 'present', revision: 0, content: sealMcpServerCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, catalog: input.catalog }) };
         return { status: 'updated', revision: 0, cursor: 1 };
       },
       normalizeHistory: async () => ({ status: 'complete' }),
@@ -356,11 +357,11 @@ describe('MCP catalog row authority', () => {
     expect(read).toEqual({ status: 'opened', catalog });
     if (read.status !== 'opened') throw new Error('Expected opened catalog');
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) };
-    const encrypted = sealMcpServerCatalogContentV1({ mode: 'e2ee', material, catalog: read.catalog });
+    const encrypted = sealMcpServerCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, catalog: read.catalog });
     expect(openMcpServerCatalogContentV1({ mode: 'e2ee', material, content: encrypted })).toEqual(read);
     expect(openMcpServerCatalogContentV1({ mode: 'plain', material: null, content: encrypted }))
       .toEqual({ status: 'unavailable', reason: 'account-mode-mismatch' });
-    expect(sealMcpServerCatalogContentV1({ mode: 'plain', material: null, catalog: read.catalog })).toEqual({ t: 'plain', v: catalog });
+    expect(sealMcpServerCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, catalog: read.catalog })).toEqual({ t: 'plain', v: catalog });
   });
 
   it('rewrites references without turning nullable removals or ordinary literals into credentials', () => {

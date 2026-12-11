@@ -5,7 +5,7 @@ import {
   AutomationConversationActionHttpRequestSchemasV1,
   AutomationConversationActionOutputSchemasV1,
 } from './automationEventV1.js';
-import { sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
 import { AutomationConversationAdmitInputV1Schema, isAutomationConversationAdmitScopedCorrespondenceV1 } from './automationResultDeliveryV1.js';
 
 const input = {
@@ -512,7 +512,7 @@ describe('Automation conversation admission HTTP contract', () => {
     }>>;
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(11) };
     const seal = (seed: number) => sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'automation_trigger_evidence',
       material,
       payload: { v: 1, seed },
@@ -595,7 +595,7 @@ describe('Automation conversation admission HTTP contract', () => {
         triggerEvidenceEnvelope: {
           t: 'encrypted',
           c: sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'automation_run_result',
             material,
             payload: { v: 1, kind: 'text', text: 'not evidence' },

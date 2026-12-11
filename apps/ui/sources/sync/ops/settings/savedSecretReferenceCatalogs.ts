@@ -3,12 +3,13 @@ import { formatSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol/accou
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { SavedSecretCatalogRevisionsV1Schema, SavedSecretCatalogMutationsV1Schema,
     type SavedSecretCatalogRevisionsV1, type SavedSecretCatalogMutationsV1, type SavedSecretReferenceCensusV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { openMcpServerCatalogContentV1, listMcpServerCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
-import { openAcpCatalogContentV1, listAcpCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import { openProviderConnectionsContentV1, listProviderConnectionsCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { openConnectedAccountCatalogContentV1, listConnectedConfigurationCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
-import { openNotificationChannelCatalogContentV1, listNotificationChannelSavedSecretRefsV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { openMcpServerCatalogContentV1, MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1, listMcpServerCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { openAcpCatalogContentV1, ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, listAcpCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { openProviderConnectionsContentV1, PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1, listProviderConnectionsCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { openConnectedAccountCatalogContentV1, connectedAccountCatalogCipherKindV1, listConnectedConfigurationCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { openNotificationChannelCatalogContentV1, NOTIFICATION_CHANNELS_CIPHER_KIND_V1, listNotificationChannelSavedSecretRefsV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import type { ProfileAccountContext } from '@/sync/api/account/apiProfileCatalog';
 import { readMcpServerCatalogRowInContext, prepareMcpServerCatalogMutationInContext } from '@/sync/api/account/apiMcpServerCatalog';
 import { readAcpCatalogRowInContext, prepareAcpCatalogMutationInContext } from '@/sync/api/account/apiAcpCatalog';
@@ -16,7 +17,7 @@ import { readProviderCatalogRowInContext, prepareProviderCatalogMutationInContex
 import { readConnectedAccountCatalogRowInContext, prepareConnectedAccountCatalogMutationInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { captureSavedSecretReferenceRevisionsInContext, type SavedSecretReferenceRevisionProof } from '@/sync/api/account/apiSavedSecretCatalog';
 import { readNotificationChannelCatalogRowInContext } from '@/sync/api/account/apiNotificationChannelCatalog';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedStoredContentHistoryReader, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { applyAcknowledgedMcpServerCatalog } from '@/sync/store/settings/mcpServerCatalogSnapshot';
 import { applyAcknowledgedAcpCatalog } from '@/sync/store/settings/acpCatalogSnapshot';
@@ -25,7 +26,7 @@ import { applyAcknowledgedConnectedAccountCatalog } from '@/sync/store/settings/
 import { applyAcknowledgedNotificationChannelCatalog } from '@/sync/store/settings/notificationChannelCatalogSnapshot';
 import { applyAcknowledgedRemoteHostCatalog } from '@/sync/store/settings/remoteHostCatalogSnapshot';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { openPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { openPromptLibraryContentV1, PROMPT_LIBRARY_ACCOUNT_CIPHER_KIND_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { readPromptLibraryRowInContext, preparePromptLibraryRecordMutationInContext } from '@/sync/api/account/apiPromptLibraryCatalog';
 import { applyPromptLibraryCatalogAcknowledgedRecord } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { listSavedSecretReferenceCatalogRefsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
@@ -93,10 +94,8 @@ export function publishAcknowledgedSavedSecretReferenceCatalogsInContext(context
         if (input.mutation.catalogMutations?.providerConnections) {
             const acknowledged = typeof revisions?.providerConnections === 'number' && input.catalogs.providerConnections;
             if (acknowledged) {
-                const admission = input.accountMode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-                    material: resolveAccountScopedCryptoMaterialFromCredentials(context.credentials) }) : null;
-                applyAcknowledgedProviderCatalog(scope, input.catalogs.providerConnections, revisions.providerConnections, true,
-                    admission?.contentPublicKeyFingerprint ? { contentPublicKeyFingerprint: admission.contentPublicKeyFingerprint } : null);
+                const admission = input.accountMode === 'e2ee' ? { credentialScopeKey: resolveAuthCredentialsScopeKey(context.credentials) } : null;
+                applyAcknowledgedProviderCatalog(scope, input.catalogs.providerConnections, revisions.providerConnections, true, admission);
             }
             settle(import('@/sync/engine/settings/providerCatalogEngine'), Boolean(acknowledged),
                 engine => engine.retainAcknowledgedProviderCatalog(scope),
@@ -138,11 +137,35 @@ export function publishAcknowledgedSavedSecretReferenceCatalogsInContext(context
     } catch { /* Display publication cannot retract an acknowledged atomic transaction. */ }
 }
 
-// The caller's admission proved `mode` once (fresh authority). Reads and preparation here consume it;
-// Home's Account encryption-transition fence decides it again for every census and catalog write.
+export type SavedSecretReferenceStorage = Readonly<{
+    mode: 'plain' | 'e2ee';
+    material: AccountScopedContentCryptoMaterial | null;
+    readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
+}>;
+
+/** A composite census borrows the containing operation's admission and one finite history lease. */
+export async function resolveSavedSecretReferenceContentInContext(context: ProfileAccountContext, mode: 'plain' | 'e2ee',
+    admitted?: SavedSecretReferenceStorage) {
+    context.assertCurrent();
+    let storage = admitted;
+    if (!storage && mode === 'e2ee') {
+        const { encryption, identity } = await context.resolveAccountEncryption();
+        storage = await resolveAccountScopedStorageContext(context.credentials, {
+            encryption, request: context.request, serverId: context.serverId, usage: 'identity',
+            readIdentity: () => identity ? Promise.resolve(identity) : context.readBorrowedAccountEncryptionCurrentness(),
+        });
+    }
+    storage ??= { mode, material: null };
+    context.assertCurrent();
+    if (storage.mode !== mode) throw new Error('account-mode-mismatch');
+    return { mode, material: storage.material, history: createAccountScopedStoredContentHistoryReader(storage.readPredecessorHistory) };
+}
+
+export type SavedSecretReferenceContent = Awaited<ReturnType<typeof resolveSavedSecretReferenceContentInContext>>;
+
 /** Notification authority belongs to the full census, not the numeric catalog batch. */
 export async function captureSavedSecretNotificationChannelsInContext(context: ProfileAccountContext,
-    mode: 'plain' | 'e2ee'): Promise<Readonly<{
+    { mode, material, history }: SavedSecretReferenceContent): Promise<Readonly<{
         catalog: SavedSecretReferenceCatalogsV1['notificationChannels'];
         census: NonNullable<SavedSecretReferenceCensusV1['notificationChannels']>;
     }> | null> {
@@ -155,8 +178,8 @@ export async function captureSavedSecretNotificationChannelsInContext(context: P
         if (row.status === 'absent') return { catalog: undefined, census: { revision: 'absent', resourceRefs: [] } };
         if (row.status === 'deleted') return { catalog: null, census: { revision: row.revision, resourceRefs: [] } };
         if (row.status !== 'present') return null;
-        const material = mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials);
-        const opened = openNotificationChannelCatalogContentV1({ content: row.content, mode, material });
+        const opened = await history.open({ kind: NOTIFICATION_CHANNELS_CIPHER_KIND_V1, mode, content: row.content },
+            predecessorHistory => openNotificationChannelCatalogContentV1({ content: row.content, mode, material, predecessorHistory }));
         if (opened.status !== 'opened') return null;
         context.assertCurrent();
         return { catalog: opened.record, census: { revision: row.revision,
@@ -165,15 +188,14 @@ export async function captureSavedSecretNotificationChannelsInContext(context: P
 }
 
 export function captureSavedSecretReferenceCatalogsInContext(context: ProfileAccountContext,
-    mode: 'plain' | 'e2ee'): Promise<CompleteCapturedCatalogs | null>;
+    content: SavedSecretReferenceContent): Promise<CompleteCapturedCatalogs | null>;
 export function captureSavedSecretReferenceCatalogsInContext(context: ProfileAccountContext,
-    mode: 'plain' | 'e2ee', keys: readonly SavedSecretReferenceCatalogKey[]): Promise<CapturedCatalogs | null>;
+    content: SavedSecretReferenceContent, keys: readonly SavedSecretReferenceCatalogKey[]): Promise<CapturedCatalogs | null>;
 /** Raw reads only: census cannot activate a retained source or run import maintenance. */
 export async function captureSavedSecretReferenceCatalogsInContext(context: ProfileAccountContext,
-    mode: 'plain' | 'e2ee', keys?: readonly SavedSecretReferenceCatalogKey[]): Promise<CapturedCatalogs | null> {
+    { mode, material, history }: SavedSecretReferenceContent, keys?: readonly SavedSecretReferenceCatalogKey[]): Promise<CapturedCatalogs | null> {
     try {
         context.assertCurrent();
-        const material = mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials);
         const catalogs: { -readonly [K in keyof SavedSecretReferenceCatalogFacets]: SavedSecretReferenceCatalogFacets[K] } = {};
         const revisions: Partial<SavedSecretCatalogRevisionsV1> = {};
         const storedContents: CapturedCatalogStoredContents = {};
@@ -184,7 +206,8 @@ export async function captureSavedSecretReferenceCatalogsInContext(context: Prof
                     if (row.status === 'absent') { revisions.registrySources = 'absent'; return; }
                     if (row.status === 'deleted') { catalogs.registrySources = null; revisions.registrySources = row.revision; return; }
                     if (row.status !== 'present') throw new Error('saved_secret_reference_catalog_unavailable');
-                    const opened = openPromptLibraryContentV1({ key: 'registry-sources', content: row.content, mode, material });
+                    const opened = await history.open({ kind: PROMPT_LIBRARY_ACCOUNT_CIPHER_KIND_V1, mode, content: row.content },
+                        predecessorHistory => openPromptLibraryContentV1({ key: 'registry-sources', content: row.content, mode, material, predecessorHistory }));
                     if (opened.status !== 'opened' || opened.record.key !== 'registry-sources') throw new Error('saved_secret_reference_catalog_incomplete');
                     storedContents.registrySources = row.content;
                     catalogs.registrySources = opened.record.value; revisions.registrySources = row.revision; return;
@@ -195,7 +218,8 @@ export async function captureSavedSecretReferenceCatalogsInContext(context: Prof
                     if (row.status === 'deleted') { catalogs.mcp = null; revisions.mcp = row.revision; return; }
                     if (row.status !== 'present') throw new Error('saved_secret_reference_catalog_unavailable');
                     storedContents.mcp = row.content;
-                    const opened = openMcpServerCatalogContentV1({ content: row.content, mode, material });
+                    const opened = await history.open({ kind: MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1, mode, content: row.content },
+                        predecessorHistory => openMcpServerCatalogContentV1({ content: row.content, mode, material, predecessorHistory }));
                     if (opened.status !== 'opened') throw new Error('saved_secret_reference_catalog_incomplete');
                     catalogs.mcp = opened.catalog; revisions.mcp = row.revision; return;
                 }
@@ -204,7 +228,8 @@ export async function captureSavedSecretReferenceCatalogsInContext(context: Prof
                     if (row.status === 'absent') { revisions.acp = 'absent'; return; }
                     if (row.status === 'deleted') { catalogs.acp = null; revisions.acp = row.revision; return; }
                     if (row.status !== 'present') throw new Error('saved_secret_reference_catalog_unavailable');
-                    const opened = openAcpCatalogContentV1({ content: row.content, mode, material });
+                    const opened = await history.open({ kind: ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, mode, content: row.content },
+                        predecessorHistory => openAcpCatalogContentV1({ content: row.content, mode, material, predecessorHistory }));
                     storedContents.acp = row.content;
                     if (opened.status !== 'opened') throw new Error('saved_secret_reference_catalog_incomplete');
                     catalogs.acp = opened.record; revisions.acp = row.revision; return;
@@ -214,7 +239,8 @@ export async function captureSavedSecretReferenceCatalogsInContext(context: Prof
                     if (row.status === 'absent') { revisions.providerConnections = 'absent'; return; }
                     if (row.status === 'deleted') { catalogs.providerConnections = null; revisions.providerConnections = row.revision; return; }
                     if (row.status !== 'present') throw new Error('saved_secret_reference_catalog_unavailable');
-                    const opened = openProviderConnectionsContentV1({ content: row.content, mode, material });
+                    const opened = await history.open({ kind: PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1, mode, content: row.content },
+                        predecessorHistory => openProviderConnectionsContentV1({ content: row.content, mode, material, predecessorHistory }));
                     storedContents.providerConnections = row.content;
                     if (opened.status !== 'opened') throw new Error('saved_secret_reference_catalog_incomplete');
                     catalogs.providerConnections = opened.catalog; revisions.providerConnections = row.revision; return;
@@ -226,7 +252,8 @@ export async function captureSavedSecretReferenceCatalogsInContext(context: Prof
                     if (row.status === 'absent') { revisions[key] = 'absent'; return; }
                     if (row.status === 'deleted') { catalogs[key] = null; revisions[key] = row.revision; return; }
                     if (row.status !== 'present') throw new Error('saved_secret_reference_catalog_unavailable');
-                    const opened = openConnectedAccountCatalogContentV1({ key: domainKey, content: row.content, mode, material });
+                    const opened = await history.open({ kind: connectedAccountCatalogCipherKindV1(domainKey), mode, content: row.content },
+                        predecessorHistory => openConnectedAccountCatalogContentV1({ key: domainKey, content: row.content, mode, material, predecessorHistory }));
                     storedContents[key] = row.content;
                     if (opened.status !== 'opened') throw new Error('saved_secret_reference_catalog_incomplete');
                     if (key === 'connectedConfigurations' && opened.record.key === 'configurations') catalogs.connectedConfigurations = opened.record.value;

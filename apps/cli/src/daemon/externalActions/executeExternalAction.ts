@@ -52,7 +52,7 @@ import { SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/acti
 import { SessionRunnerRuntimeRefreshActionInputV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
 import { projectExternalActionRequesterHttpAuthorization, resolveExternalActionAccountInvocationSurface,
   resolveExternalActionRootInvocationAuthority, withScopedExternalActionAuthorizationVerification } from '@/api/externalActionExecutionAuthorization';
-import { admitExternalActionRequesterInvocationAttributionV1, isManagedControllerCodecRootV1, isReviewedMachineSetupCodecV1, openManagedControllerActionCodecV1, openManagedCreationActionCodecV1,
+import { admitExternalActionRequesterInvocationAttributionV1, usesManagedControllerExternalActionCodecV1, openManagedControllerActionCodecV1, openManagedCreationActionCodecV1,
   type ExternalActionRequesterAccountContextPurposeV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ManagedMachinePolicyRequest } from '../startup/managedMachineActionAdapter';
@@ -424,11 +424,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   }
   let requesterContext: Awaited<ReturnType<PrepareExternalActionRequesterAccountContext>> = null;
   const managedControllerCodec = executionAuthorization?.success
-    && (executionAuthorization.data.binding.accountId !== executionAuthorization.data.binding.custodianAccountId
-      || executionAuthorization.data.binding.requesterOperationRead
-      || executionAuthorization.data.binding.telemetryCollectorCodec
-      || isReviewedMachineSetupCodecV1(executionAuthorization.data.binding))
-    && isManagedControllerCodecRootV1(executionAuthorization.data.binding);
+    && usesManagedControllerExternalActionCodecV1(executionAuthorization.data.binding);
   let envelopeCodecMaterial: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | null = null;
   let controllerInvocation: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').ExternalActionRequesterInvocationV1 | undefined;
   let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;

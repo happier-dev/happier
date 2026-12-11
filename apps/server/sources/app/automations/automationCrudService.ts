@@ -26,7 +26,8 @@ import { getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { publishDeletedWorkflowRunsFollowWakesInTx, readWorkflowRunsFollowAudienceInTx } from "@/app/session/follow/changes";
-import { acquireAccountEncryptionTransitionFenceInTx, type AccountEncryptionTransitionFenceResult } from "@/app/encryption/accountEncryptionTransition";
+import { acquireAccountEncryptionTransitionFenceInTx, type AccountEncryptionTransitionFenceResult, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
+import { AccountScopedWritePolicyChangedError, readAccountScopedTargetWritesRejectionInTx, readAccountScopedWritePolicyRejectionInTx, type AccountScopedWrite } from "@/app/encryption/accountScopedWritePolicy";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import {
     deriveAccountEncryptionCurrentnessFromRow,
@@ -81,6 +82,7 @@ import { assertAutomationAssignmentLiveness, automationAssignmentsMatch, replace
 import { admitAutomationDeploymentEnvironmentInTx, isEnvironmentControllerBoundEvent, admitAutomationDeploymentMutationInTx, lockAutomationDeploymentEnvironmentInTx } from './automationDeploymentEnvironment';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import { ensureAutomationScheduleCursorsTx } from "./automationRunQueueService";
+import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import { isPullRequestWatchDeadlineId, projectAutomationPullRequestWatches, writeAutomationPullRequestWatchDeadlineTx } from "./automationPullRequestWatch";
 import { applyAutomationEnabledTransitionTx, ensureAutomationEventCatalogStateTx } from "./automationEnabledTransition";
 export { ensureAutomationEventCatalogStateTx } from "./automationEnabledTransition";
@@ -207,6 +209,21 @@ function requestedLifecycleSourceScope(
     };
 }
 
+async function assertAutomationAccountCiphertextWriteInTx(
+    tx: Tx, accountId: string, fence: ReadyAccountEncryptionTransitionFence, write: AccountScopedWrite,
+): Promise<void> {
+    const refusal = await readAccountScopedWritePolicyRejectionInTx(tx, accountId, fence, write);
+    if (refusal) throw new AccountScopedWritePolicyChangedError(refusal.currentness);
+}
+
+function wakeDueScheduleAfterTemplateWriteTx(tx: Tx, existing: AutomationListItem, now: Date): void {
+    // A due cursor can remain parked when its previous template cannot be frozen into a Run.
+    if (existing.triggers.some(trigger => trigger.kind === "schedule" && trigger.enabled
+        && trigger.nextRunAt !== null && trigger.nextRunAt <= now)) {
+        afterTx(tx, emitAutomationScheduleWake);
+    }
+}
+
 async function assertAutomationTemplateMatchesCurrentAccountModeTx(
     tx: Tx,
     params: Readonly<{
@@ -214,24 +231,23 @@ async function assertAutomationTemplateMatchesCurrentAccountModeTx(
         targetType: AutomationLegacyTargetType;
         templateCiphertext: string;
         legacyTemplateEnvelopeAdmission?: AutomationLegacyTemplateEnvelopeAdmission;
-        accountFence?: Extract<AccountEncryptionTransitionFenceResult, { status: "ready" }>;
+        accountFence: ReadyAccountEncryptionTransitionFence;
+        retainsExistingTemplate?: boolean;
     }>,
 ): Promise<"e2ee" | "plain"> {
-    const fence = params.accountFence
-        ?? await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
-    if (fence.status === "account_not_found") {
-        throw new Error("Account not found");
-    }
-    if (fence.status === "account_inconsistent") {
-        throw new Error("Account encryption state is inconsistent");
-    }
+    const fence = params.accountFence;
     const accountMode = fence.account.currentness.encryptionMode;
-    assertAutomationTemplateEnvelopeForAccountMode(
+    const envelope = assertAutomationTemplateEnvelopeForAccountMode(
         params.templateCiphertext,
         accountMode,
         params.targetType,
         params.legacyTemplateEnvelopeAdmission,
     );
+    if (!params.retainsExistingTemplate && "payloadCiphertext" in envelope) {
+        await assertAutomationAccountCiphertextWriteInTx(tx, params.accountId, fence, {
+            kind: "automation_template_payload", ciphertext: envelope.payloadCiphertext,
+        });
+    }
     return accountMode;
 }
 
@@ -320,6 +336,11 @@ async function normalizeCurrentAutomationDefinitionWriteTx(params: Readonly<{
         const previous = params.existing && parseAutomationStoredDefinitionExecutionRecipeV1(params.existing.templateCiphertext);
         const changed = !previous || previous.kind !== "available"
             || !pluginJsonValuesEqual(previous.recipe, { ...serialized.recipe, templateVersion: previous.recipe.templateVersion });
+        if (changed && serialized.recipe.template.t === "encrypted") {
+            await assertAutomationAccountCiphertextWriteInTx(params.tx, params.accountId, fence, {
+                kind: "automation_template_payload", ciphertext: serialized.recipe.template.c,
+            });
+        }
         return { changed, targetType: automationRunExecutionTargetTypeV1(serialized.recipe.target), deploymentEnvironmentId: null, deploymentPreviewRole: null,
             templateCiphertext: changed ? serialized.serialized : params.existing!.templateCiphertext,
             managedTarget: { managedTargetIndexed: true, managedTargetHomeId: null, managedTargetManagedId: null },
@@ -351,6 +372,11 @@ async function normalizeCurrentAutomationDefinitionWriteTx(params: Readonly<{
     const previous = params.existing && parseAutomationStoredWorkflowDefinitionRecipeV2(params.existing.templateCiphertext);
     const changed = !previous || previous.kind !== "available"
         || !pluginJsonValuesEqual(previous.recipe, { ...serialized.recipe, templateVersion: previous.recipe.templateVersion });
+    if (changed && serialized.recipe.workflow.t === "encrypted") {
+        await assertAutomationAccountCiphertextWriteInTx(params.tx, params.accountId, fence, {
+            kind: "automation_template_payload", ciphertext: serialized.recipe.workflow.c,
+        });
+    }
     return {
         changed,
         targetType: null,
@@ -1782,8 +1808,9 @@ function assertAutomationRunTransitionTargetForMode(
         kind: "run";
     }>["target"],
     mode: "plain" | "e2ee",
+    writes: AccountScopedWrite[],
 ): void {
-    assertAutomationRunStoredContentForAccountMode({ row, mode, content });
+    assertAutomationRunStoredContentForAccountMode({ row, mode, content, writes });
 }
 
 function isAutomationTransitionInvalidContentError(error: unknown): boolean {
@@ -2068,6 +2095,7 @@ type AutomationAccountEncryptionTransitionValidatedDefinition = Readonly<{
         triggerRevision: number;
         sourceEnvelope: string;
         targetEnvelope: string;
+        targetCiphertext: string | null;
     }>[];
 }>;
 
@@ -2084,6 +2112,7 @@ type AutomationAccountEncryptionTransitionValidatedWorkflowInvocation = Readonly
 }>;
 
 type AutomationAccountEncryptionTransitionValidatedStageBatch = Readonly<{
+    writes: readonly AccountScopedWrite[];
     definitions: readonly AutomationAccountEncryptionTransitionValidatedDefinition[];
     runs: readonly AutomationAccountEncryptionTransitionValidatedRun[];
     workflowInvocations:
@@ -2231,6 +2260,7 @@ function validateAutomationTriggerDefinitionTransitionTargets(params: Readonly<{
             triggerRevision: trigger.revision,
             sourceEnvelope: trigger.definitionEnvelope,
             targetEnvelope: target.envelope,
+            targetCiphertext: targetValidation.envelope.t === "encrypted" ? targetValidation.envelope.c : null,
         };
     });
 }
@@ -2361,6 +2391,7 @@ async function validateAutomationAccountEncryptionTransitionStageBatchInTx(
         return { status: "migration_incomplete" };
     }
     try {
+        const writes: AccountScopedWrite[] = [];
         const validatedDefinitions: AutomationAccountEncryptionTransitionValidatedDefinition[] = [];
         for (const item of definitions) {
             const row = definitionsById.get(item.automationId);
@@ -2401,6 +2432,7 @@ async function validateAutomationAccountEncryptionTransitionStageBatchInTx(
                     sourceMode: params.fromMode,
                     targetMode: params.toMode,
                 });
+            collectAutomationMigrationDefinitionWrites(writes, target, targetTriggerDefinitionEnvelopes);
             validatedDefinitions.push({
                 row,
                 item,
@@ -2420,6 +2452,7 @@ async function validateAutomationAccountEncryptionTransitionStageBatchInTx(
                 row,
                 item.target,
                 params.toMode,
+                writes,
             );
             validatedRuns.push({ row, item });
         }
@@ -2444,6 +2477,7 @@ async function validateAutomationAccountEncryptionTransitionStageBatchInTx(
         return {
             status: "validated",
             batch: {
+                writes,
                 definitions: validatedDefinitions,
                 runs: validatedRuns,
                 workflowInvocations: validatedWorkflowInvocations,
@@ -2498,6 +2532,9 @@ export async function applyAutomationAccountEncryptionTransitionStageInTx(
     }
     const validated = await validateAutomationAccountEncryptionTransitionStageBatchInTx(params);
     if (validated.status !== "validated") return validated;
+    if (await readAccountScopedTargetWritesRejectionInTx(params.tx, params.accountId, params.toMode, validated.batch.writes, accountFence)) {
+        return { status: "invalid_content" };
+    }
     for (const candidate of validated.batch.definitions) {
         const updated = await params.tx.automation.updateMany({
             where: {
@@ -3002,8 +3039,8 @@ function assertAutomationReplyHandoffStoredEnvelopeForAccountMode(params: Readon
     raw: string | null;
     mode: "plain" | "e2ee";
     allowLegacyResultSource?: boolean;
-}>): void {
-    if (params.raw === null) return;
+}>): string | null {
+    if (params.raw === null) return null;
     let envelope: unknown;
     try {
         envelope = JSON.parse(params.raw);
@@ -3022,13 +3059,14 @@ function assertAutomationReplyHandoffStoredEnvelopeForAccountMode(params: Readon
         && params.content === "result"
         && params.allowLegacyResultSource === true
     ) {
-        return;
+        return null;
     }
     if (validation.kind !== "available") {
         throw new AutomationValidationError(
             "Run private-content envelope does not match the Account mode",
         );
     }
+    return validation.envelope.t === "encrypted" ? validation.envelope.c : null;
 }
 
 function assertAutomationRunLegacySummarySource(
@@ -3085,6 +3123,7 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
     content: AutomationAccountEncryptionMigrationRunStoredContent;
     /** Persisted source validation only; new transition targets retain canonical admission. */
     allowLegacyResultSource?: boolean;
+    writes?: AccountScopedWrite[];
 }>): void {
     const isWorkflowRun = params.row.workflowCustodyState !== null;
     if (
@@ -3176,6 +3215,9 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
                 "Run evidence envelope does not match the Account mode",
             );
         }
+        if (outer.envelope.t === "encrypted") {
+            params.writes?.push({ kind: "automation_trigger_evidence", ciphertext: outer.envelope.c });
+        }
         if (evidenceMode === "e2ee") {
             if (
                 params.content.occurrenceEvidenceEqualityTag === null
@@ -3250,6 +3292,9 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
                 "Workflow definition envelope does not match the Account mode",
             );
         }
+        if (executionInput.envelope.t === "encrypted") {
+            params.writes?.push({ kind: "automation_template_payload", ciphertext: executionInput.envelope.c });
+        }
         const baseBinding = {
             v: 1 as const,
             accountId: params.row.accountId,
@@ -3276,11 +3321,12 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
                 binding: { ...baseBinding, purpose: "final_result" },
             });
         }
-        assertAutomationReplyHandoffStoredEnvelopeForAccountMode({
+        const replyContext = assertAutomationReplyHandoffStoredEnvelopeForAccountMode({
             content: "replyContext",
             raw: params.content.replyContextEnvelope,
             mode: params.mode,
         });
+        if (replyContext !== null) params.writes?.push({ kind: "automation_conversation_reply_context", ciphertext: replyContext });
         const failureDetail = params.content.failureDetailEnvelope === null
             ? null
             : validateAutomationRunFailureDetailEnvelopeOuterForMode({
@@ -3292,6 +3338,9 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
                 "Run failure detail does not match the Account mode",
             );
         }
+        if (failureDetail?.envelope.t === "encrypted") {
+            params.writes?.push({ kind: "automation_run_failure_detail", ciphertext: failureDetail.envelope.c });
+        }
         return;
     }
 
@@ -3300,7 +3349,7 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
     }
 
     try {
-        assertAutomationExecutionInputEnvelopeOuterForMode({
+        const executionInput = assertAutomationExecutionInputEnvelopeOuterForMode({
             raw: params.content.executionInputEnvelope,
             mode: params.mode,
             retainedV2OriginKind: cause.kind === "manual"
@@ -3309,6 +3358,12 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
                     ? "scheduled"
                     : undefined,
         });
+        if (executionInput?.templateCiphertext) {
+            params.writes?.push({ kind: "automation_template_payload", ciphertext: executionInput.templateCiphertext });
+        }
+        if (executionInput?.evidenceCiphertext) {
+            params.writes?.push({ kind: "automation_trigger_evidence", ciphertext: executionInput.evidenceCiphertext });
+        }
     } catch (error) {
         if (error instanceof AutomationStoredContentReadError) {
             throw new AutomationValidationError(
@@ -3317,17 +3372,19 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
         }
         throw error;
     }
-    assertAutomationReplyHandoffStoredEnvelopeForAccountMode({
+    const result = assertAutomationReplyHandoffStoredEnvelopeForAccountMode({
         content: "result",
         raw: params.content.resultEnvelope,
         mode: params.mode,
         allowLegacyResultSource: params.allowLegacyResultSource,
     });
-    assertAutomationReplyHandoffStoredEnvelopeForAccountMode({
+    if (result !== null) params.writes?.push({ kind: "automation_run_result", ciphertext: result });
+    const replyContext = assertAutomationReplyHandoffStoredEnvelopeForAccountMode({
         content: "replyContext",
         raw: params.content.replyContextEnvelope,
         mode: params.mode,
     });
+    if (replyContext !== null) params.writes?.push({ kind: "automation_conversation_reply_context", ciphertext: replyContext });
     if (params.content.failureDetailEnvelope !== null) {
         const failureDetail = validateAutomationRunFailureDetailEnvelopeOuterForMode({
             raw: params.content.failureDetailEnvelope,
@@ -3337,6 +3394,9 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
             throw new AutomationValidationError(
                 "Run failure detail does not match the Account mode",
             );
+        }
+        if (failureDetail.envelope.t === "encrypted") {
+            params.writes?.push({ kind: "automation_run_failure_detail", ciphertext: failureDetail.envelope.c });
         }
     }
 }
@@ -3395,8 +3455,24 @@ type AutomationMigrationTemplateClassification =
     }>
     | Readonly<{
         kind: "legacy";
+        encryptedCiphertext: string | null;
         legacyTemplateEnvelopeAdmission?: AutomationLegacyTemplateEnvelopeAdmission;
     }>;
+
+function collectAutomationMigrationDefinitionWrites(
+    writes: AccountScopedWrite[],
+    template: AutomationMigrationTemplateClassification,
+    triggerDefinitions: AutomationAccountEncryptionTransitionValidatedDefinition["targetTriggerDefinitionEnvelopes"],
+): void {
+    const envelope = template.kind === "strict" ? template.recipe.template
+        : template.kind === "workflow" ? template.recipe.workflow : null;
+    const ciphertext = template.kind === "legacy" ? template.encryptedCiphertext
+        : envelope?.t === "encrypted" ? envelope.c : null;
+    if (ciphertext !== null) writes.push({ kind: "automation_template_payload", ciphertext });
+    for (const trigger of triggerDefinitions) {
+        if (trigger.targetCiphertext !== null) writes.push({ kind: "automation_trigger_definition", ciphertext: trigger.targetCiphertext });
+    }
+}
 
 /** Definitions have no occurrence evidence; that immutable fact belongs only to Runs. */
 function assertStrictAutomationDefinitionMigrationRecipe(
@@ -3502,13 +3578,14 @@ function classifyAutomationMigrationTemplate(params: Readonly<{
         row: params.row,
         templateCiphertext: params.templateCiphertext,
     });
-    assertAutomationTemplateEnvelopeForAccountMode(
+    const envelope = assertAutomationTemplateEnvelopeForAccountMode(
         params.templateCiphertext,
         params.toMode,
         params.row.targetType,
         legacyTemplateEnvelopeAdmission,
     );
-    return { kind: "legacy", legacyTemplateEnvelopeAdmission };
+    return { kind: "legacy", legacyTemplateEnvelopeAdmission,
+        encryptedCiphertext: "payloadCiphertext" in envelope ? envelope.payloadCiphertext : null };
 }
 
 function assertAutomationMigrationSourcePreserved(params: Readonly<{
@@ -3816,6 +3893,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         }
         workflowInvocationsByRunId.set(row.id, invocations);
     }
+    const writes: AccountScopedWrite[] = [];
     try {
         const sourceMode = requiresSourceMode
             ? await readAutomationMigrationSourceModeInTx(params.tx, params.accountId)
@@ -3850,15 +3928,11 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                             template.legacyTemplateEnvelopeAdmission?.existingSessionId,
                     } : {}),
             });
-            targetTriggerDefinitionsById.set(
-                row.id,
-                validateAutomationTriggerDefinitionMigrationCandidate({
-                    row,
-                    item,
-                    sourceMode: sourceMode!,
-                    toMode: params.toMode,
-                }),
-            );
+            const targetTriggerDefinitions = validateAutomationTriggerDefinitionMigrationCandidate({
+                row, item, sourceMode: sourceMode!, toMode: params.toMode,
+            });
+            targetTriggerDefinitionsById.set(row.id, targetTriggerDefinitions);
+            collectAutomationMigrationDefinitionWrites(writes, template, targetTriggerDefinitions);
         }
         if (runRows.length > 0) {
             for (const row of runRows) {
@@ -3881,6 +3955,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                     row,
                     mode: params.toMode,
                     content: targetContent,
+                    writes,
                 });
                 const workflow = item.workflow;
                 if (workflow) {
@@ -3900,6 +3975,9 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         throw error;
     }
 
+    if (await readAccountScopedTargetWritesRejectionInTx(params.tx, params.accountId, params.toMode, writes, accountFence)) {
+        return { status: "invalid_content" };
+    }
     for (const row of rows) {
         const item = templatesById.get(row.id)!;
         const updated = await params.tx.automation.updateMany({
@@ -4544,6 +4622,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
     input: AutomationTriggerDefinitionInput;
     serverIdentityId: string | null;
     accountCurrentness?: AutomationAccountCurrentnessWitnessV1;
+    accountFence: ReadyAccountEncryptionTransitionFence;
     now: Date;
     existing?: AutomationTriggerItem | null;
     newbornSession?: AutomationSessionBirthContext;
@@ -4551,6 +4630,11 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
     assertAutomationTriggerKindsForDefinition(params.automation, [params.input.kind]);
     if (isPullRequestWatchDeadlineId(params.triggerId)) {
         throw new AutomationValidationError("Trigger identity is reserved for a PR watch deadline");
+    }
+    if ("triggerDefinitionEnvelope" in params.input && params.input.triggerDefinitionEnvelope?.t === "encrypted") {
+        await assertAutomationAccountCiphertextWriteInTx(params.tx, params.accountId, params.accountFence, {
+            kind: "automation_trigger_definition", ciphertext: params.input.triggerDefinitionEnvelope.c,
+        });
     }
     const isPullRequest = params.input.kind === "prComment" || params.input.kind === "ciFailed";
     const deadline = isPullRequest ? params.input.deadline : undefined;
@@ -5232,6 +5316,9 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
         ...requestedLifecycleSourceScope(triggerInputs.map(item => item.trigger), params.input.scopeSessionId),
         machineIds: (params.input.assignments ?? []).map(assignment => assignment.machineId),
     }, hasRunLifecycleTrigger ? { intent: "exclusive" } : undefined);
+    const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
+    if (accountFence.status === "account_not_found") throw new Error("Account not found");
+    if (accountFence.status === "account_inconsistent") throw new Error("Account encryption state is inconsistent");
     let currentDefinition: CurrentAutomationDefinitionWrite | null = null;
     let legacyDefinition: Readonly<{
         targetType: AutomationLegacyTargetType;
@@ -5249,6 +5336,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             observationOnly: params.input.observationOnly,
             cloudDataView: params.input.cloudDataView,
             expectedTemplateVersion: 1,
+            accountFence,
         });
     } else {
         legacyDefinition = {
@@ -5256,6 +5344,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             templateCiphertext: params.input.templateCiphertext,
             accountMode: await assertAutomationTemplateMatchesCurrentAccountModeTx(tx, {
                 accountId: params.accountId,
+                accountFence,
                 targetType: params.input.targetType,
                 templateCiphertext: params.input.templateCiphertext,
                 legacyTemplateEnvelopeAdmission:
@@ -5407,6 +5496,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             triggerRevision: 0,
             input,
             serverIdentityId: params.serverIdentityId ?? null,
+            accountFence,
             ...(currentDefinition ? { accountCurrentness: currentDefinition.accountCurrentness } : {}),
             newbornSession: params.newbornSession,
             now,
@@ -5652,7 +5742,7 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
             }
             return migrateLegacyAutomationSessionSelectionsTx(tx, { automation: existing,
                 migrations: params.sessionLifecycleMigrations, serverId,
-                mode: accountFence.account.currentness.encryptionMode });
+                accountFence });
         }
 
         const legacyInput = isAutomationCurrentPatchInput(params.input)
@@ -5788,6 +5878,7 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
                 legacyTemplateEnvelopeAdmission:
                     effectiveLegacyTemplateEnvelopeAdmission,
                 accountFence,
+                retainsExistingTemplate: effectiveTemplateCiphertext === existing.templateCiphertext,
             });
         } else if (!currentDefinition) {
             assertRetainedLegacyAutomationTemplateForAccountMode(existing, accountMode);
@@ -6030,6 +6121,7 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
                 now,
                 ...(presetPoolSelections ? { presetPoolSelections } : {}),
             });
+            if (templateSemanticsWritten) wakeDueScheduleAfterTemplateWriteTx(tx, existing, now);
         }
 
         const enabledTransitionMutatedTriggers = (!existing.enabled && effectiveEnabled
@@ -6461,6 +6553,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                     input: item.trigger,
                     serverIdentityId,
                     accountCurrentness,
+                    accountFence,
                     now,
                 });
                 await tx.automationTrigger.create({
@@ -6491,6 +6584,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                     input: { ...item.trigger, enabled: nextEnabled },
                     serverIdentityId,
                     accountCurrentness,
+                    accountFence,
                     now,
                     existing: trigger,
                 });
@@ -6522,6 +6616,11 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 }
                 if (trigger.kind === "runLifecycle" && !trigger.enabled && nextEnabled) {
                     await validateAutomationRunLifecycleSourceTx(tx, params.accountId, decodeAutomationRunLifecycleConfiguration(trigger));
+                }
+                if (item.triggerDefinitionEnvelope?.t === "encrypted") {
+                    await assertAutomationAccountCiphertextWriteInTx(tx, params.accountId, accountFence, {
+                        kind: "automation_trigger_definition", ciphertext: item.triggerDefinitionEnvelope.c,
+                    });
                 }
                 if (trigger.kind === 'action' && automationTriggerHasPrivateDefinition(trigger)) {
                     Object.assign(data, await resealAutomationActionTriggerWriteInTx({ tx,
@@ -6603,6 +6702,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
         if (params.input.enabled) {
             await ensureAutomationScheduleCursorsTx({ tx, automationId: existing.id, now,
                 ...(presetPoolSelections ? { presetPoolSelections } : {}) });
+            if (currentDefinition?.changed) wakeDueScheduleAfterTemplateWriteTx(tx, existing, now);
         }
         if (existing.cloudSiteId !== null || existing.cloudDataViewId !== null) {
             await invalidateCloudAutomationRunsInTx(tx, {
@@ -6677,6 +6777,7 @@ export async function createAutomationTrigger(params: AutomationCrudPoolPrefligh
             triggerRevision: 0,
             input: params.trigger,
             serverIdentityId,
+            accountFence: preflight.accountFence,
             now,
         });
         await tx.automationTrigger.create({
@@ -6838,6 +6939,7 @@ export async function updateAutomationTrigger(params: AutomationCrudPoolPrefligh
                 triggerRevision: nextRevision,
                 input,
                 serverIdentityId,
+                accountFence,
                 now,
                 existing,
             });
@@ -6871,6 +6973,11 @@ export async function updateAutomationTrigger(params: AutomationCrudPoolPrefligh
                 updatedAt: now,
                 ...(!resolvedNextEnabled ? { nextRunAt: null } : {}),
             };
+            if (params.triggerDefinitionEnvelope?.t === "encrypted") {
+                await assertAutomationAccountCiphertextWriteInTx(tx, params.accountId, accountFence, {
+                    kind: "automation_trigger_definition", ciphertext: params.triggerDefinitionEnvelope.c,
+                });
+            }
             if (existing.kind === 'action' && automationTriggerHasPrivateDefinition(existing)) {
                 Object.assign(data, await resealAutomationActionTriggerWriteInTx({ tx,
                     accountId: params.accountId, authentication: params.authentication,
@@ -7349,6 +7456,7 @@ export async function runAutomationNow(params: {
             ...(params.recipeFeaturePolicy ? { recipeFeaturePolicy: params.recipeFeaturePolicy } : {}),
         });
         if (admitted.kind === "ineligible") {
+            if (admitted.writePolicyRefusal) throw new AccountScopedWritePolicyChangedError(admitted.writePolicyRefusal.currentness);
             if (admitted.reason === "automationNotFound") return null;
             if (admitted.reason === "automationDisabled") throw new AutomationDisabledError();
             if (admitted.reason === "target_unavailable" || admitted.reason === "seo_crawl_definition_changed"

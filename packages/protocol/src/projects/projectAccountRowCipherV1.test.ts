@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { createProjectAccountRowCipherV1 } from './projectAccountRowCipherV1.js';
 import {
     ProjectAccountRowListResponseV1Schema,
@@ -10,6 +11,20 @@ import {
 import { computeWorkspaceSyncPolicyDigest, getWorkspaceSyncWorkerCopyV1 } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 
 describe('Project Account row cipher admission', () => {
+    it('seals to the admitted current frame with root-only Account custody', () => {
+        const key = { kind: 'project-organization' as const, serverId: 'home', projectKey: 'project' };
+        const payload = { key, value: { pinned: true } };
+        const options = { mode: 'e2ee' as const,
+            material: { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(7) },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 }),
+            randomBytes: (length: number) => new Uint8Array(length).fill(9),
+        };
+        const cipher = createProjectAccountRowCipherV1(options);
+        const content = cipher.seal(payload);
+        expect(content).toMatchObject({ t: 'encrypted', c: expect.stringMatching(/^pqc2:/) });
+        expect(cipher.open(key, content)).toEqual(payload);
+    });
+
     it('opens retained unknown copy provenance as ordinary Sync through closed row read responses without admitting new writes', () => {
         const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
         const relationship = { v: 1 as const, relationshipId: 'retained-link', controllerMachineId: 'controller',
@@ -58,7 +73,7 @@ describe('Project Account row cipher admission', () => {
     });
 
     it('refuses unavailable E2EE material before an empty census can be treated as absence', () => {
-        expect(() => createProjectAccountRowCipherV1({ mode: 'e2ee', material: null,
+        expect(() => createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: null,
             randomBytes: () => { throw new Error('No encryption may be attempted'); } }))
             .toThrow();
     });

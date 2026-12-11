@@ -4,7 +4,7 @@ import { getRandomBytes } from '@/api/encryption';
 import { createAutomationAccountEncryptionMaterialSnapshotV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import type { StoredCredentials } from '@/persistence';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -29,7 +29,7 @@ describe('preparing the installed first Workflow Run', () => {
     const firstSetting = { defaultApprovalProfileId: null };
     const seal = (kind: 'automation_template_payload' | 'automation_trigger_evidence' | 'automation_trigger_definition',
       payload: unknown) => JSON.stringify({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor', kind, material: material.material, payload, randomBytes: getRandomBytes,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind, material: material.material, payload, randomBytes: getRandomBytes,
       }) });
     const policy = { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowEnvironmentVariables: false };
     const allowLists = { ...DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, allowedRoleIds: ['worker-role'] };

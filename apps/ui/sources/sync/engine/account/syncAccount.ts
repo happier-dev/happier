@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { Platform } from 'react-native';
 import { readAccountNameFromLegacyProfileV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { AccountModeDowngradeUnverifiedError, admitReportedAccountMode } from '@happier-dev/sync-client';
@@ -840,7 +839,7 @@ export async function registerPushTokenIfAvailable(params: {
                     }).catch(() => null);
                     const remoteAlertsEnabled = featureSnapshot?.status === 'ready'
                         && readServerEnabledBit(featureSnapshot.features, 'sessions.following') === true;
-                    const pushHomeIdentity = pqcWriterActivationEnabled && featureSnapshot?.status === 'ready'
+                    const pushHomeIdentity = featureSnapshot?.status === 'ready'
                         ? featureSnapshot.serverIdentityId
                         : null;
                     if (!remoteAlertsEnabled && !pushHomeIdentity) {

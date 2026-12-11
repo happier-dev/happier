@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import { act, createMachineFixture, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
@@ -242,7 +243,7 @@ async function healthCheckDetail(id: string, enabled = true, encryption?: Readon
     return AutomationDefinitionDetailSchema.parse({ ...summaryInput, managedTarget: null, targetType: null, existingSessionId: null,
         observationOnly: { kind: 'observationOnly', templateVersion: summary.templateVersion },
         triggers: [{ ...trigger, triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
-            ...(encryption ? { mode: 'e2ee' as const, writeRule: 'predecessor' as const, material: { type: 'legacy' as const, secret: encryption.secret },
+            ...(encryption ? { mode: 'e2ee' as const, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy' as const, secret: encryption.secret },
                 randomBytes: (length: number) => new Uint8Array(length).fill(3) } : { mode: 'plain' as const }),
             binding: { v: 1, automationId: summary.id, triggerId: trigger.id, triggerRevision: trigger.revision,
                 triggerKind: 'pluginEvent', eventRef: trigger.eventRef, sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(trigger.sourceSelectorId) },
@@ -564,7 +565,7 @@ it.each(['plain', 'e2ee'] as const)('reads saved Check definitions through their
         if (trigger.kind !== 'pluginEvent') throw new Error('Expected Event fixture');
         return { ...row, name: 'Workflow triggers', triggers: [{ ...trigger, eventRef,
             triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
-                ...(mode === 'e2ee' ? { mode, writeRule: 'predecessor' as const, material: { type: 'legacy' as const, secret },
+                ...(mode === 'e2ee' ? { mode, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy' as const, secret },
                     randomBytes: (length: number) => new Uint8Array(length).fill(4) } : { mode }),
                 binding: { v: 1, automationId: row.id, triggerId: trigger.id, triggerRevision: trigger.revision, triggerKind: 'pluginEvent', eventRef,
                     sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(trigger.sourceSelectorId) },

@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import tweetnacl from "tweetnacl";
 
 import {
+    admitAccountWritePolicy,
     AutomationTriggerIdSchema,
     createAccountScopedCryptoMaterialSnapshotV1,
     sealAutomationTriggerDefinitionStoredEnvelopeV1,
@@ -289,7 +290,7 @@ describe("Automation conversation target verification database boundary", () => 
         const definition = { kind: 'prComment' as const, pullRequest: { repository: 'private-owner/private-repository', number: 17 } };
         const envelope = mode === 'plain'
             ? sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode, binding, definition })
-            : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode, writeRule: 'predecessor', material,
+            : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material,
                 randomBytes: (length) => new Uint8Array(length).fill(17), binding, definition });
         await db.automation.update({ where: { id: binding.automationId }, data: { scopeSessionId: ref.sessionId } });
         await db.automationTrigger.create({ data: { id: ref.triggerId, automationId: binding.automationId,

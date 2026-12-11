@@ -8,7 +8,6 @@ import {
     serializePrivateLabelStoredV1,
     validatePrivateLabelStoredForModeV1,
 } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { prepareSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { TeamGroupLabelProjectionV1 } from '@happier-dev/protocol/teams';
 import {
@@ -138,14 +137,13 @@ async function sealTeamGroupNameToCurrentAudienceInTx(params: Readonly<{
         ...(params.ownerAccountId === undefined ? {} : { ownerAccountId: params.ownerAccountId }),
         teamIds: [params.teamId],
     });
-    if (recipients.length === 0 || (!pqcWriterActivationEnabled
-        && recipients.some((recipient) => recipient.readiness.status !== 'available'))) {
+    if (recipients.length === 0) {
         return { kind: 'recipient_unavailable' };
     }
     const dataKey = tweetnacl.randomBytes(tweetnacl.secretbox.keyLength);
     try {
         const prepared = [];
-        if (pqcWriterActivationEnabled) {
+        {
             for (const { signedXWingRecipient } of recipients) {
                 // The in-transaction Home census verifies this proof against the Account row.
                 prepared.push(await sealAccountRecipientDataKey({
@@ -155,10 +153,6 @@ async function sealTeamGroupNameToCurrentAudienceInTx(params: Readonly<{
                     purpose: 'private-label', dataKey, randomBytes: tweetnacl.randomBytes,
                 }));
             }
-        } else {
-            prepared.push(...prepareSavedSecretResourceRecipientEnvelopesV1({
-                recipients, resourceDataKey: dataKey, randomBytes: tweetnacl.randomBytes,
-            }));
         }
         if (prepared.length !== recipients.length) return { kind: 'recipient_unavailable' };
         return {

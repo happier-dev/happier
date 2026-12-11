@@ -301,7 +301,7 @@ function refresh(reason: "definitionStale" | "observationTargetChanged"):
 function ineligibleAdmissionResult(
     reason: AutomationRunAdmissionIneligibleReason,
 ): AutomationEventAdmitItemResultV1 {
-    if (reason === "triggerRevisionMismatch") return refresh("definitionStale");
+    if (reason === "triggerRevisionMismatch" || reason === "account_scoped_write_policy_changed") return refresh("definitionStale");
     if (reason === "triggerKindMismatch") return refresh("observationTargetChanged");
     if (reason === "noEnabledAssignment") return blocked("noEnabledAssignment");
     const managedReason = ManagedRefusalCodeV1Schema.safeParse(reason);
@@ -859,7 +859,8 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             tx,
             params.accountId, "exclusive",
         );
-        if (!matchesAutomationAccountContentIdentityAtFence(accountFence, params.hostEvidence.accountCurrentness)) {
+        if (accountFence.status !== "ready"
+            || !matchesAutomationAccountContentIdentityAtFence(accountFence, params.hostEvidence.accountCurrentness)) {
             return AutomationEventAdmitHttpResultV1Schema.parse({
                 results: Array.from(results, (item) => item ?? blocked("temporarilyUnavailable")),
                 continuation: stoppedContinuation("accountUnavailable"),
@@ -1137,6 +1138,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
         const admissions = await admitAutomationRunsTx({
             tx,
             accountId: params.accountId,
+            accountFence,
             presetPoolSelections: params.presetPoolSelections,
             preloadedTriggers,
             knownAbsentOccurrences: true,
@@ -1399,6 +1401,7 @@ async function admitVerifiedWebhookIngressEventInTx(params: Readonly<{
         const admissions = await admitAutomationRunsTx({
             tx,
             accountId,
+            accountFence,
             preloadedTriggers,
             knownAbsentOccurrences: true,
             admissions: missing.map((item) => ({
@@ -1771,6 +1774,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         const admissions = await admitAutomationRunsTx({
             tx,
             accountId,
+            accountFence,
             preloadedTriggers,
             knownAbsentOccurrences: true,
             admissions: admissibleCandidates.map((candidate) => ({
@@ -2042,7 +2046,8 @@ export async function admitAutomationEventV1(
             tx,
             params.accountId, "exclusive",
         );
-        if (!matchesAutomationAccountContentIdentityAtFence(accountFence, hostEvidence.accountCurrentness)) {
+        if (accountFence.status !== "ready"
+            || !matchesAutomationAccountContentIdentityAtFence(accountFence, hostEvidence.accountCurrentness)) {
             return assertAllResults(
                 Array.from(results, (item) => item ?? blocked("temporarilyUnavailable")),
                 stoppedContinuation("accountUnavailable"),
@@ -2422,6 +2427,7 @@ export async function admitAutomationEventV1(
         const admissions = admissibleCandidates.length === 0 ? [] : await admitAutomationRunsTx({
             tx,
             accountId: params.accountId,
+            accountFence,
             presetPoolSelections,
             preloadedTriggers,
             knownAbsentOccurrences: true,

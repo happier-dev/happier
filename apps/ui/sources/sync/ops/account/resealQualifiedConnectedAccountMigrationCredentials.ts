@@ -3,7 +3,7 @@ import { ConnectedServiceCredentialRecordV1Schema } from '@happier-dev/protocol/
 import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { openQualifiedConnectedAccountContentEnvelope, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AccountEncryptionMigrateConnectedServicesDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 import type { QualifiedConnectedAccountConfigurationSnapshotV4, QualifiedConnectedAccountCredentialSnapshotV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
@@ -77,6 +77,7 @@ function sealTargetEnvelope(params: Readonly<{
   kind: 'credential' | 'configuration';
   toMode: 'plain' | 'e2ee';
   material: AccountScopedCryptoMaterial;
+  writePolicy: AdmittedAccountWritePolicy;
   payload: unknown;
   randomBytes(length: number): Uint8Array;
 }>) {
@@ -91,6 +92,7 @@ function sealTargetEnvelope(params: Readonly<{
         kind: params.kind,
         accountMode: 'e2ee',
         material: params.material,
+        writePolicy: params.writePolicy,
         payload: params.payload,
         randomBytes: params.randomBytes,
       });
@@ -105,6 +107,7 @@ export async function resealQualifiedConnectedAccountMigrationCredentials(
   params: Readonly<{
     toMode: 'plain' | 'e2ee';
     material: AccountScopedCryptoMaterial;
+    writePolicy: AdmittedAccountWritePolicy;
     accounts: readonly QualifiedConnectedAccountProfileV4[];
     fetchCredential(
       ref: QualifiedConnectedAccountRef,
@@ -202,6 +205,7 @@ export async function resealQualifiedConnectedAccountMigrationCredentials(
         kind: 'configuration',
         toMode: params.toMode,
         material: params.material,
+        writePolicy: params.writePolicy,
         payload: openSourceEnvelope({
           kind: 'configuration',
           sourceMode,
@@ -222,6 +226,7 @@ export async function resealQualifiedConnectedAccountMigrationCredentials(
         kind: 'credential',
         toMode: params.toMode,
         material: params.material,
+        writePolicy: params.writePolicy,
         payload: replacementPlaintext,
         randomBytes: params.randomBytes,
       }),

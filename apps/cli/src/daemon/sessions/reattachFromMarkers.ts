@@ -13,7 +13,8 @@ import {
 } from '@/agent/catalog/resolution';
 import {
   buildSessionRunnerRespawnDescriptorV1FromSpawnOptions,
-  buildSpawnSessionOptionsFromRespawnDescriptorV1,
+  resolveSessionRunnerRespawnAccountContent,
+  restoreSpawnSessionOptionsFromRespawnDescriptor,
   type SessionRunnerRespawnDescriptorV1,
   SessionRunnerRespawnDescriptorV1Schema,
 } from '../processSupervision/sessionRunnerRespawnDescriptor';
@@ -151,13 +152,13 @@ function parseRecoveredRespawnDescriptor(respawn: unknown): SessionRunnerRespawn
   return parsedRespawn.success ? parsedRespawn.data : null;
 }
 
-function buildRecoveredRespawnDescriptor(params: Readonly<{
+async function buildRecoveredRespawnDescriptor(params: Readonly<{
   spawnOptions?: SpawnSessionOptions;
   parsedRespawnDescriptor: SessionRunnerRespawnDescriptorV1 | null;
   credentials?: StoredCredentials | null;
   deviceLocalSecretStorage?: DeviceLocalSecretStorage;
   vendorResumeId?: string | null;
-}>): SessionRunnerRespawnDescriptorV1 | null {
+}>): Promise<SessionRunnerRespawnDescriptorV1 | null> {
   const {
     spawnOptions,
     parsedRespawnDescriptor,
@@ -165,9 +166,12 @@ function buildRecoveredRespawnDescriptor(params: Readonly<{
     deviceLocalSecretStorage,
     vendorResumeId,
   } = params;
+  const accountContent = spawnOptions && !parsedRespawnDescriptor?.sealedEnvironmentVariables
+    ? await resolveSessionRunnerRespawnAccountContent(spawnOptions, credentials, deviceLocalSecretStorage)
+    : undefined;
   const rebuiltRespawn = spawnOptions
     ? buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(spawnOptions, {
-        encryptionMaterial: credentials?.encryption ?? undefined,
+        ...(accountContent ? { accountContent } : {}),
         ...(deviceLocalSecretStorage ? { deviceLocalSecretStorage } : {}),
         ...(vendorResumeId ? { vendorResumeId } : {}),
       })
@@ -199,18 +203,18 @@ function buildRecoveredRespawnDescriptor(params: Readonly<{
       : rebuiltRespawn;
 }
 
-function restoreSpawnOptionsFromRespawnDescriptor(params: Readonly<{
+async function restoreSpawnOptionsFromRespawnDescriptor(params: Readonly<{
   parsedRespawnDescriptor: SessionRunnerRespawnDescriptorV1 | null;
   credentials?: StoredCredentials | null;
   deviceLocalSecretStorage?: DeviceLocalSecretStorage;
-}>): SpawnSessionOptions | undefined {
+}>): Promise<SpawnSessionOptions | undefined> {
   const { parsedRespawnDescriptor, credentials, deviceLocalSecretStorage } = params;
   if (!parsedRespawnDescriptor) {
     return undefined;
   }
   try {
-    return buildSpawnSessionOptionsFromRespawnDescriptorV1(parsedRespawnDescriptor, {
-      encryptionMaterial: credentials?.encryption ?? undefined,
+    return await restoreSpawnSessionOptionsFromRespawnDescriptor(parsedRespawnDescriptor, {
+      credentials,
       ...(deviceLocalSecretStorage ? { deviceLocalSecretStorage } : {}),
     });
   } catch {
@@ -395,7 +399,7 @@ async function recoverMarkerlessDaemonSpawnedSessions(params: Readonly<{
       ...processInfo,
       cwd: incompleteMarker?.cwd,
     });
-    const respawnSpawnOptions = restoreSpawnOptionsFromRespawnDescriptor({
+    const respawnSpawnOptions = await restoreSpawnOptionsFromRespawnDescriptor({
       parsedRespawnDescriptor,
       credentials,
       deviceLocalSecretStorage,
@@ -507,7 +511,7 @@ async function recoverMarkerlessDaemonSpawnedSessions(params: Readonly<{
         : {}),
     });
 
-    const respawn = buildRecoveredRespawnDescriptor({
+    const respawn = await buildRecoveredRespawnDescriptor({
       spawnOptions,
       parsedRespawnDescriptor,
       credentials,
@@ -689,11 +693,11 @@ export async function reattachTrackedSessionsFromMarkers(params: Readonly<{
         // The runner ended (its crash, or this daemon's predecessor's death) but its Agent is
         // still held: an adoptable Agent is a known state for the respawn owner, not a dead host.
         if (heldAgent && marker.startedBy === 'daemon' && sessionId && await probeHeldAgent(heldAgent, { acceptExitedTail: true })) {
-          const restored = restoreMarkerSpawnOptions({
+          const restored = await restoreMarkerSpawnOptions({
             marker,
             ...(marker.processCommand ? { command: marker.processCommand } : {}),
             ...(deviceLocalSecretStorage ? { deviceLocalSecretStorage } : {}),
-            ...(credentials?.encryption ? { encryptionMaterial: credentials.encryption } : {}),
+            credentials,
           });
           heldAgentRespawnCandidates.push(buildTrackedSessionFromMarker({
             marker,
@@ -772,7 +776,7 @@ export async function reattachTrackedSessionsFromMarkers(params: Readonly<{
       const identity = observedIdentities.get(pid);
       if (identity) processIdentityByPid.set(pid, identity);
     }
-    const { adopted } = adoptSessionsFromMarkers({
+    const { adopted } = await adoptSessionsFromMarkers({
       markers: aliveMarkers,
       happyProcesses: happyProcessesForReattach,
       trackedSessionsByKey,

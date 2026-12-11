@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
     afterAll,
     afterEach,
@@ -58,6 +59,8 @@ import {
     writeQualifiedProviderAccountUsageRecord,
     writeLegacyConnectedServiceQuotaCompatibilityRecord,
 } from "./usageRepository";
+
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 const service = Object.freeze({
     pluginId: "example.connected-accounts",
@@ -135,7 +138,7 @@ describe("qualified Connected Account usage stored identity", () => {
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
         expect(await writeQualifiedProviderAccountUsageRecord({ ...base, status: 'unavailable',
             ...(encrypted ? { payloadMode: 'sealed_account_scoped_v1' as const,
-                sealedPayload: sealProviderAccountUsageSnapshot({ material, snapshot, randomBytes: length => new Uint8Array(length).fill(3) }) }
+                sealedPayload: sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, material, snapshot, randomBytes: length => new Uint8Array(length).fill(3) }) }
                 : { snapshot }),
         })).toMatchObject({ sourceOutcome: { status: 'linked' } });
         expect(await db.providerAccountUsageRecord.findUnique({
@@ -233,7 +236,7 @@ describe("qualified Connected Account usage stored identity", () => {
             const { snapshot: _snapshot, ...base } = write;
             return await writeQualifiedProviderAccountUsageRecord({ ...base, status, materialFingerprint: fingerprint,
                 ...(encrypted ? { payloadMode: 'sealed_account_scoped_v1' as const,
-                    sealedPayload: sealProviderAccountUsageSnapshot({ material, snapshot, randomBytes: length => new Uint8Array(length).fill(3) }) }
+                    sealedPayload: sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, material, snapshot, randomBytes: length => new Uint8Array(length).fill(3) }) }
                     : { snapshot }),
             });
         };
@@ -278,7 +281,7 @@ describe("qualified Connected Account usage stored identity", () => {
             const { snapshot: _snapshot, ...base } = write;
             return await writeQualifiedProviderAccountUsageRecord({ ...base, status, fetchedAt: snapshot.fetchedAtMs,
                 ...(encrypted ? { payloadMode: 'sealed_account_scoped_v1' as const,
-                    sealedPayload: sealProviderAccountUsageSnapshot({ material, snapshot, randomBytes: length => new Uint8Array(length).fill(3) }) }
+                    sealedPayload: sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, material, snapshot, randomBytes: length => new Uint8Array(length).fill(3) }) }
                     : { snapshot }),
             });
         };
@@ -456,7 +459,7 @@ describe("qualified Connected Account usage stored identity", () => {
                     expectedConfigurationRevision: null, recordId: snapshot.recordId, recordKey, status: 'ok',
                     fetchedAt, staleAfterMs: snapshot.staleAfterMs,
                     ...(encrypted ? { payloadMode: 'sealed_account_scoped_v1',
-                        sealedPayload: sealProviderAccountUsageSnapshot({ material, snapshot, randomBytes: length => new Uint8Array(length).fill(3) }) }
+                        sealedPayload: sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, material, snapshot, randomBytes: length => new Uint8Array(length).fill(3) }) }
                         : { payloadMode: 'plain_json_v1', snapshot }),
                 } });
                 expect(response.statusCode, response.body).toBe(200);

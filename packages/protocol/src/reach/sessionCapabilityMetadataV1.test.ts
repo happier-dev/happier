@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 import { SessionCapabilitySelectionAuthoringV1Schema } from './sessionCapabilitySelectionV1.js';
 import {
@@ -86,7 +87,7 @@ describe('session capability metadata codec', () => {
         expect(SessionOwnerMetadataV1Schema.parse(owner.ownerMetadata)).toEqual(owner.ownerMetadata);
         const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(17) };
         const envelope = mode === 'plain' ? createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata)
-            : sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: owner.ownerMetadata, material,
+            : sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata: owner.ownerMetadata, material,
                 randomBytes: length => new Uint8Array(length).fill(7) });
         expect(SessionOwnerMetadataEnvelopeV1Schema.parse(envelope)).toEqual(envelope);
         const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: mode, envelope, material: mode === 'plain' ? null : material });

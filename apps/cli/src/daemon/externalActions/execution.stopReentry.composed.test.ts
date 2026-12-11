@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios, { AxiosHeaders } from 'axios';
 import nacl from 'tweetnacl';
 import { spawn } from 'node:child_process';
@@ -75,7 +76,7 @@ it.each(['explicit_stop', 'lifecycle_control'] as const)('settles one requester 
     }
     return resolveApiSessionSocketDefaultAck(event, payload);
   } }));
-  const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+  const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
     metadata: { machineId: 'machine', path: h.cwd, hostPid: tracked.pid, hostProcessStartTimeMs: tracked.processStartTimeMs }, agentState: null });
   const raw = createSessionRecordFixture({ id: h.sessionId, active: true, encryptionMode: 'plain', metadataLayoutVersion: 1,
     machineId: 'machine', share: null, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,

@@ -1,5 +1,6 @@
 import {
   PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, ProviderConnectionsContentV1Schema, StoredProviderConnectionsContentV1Schema,
+  PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1,
   assertProviderConnectionsContentForModeV1, listProviderConnectionsCatalogSavedSecretRefsV1, parseProviderConnectionsMigrationContentV1,
   type ProviderConnectionsRowMutationV1, type StoredProviderConnectionsContentV1,
 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -7,8 +8,12 @@ import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import type { Tx } from '@/storage/inTx';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { validateAccountSettingsVersionAtPublicationInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
-import { mutateReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowInSnapshot,
-  type ReservedAccountScopedKvRowDomain } from '@/app/kv/reservedAccountScopedKvRow';
+import {
+  mutateReservedAccountScopedKvRowInTx,
+  projectEncryptedReservedAccountScopedKvWrite,
+  readReservedAccountScopedKvRowInSnapshot,
+  type ReservedAccountScopedKvRowDomain,
+} from '@/app/kv/reservedAccountScopedKvRow';
 import { validateSavedSecretResourceReferencesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -39,6 +44,7 @@ export const providerConnectionsRowDomain: ReservedAccountScopedKvRowDomain<Stor
   parseStoredEnvelope(value) { const parsed = StoredProviderConnectionsContentV1Schema.safeParse(value); return parsed.success ? parsed.data : null; },
   parseCandidateEnvelope(value) { const parsed = ProviderConnectionsContentV1Schema.safeParse(value); return parsed.success ? parsed.data : null; },
   assertEnvelopeForMode: assertProviderConnectionsContentForModeV1,
+  readAccountScopedCiphertext: projectEncryptedReservedAccountScopedKvWrite(PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1),
 };
 
 export function markProviderConnectionsRowChangedInTx(tx: Tx, input: Readonly<{ accountId: string; revision: number }>): ReturnType<typeof markAccountChanged> {

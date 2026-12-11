@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import { createAccountKvCipher, openAccountKvJsonRow } from './accountKvCipher.js';
-import { deriveAccountMachineKeyFromRecoverySecret } from './accountScopedCipher.js';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from './accountScopedCipher.js';
 import { decodeBase64, encodeBase64 } from './base64.js';
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from './sessionDataKeyBundleWebCrypto.js';
 import { legacyAccountKvVectors } from './fixtures/accountKvLegacyV0.js';
@@ -12,8 +12,9 @@ const dataKeyCipher = (key: Uint8Array) => ({
   seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
   open: (encoded: string) => openSessionDataKeyBundleV0(decodeBase64(encoded), key),
 });
-const legacy = () => createAccountKvCipher({ mode: 'e2ee', material: { type: 'legacy', secret }, dataKeyCipher });
-const paired = () => createAccountKvCipher({ mode: 'e2ee', material: { type: 'dataKey', machineKey }, dataKeyCipher });
+const predecessor = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+const legacy = () => createAccountKvCipher({ mode: 'e2ee', material: { type: 'legacy', secret }, dataKeyCipher, writePolicy: predecessor });
+const paired = () => createAccountKvCipher({ mode: 'e2ee', material: { type: 'dataKey', machineKey }, dataKeyCipher, writePolicy: predecessor });
 const envelope = (value: unknown) => encodeBase64(new TextEncoder().encode(JSON.stringify(value)));
 
 describe('raw Account-KV canonical cipher', () => {
@@ -34,9 +35,9 @@ describe('raw Account-KV canonical cipher', () => {
       legacyContentKey: machineKey,
     };
     const stale = createAccountKvCipher({ mode: 'e2ee', material: rotated,
-      accountScopedWriteV2At: null, dataKeyCipher });
+      writePolicy: predecessor, dataKeyCipher });
     const current = createAccountKvCipher({ mode: 'e2ee', material: rotated,
-      accountScopedWriteV2At: 1, dataKeyCipher });
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), dataKeyCipher });
     expect(await current.open(await legacy().seal(value))).toEqual({ value });
     const ciphertext = await current.sealEncrypted(value);
     expect(await current.open(ciphertext)).toEqual({ value });

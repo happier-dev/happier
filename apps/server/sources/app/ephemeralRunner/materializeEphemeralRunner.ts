@@ -1,5 +1,4 @@
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { verifyEd25519Signature } from '@happier-dev/protocol/crypto/ed25519';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
@@ -42,6 +41,7 @@ import { prepareNewbornSessionLifecyclePoolSelections, type SessionLifecyclePool
 import { readRunnerBrokerReadinessProjectionInTx } from "@/app/teams/credentials/runnerBrokerReadinessAuthorization";
 import {
     readRunnerCreatorCurrentnessInTx,
+    isRunnerCreatorVerifierCiphertextAllowed,
     reconcileRunnerActivationCurrentnessInTx,
 } from "./activationCurrentness";
 import {
@@ -318,7 +318,8 @@ export async function materializeEphemeralRunner(params: Readonly<{
                 }
             } else {
                 const binding = request.machine.runnerContentKeyBinding;
-                if (binding === null || isPlainMachineDataKeyMarker(request.machine.dataEncryptionKey)) {
+                if (binding === null || isPlainMachineDataKeyMarker(request.machine.dataEncryptionKey)
+                    || !isRunnerCreatorVerifierCiphertextAllowed(current, binding.creatorVerifierFactCiphertext)) {
                     return { status: "conflict", reason: "encryption_mismatch" };
                 }
                 const verified = verifyRunnerMachineContentKeyBindingV1({
@@ -344,7 +345,7 @@ export async function materializeEphemeralRunner(params: Readonly<{
             }
 
             let runnerBirthAdmission: RunnerBirthRecipientAdmission | undefined;
-            const protectedBirth = pqcWriterActivationEnabled && current.endpointFactsRecipient.mode === 'e2ee';
+            const protectedBirth = current.endpointFactsRecipient.mode === 'e2ee';
             if (protectedBirth) {
                 const admission = request.accountRecipientAdmission;
                 const sessionDataKey = request.session.dataEncryptionKey;

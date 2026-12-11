@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -125,7 +126,7 @@ describe('daemon native Realtime input admission', () => {
     let currentAction: (() => Promise<boolean>) | undefined;
     const delivered: unknown[] = [];
     const credentials = { token: 'native-daemon-token', encryption: null } as const;
-    const ownerMetadata = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+    const ownerMetadata = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
       storedContentMode: 'plain', metadata: createTestMetadata({ machineId: 'guest' }), agentState: null });
     // Home reads and notification delivery are the genuine external boundaries.
     const home = vi.spyOn(axios, 'get').mockImplementation(async url => {

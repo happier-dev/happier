@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import type tweetnacl from 'tweetnacl';
@@ -21,6 +22,7 @@ const definition = { v: 1 as const, enabled: true, filter: normalizeSessionListF
 const receiver = { kind: 'account' as const };
 const row = { ruleId: 'rule', receiver, version: 1,
   sources: [{ sourceSessionId: 'current-source', delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1 }], content: sealSessionFollowRuleContentV1({
+  writePolicy: admitAccountWritePolicy({ mode: 'plain' }),
   ruleId: 'rule', receiver, definition, mode: 'plain', material: null }) };
 
 describe('Account Follow rule cache', () => {
@@ -120,6 +122,7 @@ describe('Account Follow rule cache', () => {
     let rules: SessionFollowRuleV1[] = Array.from({ length: 20 }, (_, index) => {
       const ruleId = `rule-${index}`;
       return { ...row, ruleId, receiver: sessionReceiver, content: sealSessionFollowRuleContentV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         ruleId, receiver: sessionReceiver, definition, mode: 'e2ee', material }) };
     });
     let invalidate: (change?: Readonly<{ full: boolean }>) => void = () => {};
@@ -148,7 +151,7 @@ describe('Account Follow rule cache', () => {
       expect(decrypt).toHaveBeenCalledTimes(0);
       const editedDefinition = { ...definition, enabled: false };
       rules = rules.map((rule, index) => index !== 0 ? rule : { ...rule, version: rule.version + 1,
-        content: sealSessionFollowRuleContentV1({ ruleId: rule.ruleId, receiver: sessionReceiver,
+        content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ruleId: rule.ruleId, receiver: sessionReceiver,
           definition: editedDefinition, mode: 'e2ee', material }) });
       expect(await cache.read({ refresh: true })).toMatchObject({
         status: 'available', rules: [{ definition: editedDefinition }, ...rules.slice(1).map(() => ({ definition }))] });
@@ -173,7 +176,7 @@ describe('Account Follow rule cache', () => {
   it('reads fresh receiver progress separately and reloads absent rule configuration only after invalidation', async () => {
     const receiverSessionId = 'receiver';
     const sessionRule = { ...row, receiver: { kind: 'session' as const, sessionId: receiverSessionId },
-      content: sealSessionFollowRuleContentV1({ ruleId: row.ruleId,
+      content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), ruleId: row.ruleId,
         receiver: { kind: 'session', sessionId: receiverSessionId }, definition, mode: 'plain', material: null }) };
     let rules: SessionFollowRuleV1[] = [row];
     let available = true;
@@ -529,7 +532,7 @@ describe('Account Follow rule cache', () => {
 
   it('does not reinterpret missing E2EE material or a mismatched mode as an empty rule set', async () => {
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(4) };
-    const encrypted = { ...row, content: sealSessionFollowRuleContentV1({ ruleId: row.ruleId, receiver,
+    const encrypted = { ...row, content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ruleId: row.ruleId, receiver,
       definition, mode: 'e2ee', material }) };
     const cache = createSessionFollowRuleCache({ signal: new AbortController().signal, isCurrent: () => true,
       subscribeInvalidation: () => () => {}, read: async () => ({ mode: 'e2ee', material: null, rules: [encrypted] }) });
@@ -541,6 +544,7 @@ describe('Account Follow rule cache', () => {
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(4) };
     const sessionReceiver = { kind: 'session' as const, sessionId: 'receiver' };
     const encrypted = { ...row, receiver: sessionReceiver, content: sealSessionFollowRuleContentV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       ruleId: row.ruleId, receiver: sessionReceiver, definition, mode: 'e2ee', material }) };
     let available = true;
     const cache = createSessionFollowRuleCache({ signal: new AbortController().signal, isCurrent: () => true,

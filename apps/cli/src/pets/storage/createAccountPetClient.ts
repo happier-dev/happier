@@ -1,15 +1,12 @@
-import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
-import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { randomBytes } from 'node:crypto';
 
-import { assertAccountScopedLegacyWriteMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountPetCreateResponseV1Schema } from '@happier-dev/protocol/pets/accountLibrary';
 import { validateAccountPetCreateRequestV1 } from '@happier-dev/protocol/pets/accountPetCreateValidation';
-import { openAccountPetStoredEntryForModeV1, sealAccountPetPackageV1, type AccountPetEntryOpenModeV1 } from '@happier-dev/protocol/pets/accountPetEncryptionV1';
+import { createAccountPetLibraryReaderV1, sealAccountPetPackageV1 } from '@happier-dev/protocol/pets/accountPetEncryptionV1';
 import type { AccountPetCreateRequestV1, AccountPetCreateResponseV1 } from '@happier-dev/protocol';
 
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
+import { resolveCliAccountContentStorageWithPredecessorHome } from '@/api/client/accountKvJsonTransport';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { inspectPetAtlasForAccountUpload } from '../validation/validatePetAtlas';
@@ -33,22 +30,15 @@ async function resolveAccountPetWriteMode(input: Readonly<{
   serverUrl: string;
   fetcher: AccountPetFetch;
   headers: Record<string, string>;
-}>): Promise<AccountPetEntryOpenModeV1 | null> {
-  const mode = await readAccountEncryptionModeOnce({
-    credentials: input.credentials,
-    usage: 'fresh-authority',
-    request: async () => {
-      const response = await input.fetcher(buildServerUrl(input.serverUrl, ACCOUNT_ENCRYPTION_PATH), { method: 'GET', headers: input.headers });
-      return { status: response.status, data: await response.json().catch(() => null) };
-    },
+}>) {
+  const get = async (path: string) => {
+    const response = await input.fetcher(buildServerUrl(input.serverUrl, path), { method: 'GET', headers: input.headers });
+    return { status: response.status, data: await response.json().catch(() => null) };
+  };
+  return await resolveCliAccountContentStorageWithPredecessorHome({
+    token: input.credentials.token, credentials: input.credentials, serverBaseUrl: input.serverUrl,
+    request: () => get(`${ACCOUNT_ENCRYPTION_PATH}/currentness`), requestMode: () => get(ACCOUNT_ENCRYPTION_PATH),
   });
-  if (mode.kind !== 'resolved') return null;
-  if (mode.mode === 'plain') return { mode: 'plain' };
-  if (!hasUsableAccountSettingsEncryptionMaterial(input.credentials)) return null;
-  const material = resolveCliAccountScopedPredecessorMaterial(input.credentials);
-  if (!material) return null;
-  assertAccountScopedLegacyWriteMaterial(material);
-  return { mode: 'e2ee', material };
 }
 
 export async function createAccountPetViaActiveServer(
@@ -70,7 +60,7 @@ export async function createAccountPetViaActiveServer(
     Authorization: `Bearer ${credentials.token}`,
   };
 
-  let account: AccountPetEntryOpenModeV1 | null;
+  let account: Awaited<ReturnType<typeof resolveAccountPetWriteMode>> | null;
   try {
     account = await resolveAccountPetWriteMode({ credentials, serverUrl, fetcher, headers });
   } catch {
@@ -80,10 +70,11 @@ export async function createAccountPetViaActiveServer(
 
   let body: unknown = request;
   if (account.mode === 'e2ee') {
+    if (!account.material) return failure('internal_error', 'Account encryption mode or material is unavailable.');
     // The Home sees only ciphertext for an E2EE Account, so the package is admitted here first.
     const validated = await validateAccountPetCreateRequestV1(request, { inspectAtlas: inspectPetAtlasForAccountUpload });
     if (!validated.ok) return failure('invalid_request', `Account pet package is invalid (${validated.reason}).`);
-    const sealed = sealAccountPetPackageV1({ validated, material: account.material, randomBytes: length => new Uint8Array(randomBytes(length)) });
+    const sealed = sealAccountPetPackageV1({ validated, material: account.material, writePolicy: account.admittedWritePolicy, randomBytes: length => new Uint8Array(randomBytes(length)) });
     if (!sealed.ok) return failure('invalid_request', `Account pet package is invalid (${sealed.reason}).`);
     body = sealed.request;
   }
@@ -99,7 +90,13 @@ export async function createAccountPetViaActiveServer(
   if (!parsed.success) return failure('internal_error', 'Account pet upload response was invalid.');
   if (!parsed.data.ok) return parsed.data;
   // Importers receive the opened entry; an unopenable sealed response never becomes plaintext.
-  const pet = openAccountPetStoredEntryForModeV1(parsed.data.pet, account);
-  if (!pet) return failure('internal_error', 'Account pet upload response could not be opened.');
-  return { ...parsed.data, pet };
+  const openMode = account.mode === 'plain' ? { mode: 'plain' as const }
+    : account.material ? { mode: 'e2ee' as const, material: account.material } : null;
+  if (!openMode) return failure('internal_error', 'Account pet upload response could not be opened.');
+  const reader = createAccountPetLibraryReaderV1(openMode, account.readPredecessorHistory);
+  try {
+    const pet = await reader.openEntry(parsed.data.pet);
+    if (!pet) return failure('internal_error', 'Account pet upload response could not be opened.');
+    return { ...parsed.data, pet };
+  } finally { reader.dispose(); }
 }

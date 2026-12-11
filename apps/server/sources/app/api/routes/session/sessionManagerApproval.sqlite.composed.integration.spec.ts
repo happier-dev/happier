@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
 import nacl from 'tweetnacl';
@@ -59,6 +60,7 @@ describe('manager approval replay through registered routes and SQLite', () => {
             accountId: account.id, tag: randomUUID(), encryptionMode: 'e2ee', metadataLayoutVersion: 1,
             metadata: JSON.stringify(SessionSharedMetadataV1Schema.parse({ v: 1 })),
             ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: encryption, ownerMetadata: { v: 1 }, randomBytes: length => new Uint8Array(length).fill(11),
             })),
         } });

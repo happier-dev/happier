@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -106,7 +107,7 @@ async function fixture(authorizedPurposes: readonly string[] = purposes, selecti
 
 function home(readCurrentness: () => Promise<void> = async () => {}) {
     const record = emptyConnectedAccountCatalogRecordV1('purposes');
-    const content = sealConnectedAccountCatalogContentV1({ mode: 'plain', material: null, record });
+    const content = sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record });
     vi.spyOn(axios, 'get').mockImplementation(async input => {
         const path = new URL(String(input)).pathname;
         if (path.endsWith('/currentness')) {

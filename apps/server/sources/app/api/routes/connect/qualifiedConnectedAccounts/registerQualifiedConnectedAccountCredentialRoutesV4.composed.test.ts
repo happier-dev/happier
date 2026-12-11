@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import Fastify, { type FastifyRequest } from "fastify";
 import {
     buildConnectedServiceCredentialRecord,
@@ -109,7 +110,7 @@ describe("qualified Connected Account V4 credential routes", () => {
             randomBytes: (length: number) => new Uint8Array(length) };
         const content = sealQualifiedConnectedAccountContentEnvelope(mode === 'plain'
             ? { ...sealing, accountMode: 'plain' }
-            : { ...sealing, accountMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(19) } });
+            : { writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ...sealing, accountMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(19) } });
         const created = await mutateQualifiedConnectedServiceCredential({ accountId: ownerId, ref,
             authenticationModeId: 'token', expectedCredentialRevision: null, content, metadata: { displayName: 'Stored identity', scopes: [] } });
         if (created.status !== 'written') throw new Error('Expected stored credential');

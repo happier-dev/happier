@@ -27,7 +27,7 @@ import * as credentialStorage from '@/persistence';
 import type { StoredCredentials } from '@/persistence';
 import { encodeBase64, encryptLegacy } from '@/api/encryption';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClientFixture,
   createSessionRecordFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
 import { configuration } from '@/configuration';
@@ -60,7 +60,7 @@ it.each(['credentialed_host', 'installed_daemon', 'requester_daemon', 'requester
   let row = createSessionRecordFixture({ id: sessionId, ownerAccountId: accountId, encryptionMode: mode,
     share: null, metadataLayoutVersion: 1, dataEncryptionKey: null,
     metadata: encryption ? encodeBase64(encryptLegacy(sharedMetadata, encryption.secret)) : JSON.stringify(sharedMetadata),
-    ownerMetadata: encryption ? sealSessionOwnerMetadataEnvelopeV1({ material: encryption, ownerMetadata: owner.ownerMetadata,
+    ownerMetadata: encryption ? sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: encryption, ownerMetadata: owner.ownerMetadata,
       randomBytes: length => new Uint8Array(length).fill(23) }) : createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata) });
   const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
   const installation = { version: 1 as const, installationId: 'template-installation', createdAt: 1,
@@ -93,7 +93,7 @@ it.each(['credentialed_host', 'installed_daemon', 'requester_daemon', 'requester
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
     if (path === '/v2/account/settings') return { status: 200, data: { content: encryption
-      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: encryption, payload: settings,
+      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material: encryption, payload: settings,
         randomBytes: length => new Uint8Array(length).fill(29) }) } : { t: 'plain', v: settings }, version: 1 } };
     if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: row } };
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };

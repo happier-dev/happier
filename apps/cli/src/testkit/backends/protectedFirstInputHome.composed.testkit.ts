@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { randomUUID } from 'node:crypto';
 import { expect, vi } from 'vitest';
@@ -43,7 +44,7 @@ export async function createProtectedFirstInputHomeHarness() {
             const localId = randomUUID();
             const token = `header.${Buffer.from(JSON.stringify({ sub: account.id })).toString('base64url')}.signature`;
             const metadata = createTestMetadata({ machineId, permissionMode: 'default', ...options.metadata });
-            const fields = buildSessionMetadataEnvelopeFields({ credentials: { token, encryption: null },
+            const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token, encryption: null },
                 accountEncryptionMode: 'plain', metadata, agentState: null, storedContentMode: 'plain' });
             await db.session.create({ data: { id: sessionId, accountId: account.id, tag: randomUUID(), encryptionMode: 'plain',
                 metadata: fields.sharedMetadata.ciphertext, metadataLayoutVersion: 1,

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios, { AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sealSessionOwnerMetadataEnvelopeV1, V2SessionByIdResponseSchema } from '@happier-dev/protocol';
@@ -30,7 +31,7 @@ describe('headless Session-open workspace targeting', () => {
     const ownerMetadata = { v: 1 as const, workspace: { path: '/owner/workspace', machineId: 'owner-machine' } };
     const rawSession = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1,
       share: null, metadata: JSON.stringify({ v: 1 }), ownerMetadata: scenario === 'missing' ? undefined : scenario === 'e2ee'
-        ? sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata, material: { type: 'dataKey', machineKey },
+        ? sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata, material: { type: 'dataKey', machineKey },
           randomBytes: (length) => new Uint8Array(length).fill(13) }) : { t: 'plain', v: ownerMetadata },
     });
     const sessionResponse = V2SessionByIdResponseSchema.parse({ session: rawSession });

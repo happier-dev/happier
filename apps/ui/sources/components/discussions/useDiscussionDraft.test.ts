@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
@@ -57,8 +58,7 @@ describe('useDiscussionDraft', () => {
             },
             list: async () => { throw new Error('A foreground draft does not need the Account draft list'); },
         };
-        const makeCipher = () => createSessionDraftCipher({ accountMode: 'e2ee',
-            accountCryptoMaterial: { type: 'dataKey', machineKey: new Uint8Array(32).fill(42) },
+        const makeCipher = () => createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('e2ee', { type: 'dataKey', machineKey: new Uint8Array(32).fill(42) }),
             getSessionContext: () => null, randomBytes: length => new Uint8Array(length) });
         const local = new Map<string, string>();
         const author = createSessionDraftRepository({ scope, transport, syncEnabled: true, cipher: makeCipher(),

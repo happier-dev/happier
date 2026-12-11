@@ -36,8 +36,6 @@ import { createSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedS
 import { accessSessionSecretGrantsInTx } from "@/app/session/secretGrants/sessionSecretGrants";
 import { readAutonomousExchangeSourceRoot } from "@/app/session/messages/readAutonomousExchangeSourceRoot";
 
-const pqcState = vi.hoisted(() => ({ enabled: false }));
-vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({ get pqcWriterActivationEnabled() { return pqcState.enabled; } }));
 
 function extractReturningClause(sql: string): string {
     const match = sql.match(/\bRETURNING\b([\s\S]*)$/i);
@@ -70,7 +68,7 @@ describe("W80-SERVER-ROUTES-SERVICES-P2: SQL batching & cost-contract suite (SQL
     }, 180_000);
 
     afterEach(async () => {
-        pqcState.enabled = false;
+
         observedStatements.length = 0;
         await closeTrackedApps();
         harness.resetEnv();
@@ -284,7 +282,7 @@ describe("W80-SERVER-ROUTES-SERVICES-P2: SQL batching & cost-contract suite (SQL
     });
 
     it("2. batches MachineSecretGrant inserts in accessSessionSecretGrantsInTx and eliminates wide RETURNING on updates", async () => {
-        pqcState.enabled = true;
+
         const account = await db.account.create({
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },

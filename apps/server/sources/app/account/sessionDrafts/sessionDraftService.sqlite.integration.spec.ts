@@ -1,5 +1,5 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
@@ -15,7 +15,10 @@ import {
     type SessionDraftAddressV2,
 } from '@happier-dev/protocol';
 
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+
 import { db } from '@/storage/db';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { eventRouter } from '@/app/events/connectionEventRouter';
 
@@ -176,6 +179,39 @@ describe('sessionDraftService (SQLite integration)', () => {
     });
 
     afterAll(async () => { emitEphemeral.mockRestore(); await harness.close(); });
+
+    it('keeps predecessor drafts readable but accepts only current Account draft writes after rotation', async () => {
+        const { id: accountId } = await db.account.create({
+            data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' },
+        });
+        const address = { kind: 'newSession' as const, draftId: mutationId };
+        const payload = plainContent(address).v;
+        const predecessorPolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+        const oldContent = {
+            t: 'encrypted' as const,
+            c: sealAccountScopedBlobCiphertext({ kind: 'account_session_draft_private_payload',
+                material: { type: 'dataKey', machineKey: randomBytes(32) }, payload, randomBytes,
+                writePolicy: predecessorPolicy }),
+        };
+        expect(await mutateSessionDraft({ accountId, address, expectedRevision: 'absent', content: oldContent }))
+            .toMatchObject({ status: 'updated', record: { revision: 0 } });
+        const activatedAt = new Date();
+        await db.account.update({ where: { id: accountId }, data: { accountScopedWriteV2At: activatedAt } });
+
+        expect(await readSessionDraft({ accountId, address })).toMatchObject({ record: { revision: 0, content: oldContent } });
+        expect(await mutateSessionDraft({ accountId, address, expectedRevision: 0, content: oldContent }))
+            .toMatchObject({ status: 'account_scoped_write_policy_changed' });
+        expect(await readSessionDraft({ accountId, address })).toMatchObject({ record: { revision: 0, content: oldContent } });
+
+        const currentContent = {
+            t: 'encrypted' as const,
+            c: sealAccountScopedBlobCiphertext({ kind: 'account_session_draft_private_payload',
+                material: { type: 'contentRoot', contentRoot: randomBytes(32) }, payload, randomBytes,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: activatedAt.getTime() }) }),
+        };
+        expect(await mutateSessionDraft({ accountId, address, expectedRevision: 0, content: currentContent }))
+            .toMatchObject({ status: 'updated', record: { revision: 1, content: currentContent } });
+    });
 
     it('pages only New Session draft rows when Home asks for that collection', async () => {
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' } });

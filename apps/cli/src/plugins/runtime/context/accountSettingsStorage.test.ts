@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
     accountSettingsParse,
     decryptSecretValueWithKeysV1,
@@ -199,7 +200,7 @@ describe('updateActivePluginAccountSettings', () => {
         });
         let settleUpdate!: (response: { success: true; version: number }) => void;
         const initialContent = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings',
             material: {
                 type: 'legacy',

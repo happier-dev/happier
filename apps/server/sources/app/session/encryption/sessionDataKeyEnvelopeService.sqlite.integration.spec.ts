@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -414,13 +415,13 @@ describe("Session data-key envelope collection (SQLite)", () => {
         const randomBytes = (length: number) => tweetnacl.randomBytes(length);
         const shared = await sealSessionSharedDisplayEnvelopeV1({ sessionMode: 'e2ee', display: display.shared,
             encryptPayload: async payload => encodeBase64(await sealSessionDataKeyBundleV0(payload, dataKey)) });
-        const privateDisplay = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', display: display.owner!, material, randomBytes });
+        const privateDisplay = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountMode: 'e2ee', display: display.owner!, material, randomBytes });
         if (!shared.ok || !privateDisplay.ok) throw new Error('Canonical same-DEK display producer failed');
         const displayProjectionV1 = JSON.stringify({ v: 1, metadataLayoutVersion: 1, sourceMetadataVersion: session.metadataVersion,
             shared: shared.envelope, owner: privateDisplay.envelope });
         await db.session.update({ where: { id: session.id }, data: {
             metadataLayoutVersion: 1, metadata: encodeBase64(await sealSessionDataKeyBundleV0(sharedMetadata, dataKey)),
-            ownerMetadata: JSON.stringify(sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata, material, randomBytes })),
+            ownerMetadata: JSON.stringify(sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata, material, randomBytes })),
             displayProjectionV1,
         } });
         const before = await db.session.findUniqueOrThrow({ where: { id: session.id } });

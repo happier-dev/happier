@@ -668,7 +668,7 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
       } },
     });
     if (!respawn) throw new Error('Missing Team runner descriptor');
-    const restored = restoreMarkerSpawnOptions({
+    const restored = await restoreMarkerSpawnOptions({
       marker: {
         trackingKey: h.tracked.trackingKey, happySessionId: h.sessionId, pid: h.tracked.pid,
         happyHomeDir: configuration.happyHomeDir, createdAt: timestamp, updatedAt: timestamp, respawn,

@@ -1,3 +1,4 @@
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import {
     CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1,
     ConnectedAccountCatalogRowMutationV1Schema,
@@ -33,7 +34,7 @@ export function createConnectedPurposeCatalogHttpBoundary(options: Readonly<{
     const material = options.material ?? null;
     let value = ConnectedPurposeCatalogV1Schema.parse(options.initialValue ?? { v: 1, bindings: [] });
     let revision = 1;
-    let content: ConnectedAccountCatalogRowMutationV1['content'] = sealConnectedAccountCatalogContentV1({ record: { key: 'purposes', value }, mode, material });
+    let content: ConnectedAccountCatalogRowMutationV1['content'] = sealConnectedAccountCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, record: { key: 'purposes', value }, mode, material });
     const writes: ConnectedAccountCatalogRowMutationV1[] = [];
     return {
         path,
@@ -41,7 +42,7 @@ export function createConnectedPurposeCatalogHttpBoundary(options: Readonly<{
         get value() { return value; },
         replace(next: ConnectedPurposeCatalogV1) {
             value = ConnectedPurposeCatalogV1Schema.parse(next);
-            content = sealConnectedAccountCatalogContentV1({ record: { key: 'purposes', value }, mode, material });
+            content = sealConnectedAccountCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, record: { key: 'purposes', value }, mode, material });
             revision += 1;
         },
         async handle(url: string | URL | Request, init?: RequestInit): Promise<Response | null> {

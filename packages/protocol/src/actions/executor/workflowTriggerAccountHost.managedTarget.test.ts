@@ -10,7 +10,7 @@ import type { WorkflowTriggerAutomationOperations } from './workflowTriggerActio
 
 const plain: AdmittedAutomationAccountEncryptionV1 = { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
 const encrypted: AdmittedAutomationAccountEncryptionV1 = { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-  writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
+  writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
 const randomBytes = (length: number) => new Uint8Array(length).fill(3);
 const target = { homeId: 'home-one', managedId: 'managed-one' };
 const managedDefinition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, inputs: [], blocks: [{
@@ -32,7 +32,7 @@ function fixture(encryption: AdmittedAutomationAccountEncryptionV1 = plain) {
       visibleTeamId,
       ...(managed ? { inlineDefinition: managedDefinition } : {}) };
     const workflow = isAvailableE2eeAutomationAccountEncryptionV1(encryption)
-      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload',
+      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'automation_template_payload',
         material: encryption.material.material, payload, randomBytes }) }
       : { t: 'plain', v: payload };
     const metadata = known ? { managedTarget: managed ? target : null } : {};

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyRequest } from 'fastify';
@@ -75,11 +76,11 @@ describe('Account personal Follow accepted progress (SQLite + HTTP)', () => {
             '../../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec');
         const context = mode === 'plain' ? { mode, ctx: null } as const
             : { mode, ctx: { encryptionKey: randomBytes(32), encryptionVariant: 'dataKey' as const } };
-        const content = sealSessionFollowRuleContentV1({ ruleId: 'first', receiver: { kind: 'account' },
+        const content = sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), ruleId: 'first', receiver: { kind: 'account' },
             mode, material: mode === 'e2ee' ? { type: 'dataKey', machineKey: keys.secretKey } : null,
             definition: { v: 1, enabled: true, filter: normalizeSessionListFilterV1(), policy: { preset: 'important' } } });
         const rule = async (ruleId: string) => {
-            const sealed = mode === 'plain' ? content : sealSessionFollowRuleContentV1({ ruleId, receiver: { kind: 'account' }, mode,
+            const sealed = mode === 'plain' ? content : sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), ruleId, receiver: { kind: 'account' }, mode,
                 material: { type: 'dataKey', machineKey: keys.secretKey },
                 definition: { v: 1, enabled: true, filter: normalizeSessionListFilterV1(), policy: { preset: 'important' } } });
             expect(await setAccountFollowRule({ accountId: account.id, ruleId, authentication,
@@ -110,7 +111,7 @@ describe('Account personal Follow accepted progress (SQLite + HTTP)', () => {
             const receiver = { kind: 'session' as const, sessionId: destination.id };
             const ruleId = randomUUID();
             expect(await setAccountFollowRule({ accountId: s.account.id, ruleId, authentication,
-                mutation: { receiver, expectedVersion: -1, content: sealSessionFollowRuleContentV1({ ruleId, receiver, mode,
+                mutation: { receiver, expectedVersion: -1, content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), ruleId, receiver, mode,
                     material: mode === 'e2ee' ? { type: 'dataKey', machineKey: s.keys.secretKey } : null,
                     definition: { v: 1, enabled: true, filter: normalizeSessionListFilterV1(), policy: { preset: 'important' } } }) } }))
                 .toMatchObject({ ok: true });

@@ -19,7 +19,6 @@ import type {
     MachineSetupPlanResultV1,
     MachineSetupSourceApplyV1,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { AccountEncryptionMaterialUnavailableError } from "@/sync/encryption/accountEncryptionMaterialUnavailable";
 import { MachineSetupSourceEntryV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import {
@@ -151,7 +150,7 @@ export async function captureManagedMachinePresetCustodyV1(params: Readonly<{
         try {
             accountKey = encryption.getContentPrivateKey().slice();
         } catch (error) {
-            if (!pqcWriterActivationEnabled || !(error instanceof AccountEncryptionMaterialUnavailableError)) throw error;
+            if (!(error instanceof AccountEncryptionMaterialUnavailableError)) throw error;
         }
         let disposed = false;
         const openDataKey = async (envelope: string, currentDataKeyOnly = false) => {
@@ -178,12 +177,7 @@ export async function captureManagedMachinePresetCustodyV1(params: Readonly<{
                 assertCurrent();
                 if (disposed) return null;
                 if (mode === 'plain') return openAdmittedManagedMachinePresetRecipientProjectionV1({ presetId, mode, projection });
-                if (pqcWriterActivationEnabled) {
-                    return openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, projection, openDataKey });
-                }
-                return accountKey ? openAdmittedManagedMachinePresetRecipientProjectionV1({
-                    presetId, mode, projection, accountId: params.account.accountId, accountKey,
-                }) : null;
+                return openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, projection, openDataKey });
             },
             openDataKey,
             openCurrentDataKey: (envelope: string) => openDataKey(envelope, true),

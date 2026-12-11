@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { logger } from '@/ui/logger';
@@ -125,7 +126,7 @@ describe('scoped Automation daemon admission', () => {
           ? { items: [], hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 } } : [] };
       if (path === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: ProfileRowsListResponseV1Schema.parse({
         status: 'listed', rows: [{ id: profile.id, revision: 1,
-          content: sealProfileRecordContentV1({ mode: 'plain', material: null, record: profile }) }],
+          content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record: profile }) }],
         nextCursor: null, complete: true, referenceGuardRevision: 1, transferControl: { status: 'absent' }, diagnostics: [],
       }) };
       if (path === `${PROFILE_ROWS_ROUTE_V1}/reference-guard`) return { status: 200, data: { status: 'ready', revision: 1 } };

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import 'fake-indexeddb/auto';
 import { createAuthoringMemoryHttpBoundary } from '@/dev/testkit/mocks/authoringMemoryHttp';
 import React from 'react';
@@ -2057,7 +2058,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const projectRows = createPlainProjectAccountRowListFixture({ workspaceRefs: [ref] });
     if (e2ee) {
       const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
-      const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(17) },
+      const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret: new Uint8Array(32).fill(17) },
         randomBytes: length => new Uint8Array(length).fill(9) });
       for (const row of projectRows.rows) {
         if (row.content?.t !== 'plain') throw new Error('Expected plain fixture payload before sealing');
@@ -2096,7 +2097,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
           await import('@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1');
         const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         return Response.json({ status: 'present', revision: 1, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-          writeRule: 'predecessor',
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
           kind: WORKSPACE_EXECUTION_CONFIG_ACCOUNT_SCOPED_BLOB_KIND_V1,
           material: { type: 'legacy', secret: new Uint8Array(32).fill(17) },
           payload: { rowId: buildWorkspaceExecutionConfigRowIdV1({ serverId: workspace.serverId, refId: workspace.workspaceId }), value },
@@ -2175,7 +2176,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: writer.contentDataKey,
           randomBytes: length => new Uint8Array(length).fill(3) })),
         metadata: await cipher.encryptRaw(JSON.parse(committed.metadata)),
-        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret },
           ownerMetadata: owner.ownerMetadata, randomBytes: length => new Uint8Array(length).fill(7) }),
       });
     }

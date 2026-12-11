@@ -162,7 +162,7 @@ describe('authenticated execution-run review host action', () => {
         const executeReviewComment = createCliReviewCommentActionExecutorFromCredentials({
           credentials: {
             token: params.account.token,
-            encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+            encryption: null,
           },
           resolvePrincipalSigningContext: async () => ({
             machineId: params.account.machineId,
@@ -245,7 +245,7 @@ describe('authenticated execution-run review host action', () => {
         ok: true,
         result: {
           status: 'failed',
-          failures: [{ errorCode: 'review_comment_encryption_mode_mismatch' }],
+          failures: [{ errorCode: 'review_comment_encryption_material_unavailable' }],
         },
       });
 

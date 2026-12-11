@@ -1,9 +1,10 @@
 import { z } from '../zodRuntimePolicy.js';
+import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { isAccountScopedBlobCiphertextForKind, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
-import { PROVIDER_ACCOUNT_USAGE_DAY_MS, ProviderAccountUsageRecordIdSchema } from './providerAccountUsagePrimitives.js';
+import { PROVIDER_ACCOUNT_USAGE_DAY_MS, ProviderAccountUsageReadErrorV1, ProviderAccountUsageRecordIdSchema } from './providerAccountUsagePrimitives.js';
 import { PackedProviderAccountUsageDaySummaryV1Schema, packProviderAccountUsageDaySummaryV1,
   unpackProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING } from './providerAccountUsageDaySummaryEncoding.js';
 import { ProviderAccountUsageDaySummaryV1Schema, matchesProviderAccountUsageDaySummaryIdentityV1, type ProviderAccountUsageDaySummaryV1 } from './providerAccountUsageDaySummaryModel.js';
@@ -138,15 +139,20 @@ export function computeProviderAccountUsageDaySummaryBasisDigest(payload: Stored
   ]);
 }
 
-export function sealProviderAccountUsageDaySummaryV1(input: Readonly<{ summary: ProviderAccountUsageDaySummaryV1; material: AccountScopedCryptoMaterial; randomBytes: (length: number) => Uint8Array }>) {
-  return { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_day_summary', material: input.material,
+export function sealProviderAccountUsageDaySummaryV1(input: Readonly<{ summary: ProviderAccountUsageDaySummaryV1; material: AccountScopedContentCryptoMaterial; writePolicy: AdmittedAccountWritePolicy; randomBytes: (length: number) => Uint8Array }>) {
+  return { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: input.writePolicy, kind: 'provider_account_usage_day_summary', material: input.material,
     payload: packProviderAccountUsageDaySummaryV1(ProviderAccountUsageDaySummaryV1Schema.parse(input.summary)), randomBytes: input.randomBytes }) };
 }
 export function openProviderAccountUsageDaySummaryV1(input: Readonly<{ recordId: string; dayStartAtMs: number; accountMode: 'plain' | 'e2ee';
-  material?: AccountScopedCryptoMaterial; content: z.infer<typeof ProviderAccountUsageDaySummaryContentV1Schema> }>): ProviderAccountUsageDaySummaryV1 {
+  material?: AccountScopedContentCryptoMaterial; predecessorHistory?: RecoverySelectedResealHistory | null; content: z.infer<typeof ProviderAccountUsageDaySummaryContentV1Schema> }>): ProviderAccountUsageDaySummaryV1 {
   if ((input.accountMode === 'plain') !== (input.content.t === 'plain')) throw new Error('provider_account_usage_summary_mode_mismatch');
   const opened = input.content.t === 'plain' ? input.content.v : input.material
-    ? openAccountScopedBlobCiphertext({ kind: 'provider_account_usage_day_summary', material: input.material, ciphertext: input.content.c })?.value : null;
+    ? openAccountScopedBlobCiphertext({ kind: 'provider_account_usage_day_summary', material: input.material,
+      predecessorHistory: input.predecessorHistory, ciphertext: input.content.c })?.value : null;
+  if (input.content.t === 'encrypted' && opened == null) {
+    throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable',
+      input.content.t === 'encrypted' && isAccountScopedBlobCiphertextForKind({ kind: 'provider_account_usage_day_summary', ciphertext: input.content.c }));
+  }
   const packed = PackedProviderAccountUsageDaySummaryV1Schema.safeParse(opened);
   const summary = packed.success ? packed.data : ProviderAccountUsageDaySummaryV1Schema.parse(opened);
   if (!matchesProviderAccountUsageDaySummaryIdentityV1(summary, input)) throw new Error('provider_account_usage_summary_identity_mismatch');

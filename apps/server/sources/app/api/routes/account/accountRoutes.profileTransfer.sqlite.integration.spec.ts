@@ -12,7 +12,7 @@ import { signAccountContentKeyBindingV1, createAccountEncryptionMigrateProofSign
     type AccountEncryptionMigrateUnsignedRequest } from '@happier-dev/protocol';
 import { sealProfileTransferContentV1, openProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { sealProfileRecordContentV1, type ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountEncryptionMigrationKeyFingerprints } from '@/app/encryption/accountEncryptionTransition';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import tweetnacl from 'tweetnacl';
@@ -380,12 +380,12 @@ describe('Account Profile transfer (SQLite)', () => {
         const keys = tweetnacl.box.keyPair();
         const material = { type: 'dataKey' as const, machineKey: keys.secretKey };
         const account = await db.account.create({ data: { encryptionMode: 'e2ee', settingsVersion: 5,
-            settings: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: { profiles: [] }, randomBytes: tweetnacl.randomBytes }),
+            settings: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material, payload: { profiles: [] }, randomBytes: tweetnacl.randomBytes }),
             ...createSignedAccountContentBinding(keys.publicKey) } });
         const app = createAuthenticatedTestApp() as Fastify;
         accountRoutes(app);
         const proof = { v: 1 as const, phase: 'prepared' as const, sourceSettingsVersion: 5, migratedLogicalRevision: 0, inventory: [] };
-        const content = sealProfileTransferContentV1({ mode: 'e2ee', material, record: proof });
+        const content = sealProfileTransferContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record: proof });
         const payload = { operation: 'prepare', imports: [], sourceSettingsVersion: 5, expectedRevision: 'absent', inventory: [], content };
         const post = (payload: Record<string, unknown>) => app.inject({ method: 'POST', url: '/v1/account/entity-rows/profiles/transfer',
             headers: { 'x-test-user-id': account.id }, payload });
@@ -393,7 +393,7 @@ describe('Account Profile transfer (SQLite)', () => {
             expect((await post({ ...payload, content: { t: 'plain', v: proof } })).json()).toEqual({ status: 'account-mode-mismatch' });
             expect((await post(payload)).json()).toMatchObject({ status: 'updated', revision: 0 });
             expect((await post(payload)).json()).toEqual({ status: 'conflict', revision: 0 });
-            const activeContent = sealProfileTransferContentV1({ mode: 'e2ee', material, record: { ...proof, phase: 'active' } });
+            const activeContent = sealProfileTransferContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record: { ...proof, phase: 'active' } });
             const activation = { operation: 'activate', sourceSettingsVersion: 5, expectedRevision: 0, inventory: [], content: activeContent };
             expect((await post(activation)).json()).toMatchObject({ status: 'updated', revision: 1 });
             expect((await post(activation)).json()).toEqual({ status: 'conflict', revision: 1 });
@@ -483,13 +483,13 @@ describe('Account Profile transfer (SQLite)', () => {
             const unsigned: AccountEncryptionMigrateUnsignedRequest = {
                 toMode: 'e2ee', expectedAccountVersion: captured.seq, expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
                 expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint, expectedSettingsVersion: captured.settingsVersion,
-                settingsContent: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: source, randomBytes: tweetnacl.randomBytes }) },
+                settingsContent: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material, payload: source, randomBytes: tweetnacl.randomBytes }) },
                 keyProof: { v: 1, publicKey: privacyKit.encodeBase64(signing.publicKey), ...binding },
                 connectedServices: { action: 'assert_empty' }, automations: { action: 'assert_empty' }, machines: { action: 'assert_empty' },
                 todos: { action: 'assert_empty' }, artifacts: { action: 'assert_empty' }, sessions: { action: 'assert_empty' },
                 reviewComments: { action: 'assert_empty' }, sessionOrganization: { action: 'assert_empty' }, pets: { action: 'assert_empty' },
-                profileRows: { items: [{ id: record.id, expectedRevision: 0, content: sealProfileRecordContentV1({ mode: 'e2ee', material, record }) }],
-                    expectedReferenceGuardRevision: 0, transferControl: { expectedRevision: 0, content: sealProfileTransferContentV1({ mode: 'e2ee', material, record: prepared }) } },
+                profileRows: { items: [{ id: record.id, expectedRevision: 0, content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record }) }],
+                    expectedReferenceGuardRevision: 0, transferControl: { expectedRevision: 0, content: sealProfileTransferContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record: prepared }) } },
             };
             const signingInput = createAccountEncryptionMigrateProofSigningInputV1({ request: unsigned, accountId: account.id, sourceMode: 'plain' });
             const request = attachAccountEncryptionMigrateProofSignatureV1({ request: unsigned,
@@ -521,13 +521,13 @@ describe('Account Profile transfer (SQLite)', () => {
             const current = await db.account.findUniqueOrThrow({ where: { id: account.id } });
             const staleActive = { ...prepared, phase: 'active' as const, sourceSettingsVersion: current.settingsVersion };
             expect((await post({ operation: 'activate', sourceSettingsVersion: current.settingsVersion, expectedRevision: 1, inventory,
-                content: sealProfileTransferContentV1({ mode: 'e2ee', material, record: staleActive }) })).json()).toEqual({ status: 'inventory-incomplete' });
+                content: sealProfileTransferContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record: staleActive }) })).json()).toEqual({ status: 'inventory-incomplete' });
             const rebasedInventory = [{ ...inventory[0], revision: 1 }];
             const rebased = { ...prepared, sourceSettingsVersion: current.settingsVersion, inventory: rebasedInventory };
             expect((await post({ operation: 'prepare', sourceSettingsVersion: current.settingsVersion, expectedRevision: 1, inventory: rebasedInventory, imports: [],
-                content: sealProfileTransferContentV1({ mode: 'e2ee', material, record: rebased }) })).json()).toMatchObject({ status: 'updated', revision: 2 });
+                content: sealProfileTransferContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record: rebased }) })).json()).toMatchObject({ status: 'updated', revision: 2 });
             expect((await post({ operation: 'activate', sourceSettingsVersion: current.settingsVersion, expectedRevision: 2, inventory: rebasedInventory,
-                content: sealProfileTransferContentV1({ mode: 'e2ee', material, record: { ...rebased, phase: 'active' } }) })).json()).toMatchObject({ status: 'updated', revision: 3 });
+                content: sealProfileTransferContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record: { ...rebased, phase: 'active' } }) })).json()).toMatchObject({ status: 'updated', revision: 3 });
         } finally { await app.close(); }
     });
 });

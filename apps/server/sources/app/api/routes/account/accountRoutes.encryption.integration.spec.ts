@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -50,11 +51,7 @@ import {
     PLUGIN_DECLARATIVE_SETTINGS_KEY_PREFIX,
 } from "@/app/kv/accountScopedKv";
 
-const writerSelection = vi.hoisted(() => ({ enabled: true }));
 // Select the deployment's source control. The route and its transaction remain real.
-vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({
-    get pqcWriterActivationEnabled() { return writerSelection.enabled; },
-}));
 
 function deferred(): Readonly<{ promise: Promise<void>; resolve: () => void }> {
     let resolve!: () => void;
@@ -393,7 +390,7 @@ describe("accountRoutes (encryption mode integration)", () => {
         const account = await db.account.create({ data: {
             publicKey, encryptionMode: "e2ee", contentPublicKey, contentPublicKeySig,
         } });
-        writerSelection.enabled = false;
+
         try {
             await withAuthenticatedTestApp((app) => accountRoutes(app as any), async (app) => {
                 const payloads: AccountPqEnrollmentMutationRequestV1[] = [
@@ -413,7 +410,7 @@ describe("accountRoutes (encryption mode integration)", () => {
                 }
             });
         } finally {
-            writerSelection.enabled = true;
+
         }
         expect(await db.account.findUniqueOrThrow({
             where: { id: account.id }, select: { pqSigningPublicKey: true },
@@ -1249,7 +1246,7 @@ describe("accountRoutes (encryption mode integration)", () => {
                 await db.userKVStore.create({ data: {
                     accountId, key: "@happier/account/authoring-memory/v1/lastUsedProfile",
                     value: new TextEncoder().encode(JSON.stringify({ t: "encrypted", c: sealAccountScopedBlobCiphertext({
-                        writeRule: 'predecessor',
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                         kind: "authoring_memory", material: { type: "legacy", secret: new Uint8Array(32).fill(31) },
                         payload: { key: "lastUsedProfile", value: "profile-a" },
                         randomBytes: (length) => new Uint8Array(length),

@@ -1,4 +1,4 @@
-import type { AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import type { ArtifactSharingResourceV1 } from '../artifacts/artifactSharingV1.js';
 import type { ProfileCatalogSnapshotV1 } from './profileCatalogV1.js';
 import { hasProfileTransferSourceV1, listTransferredProfileIdsV1, prepareLegacyProfileRecordsV1, readLegacyProfileRecordsV1, readAiLaunchProfileRecords, readEffectiveProfileSecretBindingsV1, removeTransferredProfileSourcesV1,
@@ -21,7 +21,8 @@ export type LegacyProfileTransferInputV1 = Readonly<{
   providerContributions: readonly Pick<ProviderContributionV1, 'legacyProfileMigrations'>[] | null;
   homeServerId: string;
   mode: 'plain' | 'e2ee';
-  material: AccountScopedCryptoMaterial | null;
+  material: AccountScopedContentCryptoMaterial | null;
+  writePolicy: AdmittedAccountWritePolicy;
   assertCurrent(): void;
   signal?: AbortSignal;
   randomBytes?: (length: number) => Uint8Array;
@@ -172,7 +173,7 @@ export async function transferLegacyProfilesV1(input: LegacyProfileTransferInput
       const artifact = artifactId ? input.artifactsById.get(artifactId) : undefined;
       if (artifactId && !artifact?.revision) return pending('resources-not-ready');
       imports.push({ id: record.id, operation: 'import', expectedRevision: 'absent',
-        content: sealProfileRecordContentV1({ mode: input.mode, material: input.material, record, randomBytes: input.randomBytes }),
+        content: sealProfileRecordContentV1({ mode: input.mode, material: input.material, writePolicy: input.writePolicy, record, randomBytes: input.randomBytes }),
         referencedSavedSecretIds: [...new Set(Object.values(bindings))],
         artifactRevision: artifactId && artifact?.revision ? { artifactId,
           headerVersion: artifact.revision.headerVersion, bodyVersion: artifact.revision.bodyVersion } : null });
@@ -241,7 +242,7 @@ export async function transferLegacyProfilesV1(input: LegacyProfileTransferInput
   if (!currentControl || currentControl.sourceSettingsVersion !== proof.sourceSettingsVersion
     || !profileTransferInventoriesEqualV1(currentControl.inventory, inventory)) {
     const response = await mutate({ operation: 'prepare', sourceSettingsVersion: proof.sourceSettingsVersion, expectedRevision: revision,
-      inventory, imports, content: sealProfileTransferContentV1({ mode: input.mode, material: input.material, record: proof, randomBytes: input.randomBytes }) });
+      inventory, imports, content: sealProfileTransferContentV1({ mode: input.mode, material: input.material, writePolicy: input.writePolicy, record: proof, randomBytes: input.randomBytes }) });
     if (response.status === 'active') return response;
     if (input.signal?.aborted) return pending('cancelled');
     if (response.status !== 'updated') return await rereadActive() ?? pending('authority-not-confirmed', response);
@@ -253,7 +254,7 @@ export async function transferLegacyProfilesV1(input: LegacyProfileTransferInput
   if (input.signal?.aborted) return pending('cancelled');
   const activeProof = { ...activationProof, phase: 'active' as const };
   const response = await mutate({ operation: 'activate', sourceSettingsVersion: proof.sourceSettingsVersion, expectedRevision: revision,
-    inventory, content: sealProfileTransferContentV1({ mode: input.mode, material: input.material, record: activeProof, randomBytes: input.randomBytes }) });
+    inventory, content: sealProfileTransferContentV1({ mode: input.mode, material: input.material, writePolicy: input.writePolicy, record: activeProof, randomBytes: input.randomBytes }) });
   if (response.status === 'active') return response;
   return await rereadActive() ?? pending(input.signal?.aborted ? 'cancelled' : 'authority-not-confirmed', response);
 }

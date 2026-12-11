@@ -4,7 +4,6 @@ import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { makeClassicalAccountResourceRecipient, makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 
@@ -185,9 +184,9 @@ describe('DocumentSharedFolderSection', () => {
       'base64',
     );
     const homeId = 'srv_artifact_shared_folder_placement';
-    const bob = pqcWriterActivationEnabled ? await makeSignedAccountResourceRecipient({
+    const bob = await makeSignedAccountResourceRecipient({
       homeId, accountId: 'acct-bob', recoverySecret: new Uint8Array(32).fill(63),
-    }) : null;
+    });
     const bobKeys = nacl.box.keyPair();
     const bobBinding = makeClassicalAccountResourceRecipient(bobKeys.publicKey);
 

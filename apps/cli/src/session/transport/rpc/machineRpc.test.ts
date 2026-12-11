@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createActionAutomationHttpPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -1661,6 +1662,7 @@ describe('callMachineRpc', () => {
         // The daemon holds no creator device custody, so the verifier identity
         // comes from the creator-sealed Account-scoped fact.
         creatorVerifierFactCiphertext: sealRunnerMachineContentKeyVerifierFactV1({
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
           payload: {
             v: 1,
             activationId: bindingPayload.activationId,

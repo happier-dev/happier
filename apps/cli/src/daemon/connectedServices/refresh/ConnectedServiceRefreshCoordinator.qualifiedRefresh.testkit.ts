@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { join } from 'node:path';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -26,6 +27,7 @@ import {
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import type { ApiClient } from '@/api/api';
 import type { Credentials } from '@/persistence';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createPluginReloadController, type PluginReloadController } from '@/plugins/runtime/reload/controller';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
@@ -78,6 +80,7 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
     providerIdentity: { accountId: 'work' }, displayName: 'work', scopes: ['openid'],
   };
   let qualifiedContent = sealQualifiedConnectedAccountContentEnvelope({
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
     kind: 'credential',
     accountMode,
     material,
@@ -165,6 +168,7 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
     });
   const api = {
     getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
+    getAccountEncryptionCurrentness: async () => createAccountEncryptionCurrentnessFixture(),
     getConnectedServiceCredentialPlain: vi.fn(async (input?: Readonly<{ serviceId: string; profileId: string }>) => {
       if (input && (input.serviceId !== 'openai-codex' || ![account.accountId, 'backup'].includes(input.profileId))) return null;
       const isBackup = input?.profileId === 'backup';

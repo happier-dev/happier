@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAccountEncryptionMigrateProofSigningInputV1 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { deriveSettingsSecretsKeySetV1, encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { buildAccountEncryptionMigrateToE2eeRequest } from './buildAccountEncryptionMigrateToE2eeRequest';
@@ -38,7 +38,7 @@ describe('Account encryption Settings history', () => {
     { version: 7, createdAt, encryptionMode: 'plain' as const, content: null },
     { version: 6, createdAt, encryptionMode: 'plain' as const, content: { t: 'plain' as const, v: {} } }];
     const sign = vi.fn(keyProof.sign);
-    const encrypted = await buildAccountEncryptionMigrateToE2eeRequest({ ...common, credentials,
+    const encrypted = await buildAccountEncryptionMigrateToE2eeRequest({ ...common, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials,
       accountId: 'account-1', keyProof: { ...keyProof, sign }, settingsHistory,
       fetchConnectedServiceCredentialPlain: unavailableRead });
     expect(encrypted.settingsHistory !== undefined).toBe(true);
@@ -63,6 +63,19 @@ describe('Account encryption Settings history', () => {
       === JSON.stringify(settingsHistory.map(row => row.content))).toBe(true);
   });
 
+  it('uses the target Account policy for both the Settings head and history', async () => {
+    const request = await buildAccountEncryptionMigrateToE2eeRequest({ ...common, credentials,
+      accountId: 'account-1', keyProof, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 12 }),
+      settingsHistory: [{ version: 8, createdAt, encryptionMode: 'plain', content: { t: 'plain', v: { retained: true } } }],
+      fetchConnectedServiceCredentialPlain: unavailableRead });
+    const targetMaterial = resolveAccountScopedCryptoMaterialFromCredentials(credentials, true);
+    expect(request.settingsContent).toMatchObject({ t: 'encrypted', c: expect.stringMatching(/^pqc2:/) });
+    const historyContent = request.settingsHistory?.items[0]?.content;
+    if (historyContent?.t !== 'encrypted') throw new Error('Expected sealed history');
+    expect(openAccountScopedBlobCiphertext({ kind: 'account_settings', material: targetMaterial, ciphertext: historyContent.c }))
+      .toMatchObject({ value: { retained: true }, format: 'account_scoped_v2' });
+  });
+
   it.each(['record-mode', 'envelope-mode', 'corrupt'] as const)(
     'refuses %s historical content before producing a migration request', async failure => {
       const content = failure === 'corrupt' ? { t: 'encrypted' as const, c: 'invalid-ciphertext' }
@@ -77,10 +90,10 @@ describe('Account encryption Settings history', () => {
 
   it('refuses encrypted history for a Plain source without attempting to create source keys', async () => {
     const settingsHistory = [{ version: 8, createdAt, encryptionMode: 'plain' as const,
-      content: { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material,
+      content: { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material,
         payload: {}, randomBytes: length => new Uint8Array(length).fill(11) }) } }];
     const sign = vi.fn(keyProof.sign);
-    await expect(buildAccountEncryptionMigrateToE2eeRequest({ ...common, credentials,
+    await expect(buildAccountEncryptionMigrateToE2eeRequest({ ...common, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials,
       accountId: 'account-1', keyProof: { ...keyProof, sign }, settingsHistory,
       fetchConnectedServiceCredentialPlain: unavailableRead,
     })).rejects.toMatchObject({ code: 'migration_inventory_changed' });
@@ -92,7 +105,7 @@ describe('Account encryption Settings history', () => {
     const encryptedValue = encryptSecretStringV1('historical-test-value', writeKey, length => new Uint8Array(length).fill(12));
     const raw = { unknownRoot: { secret: { _isSecretValue: true as const, encryptedValue } } };
     const settingsHistory = [{ version: 8, createdAt, encryptionMode: 'e2ee' as const,
-      content: { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material,
+      content: { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material,
         payload: raw, randomBytes: length => new Uint8Array(length).fill(13) }) } }];
     const pending = buildAccountEncryptionMigrateToPlainRequest({ ...common, credentials, settingsHistory,
       fetchConnectedServiceCredentialSealed: unavailableRead, decryptAutomationTemplateRaw: unavailableRead });

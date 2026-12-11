@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -91,7 +92,7 @@ describe('host-stamped Session creation facts transport', () => {
   });
 
   it('opens the stored original origin when a birth tag rejoins instead of replacing it with a new candidate', async () => {
-    const stored = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+    const stored = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       metadata: { ...runnerMetadata, work: { authoringOriginV1: authoringOrigin } }, agentState: null });
     const candidate = { ...authoringOrigin, page: 'code' as const };
     const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: {
@@ -270,7 +271,7 @@ describe('host-stamped Session creation facts transport', () => {
   });
 
   it('carries host roles through the canonical spawn creator but refuses them on an existing-session attach', async () => {
-    const lead = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+    const lead = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
       storedContentMode: 'plain', metadata: runnerMetadata, agentState: null });
     vi.mocked(axios.get).mockImplementation(async url => String(url).includes('/v2/sessions/lead-1')
       ? { status: 200, data: { session: { id: 'lead-1', seq: 0, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,

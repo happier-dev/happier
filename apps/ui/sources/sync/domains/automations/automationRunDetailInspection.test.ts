@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
     AutomationV3RunDetailSchema} from '@happier-dev/protocol/automations/automationApiV3';
 import {
     convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1} from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import {
+    admitAccountWritePolicy,
     createAccountScopedCryptoMaterialSnapshotV1,
     sealAccountScopedBlobCiphertext} from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
@@ -23,10 +24,8 @@ import {
     sealAutomationRunResultStoredEnvelopeV1} from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
 
 import { encodeBase64 } from '@/encryption/base64';
-import {
-    inspectAutomationRunDetailPrivateContent,
-    resolveAutomationRunDetailAccountMaterial,
-} from './automationRunDetailInspection';
+import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
+import { inspectAutomationRunDetailPrivateContent } from './automationRunDetailInspection';
 
 const ACCOUNT_CURRENTNESS_PLAIN = {
     mode: 'plain' as const,
@@ -181,24 +180,24 @@ function createPlainResultEnvelope(): string {
 }
 
 describe('inspectAutomationRunDetailPrivateContent', () => {
-    it('projects persisted trigger evidence with retired fields instead of hiding the run', () => {
+    it('projects persisted trigger evidence with retired fields instead of hiding the run', async () => {
         const detail = createDetail({ recipe: createPlainRecipe() });
         const evidence = { t: 'plain', v: { ...EVENT_EVIDENCE, retired: true } };
         const recipe = { ...createPlainRecipe(), triggerEvidence: evidence };
-        const inspection = inspectAutomationRunDetailPrivateContent({
+        const inspection = await inspectAutomationRunDetailPrivateContent({
             detail: { ...detail, executionInputEnvelope: createCanonicalJsonSigningInput(recipe), triggerEvidenceEnvelope: createCanonicalJsonSigningInput(evidence) },
             accountCurrentness: ACCOUNT_CURRENTNESS_PLAIN,
         });
         expect(inspection.recipe).toMatchObject({ kind: 'available', evidence: EVENT_EVIDENCE });
         if (inspection.recipe.kind === 'available') expect(inspection.recipe.evidence).not.toHaveProperty('retired');
-        expect(inspectAutomationRunDetailPrivateContent({
+        expect((await inspectAutomationRunDetailPrivateContent({
             detail: { ...detail, executionInputEnvelope: createCanonicalJsonSigningInput(recipe),
                 triggerEvidenceEnvelope: createCanonicalJsonSigningInput({ ...evidence,
                     v: { ...evidence.v, occurrenceId: 'different-occurrence' } }) },
             accountCurrentness: ACCOUNT_CURRENTNESS_PLAIN,
-        }).recipe).toMatchObject({ kind: 'invalid' });
+        })).recipe).toMatchObject({ kind: 'invalid' });
     });
-    it('opens the admitted plain recipe, evidence, and result without retaining transport envelopes', () => {
+    it('opens the admitted plain recipe, evidence, and result without retaining transport envelopes', async () => {
         const detail = createDetail({
             recipe: createPlainRecipe(),
             resultEnvelope: createPlainResultEnvelope(),
@@ -250,7 +249,7 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
             },
             runId: detail.id,
         })).toMatchObject({ kind: 'available' });
-        const inspection = inspectAutomationRunDetailPrivateContent({
+        const inspection = await inspectAutomationRunDetailPrivateContent({
             detail,
             accountCurrentness: ACCOUNT_CURRENTNESS_PLAIN,
         });
@@ -278,14 +277,14 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
         expect(JSON.stringify(inspection)).not.toContain('"t":"plain"');
     });
 
-    it('opens E2EE recipe/evidence/result only with the supplied canonical Account material', () => {
+    it('opens E2EE recipe/evidence/result only with the supplied canonical Account material', async () => {
         const plainRecipe = createPlainRecipe();
         const encryptedRecipe = {
             ...plainRecipe,
             template: {
                 t: 'encrypted' as const,
                 c: sealAccountScopedBlobCiphertext({
-                    writeRule: 'predecessor',
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     kind: 'automation_template_payload',
                     material: ACCOUNT_MATERIAL,
                     payload: plainRecipe.template.v,
@@ -295,7 +294,7 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
             triggerEvidence: {
                 t: 'encrypted' as const,
                 c: sealAccountScopedBlobCiphertext({
-                    writeRule: 'predecessor',
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     kind: 'automation_trigger_evidence',
                     material: ACCOUNT_MATERIAL,
                     payload: EVENT_EVIDENCE,
@@ -305,7 +304,7 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
         };
         const resultEnvelope = JSON.stringify(sealAutomationRunResultStoredEnvelopeV1({
             mode: 'e2ee',
-            writeRule: 'predecessor', material: ACCOUNT_MATERIAL,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: ACCOUNT_MATERIAL,
             randomBytes: (length) => new Uint8Array(length).fill(3),
             correspondence: {
                 accountId: 'account-1',
@@ -314,13 +313,15 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
             },
             result: { v: 1, kind: 'text', text: 'Encrypted result.' },
         }));
-        const inspection = inspectAutomationRunDetailPrivateContent({
+        const readPredecessorHistory = vi.fn(async () => null);
+        const inspection = await inspectAutomationRunDetailPrivateContent({
             detail: createDetail({
                 recipe: encryptedRecipe,
                 resultEnvelope,
             }),
             accountCurrentness: ACCOUNT_CURRENTNESS_E2EE,
             material: ACCOUNT_MATERIAL,
+            readPredecessorHistory,
         });
 
         expect(inspection).toMatchObject({
@@ -333,17 +334,74 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
                 result: { text: 'Encrypted result.' },
             },
         });
+        expect(readPredecessorHistory).not.toHaveBeenCalled();
         expect(JSON.stringify(inspection)).not.toContain('automation_template_payload');
     });
 
-    it('keeps E2EE private content unavailable instead of treating it as absent when material is unavailable', () => {
+    it('opens retained Run detail with one selected history lease across both predecessor formats', async () => {
+        const selected = {
+            legacyContentKey: new Uint8Array(32).fill(11),
+            predecessorContentRoots: [new Uint8Array(32).fill(12)],
+        };
+        const currentRoot = new Uint8Array(32).fill(13);
+        const randomBytes = (length: number) => new Uint8Array(length).fill(19);
+        const legacyCrypto = {
+            material: { type: 'dataKey' as const, machineKey: selected.legacyContentKey },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            randomBytes,
+        };
+        const previousRootCrypto = {
+            material: { type: 'contentRoot' as const, contentRoot: selected.predecessorContentRoots[0] },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 4 }),
+            randomBytes,
+        };
+        const plainRecipe = createPlainRecipe();
+        const correspondence = { automationId: 'automation-1', runId: 'run-1' };
+        const result = { v: 1, kind: 'text', text: 'Retained Run result.' } as const;
+        const failure = 'Retained Run failure detail.';
+        const detail = createDetail({
+            recipe: {
+                ...plainRecipe,
+                template: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                    ...legacyCrypto, kind: 'automation_template_payload', payload: plainRecipe.template.v,
+                }) },
+                triggerEvidence: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                    ...previousRootCrypto, kind: 'automation_trigger_evidence', payload: EVENT_EVIDENCE,
+                }) },
+            },
+            resultEnvelope: JSON.stringify(sealAutomationRunResultStoredEnvelopeV1({
+                ...previousRootCrypto, mode: 'e2ee', correspondence: { ...correspondence, accountId: 'account-1' }, result,
+            })),
+            errorDetailEnvelope: JSON.stringify(sealAutomationRunFailureDetailStoredEnvelopeV1({
+                ...legacyCrypto, mode: 'e2ee', correspondence, detail: failure,
+            })),
+        });
+        const readPredecessorHistory = vi.fn(async () => selected);
+        const input = {
+            detail,
+            accountCurrentness: { ...ACCOUNT_CURRENTNESS_E2EE, accountScopedWriteV2At: 4, rotatedContentKeyFingerprint: 'rotated-content-key' },
+            material: { type: 'contentRoot' as const, contentRoot: currentRoot },
+            readPredecessorHistory,
+        };
+        await expect(inspectAutomationRunDetailPrivateContent(input)).resolves.toMatchObject({
+            recipe: { kind: 'available', evidence: EVENT_EVIDENCE },
+            result: { kind: 'available', result },
+            failureDetail: { kind: 'available', correspondence, detail: failure },
+        });
+        expect(readPredecessorHistory).toHaveBeenCalledTimes(1);
+        expect(selected.legacyContentKey).toEqual(new Uint8Array(32));
+        expect(selected.predecessorContentRoots[0]).toEqual(new Uint8Array(32));
+        expect(currentRoot).toEqual(new Uint8Array(32).fill(13));
+    });
+
+    it('keeps E2EE private content unavailable instead of treating it as absent when material is unavailable', async () => {
         const plainRecipe = createPlainRecipe();
         const encryptedRecipe = {
             ...plainRecipe,
             template: {
                 t: 'encrypted' as const,
                 c: sealAccountScopedBlobCiphertext({
-                    writeRule: 'predecessor',
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     kind: 'automation_template_payload',
                     material: ACCOUNT_MATERIAL,
                     payload: plainRecipe.template.v,
@@ -353,7 +411,7 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
             triggerEvidence: {
                 t: 'encrypted' as const,
                 c: sealAccountScopedBlobCiphertext({
-                    writeRule: 'predecessor',
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     kind: 'automation_trigger_evidence',
                     material: ACCOUNT_MATERIAL,
                     payload: EVENT_EVIDENCE,
@@ -361,7 +419,7 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
                 }),
             },
         };
-        const inspection = inspectAutomationRunDetailPrivateContent({
+        const inspection = await inspectAutomationRunDetailPrivateContent({
             detail: createDetail({ recipe: encryptedRecipe }),
             accountCurrentness: ACCOUNT_CURRENTNESS_E2EE,
         });
@@ -373,7 +431,7 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
         });
     });
 
-    it('admits E2EE material only when the credential-derived key matches Account currentness', () => {
+    it('admits E2EE material only when the credential-derived key matches Account currentness', async () => {
         const credentials = {
             token: 'token-1',
             secret: encodeBase64(ACCOUNT_MATERIAL.secret, 'base64url'),
@@ -386,23 +444,17 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
                 }).contentPublicKeyFingerprint,
             );
 
-        expect(resolveAutomationRunDetailAccountMaterial({
-            credentials,
-            accountCurrentness: {
+        const open = (fingerprint: string) => resolveAccountScopedStorageContext(credentials, {
+            encryption: null, usage: 'identity', readIdentity: async () => ({
                 ...ACCOUNT_CURRENTNESS_E2EE,
-                contentKeyFingerprint,
-            },
-        })).toEqual({ kind: 'available', material: ACCOUNT_MATERIAL });
-        expect(resolveAutomationRunDetailAccountMaterial({
-            credentials,
-            accountCurrentness: {
-                ...ACCOUNT_CURRENTNESS_E2EE,
-                contentKeyFingerprint: 'other-current-content-key',
-            },
-        })).toEqual({ kind: 'unavailable' });
+                contentKeyFingerprint: fingerprint,
+            }),
+        });
+        await expect(open(contentKeyFingerprint)).resolves.toMatchObject({ mode: 'e2ee', material: ACCOUNT_MATERIAL });
+        await expect(open('other-current-content-key')).rejects.toMatchObject({ reason: 'encryption-material-unavailable' });
     });
 
-    it('distinguishes a mode mismatch and invalid retained content from an absent result', () => {
+    it('distinguishes a mode mismatch and invalid retained content from an absent result', async () => {
         const plainRecipe = createPlainRecipe();
         const modeMismatchedRecipe = {
             ...plainRecipe,
@@ -415,7 +467,7 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
                 c: 'invalid-but-mode-tagged-evidence',
             },
         };
-        const modeMismatch = inspectAutomationRunDetailPrivateContent({
+        const modeMismatch = await inspectAutomationRunDetailPrivateContent({
             detail: createDetail({ recipe: modeMismatchedRecipe }),
             accountCurrentness: ACCOUNT_CURRENTNESS_PLAIN,
         });
@@ -430,17 +482,17 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
             executionInputEnvelope: '{"not":"a recipe"}',
             triggerEvidenceEnvelope: null,
         };
-        expect(inspectAutomationRunDetailPrivateContent({
+        expect((await inspectAutomationRunDetailPrivateContent({
             detail: invalidDetail,
             accountCurrentness: ACCOUNT_CURRENTNESS_PLAIN,
-        })).toEqual({
+        }))).toEqual({
             recipe: { kind: 'invalid', reason: 'contentInvalid' },
             result: { kind: 'absent' },
             failureDetail: { kind: 'absent' },
         });
     });
 
-    it('opens a Run-bound private failure detail only from the direct detail response', () => {
+    it('opens a Run-bound private failure detail only from the direct detail response', async () => {
         const privateDetail = 'The worker could not start /private/project.';
         const detail = createDetail({
             recipe: createPlainRecipe(),
@@ -462,7 +514,7 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
             errorCode: 'worker_crashed',
         };
 
-        const inspection = inspectAutomationRunDetailPrivateContent({
+        const inspection = await inspectAutomationRunDetailPrivateContent({
             detail: failedDetail,
             accountCurrentness: ACCOUNT_CURRENTNESS_PLAIN,
         });
@@ -477,30 +529,30 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
         });
     });
 
-    it('opens an E2EE Run failure detail only with the current Account material', () => {
+    it('opens an E2EE Run failure detail only with the current Account material', async () => {
         const detail = createDetail({
             recipe: createPlainRecipe(),
             errorDetailEnvelope: JSON.stringify(sealAutomationRunFailureDetailStoredEnvelopeV1({
                 mode: 'e2ee',
-                writeRule: 'predecessor', material: ACCOUNT_MATERIAL,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: ACCOUNT_MATERIAL,
                 randomBytes: (length) => new Uint8Array(length).fill(23),
                 correspondence: { automationId: 'automation-1', runId: 'run-1' },
                 detail: 'The E2EE worker could not reach /private/project.',
             })),
         });
 
-        expect(inspectAutomationRunDetailPrivateContent({
+        expect((await inspectAutomationRunDetailPrivateContent({
             detail,
             accountCurrentness: ACCOUNT_CURRENTNESS_E2EE,
-        }).failureDetail).toEqual({
+        })).failureDetail).toEqual({
             kind: 'unavailable',
             reason: 'materialUnavailable',
         });
-        expect(inspectAutomationRunDetailPrivateContent({
+        expect((await inspectAutomationRunDetailPrivateContent({
             detail,
             accountCurrentness: ACCOUNT_CURRENTNESS_E2EE,
             material: ACCOUNT_MATERIAL,
-        }).failureDetail).toEqual({
+        })).failureDetail).toEqual({
             kind: 'available',
             correspondence: { automationId: 'automation-1', runId: 'run-1' },
             detail: 'The E2EE worker could not reach /private/project.',

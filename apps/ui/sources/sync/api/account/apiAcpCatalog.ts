@@ -1,14 +1,13 @@
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema, AcpCatalogRowMutationV1Schema,
-    AcpCatalogRowMutationResponseV1Schema, AcpCatalogRecordV1Schema, openAcpCatalogContentV1, sealAcpCatalogContentV1,
+    AcpCatalogRowMutationResponseV1Schema, AcpCatalogRecordV1Schema, openAcpCatalogContentV1, ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, sealAcpCatalogContentV1,
     readFreshAcpCatalogSourceV1, listAcpCatalogSavedSecretRefsV1, rewriteAcpCatalogSavedSecretRefsV1,
     type AcpCatalogRecordV1, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import { usesAccountScopedV2Writes, type AccountScopedCryptoMaterial, type AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openAccountScopedStoredContentWithHistory, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { prepareAcpCatalogTransferV2, readAcpCatalogTransferSourceV2 } from '@happier-dev/protocol/acp/catalog/transferAcpCatalogV2';
 import type { AcpCatalogCleanupV1 } from '@happier-dev/protocol/acp/catalog/catalogMutationsV1';
 import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
+import { classifyAccountStorageReadFailure, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
 import { readCurrentAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
@@ -35,13 +34,11 @@ export class AcpCatalogOperationError extends Error {
     constructor(readonly code: string, readonly cause?: unknown) { super(code); this.name = 'AcpCatalogOperationError'; }
 }
 async function admit<T>(context: AcpCatalogAccountContext, usage: 'identity' | 'fresh-authority',
-    operation: (mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null, writePolicy: AccountScopedWritePolicy) => Promise<T>): Promise<T> {
+    operation: (mode: 'plain' | 'e2ee', material: AccountScopedContentCryptoMaterial | null, writePolicy: AdmittedAccountWritePolicy, readPredecessorHistory?: ReadAccountScopedPredecessorHistory) => Promise<T>): Promise<T> {
     const { encryption } = await context.resolveAccountEncryption();
-    const storage = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request, usage });
+    const storage = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request, serverId: context.serverId, usage });
     context.assertCurrent();
-    const material = storage.mode === 'plain' ? null
-        : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials, usesAccountScopedV2Writes(storage));
-    return operation(storage.mode, material, storage);
+    return operation(storage.mode, storage.material, storage.writePolicy, storage.mode === 'e2ee' ? storage.readPredecessorHistory : undefined);
 }
 async function withAccount<T>(scope: ServerAccountScope, signal: AbortSignal | undefined,
     operation: (context: AcpCatalogAccountContext) => Promise<T>): Promise<T> {
@@ -75,12 +72,15 @@ export function readAcpCatalogRowInContext(context: AcpCatalogAccountContext, si
 export async function readAcpCatalogInContext(context: AcpCatalogAccountContext, signal?: AbortSignal,
     publication?: AcpCatalogReadPublication): Promise<AcpCatalogProjection> {
     try {
-        return await admit(context, 'identity', async (mode, material) => {
+        return await admit(context, 'identity', async (mode, material, _writePolicy, readPredecessorHistory) => {
             const row = await readAcpCatalogRowInContext(context, signal);
             let catalog: AcpCatalogSnapshotV1;
             let capturedSource: AcpCatalogProjection['source'];
             if (row.status === 'present') {
-                const opened = openAcpCatalogContentV1({ mode, material, content: row.content });
+                const opened = await openAccountScopedStoredContentWithHistory({ mode, content: row.content, readPredecessorHistory,
+                    kind: ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1 },
+                    predecessorHistory => openAcpCatalogContentV1({ mode, material, content: row.content, predecessorHistory }));
+                context.assertCurrent();
                 catalog = opened.status === 'opened' ? { status: 'ready', record: opened.record, revision: row.revision }
                     : { ...opened, revision: row.revision };
             } else if (row.status === 'absent') {
@@ -109,7 +109,7 @@ export async function readAcpCatalogInContext(context: AcpCatalogAccountContext,
             } else if (row.status === 'deleted') catalog = { status: 'ready', record: { v: 1, definitions: [] }, revision: row.revision };
             else catalog = { status: 'unavailable', reason: row.status };
             const { encryption } = await context.resolveAccountEncryption();
-            const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
+            const current = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request, serverId: context.serverId, usage: 'identity' });
             context.assertCurrent();
             if (current.mode !== mode) return { catalog: { status: 'unavailable', reason: 'account-mode-mismatch' } };
             const projection = { catalog, ...(capturedSource ? { source: capturedSource } : {}) };
@@ -194,7 +194,7 @@ export function prepareAcpCatalogMutationInContext(context: AcpCatalogAccountCon
             settingsCleanup = sealAccountSettingsCleanup(mode, material, writePolicy, source.version, nextSettings);
         }
         const mutation = AcpCatalogRowMutationV1Schema.parse({ expectedRevision: input.expectedRevision, ...proofs,
-            content: sealAcpCatalogContentV1({ mode, material, record: input.record, randomBytes: getRandomBytes }),
+            content: sealAcpCatalogContentV1({ mode, material, writePolicy, record: input.record, randomBytes: getRandomBytes }),
             ...(catalog.revision === 'absent' ? { source: catalog.source, sourceSettingsVersion: catalog.sourceSettingsVersion,
                 ...(settingsCleanup ? { settingsCleanup } : {}) } : {}) });
         context.assertCurrent();
@@ -202,7 +202,7 @@ export function prepareAcpCatalogMutationInContext(context: AcpCatalogAccountCon
     });
 }
 async function postAcpCatalogMutationInContext(context: AcpCatalogAccountContext,
-    mutation: ReturnType<typeof AcpCatalogRowMutationV1Schema.parse>, signal?: AbortSignal): Promise<AcpCatalogRowMutationResponseV1> {
+    mutation: ReturnType<typeof AcpCatalogRowMutationV1Schema.parse>, record: AcpCatalogRecordV1, signal?: AbortSignal): Promise<AcpCatalogRowMutationResponseV1> {
     context.assertCurrent();
     let response: Response;
     try {
@@ -219,9 +219,7 @@ async function postAcpCatalogMutationInContext(context: AcpCatalogAccountContext
     if (!parsed.success) throw new AcpCatalogOperationError(response.ok || response.status >= 500 ? 'outcome_unknown' : `acp_catalog_http_${response.status}`);
     if (parsed.data.status === 'updated') {
         try {
-            const opened = openAcpCatalogContentV1({ mode: mutation.content.t === 'plain' ? 'plain' : 'e2ee',
-                material: mutation.content.t === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials), content: mutation.content });
-            if (opened.status === 'opened') applyAcknowledgedAcpCatalog(context.accountLifetime.scope, opened.record,
+            applyAcknowledgedAcpCatalog(context.accountLifetime.scope, AcpCatalogRecordV1Schema.parse(record),
                 parsed.data.revision, context.accountLifetime.isCurrent());
         } catch { /* Display publication cannot retract the durable row receipt. */ }
         if (!mutation.settingsCleanup) return parsed.data;
@@ -243,14 +241,14 @@ export async function writeAcpCatalogRecordInContext(context: AcpCatalogAccountC
             if (catalog.sourceSettingsVersion !== input.sourceSettingsVersion) throw new AcpCatalogOperationError('settings-conflict');
             const exact = await prepareAcpCatalogMutationInContext(context, { record: catalog.record, expectedRevision: 'absent',
                 sourceSettingsVersion: catalog.sourceSettingsVersion }, signal);
-            const transferred = await postAcpCatalogMutationInContext(context, exact, signal);
+            const transferred = await postAcpCatalogMutationInContext(context, exact, catalog.record, signal);
             if (transferred.status !== 'updated') return transferred;
             if (areAccountSettingsJsonValuesEqual(input.record, catalog.record)) return transferred;
             try {
                 context.assertCurrent();
                 const delta = await prepareAcpCatalogMutationInContext(context, { ...input, expectedRevision: transferred.revision,
                     sourceSettingsVersion: undefined }, signal);
-                return await postAcpCatalogMutationInContext(context, delta, signal);
+                return await postAcpCatalogMutationInContext(context, delta, input.record, signal);
             } catch (error) {
                 if ((error instanceof AcpCatalogOperationError && error.code === 'scope-retired')
                     || (error instanceof Error && 'code' in error && error.code === 'action_account_scope_changed')) {
@@ -260,7 +258,7 @@ export async function writeAcpCatalogRecordInContext(context: AcpCatalogAccountC
             }
         }
     }
-    return postAcpCatalogMutationInContext(context, await prepareAcpCatalogMutationInContext(context, input, signal), signal);
+    return postAcpCatalogMutationInContext(context, await prepareAcpCatalogMutationInContext(context, input, signal), input.record, signal);
 }
 export async function writeAcpCatalogRecordAndPublishInContext(context: AcpCatalogAccountContext, input: AcpCatalogRecordWriteInput,
     signal?: AbortSignal): Promise<AcpCatalogRowMutationResponseV1> {

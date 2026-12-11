@@ -42,7 +42,6 @@ import { DiscussionListInputV1Schema } from '@happier-dev/protocol/discussions/a
 import { createSignedDiscussionHttpFixture as fixture, createSignedDiscussionModelBirthFixture } from './discussionExecutionAuthorization.testkit';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import tweetnacl from 'tweetnacl';
@@ -602,6 +601,7 @@ describe('signed Account Discussion HTTP admission', () => {
             const body = { tag: args.sessionCreationTag, metadataLayoutVersion: 1, encryptionMode: encrypted ? 'e2ee' : 'plain',
                 sharedMetadata: { ciphertext: sessionContent.t === 'encrypted' ? sessionContent.c : JSON.stringify(sessionContent.v) },
                 ownerMetadata: encrypted ? sealSessionOwnerMetadataEnvelopeV1({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     material: { type: 'dataKey', machineKey: contentKeys.secretKey }, ownerMetadata: { v: 1 },
                     randomBytes: tweetnacl.randomBytes }) : sessionContent,
                 dataEncryptionKey: contentKey ? encodeBase64(contentKey.dataEncryptionKey, 'base64') : null,
@@ -1121,7 +1121,7 @@ describe('signed Account Discussion HTTP admission', () => {
     it('admits native Session E2EE preparation and refuses creation without available recipient keys', async () => {
         const f = await fixture();
         try {
-            const actor = pqcWriterActivationEnabled ? await createRotatedE2eeAccount({ existingAccountId: f.account.id, seed: 217 }) : null;
+            const actor = await createRotatedE2eeAccount({ existingAccountId: f.account.id, seed: 217 });
             const contentKeys = actor?.retiredContent ?? tweetnacl.box.keyPair();
             if (!actor) await db.account.update({ where: { id: f.account.id }, data: {
                 encryptionMode: 'e2ee', ...createSignedAccountContentBinding(contentKeys.publicKey),

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -64,6 +65,7 @@ function sessionRecord(metadata: Record<string, unknown> = {
   },
 }) {
   const fields = buildSessionMetadataEnvelopeFields({
+    writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
     credentials,
     accountEncryptionMode: 'plain',
     storedContentMode: 'plain',

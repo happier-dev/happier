@@ -1,3 +1,4 @@
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 import { createDeferred } from '@/dev/testkit';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -172,7 +173,7 @@ describe('agent catalog voice tools', () => {
       route: request => {
         if (request.path.startsWith('/v1/features') && featureResponse) return featureResponse();
         if (request.path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) return Response.json(ProviderConnectionsRowReadResponseV1Schema.parse({
-          status: 'present', revision: 1, content: sealProviderConnectionsContentV1({ mode: 'plain', material: null,
+          status: 'present', revision: 1, content: sealProviderConnectionsContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'plain', material: null,
             catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 }),
         }));
         if (request.path === '/v1/machines/read-batch' && request.method === 'POST') return createMachineReadBatchResponseFixture(request.body,

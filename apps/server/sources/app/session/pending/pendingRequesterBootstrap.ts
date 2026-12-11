@@ -1,6 +1,5 @@
 import { SessionPendingStartupCustodyV1Schema, type SessionPendingRequesterBootstrapRequestV1,
     type SessionPendingRequesterBootstrapResponseV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readOwnSessionContentRootTargetInTx } from '@/app/session/create/readOwnSessionContentRootTargetInTx';
@@ -35,10 +34,10 @@ export async function accessPendingRequesterBootstrap(input: Readonly<{
             session: { select: { accountId: true } } } });
         const bootstraps: Extract<SessionPendingRequesterBootstrapResponseV1, { bootstraps: unknown }>['bootstraps'] = [];
         const startupRows = rows.map(row => ({ ...row, bootstrap: SessionPendingStartupCustodyV1Schema.safeParse(row.requesterBootstrap) }));
-        const ownSessionIds = pqcWriterActivationEnabled ? startupRows.flatMap(row =>
+        const ownSessionIds = startupRows.flatMap(row =>
             row.session.accountId === input.custodianAccountId && row.bootstrap.success
             && row.bootstrap.data.kind === 'own_content_root_v1' && row.bootstrap.data.installationId === input.installationId
-                ? [row.sessionId] : []) : [];
+                ? [row.sessionId] : []);
         const distinctOwnSessionIds = [...new Set(ownSessionIds)];
         const ownSessionKeys: Array<Readonly<{ sessionId: string; encryptedDataKey: Uint8Array }>> = [];
         if (distinctOwnSessionIds.length > 0 && await readOwnSessionContentRootTargetInTx(tx, {

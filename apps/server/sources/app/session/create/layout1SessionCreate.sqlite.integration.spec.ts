@@ -100,7 +100,6 @@ async function createFreshBoundLayout1SessionInTx(
     });
 }
 
-vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({ pqcWriterActivationEnabled: true }));
 
 describe("Layout-1 Session constructor (SQLite integration)", () => {
     let harness: LightSqliteHarness;

@@ -6019,8 +6019,8 @@ Team Direct material schema.
 
 The 0.3 development preparation response can carry a signed X-Wing
 recipient and the independently admitted Account locator for an encrypted
-recipient. After PQC writer activation, the Home admits `encrypted-other`
-Team Direct writes only for the recipient's current signed binding. The
+recipient. The Home admits `encrypted-other` Team Direct writes only for the
+recipient's current signed binding. The
 requester opens the box with its current Account content root. Matching
 0.3 Home and requester builds read the new arm. Classical tuples for an
 Account whose binding is still current remain readable, and recovery

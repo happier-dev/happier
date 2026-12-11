@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { createHmac, randomBytes } from 'node:crypto';
@@ -1099,7 +1100,7 @@ describe('dispatchActivityNotificationAsync', () => {
     if (!initial || initial.kind !== 'expo_push') throw new Error('Expected the retained builtin push identity');
     const updated = NotificationChannelRecordV1Schema.parse({ ...initial, enabled: true });
     const reopened = openNotificationChannelCatalogContentV1({ mode: 'plain', material: null,
-      content: sealNotificationChannelCatalogContentV1({ mode: 'plain', material: null, record: { v: 1, channels: [updated] } }) });
+      content: sealNotificationChannelCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record: { v: 1, channels: [updated] } }) });
     if (reopened.status !== 'opened') throw new Error('Expected a readable updated destination');
     const destination = reopened.record.channels[0]!;
     const sendToAllDevicesAsync = vi.fn(async (_title: string, _body: string) => true);

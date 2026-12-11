@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchMemorySessionListVisibilityFixture } from './testkit/startMemoryWorker';
 import { mkdir, stat, symlink, writeFile } from 'node:fs/promises';
@@ -742,7 +743,7 @@ describe('memoryWorker', () => {
     const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
     const { buildSessionMetadataEnvelopeFields } = await import('@/session/metadata/buildSessionMetadataEnvelopeCreateFields');
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`, encryption: null };
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       agentState: null, metadata: createTestMetadata({ machineId: 'machine_1' }) });
     const session = { id: 's1', seq: 2, createdAt: 1, updatedAt: 1, active: false, activeAt: 0, encryptionMode: 'plain' as const,
       metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext, metadataVersion: 1,
@@ -884,7 +885,7 @@ describe('memoryWorker', () => {
       scopeKey: resolveAccountSettingsScopeKey(credentials), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] };
     setActiveAccountSettingsSnapshot(accountSnapshot);
     const session = () => {
-      const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+      const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
         agentState: null, metadata: createTestMetadata({ machineId: 'machine_1',
           work: { memoryEnabled: true, promptStack: attached.map(entry) } }) });
       return { id: 's1', seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 0, encryptionMode: 'plain' as const,

@@ -11,12 +11,12 @@ vi.mock('@noble/hashes/hmac.js', async (importOriginal) => {
   }, actual.hmac) };
 });
 
-import { openAccountScopedBlobCiphertext, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext } from './accountScopedCipher.js';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext } from './accountScopedCipher.js';
 
 const kind = 'session_owner_metadata' as Parameters<typeof sealAccountScopedBlobCiphertext>[0]['kind'];
 const secret = (fill: number) => new Uint8Array(32).fill(fill);
 const seal = (material: { type: 'legacy'; secret: Uint8Array }, payload: unknown) => sealAccountScopedBlobCiphertext({
-  writeRule: 'predecessor',
+  writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
   kind, material, payload, randomBytes: (length) => new Uint8Array(length).fill(7),
 });
 
@@ -61,7 +61,7 @@ describe('account machine key reuse', () => {
       { type: 'legacy' as const, secret: secret(1) },
       { type: 'dataKey' as const, machineKey: secret(3) },
     ]) {
-      const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload: { row: 1 },
+      const ciphertext = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind, material, payload: { row: 1 },
         randomBytes: (length) => new Uint8Array(length).fill(7) });
       const expected = resolveAccountContentSecretKey(material).slice();
       resolveAccountContentSecretKey(material).fill(0);

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { admitAccountWritePolicy, resolveAccountContentSecretKey } from '../crypto/accountScopedCipher.js';
+import { buildWorkspaceExecutionConfigRowIdV1 } from './workspaceExecutionConfigRowV1.js';
 import { createWorkspaceExecutionConfigClientV1, openWorkspaceExecutionConfigContentV1, sealWorkspaceExecutionConfigContentV1 } from './workspaceExecutionConfigClientV1.js';
 import type { WorkspaceExecutionSettingsV1 } from './projectWorkerPreferencesV1.js';
 
@@ -6,6 +8,48 @@ const workspace = { serverId: 'home-a', refId: 'checkout-a' };
 const preference = { enabled: false as const, unavailable: 'ask' as const, allowAdHoc: false, scriptOverrides: {} };
 
 describe('workspace execution config client', () => {
+  it('sends and reads a current Account frame for a preference mutation using root-only custody', async () => {
+    const material = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(7) };
+    const next = { ...preference, allowAdHoc: true };
+    let written: unknown;
+    const client = createWorkspaceExecutionConfigClientV1({
+      mode: 'e2ee', material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 }),
+      randomBytes: length => new Uint8Array(length).fill(9), isCurrent: () => true,
+      transport: {
+        read: async () => written === undefined ? { status: 'absent' } : { status: 'present', revision: 1, content: written },
+        mutate: async ({ content }) => { written = content; return { status: 'updated', revision: 1, cursor: 1 }; },
+      },
+    });
+    expect(await client.set({ workspace, expectedRevision: 'absent', expected: { kind: 'absent' }, next })).toMatchObject({ status: 'applied', preference: next });
+    expect(written).toMatchObject({ t: 'encrypted', c: expect.stringMatching(/^pqc2:/) });
+    expect(await client.get({ workspace })).toMatchObject({ status: 'ready', preference: next });
+    expect(() => openWorkspaceExecutionConfigContentV1({ rowId: buildWorkspaceExecutionConfigRowIdV1({ ...workspace, refId: 'other' }),
+      mode: 'e2ee', material, content: written })).toThrow('workspace_execution_config_invalid');
+  });
+
+  it('keeps a retained predecessor preference readable with an authenticated history lease', async () => {
+    const predecessor = { type: 'legacy' as const, secret: new Uint8Array(32).fill(6) };
+    const rowId = buildWorkspaceExecutionConfigRowIdV1(workspace);
+    const saved = { ...preference, allowAdHoc: true };
+    const predecessorWrite = { rowId, mode: 'e2ee' as const, material: predecessor, value: saved,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      randomBytes: (length: number) => new Uint8Array(length).fill(4) };
+    const content = sealWorkspaceExecutionConfigContentV1(predecessorWrite);
+    const key = resolveAccountContentSecretKey(predecessor);
+    const options = {
+      mode: 'e2ee' as const, material: { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(7) },
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 }),
+      readPredecessorHistory: async () => ({ legacyContentKey: key, predecessorContentRoots: [] }),
+      randomBytes: (length: number) => new Uint8Array(length).fill(9),
+      isCurrent: () => true,
+      transport: { read: async () => ({ status: 'present', revision: 3, content }),
+        mutate: async () => { throw new Error('Reading must leave the retained row untouched'); } },
+    };
+    const client = createWorkspaceExecutionConfigClientV1(options);
+    expect(await client.get({ workspace })).toMatchObject({ status: 'ready', revision: 3, preference: saved });
+    expect(key).toEqual(new Uint8Array(32));
+  });
+
   it('rebases the first finite edit over a service-only row without inventing finite policy provenance', async () => {
     const placement = { runsOn: { kind: 'workers' as const, destination: { kind: 'machine' as const, machineId: 'a' } }, unavailable: 'fail' as const };
     let value: WorkspaceExecutionSettingsV1 | null = null;
@@ -103,7 +147,7 @@ describe('workspace execution config client', () => {
     } };
     const rowId = 'a'.repeat(64);
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-    const content = sealWorkspaceExecutionConfigContentV1({ rowId, mode: 'e2ee', material, value, randomBytes: (length) => new Uint8Array(length).fill(9) });
+    const content = sealWorkspaceExecutionConfigContentV1({ rowId, mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, value, randomBytes: (length) => new Uint8Array(length).fill(9) });
     expect(openWorkspaceExecutionConfigContentV1({ rowId, mode: 'e2ee', material, content })).toEqual(value);
     expect(() => openWorkspaceExecutionConfigContentV1({ rowId: 'b'.repeat(64), mode: 'e2ee', material, content })).toThrow('workspace_execution_config_invalid');
     expect(() => openWorkspaceExecutionConfigContentV1({ rowId, mode: 'plain', material: null, content })).toThrow('workspace_execution_config_invalid');
@@ -138,7 +182,7 @@ describe('workspace execution config client', () => {
     });
     expect(await unavailable.get({ workspace })).toMatchObject({ status: 'unavailable' });
     const wrongMode = createWorkspaceExecutionConfigClientV1({
-      mode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
+      mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
       randomBytes: (length) => new Uint8Array(length), isCurrent: () => true,
       transport: {
         read: async () => ({ status: 'present', revision: 1, content: { t: 'plain', v: preference } }),

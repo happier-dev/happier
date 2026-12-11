@@ -5,7 +5,7 @@ import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-d
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialWriteV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { openAccountScopedBlobCiphertext, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 import { Encryption } from '@/sync/encryption/encryption';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -24,7 +24,7 @@ it('re-seals one Settings snapshot, preserves its alert policy, and accepts a cu
     const seal = (document: typeof predecessor, at?: number) => ({
         t: 'encrypted' as const,
         c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, payload: document,
-            randomBytes, writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At: at }) }),
+            randomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: at ?? null }) }),
     });
 
     const homes = await serveAccountHomes({
@@ -100,7 +100,7 @@ it.each([
     const ciphertext = predecessorFormat === 'released raw Settings'
         ? 'ogECAwQFBgcICQoLDA0ODxAREhMUFRYXpaOeso2+fVt2pYSto8FEj4v2/XsrX5YZV2jWDQRTUAs='
         : sealAccountScopedBlobCiphertext({
-            kind: 'account_settings', material: missingHistory ? current : outgoing, payload: document, ...writePolicy, writeRule: resolveAccountScopedWriteRule(writePolicy),
+            kind: 'account_settings', material: missingHistory ? current : outgoing, payload: document, ...writePolicy, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: writePolicy.accountScopedWriteV2At ?? null }),
             randomBytes: length => new Uint8Array(length).fill(23),
         });
     const ref = { service: { pluginId: 'happier', localId: 'mcp-sign-in' }, accountId: 'credential-a' };
@@ -111,7 +111,7 @@ it.each([
         ? { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(99) }
         : outgoing;
     const credentialCiphertext = sealAccountScopedBlobCiphertext({
-        kind: 'connected_service_credential', material: credentialMaterial, payload: credential, ...writePolicy, writeRule: resolveAccountScopedWriteRule(writePolicy),
+        kind: 'connected_service_credential', material: credentialMaterial, payload: credential, ...writePolicy, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: writePolicy.accountScopedWriteV2At ?? null }),
         randomBytes: length => new Uint8Array(length).fill(24),
     });
     const trace: string[] = [];

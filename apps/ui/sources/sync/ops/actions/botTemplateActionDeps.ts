@@ -27,14 +27,15 @@ export async function readUiBotTemplatePet(serverId: string, accountPetId: strin
 > {
     const account = await captureLazyActionAccountContext(serverId);
     try {
-        const library = await listAccountPets(account.credentials, { request: account.request });
+        const home = { request: account.request, serverId: account.serverId, serverUrl: account.endpointUrl };
+        const library = await listAccountPets(account.credentials, home);
         if (!library.ok) return library;
         const pet = library.pets.find(entry => entry.accountPetId === accountPetId);
         if (!pet) return { ok: false, errorCode: 'pet_not_found', error: 'pet_not_found' };
         if (pet.origin.kind === 'registry') return { ok: true, pet: { name: pet.manifest.displayName, source: {
             kind: 'registry', sourceId: pet.origin.sourceId, itemId: pet.origin.itemId,
         } } };
-        const asset = await readAccountPetSpritesheet(account.credentials, accountPetId, { request: account.request,
+        const asset = await readAccountPetSpritesheet(account.credentials, accountPetId, { ...home,
             expected: { mediaType: pet.spritesheetAssetRef.mediaType, digest: pet.spritesheetAssetRef.digest } });
         if (!asset.ok) return asset;
         return { ok: true, pet: { name: pet.manifest.displayName, source: { kind: 'package', package: buildAccountPetCreateRequestV1({

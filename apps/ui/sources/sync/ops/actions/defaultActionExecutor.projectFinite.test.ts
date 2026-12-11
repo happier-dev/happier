@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
@@ -754,7 +755,7 @@ describe('Project finite delivery through the default UI Action host', () => {
             scope, syncEnabled: true,
             randomUUID: () => `00000000-0000-4000-8000-${String(mutationSequence++).padStart(12, '0')}`,
             storage: { getString: key => storage.get(key), getAllKeys: () => [...storage.keys()], set: (key, value) => storage.set(key, value), delete: key => storage.delete(key) },
-            cipher: createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+            cipher: createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
                 getSessionContext: () => { throw new Error('Open cannot create a Session'); }, randomBytes: size => new Uint8Array(size) }),
             // Authenticated retained draft storage/CAS is the persistence boundary;
             // the real repository must settle admission before any Open POST.

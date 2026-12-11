@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import React from 'react';
 import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -262,8 +261,6 @@ export function AccountDevicesSection({ scope, addDevice, onRelink, onLogout, he
     footer: React.ReactElement;
     style?: React.ComponentProps<typeof VirtualizedItemList>['style'];
 }>) {
-    const { signIns, legacySignIns, upgradeBlockingMachineIds, loadFailure, ready, refresh, signOut } =
-        useAccountSignIns(scope, undefined, pqcWriterActivationEnabled);
     const serverId = scope?.serverId;
     const homeServerIds = React.useMemo(() => serverId ? [serverId] : undefined, [serverId]);
     const machineIds = React.useMemo(() => [

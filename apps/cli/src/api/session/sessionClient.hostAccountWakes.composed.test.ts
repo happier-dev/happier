@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { EventEmitter } from 'node:events';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -80,7 +81,7 @@ describe('session host Account wakes', () => {
             const token = tokenFor(accountId);
             const credentials = { token, encryption: null };
             const metadata = createTestMetadata({ path: `/${sessionId}`, flavor: 'claude' });
-            const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+            const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
                 metadata, agentState: null, storedContentMode: 'plain' });
             const raw = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1,
                 metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, metadataVersion: 1,

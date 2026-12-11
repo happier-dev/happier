@@ -24,7 +24,6 @@ import { fetchSessionById, type RawSessionRecord } from '@/session/transport/htt
 import { readAccountSessionDeliveryMutedScopes } from './sessionDeliveryMuteTransport';
 import { hasAccountDeliveryPresenceBinding, readAccountDeliveryPresence } from '@/notifications/activity/accountDeliveryPresence';
 import { readHeldAccountDeliveryMutes, readHeldSessionNotificationContext } from '@/notifications/activity/heldSessionNotificationFacts';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { NotificationQuestionAnswerV1Schema } from '@happier-dev/protocol/push/notificationQuestionActions';
@@ -504,7 +503,7 @@ export class PushNotificationClient {
             const { accountId: _untrustedAccountId, ...callerData } = data ?? {}
             const { homeServerIdentityId: _untrustedHome, registrationId: _untrustedRegistration,
                 ...protectedCallerData } = callerData
-            const snapshot = pqcWriterActivationEnabled && accountId
+            const snapshot = accountId
                 ? await fetchServerFeaturesSnapshot({ serverUrl: this.baseUrl, token: this.token })
                 : null
             const homeServerIdentityId = snapshot?.status === 'ready' && snapshot.provenance === 'authenticated'
@@ -515,7 +514,7 @@ export class PushNotificationClient {
             const messages: ExpoPushMessage[] = await Promise.all(tokens.map(async (token, index) => {
                 if (debugPush) logger.debug(`[PUSH] Creating message ${index + 1} for token`)
                 const baseUrl = normalizeClientServerUrl(token.clientServerUrl) ?? this.notificationServerUrl
-                const fields = pqcWriterActivationEnabled ? protectedCallerData : callerData
+                const fields = protectedCallerData
                 const scopedData = accountId ? { ...fields, accountId } : fields
                 const pushData = withServerUrlInPushData({
                     baseUrl,

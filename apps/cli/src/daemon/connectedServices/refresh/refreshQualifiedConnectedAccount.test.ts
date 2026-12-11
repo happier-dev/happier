@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -78,6 +79,7 @@ async function createHarness(idToken = 'id-old', accountMode: 'plain' | 'e2ee' =
     credentialRevision,
     configurationRevision,
     content: sealQualifiedConnectedAccountContentEnvelope({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'credential',
       ...contentMode,
       payload: {
@@ -108,6 +110,7 @@ async function createHarness(idToken = 'id-old', accountMode: 'plain' | 'e2ee' =
   }));
   let currentCredential = credentialSnapshot;
   const configurationContent = configurationRevision ? sealQualifiedConnectedAccountContentEnvelope({
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
     kind: 'configuration', ...contentMode,
     payload: { values: { workspaceId: 'fixture-workspace', projectId: 'fixture-project', environmentId: 'fixture-env' }, secretRefs: {} },
     randomBytes: length => new Uint8Array(length),

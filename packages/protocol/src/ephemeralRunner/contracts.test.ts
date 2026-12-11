@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
 import { encodeBase64 } from '../crypto/base64.js';
-import { sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
 import { RunnerRuntimeBootstrapV1Schema } from './bootstrap.js';
 import { RunnerServerErrorV1Schema } from './errors.js';
 import {
@@ -25,7 +25,7 @@ describe('Runner authority contracts', () => {
     const payload = { v: 1, activationId: '00000000-0000-4000-8000-000000000001', machineId: 'machine',
       activationSigningPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3)).publicKey, 'base64url'), retired: true };
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-    const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'runner_machine_content_key_verifier', material, payload,
+    const ciphertext = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'runner_machine_content_key_verifier', material, payload,
       randomBytes: length => new Uint8Array(length).fill(5) });
     expect(openRunnerMachineContentKeyVerifierFactV1({ ciphertext, material,
       expectedActivationId: payload.activationId, expectedMachineId: payload.machineId })).toBe(payload.activationSigningPublicKey);
@@ -121,6 +121,7 @@ describe('Runner authority contracts', () => {
     const carried = {
       ...binding,
       creatorVerifierFactCiphertext: sealRunnerMachineContentKeyVerifierFactV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         payload: {
           v: 1,
           activationId: payload.activationId,

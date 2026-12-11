@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 
@@ -596,6 +597,7 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
     }));
 
     const responseTuple = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
       credentials: credential,
       accountEncryptionMode: 'plain',
       metadata: {
@@ -731,6 +733,7 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
       sessionCreationCorrespondenceV1: existingCorrespondence,
     };
     const existingEnvelope = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
       credentials: credential,
       accountEncryptionMode: 'plain',
       metadata: existingMetadata,

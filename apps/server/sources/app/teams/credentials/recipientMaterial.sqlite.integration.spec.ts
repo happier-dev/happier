@@ -68,10 +68,6 @@ import { projectTeamCredentialResourceDisplayNameForRecipient } from "./privateL
 import { readTeamCredentialCatalogInTx } from './resourceRead';
 import { updateTeamCredentialResourceInTx } from './resourceUpdate';
 
-const writerActivation = vi.hoisted(() => ({ enabled: false }));
-vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({
-    get pqcWriterActivationEnabled() { return writerActivation.enabled; },
-}));
 
 function createE2eeAccountMaterial(
     signing = tweetnacl.sign.keyPair(),
@@ -854,7 +850,7 @@ describe("Team credential recipient material", () => {
         const input = {
             actorAccountId: custodian.id, teamId: team.id, resourceId: resource.id, sourceMemberKey, cursor: null,
         };
-        writerActivation.enabled = true;
+
         try {
             const preparation = await inTx(tx => prepareTeamCredentialRecipientMaterialInTx(tx, input));
             expect(preparation).toMatchObject({ ok: true, recipients: [{
@@ -911,7 +907,7 @@ describe("Team credential recipient material", () => {
                 other: { recipient: rotated.currentRecipient, kem },
             })).toBe(null);
         } finally {
-            writerActivation.enabled = false;
+
         }
     });
 

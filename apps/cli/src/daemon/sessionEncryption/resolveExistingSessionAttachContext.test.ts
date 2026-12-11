@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -688,6 +689,7 @@ describe('resolveExistingSessionAttachContext', () => {
       nativeSession: { codexSessionId: 'vendor-e2ee-1' },
     };
     const ownerMetadataEnvelope = sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: {
         type: 'dataKey',
         machineKey: seed,

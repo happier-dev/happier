@@ -22,6 +22,7 @@ import { loadAutomationScheduleHolds } from '@/app/automations/automationRunQueu
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { readAutomationTriggerRecipientContextInTx } from '@/app/automations/automationArmingGrant';
+import { AccountScopedWritePolicyChangedError } from "@/app/encryption/accountScopedWritePolicy";
 import { admitExecutionRunLifecycleAutomationRunsTx, readExecutionRunLifecycleCandidateAutomationIds } from "@/app/automations/automationRunLifecycleAdmission";
 import { resolveAutomationPresetPoolSelections } from '@/app/automations/automationPresetPoolSelection';
 import { decodeAutomationRunLifecycleConfiguration } from "@/app/automations/automationRunLifecycleConfigurationCodec";
@@ -420,6 +421,9 @@ export function registerAutomationV3Routes(
             const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness);
             return reply.send({ ...detail, ...(managedGithubRepositoryHooks ? { managedGithubRepositoryHooks } : {}) });
         } catch (error) {
+            if (error instanceof AccountScopedWritePolicyChangedError) {
+                return reply.code(409).send({ error: error.code, currentness: error.currentness });
+            }
             if (error instanceof HostedTermsOptInRequiredError) return reply.code(409).send({ error: 'terms_acceptance_required' });
             if (error instanceof AutomationStoredContentReadError) {
                 return sendStoredContentFailure(reply);
@@ -476,6 +480,9 @@ export function registerAutomationV3Routes(
                 accountCurrentness,
             ));
         } catch (error) {
+            if (error instanceof AccountScopedWritePolicyChangedError) {
+                return reply.code(409).send({ error: error.code, currentness: error.currentness });
+            }
             if (error instanceof AutomationStoredContentReadError) {
                 return sendStoredContentFailure(reply);
             }
@@ -527,6 +534,9 @@ export function registerAutomationV3Routes(
                 ...(managedGithubRepositoryHookRemovalError ? { managedGithubRepositoryHookRemovalError } : {}),
             });
         } catch (error) {
+            if (error instanceof AccountScopedWritePolicyChangedError) {
+                return reply.code(409).send({ error: error.code, currentness: error.currentness });
+            }
             if (error instanceof HostedTermsOptInRequiredError) return reply.code(409).send({ error: 'terms_acceptance_required' });
             if (error instanceof AutomationStoredContentReadError) {
                 return sendStoredContentFailure(reply);
@@ -575,6 +585,9 @@ export function registerAutomationV3Routes(
             const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness);
             return reply.send({ ...detail, ...(managedGithubRepositoryHooks ? { managedGithubRepositoryHooks } : {}) });
         } catch (error) {
+            if (error instanceof AccountScopedWritePolicyChangedError) {
+                return reply.code(409).send({ error: error.code, currentness: error.currentness });
+            }
             if (error instanceof AutomationStoredContentReadError) {
                 return sendStoredContentFailure(reply);
             }
@@ -625,6 +638,9 @@ export function registerAutomationV3Routes(
                 accountCurrentness,
             ));
         } catch (error) {
+            if (error instanceof AccountScopedWritePolicyChangedError) {
+                return reply.code(409).send({ error: error.code, currentness: error.currentness });
+            }
             if (error instanceof AutomationStoredContentReadError) {
                 return sendStoredContentFailure(reply);
             }
@@ -799,6 +815,9 @@ export function registerAutomationV3Routes(
                     : {}),
             } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
         } catch (error) {
+            if (error instanceof AccountScopedWritePolicyChangedError) {
+                return reply.code(409).send({ error: error.code, currentness: error.currentness });
+            }
             if (error instanceof AutomationDisabledError) {
                 return reply.code(409).send({ error: "automation_disabled" });
             }
@@ -1094,19 +1113,26 @@ export function registerAutomationV3Routes(
             machineId: body.machineId,
             runId: request.params.runId,
         })) return reply.code(401).send(null);
-        const run = await succeedAutomationRun({
-            accountId: request.userId,
-            runId: request.params.runId,
-            machineId: body.machineId,
-            attempt: body.attempt,
-            accountCurrentness: body.accountCurrentness,
-            producedSessionId: body.producedSessionId ?? null,
-            resultEnvelope: body.resultEnvelope ?? null,
-        });
-        if (!run) return reply.code(404).send({ error: "automation_run_not_found_or_not_claimed" });
-        return reply.send({
-            run: await toCurrentAutomationRunListDto(request.userId, run),
-        } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
+        try {
+            const run = await succeedAutomationRun({
+                accountId: request.userId,
+                runId: request.params.runId,
+                machineId: body.machineId,
+                attempt: body.attempt,
+                accountCurrentness: body.accountCurrentness,
+                producedSessionId: body.producedSessionId ?? null,
+                resultEnvelope: body.resultEnvelope ?? null,
+            });
+            if (!run) return reply.code(404).send({ error: "automation_run_not_found_or_not_claimed" });
+            return reply.send({
+                run: await toCurrentAutomationRunListDto(request.userId, run),
+            } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
+        } catch (error) {
+            if (error instanceof AccountScopedWritePolicyChangedError) {
+                return reply.code(409).send({ error: error.code, currentness: error.currentness });
+            }
+            throw error;
+        }
     });
 
     app.post("/v3/automations/runs/:runId/fail", {
@@ -1150,21 +1176,28 @@ export function registerAutomationV3Routes(
                     runId: request.params.runId, io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
                 }) } : {}),
             })) return reply.code(204).send();
-        const run = await failAutomationRun({
-            accountId: request.userId,
-            runId: request.params.runId,
-            machineId: body.machineId,
-            attempt: body.attempt,
-            accountCurrentness: body.accountCurrentness,
-            producedSessionId: body.producedSessionId ?? null,
-            errorCode: body.errorCode ?? null,
-            errorDetailEnvelope: body.errorDetailEnvelope ?? null,
-            ...(body.terminalState !== undefined ? { terminalState: body.terminalState } : {}),
-        });
-        if (!run) return reply.code(404).send({ error: "automation_run_not_found_or_not_claimed" });
-        return reply.send({
-            run: await toCurrentAutomationRunListDto(request.userId, run),
-        } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
+        try {
+            const run = await failAutomationRun({
+                accountId: request.userId,
+                runId: request.params.runId,
+                machineId: body.machineId,
+                attempt: body.attempt,
+                accountCurrentness: body.accountCurrentness,
+                producedSessionId: body.producedSessionId ?? null,
+                errorCode: body.errorCode ?? null,
+                errorDetailEnvelope: body.errorDetailEnvelope ?? null,
+                ...(body.terminalState !== undefined ? { terminalState: body.terminalState } : {}),
+            });
+            if (!run) return reply.code(404).send({ error: "automation_run_not_found_or_not_claimed" });
+            return reply.send({
+                run: await toCurrentAutomationRunListDto(request.userId, run),
+            } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
+        } catch (error) {
+            if (error instanceof AccountScopedWritePolicyChangedError) {
+                return reply.code(409).send({ error: error.code, currentness: error.currentness });
+            }
+            throw error;
+        }
     });
 
     app.post("/v3/automations/runs/:runId/cancel", {

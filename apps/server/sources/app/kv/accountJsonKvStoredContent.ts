@@ -5,8 +5,11 @@ import {
     type TaskResourceStoredJsonContentEnvelope,
 } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { classifyAccountJsonKvKey, type AccountJsonKvNamespace } from '@happier-dev/protocol/account/accountJsonKv';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 const utf8Decoder = new TextDecoder();
+
+type AccountJsonKvStoredContentDomain = AccountJsonKvNamespace | 'standalone-control';
 
 export type AccountJsonKvStoredContentClassification =
     | Readonly<{ domain: "generic" }>
@@ -21,11 +24,11 @@ export type AccountJsonKvStoredContentClassification =
             | "current_plain";
     }>;
 
-export type AccountJsonKvStoredContentClassificationWithDecoded =
+export type AccountJsonKvStoredContentClassificationWithDecoded<Domain extends AccountJsonKvStoredContentDomain = AccountJsonKvNamespace> =
     | Readonly<{ classification: Readonly<{ domain: "generic" }>; decoded?: undefined }>
     | Readonly<{
         classification: Readonly<{
-            domain: AccountJsonKvNamespace;
+            domain: Domain;
             keyKind: "index" | "item";
             representation: "current_resource_encrypted";
         }>;
@@ -33,7 +36,7 @@ export type AccountJsonKvStoredContentClassificationWithDecoded =
     }>
     | Readonly<{
         classification: Readonly<{
-            domain: AccountJsonKvNamespace;
+            domain: Domain;
             keyKind: "index" | "item";
             representation: "current_plain" | "current_encrypted";
         }>;
@@ -41,12 +44,27 @@ export type AccountJsonKvStoredContentClassificationWithDecoded =
     }>
     | Readonly<{
         classification: Readonly<{
-            domain: AccountJsonKvNamespace;
+            domain: Domain;
             keyKind: "index" | "item";
             representation: "legacy_encrypted" | "malformed_marker";
         }>;
         decoded?: undefined;
     }>;
+
+export function projectRawAccountJsonKvCiphertext(
+    stored: AccountJsonKvStoredContentClassificationWithDecoded<AccountJsonKvStoredContentDomain>,
+    value: Uint8Array,
+): string | null {
+    const { classification, decoded } = stored;
+    if (classification.domain === 'generic') return null;
+    if (classification.representation === 'legacy_encrypted') return encodeBase64(value);
+    return classification.representation === 'current_encrypted' && decoded?.t === 'encrypted' ? decoded.c : null;
+}
+
+export function projectStandaloneAccountJsonKvControlCiphertext(value: Uint8Array): string {
+    return projectRawAccountJsonKvCiphertext(decodeAccountJsonKvContent(value, 'standalone-control', 'item'), value)
+        ?? encodeBase64(value);
+}
 
 export class AccountJsonKvStoredContentUpgradeRequiredError extends Error {
     constructor() {
@@ -151,9 +169,15 @@ export function classifyAndDecodeAccountJsonKvStoredContent(params: Readonly<{
     if (domain === null) {
         return { classification: { domain: "generic" } };
     }
-    const keyKind = params.key === 'todo.index' ? 'index' : 'item';
+    return decodeAccountJsonKvContent(params.value, domain, params.key === 'todo.index' ? 'index' : 'item');
+}
 
-    if (!startsWithJsonObjectByte(params.value)) {
+function decodeAccountJsonKvContent<Domain extends AccountJsonKvStoredContentDomain>(
+    value: Uint8Array,
+    domain: Domain,
+    keyKind: 'index' | 'item',
+): AccountJsonKvStoredContentClassificationWithDecoded<Domain> {
+    if (!startsWithJsonObjectByte(value)) {
         return {
             classification: {
                 domain,
@@ -165,7 +189,7 @@ export function classifyAndDecodeAccountJsonKvStoredContent(params: Readonly<{
 
     try {
         const decoded: unknown = JSON.parse(
-            utf8Decoder.decode(params.value),
+            utf8Decoder.decode(value),
         );
         if (decoded !== null && typeof decoded === "object" && hasOwnProperty(decoded, "k")) {
             const parsedTask = domain === "todo" && keyKind === "item"

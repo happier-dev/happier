@@ -31,7 +31,6 @@ import { SessionBirthLaunchWitnessV1Schema } from '@happier-dev/protocol/session
 import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { postSessionCreationRequest } from '@/session/transport/http/sessionsHttp';
 import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PROVIDER_BROKER_MODEL_CATALOG_AUTHORIZE_HTTP_PATH_V1, PROVIDER_BROKER_READINESS_AUTHORIZE_HTTP_PATH_V1, PROVIDER_BROKER_REQUEST_ADMISSION_HTTP_PATH_V1, ProviderBrokerModelCatalogAuthorizationV1Schema, ProviderBrokerModelCatalogAuthorizationResponseV1Schema, ProviderBrokerRequestAdmissionV1Schema, ProviderBrokerRequestAdmissionResponseV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { ProviderBrokerOpenRequestV1, ProviderBrokerOpenResponseV1, ProviderBrokerModelCatalogAuthorizationV1, ProviderBrokerModelCatalogAuthorizationResponseV1, ProviderBrokerRequestAdmissionV1, ProviderBrokerRequestAdmissionResponseV1 } from '@happier-dev/protocol';
@@ -687,6 +686,7 @@ export class ApiClient {
     const {
       desiredSessionEncryptionMode,
       accountEncryptionCurrentness,
+      accountWritePolicy,
       serverSupportsFeatureSnapshot,
       serverFeaturesSnapshot,
     } = encryptionModeResolution;
@@ -696,10 +696,10 @@ export class ApiClient {
     const usesRequesterAccountRoot = opts.localBirthMachineId !== undefined
       && opts.localBirthMachineId === localBirthMachineId
       && this.credential.encryption?.type === 'rotatedContent'
-      && admitAccountWritePolicy(accountEncryptionCurrentness).writeRule === 'current';
+      && accountWritePolicy.writeRule === 'current';
     const usesLocalMachineAccountRoot = this.localMachineId != null && localBirthMachineId === this.localMachineId
       && !this.credential.requesterSessionCredentialScope && !opts.creationAuthorization;
-    const writesSessionSelf = desiredSessionEncryptionMode === 'e2ee' && pqcWriterActivationEnabled
+    const writesSessionSelf = desiredSessionEncryptionMode === 'e2ee'
       && accountEncryptionCurrentness.pqEnrollmentAvailable === true
       && !hasSessionInitialAccessAudienceV1(initialAccessCreateFields)
       && !managedCreation && (usesLocalMachineAccountRoot || usesRequesterAccountRoot);
@@ -783,7 +783,7 @@ export class ApiClient {
           ? buildSessionMetadataEnvelopeFields({
               credentials: resourceCredentials,
               accountEncryptionMode: accountEncryptionCurrentness.mode,
-              accountScopedWriteV2At: accountEncryptionCurrentness.accountScopedWriteV2At,
+              writePolicy: accountWritePolicy,
               metadata: creationMetadata,
               agentState: opts.state,
               storedContentMode: 'plain',
@@ -795,7 +795,7 @@ export class ApiClient {
               return buildSessionMetadataEnvelopeFields({
                 credentials: resourceCredentials,
                 accountEncryptionMode: accountEncryptionCurrentness.mode,
-                accountScopedWriteV2At: accountEncryptionCurrentness.accountScopedWriteV2At,
+                writePolicy: accountWritePolicy,
                 metadata: creationMetadata,
                 agentState: opts.state,
                 storedContentMode: 'e2ee',
@@ -1355,9 +1355,7 @@ export class ApiClient {
     const custodianAccountId = readAccountIdFromToken(this.credential.token);
     if (!custodianAccountId) throw new MachineContentKeyUnavailableError(machineId);
     try {
-      const homeId = pqcWriterActivationEnabled
-        ? options?.request ? options.serverIdentityId : await resolveServerProfileHomeIdentityId(configuration.activeServerId)
-        : undefined;
+      const homeId = options?.request ? options.serverIdentityId : await resolveServerProfileHomeIdentityId(configuration.activeServerId);
       return await prepareMachineContentKeyV1({ machineId,
         ...(homeId ? { accountRecipient: { homeId, read: async (signal?: AbortSignal) => {
           const response = await request('GET', `/v1/machines/${encodeURIComponent(machineId)}/content-key/transition`, undefined, signal);
@@ -2106,8 +2104,8 @@ export class ApiClient {
     return mode;
   }
 
-  async getAccountEncryptionCurrentness() {
-    return await this.connectedServiceCredentialApi.getAccountEncryptionCurrentness();
+  async getAccountEncryptionCurrentness(options?: Parameters<ConnectedServiceCredentialApi['getAccountEncryptionCurrentness']>[0]) {
+    return await this.connectedServiceCredentialApi.getAccountEncryptionCurrentness(options);
   }
 
   async getConnectedServiceCredentialPlain(params: {

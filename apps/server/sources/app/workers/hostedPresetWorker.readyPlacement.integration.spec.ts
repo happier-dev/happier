@@ -107,12 +107,7 @@ import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceSer
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol';
 
-const writerSelection = vi.hoisted(() => ({ enabled: false }));
 const readyPlacementReads = vi.hoisted(() => ({ count: 0 }));
-vi.mock(import('@happier-dev/protocol/crypto/pqcWriterActivation'), async importOriginal => ({
-    ...await importOriginal(),
-    get pqcWriterActivationEnabled() { return writerSelection.enabled; },
-}));
 vi.mock(import('@/app/machines/managed/hostedPresetController'), async importOriginal => {
     const actual = await importOriginal();
     return {
@@ -137,7 +132,7 @@ beforeEach(async () => {
 }, 120_000);
 
 afterEach(async () => {
-    writerSelection.enabled = false;
+
     readyPlacementReads.count = 0;
     try {
         await harness?.close();
@@ -218,7 +213,7 @@ function buildWorkflowRecipe(presetId: string, templateVersion: number, controll
 describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Machine reuse, and shared reconciliation', () => {
     it.each(['e2ee', 'plain'] as const)('binds a scheduled Channels arm and active lease to the exact consented destination (%s)', async mode => {
         process.env.HAPPIER_CANONICAL_SERVER_URL = 'https://self-hosted.example.test';
-        writerSelection.enabled = true;
+
         await initEncrypt('test-only-legacy-key', {
             active: { id: 'channels-arm-fixture', secret: 'test-only-home-escrow-key' }, previous: [],
         }, {});
@@ -830,7 +825,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
     });
 
     it('arms Home escrow through the existing definition write without a Full controller', async () => {
-        writerSelection.enabled = true;
+
         await initEncrypt('test-only-legacy-key', {
             active: { id: 'home-escrow-fixture', secret: 'test-only-home-escrow-key' }, previous: [],
         }, {});
@@ -954,13 +949,12 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             };
             const request = () => app.inject({ method: 'POST', url: '/v3/automations',
                 headers: { 'x-test-user-id': account.accountId }, payload });
-            writerSelection.enabled = false;
+
             const held = await request();
             expect(held.statusCode, held.body).toBe(400);
             expect(held.json()).toEqual({ error: 'automation_rearm_required' });
             expect(await db.automation.findUnique({ where: { id: automationId } })).toBeNull();
 
-            writerSelection.enabled = true;
             const uncovered = await app.inject({ method: 'POST', url: '/v3/automations',
                 headers: { 'x-test-user-id': account.accountId }, payload: { ...payload, restrictedArmingGrant: uncoveredArm } });
             expect(uncovered.statusCode, uncovered.body).toBe(400);
@@ -1450,7 +1444,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
     });
 
     it('selects Restricted enrollment for a daemon-acquired guest without a Workflow Run', async () => {
-        writerSelection.enabled = true;
+
         const account = await createRotatedE2eeAccount({ seed: 39 });
         const controller = { machineId: randomUUID(), installationId: randomUUID() };
         await db.machine.create({ data: { id: controller.machineId, installationId: controller.installationId,
@@ -1501,7 +1495,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
     });
 
     it.each(['restricted', 'full'] as const)('checks current armed resource consent before %s placement', async (cloudMachineDefaultAccess) => {
-        writerSelection.enabled = true;
+
         process.env.HAPPIER_FEATURE_TEAMS__ENABLED = '1';
         process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED = '1';
         const plainAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -2440,7 +2434,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
     });
 
     it('exposes the authenticated Restricted placement but refuses a Home-owned Run bind without controller custody', async () => {
-        writerSelection.enabled = true;
+
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const presetId = randomUUID();
         await createHostedPreset(account.id, presetId, 'delete');

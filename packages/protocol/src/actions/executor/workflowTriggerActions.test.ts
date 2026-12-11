@@ -973,7 +973,7 @@ describe('trigger source display provenance', () => {
     const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
       ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }
       : { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
     let nextId = 0;
     const host = createAccountWorkflowTriggerActions({ automations: f.deps.automations, resolveEncryption: async () => encryption,
@@ -1000,7 +1000,7 @@ describe('trigger source display provenance', () => {
     let witnessReads = 0;
     const changed: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
       ? { kind: 'available', witness: { mode: 'e2ee', version: 2, contentKeyFingerprint: 'changed' },
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(8) } }) }
       : { kind: 'available', witness: { mode: 'plain', version: 2, contentKeyFingerprint: null } };
     const changing = createAccountHealthCheckSourceReaderV1({ automations: f.deps.automations,
@@ -1067,7 +1067,7 @@ describe('trigger source display provenance', () => {
     const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
       ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }
       : { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
     let nextId = 0;
     const host = createAccountWorkflowTriggerActions({ automations: f.deps.automations, resolveEncryption: async () => encryption,
@@ -1226,7 +1226,7 @@ describe('trigger source display provenance', () => {
     const f = fixture(backup);
     const encryption = {
       kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-      writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
         material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }),
     } satisfies AdmittedAutomationAccountEncryptionV1;
     const actions = createAccountWorkflowTriggerActions({
@@ -1414,7 +1414,7 @@ describe('person-saved exact-input trigger consent', () => {
     const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
       ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }
       : { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
     let nextId = 0;
     const host = { automations: f.deps.automations, resolveWorkflow: f.deps.resolveWorkflow,
@@ -1566,7 +1566,7 @@ describe('Account source watcher assignment', () => {
     const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
       ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }
       : { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
     const subject = { kind: 'healthCheck' as const, serverId: 'portable-home', sourceInstanceId: 'health:api', checkId: 'ready' };
     const filter = { v: 1 as const, all: Array.from({ length: MAX_AUTOMATION_EVENT_FILTER_CLAUSES },
@@ -1607,7 +1607,7 @@ describe('Account source watcher assignment', () => {
     const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
       ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }
       : { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
     const params = { automations: f.deps.automations, resolveEncryption: async () => encryption,
       randomBytes: (length: number) => new Uint8Array(length).fill(3), resolveWorkflow: f.deps.resolveWorkflow,
@@ -1645,7 +1645,7 @@ describe('Account source watcher assignment', () => {
       ? { kind: 'pluginEvent' as const, eventRef: event.eventRef, sourceSelectorId: trigger.sourceSelectorId,
           sourceContractVersion: trigger.sourceContractVersion, observationTransport: event.observationTransport,
           triggerDefinitionEnvelope: AutomationEncryptedTriggerDefinitionEnvelopeV1Schema.parse(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee',
-            writeRule: 'predecessor', material: encryption.material.material, randomBytes: params.randomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: encryption.material.material, randomBytes: params.randomBytes,
             binding: { v: 1, automationId: stored.id, triggerId: trigger.id, triggerRevision: trigger.revision + 1,
               triggerKind: 'pluginEvent', eventRef: event.eventRef, sourceSelectorId: trigger.sourceSelectorId },
             definition: opened.definition })) }
@@ -1735,7 +1735,7 @@ describe('Account source watcher assignment', () => {
     const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
       ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }
       : { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
     const params = { automations: f.deps.automations, resolveEncryption: async () => encryption,
       randomBytes: (length: number) => new Uint8Array(length).fill(3), resolveWorkflow: f.deps.resolveWorkflow,
@@ -1792,7 +1792,7 @@ describe('Account source watcher assignment', () => {
     const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
       ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }
       : { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
     let nextId = 0;
     const params = { automations: f.deps.automations, resolveEncryption: async () => encryption,
@@ -1855,7 +1855,7 @@ describe('Account source watcher assignment', () => {
     const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
       ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }
       : { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
     let nextId = 0;
     const host = createAccountWorkflowTriggerActions({ automations: f.deps.automations,
@@ -1910,7 +1910,7 @@ describe('Account source watcher assignment', () => {
       const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
         ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }
         : { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-          writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
             material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
       let nextId = 0;
       const host = createAccountWorkflowTriggerActions({ automations: f.deps.automations,
@@ -1935,7 +1935,7 @@ describe('Account source watcher assignment', () => {
       const { automationDisplay: _display, ...legacyDefinition } = AutomationEventTriggerDefinitionStoredPayloadV1Schema.parse(opened.definition);
       trigger.triggerDefinitionEnvelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
         ...(isAvailableE2eeAutomationAccountEncryptionV1(encryption)
-          ? { mode: 'e2ee' as const, writeRule: 'predecessor' as const, material: encryption.material.material, randomBytes: length => new Uint8Array(length).fill(5) }
+          ? { mode: 'e2ee' as const, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: encryption.material.material, randomBytes: length => new Uint8Array(length).fill(5) }
           : { mode: 'plain' as const }),
         binding,
         definition: legacyDefinition,
@@ -1972,7 +1972,7 @@ describe('Account source watcher assignment', () => {
     const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
       ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }
       : { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
     let nextId = 0;
     const params = { automations: f.deps.automations, resolveEncryption: async () => encryption,
@@ -2324,7 +2324,7 @@ describe('person-saved deployment trigger consent', () => {
     const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
       ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }
       : { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
     let current = true;
     let failSave = false;
@@ -2417,7 +2417,7 @@ describe('workflow trigger Automation composition', () => {
     const f = fixture();
     const encryption: AdmittedAutomationAccountEncryptionV1 = { kind: 'available',
       witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-      writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
         material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
     let nextId = 0;
     const writes: Parameters<typeof f.deps.automations.reconcile>[1][] = [];
@@ -2447,7 +2447,7 @@ describe('workflow trigger Automation composition', () => {
       inputs: [{ name: 'unchanged', valueType: 'string', required: true }] }));
     const encryption: AdmittedAutomationAccountEncryptionV1 = { kind: 'available',
       witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-      writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
         material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
     let nextId = 0;
     let randomCalls = 0;
@@ -3895,7 +3895,7 @@ describe('workflow trigger Automation composition', () => {
     const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
       ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }
       : { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
     const queries: unknown[] = [];
     const bodies: string[] = [];
@@ -4570,7 +4570,7 @@ describe('inline workflow trigger display persistence', () => {
     const f = fixture();
     const encryption = { kind: 'available' as const,
       witness: { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'fp-display' },
-      writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
         material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
     let nextId = 0;
     const host = createAccountWorkflowTriggerActions({ automations: f.deps.automations,

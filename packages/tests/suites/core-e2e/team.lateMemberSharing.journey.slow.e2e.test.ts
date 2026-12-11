@@ -184,7 +184,7 @@ it('a late Team joiner opens existing encrypted shares; departed members and out
     payload: { v: 1, values: { credentialMode: 'manual', inferenceKey: 'journey-only-synthetic-key' } }, metadata, now: Date.now() });
   const imported = await request(owner, '/v4/connect/qualified/credential', QualifiedConnectedAccountCredentialMutationV4Schema.parse({
     ref, authenticationModeId: 'api-key', metadata, expectedCredentialRevision: null,
-    content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee',
+    content: sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
       material: { type: 'dataKey', machineKey: owner.auth.accountMachineKey }, payload: credentialPayload, randomBytes }),
   }));
   expect(imported.status).toBe(200);
@@ -223,7 +223,7 @@ it('a late Team joiner opens existing encrypted shares; departed members and out
   const collectionRef = { pluginId, collectionId: contract.collectionId, schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest };
   const document = { id: 'before-join', note: 'Previously shared private Collection content' };
   const validateDocument = compilePluginJsonSchema(contract.schema);
-  const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), contract, value: document,
+  const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), contract, value: document,
     isValidLogicalValue: (value): value is typeof document => validateDocument(value),
     encryptionMode: 'e2ee', material: { type: 'dataKey', machineKey: owner.auth.accountMachineKey }, randomBytes });
   if (encoded.status !== 'encoded') throw new Error('Collection producer did not encode');

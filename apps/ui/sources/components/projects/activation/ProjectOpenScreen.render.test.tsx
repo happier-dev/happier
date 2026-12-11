@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -76,7 +77,7 @@ async function seedOpenDraft(draftId: string, scope = { serverId: 'home', accoun
     resetSessionDraftRepositoryForTests();
     const { createSessionDraftCipher } = await import('@/sync/encryption/sessionDraftEncryption');
     configureSessionDraftRepository({ scope, syncEnabled: true,
-        cipher: createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+        cipher: createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => { throw new Error('Open has no Session'); }, randomBytes: size => new Uint8Array(size) }),
         transport: {
             read: async () => projectOpenDraftServerRow

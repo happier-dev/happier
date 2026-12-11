@@ -5,10 +5,9 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1,
     readRetainedConnectedAccountCatalogRecordV1, listConnectedConfigurationCatalogSavedSecretRefsV1,
     sealConnectedAccountCatalogContentV1, type ConnectedAccountCatalogKeyV1, type ConnectedAccountCatalogRecordV1,
     type ConnectedAccountCatalogRowMutationV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy, ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
+import { classifyAccountStorageReadFailure, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
 import { readCurrentAccountSettingsRawSnapshot, readRetainedAccountSettingsRaw } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
@@ -35,12 +34,11 @@ export function requireUpdatedConnectedAccountCatalogMutation(result: ConnectedA
     if (result.status !== 'updated') throw new ConnectedAccountCatalogOperationError(result.status, result);
 }
 async function admit<T>(context: ConnectedAccountCatalogAccountContext, usage: 'identity' | 'fresh-authority',
-    operation: (mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null) => Promise<T>): Promise<T> {
+    operation: (mode: 'plain' | 'e2ee', material: AccountScopedContentCryptoMaterial | null, writePolicy: AdmittedAccountWritePolicy, readPredecessorHistory?: ReadAccountScopedPredecessorHistory) => Promise<T>): Promise<T> {
     const { encryption } = await context.resolveAccountEncryption();
-    const storage = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request, usage });
+    const storage = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request, serverId: context.serverId, usage });
     context.assertCurrent();
-    const material = storage.mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials);
-    return operation(storage.mode, material);
+    return operation(storage.mode, storage.material, storage.writePolicy, storage.mode === 'e2ee' ? storage.readPredecessorHistory : undefined);
 }
 export async function withConnectedAccountCatalogAccount<T>(scope: ServerAccountScope, signal: AbortSignal | undefined,
     operation: (context: ConnectedAccountCatalogAccountContext) => Promise<T>): Promise<T> {
@@ -94,10 +92,10 @@ async function readConnectedAccountCatalogWithAdmissionInContext(context: Connec
     sourceAdmission?: ConnectedAccountCatalogSourceAdmission, cleanup?: 'after-initialization',
     deferMaintenanceUntilUsable = false): Promise<ConnectedAccountCatalogSnapshotV1> {
     try {
-        return await admit(context, 'identity', async (mode, material) => {
+        return await admit(context, 'identity', async (mode, material, _writePolicy, readPredecessorHistory) => {
             const project = async (catalog: ConnectedAccountCatalogSnapshotV1): Promise<ConnectedAccountCatalogSnapshotV1> => {
                 const { encryption } = await context.resolveAccountEncryption();
-                const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
+                const current = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request, serverId: context.serverId, usage: 'identity' });
                 context.assertCurrent();
                 return current.mode === mode ? catalog : { status: 'unavailable', reason: 'account-mode-mismatch' };
             };
@@ -116,7 +114,7 @@ async function readConnectedAccountCatalogWithAdmissionInContext(context: Connec
             const sourceCleanupPending = publication?.sourceCleanupPending === true;
             let emptySourceInitialization = false;
             let publishedEarly = false;
-            const catalog = await loadConnectedAccountCatalogV1({ key, mode, material, signal,
+            const catalog = await loadConnectedAccountCatalogV1({ key, mode, material, readPredecessorHistory, signal,
                 readRow: () => readConnectedAccountCatalogRowInContext(context, key, signal, { fresh: publication !== null }),
                 ...(publication?.onReady ? { onReadyBeforeCleanup: async catalog => {
                     publication.onReady!(await project(catalog), context.accountLifetime.isCurrent);
@@ -259,7 +257,7 @@ export type ConnectedAccountCatalogRecordWriteInput = Readonly<{
 /** Capture actual resource use/revisions before publishing a configuration reference. */
 export function prepareConnectedAccountCatalogMutationInContext(context: ConnectedAccountCatalogAccountContext,
     input: ConnectedAccountCatalogRecordWriteInput, signal?: AbortSignal): Promise<ConnectedAccountCatalogRowMutationV1> {
-    return admit(context, 'fresh-authority', async (mode, material) => {
+    return admit(context, 'fresh-authority', async (mode, material, writePolicy) => {
         if (input.expectedRevision === 'absent' && input.sourceSettingsVersion === undefined) throw new ConnectedAccountCatalogOperationError('source-currentness-unavailable');
         if (input.voiceCredentialMutation && !input.settingsMutation) {
             throw new ConnectedAccountCatalogOperationError('saved-secret-unavailable');
@@ -280,7 +278,7 @@ export function prepareConnectedAccountCatalogMutationInContext(context: Connect
             references, savedSecretRevisions: input.savedSecretRevisions, selectedSecrets: Object.values(input.selectedSecrets ?? {}), signal,
         });
         const mutation = ConnectedAccountCatalogRowMutationV1Schema.parse({ expectedRevision: input.expectedRevision,
-            content: sealConnectedAccountCatalogContentV1({ mode, material, record: input.record, randomBytes: getRandomBytes }),
+            content: sealConnectedAccountCatalogContentV1({ mode, material, writePolicy, record: input.record, randomBytes: getRandomBytes }),
             ...(input.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: input.sourceSettingsVersion }),
             ...(input.settingsMutation ? { settingsMutation: input.settingsMutation } : {}),
             ...captured,

@@ -3,10 +3,6 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 const prepareImportSessionMock = vi.hoisted(() => vi.fn());
 const resolveMachineCarrierRouteMock = vi.hoisted(() => vi.fn());
-const writerActivation = vi.hoisted(() => ({ enabled: false }));
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
-    get pqcWriterActivationEnabled() { return writerActivation.enabled; },
-}));
 
 // The Home profile and credential stores are device persistence boundaries;
 // captureLazyActionAccountContext and its actual lifetime remain real.
@@ -67,7 +63,7 @@ describe('uploadBulkPayloadFromFileViaMachineCarrier', () => {
         prepareImportSessionMock.mockReset();
         resolveMachineCarrierRouteMock.mockReset();
         resetRuntimeFetch();
-        writerActivation.enabled = false;
+
     });
 
     it.each([
@@ -76,7 +72,7 @@ describe('uploadBulkPayloadFromFileViaMachineCarrier', () => {
         { kind: 'filesystem', sizeBytes: 1, admitted: true },
         { kind: 'attachment', sizeBytes: 1, admitted: true },
     ])('refuses a protected $sizeBytes-byte $kind upload with a predecessor recipient (admitted: $admitted)', async ({ kind, sizeBytes, admitted }) => {
-        writerActivation.enabled = true;
+
         let sessionActive = false;
         const effects: string[] = [];
         prepareImportSessionMock.mockImplementation(async ({ method, payload }) => {
@@ -144,7 +140,7 @@ describe('uploadBulkPayloadFromFileViaMachineCarrier', () => {
     });
 
     it('serves and consumes the protected prepared import in the negotiated format', async () => {
-        writerActivation.enabled = true;
+
         const uploadId = 'finite-browser-import';
         const admission = { homeId: 'server-1', accountId: 'account-original', grantId: 'browser-grant' };
         const recipient = await createFiniteTransferRecipient();

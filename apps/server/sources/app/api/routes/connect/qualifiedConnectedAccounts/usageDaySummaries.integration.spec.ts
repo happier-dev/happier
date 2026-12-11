@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as accountContentKeyAdmission from '@/app/encryption/accountContentKeyAdmission';
 import { db } from '@/storage/db';
@@ -28,11 +29,73 @@ import { ChangesResponseSchema } from '@happier-dev/protocol/changes';
 import { readProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import { changesRoutes } from '../../changes/changesRoutes';
 
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+
 describe('qualified usage day summaries', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-usage-days-', initAuth: true, initEncrypt: true }); }, 120_000);
     afterAll(async () => { await harness?.close(); });
     afterEach(async () => { await db.account.deleteMany(); });
+
+    it('refuses predecessor observations and derived documents after the Account write switch', async () => {
+        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
+        const headers = { 'x-test-user-id': account.id };
+        const baseUrl = '/v4/connect/qualified/provider-account-usage';
+        const ref = { service: { pluginId: 'example.connected-accounts', localId: 'usage-days' }, accountId: 'usage-days' };
+        const dayStartAtMs = Date.UTC(2026, 0, 1);
+        const range = { startAtMs: dayStartAtMs, endAtMs: dayStartAtMs + 86_400_000 };
+        const snapshot = createUsageSnapshot({ fetchedAt: dayStartAtMs + 1000 });
+        const newer = createUsageSnapshot({ fetchedAt: snapshot.fetchedAtMs + 1000, recordKey: snapshot.recordKey });
+        const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7), contentRoot: new Uint8Array(32).fill(8) };
+        const randomBytes = (length: number) => new Uint8Array(length).fill(3);
+        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+            const credential = await app.inject({ method: 'POST', url: '/v4/connect/qualified/credential', headers, payload: {
+                ref, authenticationModeId: 'api-key', expectedCredentialRevision: null, content: { t: 'encrypted', c: 'fixture' },
+                metadata: { scopes: [], providerIdentity: { accountId: snapshot.recordKey.accountSubjectId } },
+            } });
+            expect(credential.statusCode, credential.body).toBe(200);
+            const observe = (value: typeof snapshot, writePolicy = predecessorUsageWritePolicy) => app.inject({
+                method: 'POST', url: baseUrl, headers, payload: {
+                    source: { ref, bindingKind: 'account' }, expectedCredentialRevision: credential.json().credentialRevision,
+                    expectedConfigurationRevision: null, recordId: value.recordId, recordKey: value.recordKey,
+                    payloadMode: 'sealed_account_scoped_v1', status: 'ok', fetchedAt: value.fetchedAtMs, staleAfterMs: value.staleAfterMs,
+                    sealedPayload: sealProviderAccountUsageSnapshot({ writePolicy, snapshot: value, material, randomBytes }),
+                },
+            });
+            const seeded = await observe(snapshot);
+            expect(seeded.statusCode, seeded.body).toBe(200);
+            const summary = buildProviderAccountUsageDaySummaryV1({ recordId: snapshot.recordId, dayStartAtMs, snapshots: [snapshot] });
+            const row = await db.providerAccountUsageHistory.findFirstOrThrow({ where: { accountId: account.id, recordId: snapshot.recordId } });
+            const frontier = { id: row.id, observedAtMs: snapshot.observedAtMs };
+            const projection = buildProviderAccountUsagePageProjectionV1({ recordId: snapshot.recordId, range,
+                history: { entries: [{ ...frontier, snapshot }], nextCursor: null } });
+            const publishSummary = (writePolicy = predecessorUsageWritePolicy) => app.inject({ method: 'PUT', url: `${baseUrl}/day-summaries`, headers,
+                payload: { recordId: snapshot.recordId, dayStartAtMs, payload: { v: 1, encoding: PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING,
+                    coverage: { observationCount: 1, frontier }, content: sealProviderAccountUsageDaySummaryV1({ writePolicy, summary, material, randomBytes }) } },
+            });
+            const publishProjection = (writePolicy = predecessorUsageWritePolicy) => app.inject({ method: 'PUT', url: `${baseUrl}/history`, headers,
+                payload: { recordId: snapshot.recordId, encoding: PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING,
+                    demand: { range, resolution: 'accepted_observations' }, observationCount: 1, frontier,
+                    content: sealProviderAccountUsagePageProjectionV1({ accountMode: 'e2ee', writePolicy, projection, material, randomBytes }) },
+            });
+            const switchedAt = new Date();
+            await db.account.update({ where: { id: account.id }, data: { accountScopedWriteV2At: switchedAt } });
+            for (const response of [await publishSummary(), await publishProjection()]) {
+                expect.soft(response.statusCode, response.body).toBe(409);
+                expect.soft(response.json()).toEqual({ error: 'provider_account_usage_storage_mode_mismatch' });
+            }
+            const stale = await observe(newer);
+            expect(stale.statusCode, stale.body).toBe(400);
+            expect(stale.json()).toEqual({ error: 'invalid-params' });
+            expect(await db.providerAccountUsageHistory.count({ where: { accountId: account.id } })).toBe(1);
+
+            const currentPolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: switchedAt.getTime() });
+            for (const response of [await publishSummary(currentPolicy), await publishProjection(currentPolicy), await observe(newer, currentPolicy)]) {
+                expect(response.statusCode, response.body).toBe(200);
+            }
+            expect(await db.providerAccountUsageHistory.count({ where: { accountId: account.id } })).toBe(2);
+        });
+    });
 
     it('certifies one changed accepted-history day only after the last differently scoped publication', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -371,7 +434,7 @@ describe('qualified usage day summaries', () => {
                 source: { ref, bindingKind: 'account' }, expectedCredentialRevision: credential.json().credentialRevision,
                 expectedConfigurationRevision: null, recordId: snapshot.recordId, recordKey: snapshot.recordKey,
                 payloadMode: mode === 'plain' ? 'plain_json_v1' : 'sealed_account_scoped_v1', status: 'ok',
-                ...(mode === 'plain' ? { snapshot } : { sealedPayload: sealProviderAccountUsageSnapshot({ snapshot, material,
+                ...(mode === 'plain' ? { snapshot } : { sealedPayload: sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot, material,
                     randomBytes: length => new Uint8Array(length).fill(3) }) }),
                 fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs,
             } });
@@ -402,7 +465,7 @@ describe('qualified usage day summaries', () => {
             const summary = buildProviderAccountUsageDaySummaryV1({ recordId: snapshot.recordId, dayStartAtMs, snapshots: [snapshot] });
             const payload = { v: 1, coverage: backfill.json().missingDays[0].coverage,
                 ...(packed ? { encoding: PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING } : {}),
-                content: mode === 'plain' ? { t: 'plain', v: packed ? packProviderAccountUsageDaySummaryV1(summary) : summary } : sealProviderAccountUsageDaySummaryV1({ summary, material,
+                content: mode === 'plain' ? { t: 'plain', v: packed ? packProviderAccountUsageDaySummaryV1(summary) : summary } : sealProviderAccountUsageDaySummaryV1({ writePolicy: predecessorUsageWritePolicy, summary, material,
                     randomBytes: length => new Uint8Array(length).fill(5) }) };
             const write = (value: unknown, { writeHeaders = headers, baseSummaryDigest }: { writeHeaders?: typeof headers; baseSummaryDigest?: string } = {}) => app.inject({ method: 'PUT',
                 url: '/v4/connect/qualified/provider-account-usage/day-summaries', headers: writeHeaders,
@@ -410,7 +473,7 @@ describe('qualified usage day summaries', () => {
             const wrongCoverage = await write({ ...payload, coverage: { ...payload.coverage, observationCount: 2 } });
             expect(wrongCoverage.json()).toEqual({ error: 'provider_account_usage_day_summary_conflict' });
             const wrongMode = await write({ ...payload, content: mode === 'plain'
-                ? sealProviderAccountUsageDaySummaryV1({ summary, material, randomBytes: length => new Uint8Array(length).fill(4) })
+                ? sealProviderAccountUsageDaySummaryV1({ writePolicy: predecessorUsageWritePolicy, summary, material, randomBytes: length => new Uint8Array(length).fill(4) })
                 : { t: 'plain', v: summary } });
             expect(wrongMode.statusCode, wrongMode.body).toBe(409);
             if (mode === 'plain' && packed) {
@@ -437,7 +500,7 @@ describe('qualified usage day summaries', () => {
             const futureSummary = buildProviderAccountUsageDaySummaryV1({ recordId: snapshot.recordId, dayStartAtMs: futureDay, snapshots: [futureSnapshot] });
             const futurePayload = { v: 1, coverage: { observationCount: 0, frontier: null },
                 content: mode === 'plain' ? { t: 'plain', v: futureSummary }
-                    : sealProviderAccountUsageDaySummaryV1({ summary: futureSummary, material, randomBytes: length => new Uint8Array(length).fill(6) }) };
+                    : sealProviderAccountUsageDaySummaryV1({ writePolicy: predecessorUsageWritePolicy, summary: futureSummary, material, randomBytes: length => new Uint8Array(length).fill(6) }) };
             await db.providerAccountUsageDaySummary.create({ data: { accountId: account.id, recordId: snapshot.recordId,
                 dayStartAt: new Date(futureDay), payload: futurePayload } });
             const allSealed = await app.inject({ method: 'GET', url: allDaysUrl, headers });
@@ -455,7 +518,7 @@ describe('qualified usage day summaries', () => {
                 source: { ref, bindingKind: 'account' }, expectedCredentialRevision: credential.json().credentialRevision,
                 expectedConfigurationRevision: null, recordId: later.recordId, recordKey: later.recordKey,
                 payloadMode: mode === 'plain' ? 'plain_json_v1' : 'sealed_account_scoped_v1', status: 'ok',
-                ...(mode === 'plain' ? { snapshot: later } : { sealedPayload: sealProviderAccountUsageSnapshot({ snapshot: later, material,
+                ...(mode === 'plain' ? { snapshot: later } : { sealedPayload: sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot: later, material,
                     randomBytes: length => new Uint8Array(length).fill(3) }) }), fetchedAt: later.fetchedAtMs, staleAfterMs: later.staleAfterMs,
             } });
             expect(appended.statusCode, appended.body).toBe(200);
@@ -483,7 +546,7 @@ describe('qualified usage day summaries', () => {
             const completeSummary = buildProviderAccountUsageDaySummaryV1({ recordId: snapshot.recordId, dayStartAtMs, snapshots: [snapshot, later] });
             const refreshed = { ...payload, coverage: missing.missingDays[0].coverage,
                 content: mode === 'plain' ? { t: 'plain', v: completeSummary }
-                    : sealProviderAccountUsageDaySummaryV1({ summary: completeSummary, material, randomBytes: length => new Uint8Array(length).fill(6) }) };
+                    : sealProviderAccountUsageDaySummaryV1({ writePolicy: predecessorUsageWritePolicy, summary: completeSummary, material, randomBytes: length => new Uint8Array(length).fill(6) }) };
             const missingBasis = await write(refreshed);
             expect(missingBasis.statusCode).toBe(409);
             expect(missingBasis.json()).toEqual({ error: 'provider_account_usage_day_summary_conflict' });
@@ -497,8 +560,9 @@ describe('qualified usage day summaries', () => {
             const pageWritten = await app.inject({ method: 'PUT', url: '/v4/connect/qualified/provider-account-usage/history', headers, payload: {
                 recordId: snapshot.recordId, encoding: PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING,
                 demand: { range: query.range, resolution: 'accepted_observations' }, observationCount: 2,
-                frontier: refreshed.coverage.frontier, content: sealProviderAccountUsagePageProjectionV1({ projection, accountMode: mode, material,
-                    randomBytes: length => new Uint8Array(length).fill(8) }),
+                frontier: refreshed.coverage.frontier, content: sealProviderAccountUsagePageProjectionV1({ projection, ...((mode) === 'plain'
+                        ? { accountMode: 'plain' as const }
+                        : { accountMode: 'e2ee' as const, material, writePolicy: predecessorUsageWritePolicy, randomBytes: length => new Uint8Array(length).fill(8) }) }),
             } });
             expect(pageWritten.statusCode, pageWritten.body).toBe(200);
             const historyUrl = (value: Record<string, unknown>) => `/v4/connect/qualified/provider-account-usage/history?${new URLSearchParams({ query: JSON.stringify({ recordId: snapshot.recordId, ...value }) })}`;
@@ -567,7 +631,7 @@ describe('qualified usage day summaries', () => {
                 source: { ref, bindingKind: 'account' }, expectedCredentialRevision: credential.json().credentialRevision,
                 expectedConfigurationRevision: null, recordId: reopened.recordId, recordKey: reopened.recordKey,
                 payloadMode: mode === 'plain' ? 'plain_json_v1' : 'sealed_account_scoped_v1', status: 'ok',
-                ...(mode === 'plain' ? { snapshot: reopened } : { sealedPayload: sealProviderAccountUsageSnapshot({ snapshot: reopened, material,
+                ...(mode === 'plain' ? { snapshot: reopened } : { sealedPayload: sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot: reopened, material,
                     randomBytes: length => new Uint8Array(length).fill(3) }) }), fetchedAt: reopened.fetchedAtMs, staleAfterMs: reopened.staleAfterMs,
             } });
             expect(reopenedWrite.statusCode, reopenedWrite.body).toBe(200);
@@ -577,7 +641,7 @@ describe('qualified usage day summaries', () => {
             expect((await sweep()).deleted).toBe(0);
             const merged = buildProviderAccountUsageDaySummaryV1({ recordId: snapshot.recordId, dayStartAtMs, snapshots: [snapshot, later, reopened] });
             expect((await write({ ...payload, coverage: reopenedMissing.missingDays[0].coverage,
-                content: mode === 'plain' ? { t: 'plain', v: merged } : sealProviderAccountUsageDaySummaryV1({ summary: merged, material,
+                content: mode === 'plain' ? { t: 'plain', v: merged } : sealProviderAccountUsageDaySummaryV1({ writePolicy: predecessorUsageWritePolicy, summary: merged, material,
                     randomBytes: length => new Uint8Array(length).fill(6) }) }, {
                 baseSummaryDigest: computeProviderAccountUsageDaySummaryBasisDigest(reopenedMissing.summaries[0].payload),
             })).statusCode).toBe(200);

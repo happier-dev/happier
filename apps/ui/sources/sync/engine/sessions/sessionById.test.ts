@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import tweetnacl from 'tweetnacl';
@@ -112,6 +113,7 @@ function fetchAndApplySessionById(
 const onAgentRequest = vi.spyOn(voiceHooks, 'onAgentRequest');
 const OWNER_CONTENT_KEYS = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(42));
 const OWNER_METADATA_ENVELOPE = sealSessionOwnerMetadataEnvelopeV1({
+  writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
   material: {
     type: 'dataKey',
     machineKey: OWNER_CONTENT_KEYS.secretKey,

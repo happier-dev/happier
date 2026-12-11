@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import {
+  admitAccountWritePolicy,
   AutomationStoredWorkflowDefinitionV2Schema, DeploymentEnvironmentCreateResultV1Schema,
   DeploymentEnvironmentCreateStorageInputV1Schema, DeploymentReceiptResultV1Schema,
   DeploymentTargetLinkInputV1Schema, DeploymentTargetLinkResultV1Schema,
@@ -72,7 +73,7 @@ export async function seedDeployPreview(params: Readonly<{
   if (!source.ok) throw new Error(`QA preview Source refused: ${source.error}`);
   const projectSourceId = source.source.id;
   const projectId = randomUUID();
-  const projectCipher = createProjectAccountRowCipherV1({ mode: 'e2ee',
+  const projectCipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
     material: { type: 'dataKey', machineKey: auth.accountMachineKey }, randomBytes });
   const project = ProjectAccountRowMutationResponseV1Schema.parse(await post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`,
     ProjectAccountRowMutationRequestV1Schema.parse({ topologyChange: true, expectedRefs: [], mutations: [
@@ -117,7 +118,7 @@ export async function seedDeployPreview(params: Readonly<{
     name: 'QA preview admission records only', enabled: true, triggers: [], assignments: [{ machineId }], executionRecipe: {
       v: 2, templateVersion: 1, triggerEvidence: null, deploymentEnvironment: {
         serverId, projectSourceId, environmentId: production.environmentId, previewRole: 'preview_admission',
-      }, workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload',
+      }, workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'automation_template_payload',
         material: { type: 'dataKey', machineKey: auth.accountMachineKey }, payload: workflow, randomBytes }) },
     } }));
   const preview = await environment('Preview PR 17 (records only)', 'preview', { templateEnvironmentId: production.environmentId,

@@ -16,6 +16,7 @@ import { decodeBase64, encodeBase64 } from './base64.js';
 import { stringifySerializedJsonValue } from './serializedJsonValue.js';
 
 import {
+  admitAccountWritePolicy,
   createAccountScopedCryptoMaterialSnapshotV1,
   getAccountScopedBlobCiphertextBase64LengthV1,
   isAccountScopedBlobCiphertextForKind,
@@ -73,11 +74,35 @@ function deterministicRandomBytesFactory(): (length: number) => Uint8Array {
   };
 }
 
+it('requires an explicit write stamp to admit an encrypted Account', () => {
+  const unknownCurrentness: unknown = { mode: 'e2ee' };
+  expect(() => admitAccountWritePolicy(unknownCurrentness as Parameters<typeof admitAccountWritePolicy>[0]))
+    .toThrow('Account-scoped write policy is required');
+  expect(admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }).writeRule)
+    .toBe('predecessor');
+});
+
+it('seals for the admitted Account policy and opens with the rotated root alone', () => {
+  const material = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(17) };
+  const body = {
+    kind: 'account_settings' as const,
+    material,
+    payload: { displayName: 'After rotation' },
+    randomBytes: deterministicRandomBytesFactory(),
+  };
+  const ciphertext = sealAccountScopedBlobCiphertext({
+    ...body, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 }),
+  });
+  expect(openAccountScopedBlobCiphertext({ kind: body.kind, material, ciphertext })).toMatchObject({
+    format: 'account_scoped_v2', value: body.payload,
+  });
+});
+
 it('keeps Session owner display in its own authenticated Account ciphertext domain', () => {
   const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
   const payload = { v: 1, audience: 'owner', purpose: 'session_owner_display',
     display: { v: 1, name: 'Private workspace' } };
-  const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_display', material, payload,
+  const ciphertext = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'session_owner_display', material, payload,
     randomBytes: deterministicRandomBytesFactory() });
   expect(openAccountScopedBlobCiphertext({ kind: 'session_owner_display', material, ciphertext })?.value).toEqual(payload);
   expect(openAccountScopedBlobCiphertext({ kind: 'session_owner_metadata', material, ciphertext })).toBeNull();
@@ -95,7 +120,7 @@ it('keeps remote hosts, notification channels, connected presentation and acknow
   const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
   const payload = { v: 1, privateConfiguration: 'catalog-sentinel' };
   for (const kind of kinds) {
-    const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload,
+    const ciphertext = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind, material, payload,
       randomBytes: deterministicRandomBytesFactory() });
     expect(openAccountScopedBlobCiphertext({ kind, material, ciphertext })?.value).toEqual(payload);
     for (const other of [...kinds.filter(candidate => candidate !== kind), 'account_settings'] as const) {
@@ -107,7 +132,7 @@ it('keeps remote hosts, notification channels, connected presentation and acknow
 
 it('refuses Profile ciphertext at the Project trust boundary', () => {
   const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
-  const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_profile_record', material,
+  const ciphertext = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_profile_record', material,
     payload: { v: 1, id: 'profile' }, randomBytes: deterministicRandomBytesFactory() });
   expect(isAccountScopedBlobCiphertextForKind({ kind: 'project_setup_trust', ciphertext })).toBe(false);
   expect(openAccountScopedBlobCiphertext({ kind: 'project_setup_trust', material, ciphertext })).toBeNull();
@@ -119,7 +144,7 @@ it('opens private Agent, Provider and connected catalogs only in their own Accou
   const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(13) };
   for (const kind of kinds) {
     const payload = { v: 1, retainedConfiguration: `${kind}-private-sentinel` };
-    const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload,
+    const ciphertext = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind, material, payload,
       randomBytes: deterministicRandomBytesFactory() });
     expect(openAccountScopedBlobCiphertext({ kind, material, ciphertext })?.value).toEqual(payload);
     for (const other of [...kinds.filter(candidate => candidate !== kind), 'account_settings'] as const) {
@@ -136,7 +161,7 @@ it('seals external Action transport in its own authenticated Account domain', ()
   const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
   const payload = { direction: 'request', input: { message: 'private Action sentinel' } };
   const ciphertext = sealAccountScopedBlobCiphertext({
-    writeRule: 'predecessor',
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
     kind: 'external_action_transport', material, payload,
     randomBytes: deterministicRandomBytesFactory(),
   });
@@ -1138,7 +1163,7 @@ describe('accountScopedCipher', () => {
     })).toBe(ownerVector.ciphertext);
     for (const noAliasVector of noAliasVectors) {
       expect(sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: noAliasVector.kind,
         material,
         payload: noAliasVector.payload,
@@ -1255,7 +1280,7 @@ describe('accountScopedCipher', () => {
       randomBytes,
     })).toBe(quotaSnapshot.ciphertext);
     expect(() => sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'connected_service_quota_snapshot',
       material,
       payload,
@@ -1278,7 +1303,7 @@ describe('accountScopedCipher', () => {
       const payload = { claudeLocalPermissionBridgeEnabled: true, schemaVersion: 1 };
 
       const ciphertext = sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind,
         material,
         payload,
@@ -1302,7 +1327,7 @@ describe('accountScopedCipher', () => {
     const payload = { claudeLocalPermissionBridgeEnabled: true, schemaVersion: 1 };
 
     const ciphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind,
       material,
       payload,
@@ -1321,7 +1346,7 @@ describe('accountScopedCipher', () => {
     const payload = { serviceId: 'openai-codex', profileId: 'work', token: 'ciphertext-payload' };
 
     const ciphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind,
       material,
       payload,
@@ -1340,7 +1365,7 @@ describe('accountScopedCipher', () => {
     const payload = { v: 1, serviceId: 'openai-codex', profileId: 'work', fetchedAt: Date.now(), meters: [] };
 
     expect(() => sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind,
       material,
       payload,
@@ -1358,7 +1383,7 @@ describe('accountScopedCipher', () => {
     };
 
     const ciphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind,
       material,
       payload,
@@ -1377,7 +1402,7 @@ describe('accountScopedCipher', () => {
     const payload = { name: 'Pinned work', color: '#4f46e5' };
 
     const ciphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind,
       material,
       payload,
@@ -1419,7 +1444,7 @@ describe('accountScopedCipher', () => {
 
     for (const [kind, expectedKindByte] of cases) {
       const ciphertext = sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind,
         material,
         payload,
@@ -1458,7 +1483,7 @@ describe('accountScopedCipher', () => {
     const payload = { codexBackendMode: 'acp' };
 
     const ciphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind,
       material: legacyMaterial,
       payload,
@@ -1537,7 +1562,7 @@ describe('accountScopedCipher', () => {
     const machineKey = new Uint8Array(32).fill(8);
     const material: AccountScopedCryptoMaterial = { type: 'dataKey', machineKey };
     const ciphertext = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'account_settings',
       material,
       payload,

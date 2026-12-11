@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import fastify from 'fastify';
@@ -250,7 +251,7 @@ async function withTitleHost(
   clientActionExecute?: import('@happier-dev/protocol').ActionExecutorDeps['clientActionExecute'],
 ) {
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null };
-  const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+  const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
     metadata: createTestMetadata(), agentState: null });
   let metadata = fields.sharedMetadata.ciphertext;
   let ownerMetadata = fields.ownerMetadata;

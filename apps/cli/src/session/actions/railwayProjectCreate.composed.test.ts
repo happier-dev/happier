@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -54,7 +55,7 @@ it('returns the named Railway project and production environment through the enc
             additional: [{ manifest: railwayMachine, projectRoot: join(packages, 'machine-railway'),
                 entryPath: join(packages, 'machine-railway/src/manifest.ts'), manifestExport: null }],
         });
-        const settings = prepareAccountSettingsV2Content({ credentials, raw: {}, envelopeKind: 'encrypted' });
+        const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {}, envelopeKind: 'encrypted' });
         app.get('/v1/features', async () => features);
         app.get('/v1/features/authenticated', async () => features);
         app.get('/v1/account/profile', async () => ({ id: accountId }));
@@ -71,7 +72,7 @@ it('returns the named Railway project and production environment through the enc
         }] }));
         app.get('/v4/connect/qualified/credential', async () => ({ ref: credentialRef, authenticationModeId: 'token',
             revisionSemantics: 'revisioned', credentialRevision: revision, configurationRevision: null, metadata: { scopes: [] },
-            content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', material,
+            content: sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee', material,
                 payload: { v: 1, values: { token: 'fixture-railway-credential' } }, randomBytes: tweetnacl.randomBytes }),
         }));
         serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });

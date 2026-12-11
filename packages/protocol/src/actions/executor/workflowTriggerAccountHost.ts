@@ -11,6 +11,7 @@ import type {
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import {
   isAvailableE2eeAutomationAccountEncryptionV1,
+  sameAvailableAutomationAccountContentIdentityV1,
   type AvailableAutomationAccountEncryptionV1,
   type AdmittedAutomationAccountEncryptionV1,
 } from '../../automations/automationAccountCurrentnessV1.js';
@@ -63,6 +64,7 @@ import {
   hasPrivateAutomationDefinitionDisplayCarrierV1,
   readAutomationDefinitionDisplayV1,
 } from '../../automations/automationDefinitionDisplayReaderV1.js';
+import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
 import { sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import type { WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
 import { readTriggerTargetV1 } from '../../workflows/triggers/triggerTargetV1.js';
@@ -99,6 +101,35 @@ function unavailable(code = 'content_unavailable', details?: unknown): never {
   throw Object.assign(new Error(code), { code, ...(details === undefined ? {} : { details }) });
 }
 
+type ReadRetainedAccountHistory = (current: AvailableAutomationAccountEncryptionV1) => Promise<RecoverySelectedResealHistory | null>;
+
+async function withRetainedAccountHistory<T>(execute: (readHistory: ReadRetainedAccountHistory) => Promise<T>): Promise<T> {
+  let authority: AvailableAutomationAccountEncryptionV1 | undefined;
+  const history = createRecoverySelectedResealHistoryReader(async () => await authority?.readPredecessorHistory?.() ?? null);
+  try {
+    return await execute(current => {
+      if (!current.readPredecessorHistory) return Promise.resolve(null);
+      if (authority) assertSameAccountEncryption(authority, current);
+      authority ??= current;
+      return history.read();
+    });
+  } finally {
+    history.dispose();
+  }
+}
+
+async function openRetainedAccountDefinition<T>(readHistory: ReadRetainedAccountHistory,
+  current: AvailableAutomationAccountEncryptionV1, open: (history?: RecoverySelectedResealHistory) => T): Promise<T> {
+  try {
+    return open();
+  } catch (error) {
+    if (readActionErrorCodeV1(error) !== 'content_unavailable') throw error;
+    const history = await readHistory(current);
+    if (!history) throw error;
+    return open(history);
+  }
+}
+
 function bindSavedHealthTransitionHome<T extends AutomationTriggerDefinition>(trigger: T): T {
   if (trigger.kind !== 'pluginEvent' || 'triggerDefinitionEnvelope' in trigger || !trigger.subject
     || !isMachineHealthCheckEventSourceV1(trigger)) return trigger;
@@ -129,8 +160,9 @@ export type WorkflowTriggerAccountHostParams = Readonly<{
 
 type WorkflowCodecParams = Pick<WorkflowTriggerAccountHostParams, 'resolveEncryption' | 'randomBytes' | 'deploymentAction'>;
 
-function openWorkflowEnvelope(raw: unknown, current: AvailableAutomationAccountEncryptionV1): AutomationStoredWorkflowDefinitionV2 {
-  const opened = openAutomationStoredWorkflowDefinitionV2({ workflow: raw, encryption: current });
+function openWorkflowEnvelope(raw: unknown, current: AvailableAutomationAccountEncryptionV1,
+  predecessorHistory?: RecoverySelectedResealHistory): AutomationStoredWorkflowDefinitionV2 {
+  const opened = openAutomationStoredWorkflowDefinitionV2({ workflow: raw, encryption: current, predecessorHistory });
   if (opened.kind !== 'available') unavailable();
   return opened.definition;
 }
@@ -158,7 +190,7 @@ async function sealWorkflowContextWithMeta(params: WorkflowCodecParams, input: R
   }
   const current = await params.resolveEncryption();
   const workflow = isAvailableE2eeAutomationAccountEncryptionV1(current)
-    ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: current.writePolicy.writeRule, kind: 'automation_template_payload',
+    ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: current.writePolicy, kind: 'automation_template_payload',
       material: current.material.material, payload, randomBytes: params.randomBytes }) }
     : { t: 'plain' as const, v: payload };
   const managed = payload.inlineDefinition && readManagedMachineTriggerAction({ kind: 'inline', definition: payload.inlineDefinition });
@@ -217,7 +249,7 @@ export async function backfillAutomationManagedTargetsV1(params: WorkflowCodecPa
           triggerId: selection.triggerId, expectedRevision: selection.triggerRevision,
           triggerDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
             ...(isAvailableE2eeAutomationAccountEncryptionV1(openedEncryption)
-              ? { mode: 'e2ee' as const, material: openedEncryption.material.material, writeRule: openedEncryption.writePolicy.writeRule, randomBytes: params.randomBytes }
+              ? { mode: 'e2ee' as const, material: openedEncryption.material.material, writePolicy: openedEncryption.writePolicy, randomBytes: params.randomBytes }
               : { mode: 'plain' as const }),
             binding: AutomationTriggerDefinitionBindingV1Schema.parse({ v: 1, automationId: row.automationId,
               triggerId: selection.triggerId, triggerRevision: selection.triggerRevision, triggerKind: 'sessionLifecycle' }),
@@ -250,7 +282,9 @@ export async function backfillAutomationManagedTargetsV1(params: WorkflowCodecPa
         if (row.executionRecipe?.v !== 2) { unresolved++; continue; }
         const openedEncryption = await params.resolveEncryption();
         assertCurrent();
-        const context = AutomationStoredWorkflowDefinitionV2ReadSchema.parse(openWorkflowEnvelope(row.executionRecipe.workflow, openedEncryption));
+        const workflow = row.executionRecipe.workflow;
+        const context = await withRetainedAccountHistory(readHistory => openRetainedAccountDefinition(readHistory, openedEncryption,
+          history => AutomationStoredWorkflowDefinitionV2ReadSchema.parse(openWorkflowEnvelope(workflow, openedEncryption, history))));
         if (readTriggerTargetV1(row, context).kind !== 'available') unavailable('source_unavailable');
         const sameAuthority = (current: AdmittedAutomationAccountEncryptionV1) => {
           assertCurrent();
@@ -285,21 +319,29 @@ const eventBinding = (automationId: string, triggerId: string, triggerRevision: 
     return binding;
   };
 
-const openEvent = (binding: AutomationTriggerDefinitionBindingV1, envelope: unknown, current: AvailableAutomationAccountEncryptionV1, storedRead = false) => {
-    const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ binding, envelope,
-      ...(isAvailableE2eeAutomationAccountEncryptionV1(current)
-        ? { mode: 'e2ee' as const, material: current.material.material } : { mode: 'plain' as const }) });
-    if (opened.kind !== 'available') unavailable();
+function openBoundAccountTrigger(binding: AutomationTriggerDefinitionBindingV1, envelope: unknown,
+  current: AvailableAutomationAccountEncryptionV1, predecessorHistory?: RecoverySelectedResealHistory) {
+  const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ binding, envelope,
+    ...(isAvailableE2eeAutomationAccountEncryptionV1(current)
+      ? { mode: 'e2ee' as const, material: current.material.material, predecessorHistory } : { mode: 'plain' as const }) });
+  if (opened.kind !== 'available') unavailable();
+  return opened.definition;
+}
+
+const openEvent = (binding: AutomationTriggerDefinitionBindingV1, envelope: unknown, current: AvailableAutomationAccountEncryptionV1,
+  storedRead = false, predecessorHistory?: RecoverySelectedResealHistory) => {
+    const definition = openBoundAccountTrigger(binding, envelope, current, predecessorHistory);
     return (storedRead ? createStoredReadSchema(AutomationEventTriggerDefinitionStoredPayloadV1Schema)
-      : AutomationEventTriggerDefinitionStoredPayloadV1Schema).parse(opened.definition);
+      : AutomationEventTriggerDefinitionStoredPayloadV1Schema).parse(definition);
   };
-export const readAccountStoredPluginEventTriggerV1 = (row: AutomationDefinitionDetail, triggerId: string, current: AvailableAutomationAccountEncryptionV1) => {
+export const readAccountStoredPluginEventTriggerV1 = (row: AutomationDefinitionDetail, triggerId: string,
+  current: AvailableAutomationAccountEncryptionV1, predecessorHistory?: RecoverySelectedResealHistory) => {
     const trigger = row.triggers.find((item) => item.id === triggerId);
     if (!trigger || trigger.kind !== 'pluginEvent') unavailable();
     let envelope: unknown;
     try { envelope = JSON.parse(trigger.triggerDefinitionEnvelope); } catch { unavailable(); }
     const binding = eventBinding(row.id, trigger.id, trigger.revision, trigger.eventRef, trigger.sourceSelectorId);
-    return { trigger, binding, definition: openEvent(binding, envelope, current, true) };
+    return { trigger, binding, definition: openEvent(binding, envelope, current, true, predecessorHistory) };
   };
 
 function assertStoredActionDefinitionMatches(definition: AutomationActionTrigger,
@@ -311,25 +353,22 @@ function assertStoredActionDefinitionMatches(definition: AutomationActionTrigger
     || projected.mode !== trigger.mode || projected.onFailure !== trigger.onFailure) unavailable();
 }
 
-export const readAccountStoredActionTriggerV1 = (row: Pick<AutomationDefinitionDetail, 'id' | 'triggers'>, triggerId: string, current: AvailableAutomationAccountEncryptionV1) => {
+export const readAccountStoredActionTriggerV1 = (row: Pick<AutomationDefinitionDetail, 'id' | 'triggers'>, triggerId: string,
+  current: AvailableAutomationAccountEncryptionV1, predecessorHistory?: RecoverySelectedResealHistory) => {
     const trigger = row.triggers.find(item => item.id === triggerId);
     if (!trigger || trigger.kind !== 'action' || 'consentFor' in trigger) unavailable();
     const binding = AutomationTriggerDefinitionBindingV1Schema.parse({ v: 1, automationId: row.id,
       triggerId, triggerRevision: trigger.revision, triggerKind: 'action' });
     let envelope: unknown;
     try { envelope = JSON.parse(trigger.triggerDefinitionEnvelope); } catch { unavailable(); }
-    const definition = openAccountActionDefinition(binding, envelope, current);
+    const definition = openAccountActionDefinition(binding, envelope, current, predecessorHistory);
     assertStoredActionDefinitionMatches(definition, trigger);
     return { trigger, binding, definition };
   };
 
 function openAccountActionDefinition(binding: AutomationTriggerDefinitionBindingV1, envelope: unknown,
-  current: AvailableAutomationAccountEncryptionV1): AutomationActionTrigger {
-  const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ binding, envelope,
-    ...(isAvailableE2eeAutomationAccountEncryptionV1(current)
-      ? { mode: 'e2ee' as const, material: current.material.material } : { mode: 'plain' as const }) });
-  if (opened.kind !== 'available') unavailable();
-  return AutomationActionTriggerSchema.parse(opened.definition);
+  current: AvailableAutomationAccountEncryptionV1, predecessorHistory?: RecoverySelectedResealHistory): AutomationActionTrigger {
+  return AutomationActionTriggerSchema.parse(openBoundAccountTrigger(binding, envelope, current, predecessorHistory));
 }
 
 /**
@@ -337,8 +376,14 @@ function openAccountActionDefinition(binding: AutomationTriggerDefinitionBinding
  * this adapter: private Automation context uses Account material; saved-Workflow Action
  * definitions borrow that Artifact's associated-content codec. Hosts supply transport and crypto.
  */
-function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountHostParams) {
+function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountHostParams, readHistory: ReadRetainedAccountHistory) {
   const resolveReadEncryption = params.resolveReadEncryption ?? params.resolveEncryption;
+  const openRetained = <T>(current: AvailableAutomationAccountEncryptionV1,
+    open: (history?: RecoverySelectedResealHistory) => T) => openRetainedAccountDefinition(readHistory, current, open);
+  const storedEvent = (row: AutomationDefinitionDetail, triggerId: string, current: AvailableAutomationAccountEncryptionV1) =>
+    openRetained(current, history => readAccountStoredPluginEventTriggerV1(row, triggerId, current, history));
+  const storedAccountAction = (row: AutomationDefinitionDetail, triggerId: string, current: AvailableAutomationAccountEncryptionV1) =>
+    openRetained(current, history => readAccountStoredActionTriggerV1(row, triggerId, current, history));
   const workflowContent = async (workflowId: string) => {
     if (!params.resolveWorkflowContent) unavailable();
     return params.resolveWorkflowContent(workflowId);
@@ -359,7 +404,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
       triggerId: reference.triggerId, triggerRevision: reference.triggerRevision, triggerKind: 'action' });
     const current = await resolveReadEncryption();
     const definition = envelope.t === 'workflow' ? await openWorkflowAction(reference.workflowId, binding, envelope.content)
-      : openAccountActionDefinition(binding, envelope, current);
+      : await openRetained(current, history => openAccountActionDefinition(binding, envelope, current, history));
     assertStoredActionDefinitionMatches(definition, reference);
     return definition;
   };
@@ -369,7 +414,8 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     if (!trigger || trigger.kind !== 'action' || 'consentFor' in trigger) unavailable();
     const envelope = AutomationActionTriggerDefinitionEnvelopeV1Schema.parse(JSON.parse(trigger.triggerDefinitionEnvelope));
     if (envelope.t !== 'workflow') {
-      return { ...readAccountStoredActionTriggerV1(row, triggerId, current), envelopeKind: envelope.t };
+      const read = await storedAccountAction(row, triggerId, current);
+      return { ...read, envelopeKind: envelope.t };
     }
     if (!row.workflowDefinitionId) unavailable();
     const binding = AutomationTriggerDefinitionBindingV1Schema.parse({ v: 1, automationId: row.id,
@@ -391,10 +437,16 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     const stored = readAutomationTemplateStoredEnvelopeV1(row.templateCiphertext);
     const retainedSession = current.witness.mode === 'plain' && row.targetType === 'existingSession' && stored?.legacyExistingSessionId
       ? await params.resolveRetainedSession?.(stored.legacyExistingSessionId) : undefined;
-    const opened = openAutomationTemplateStoredV1({ templateCiphertext: row.templateCiphertext,
+    const templateCiphertext = row.templateCiphertext;
+    const openTemplate = (predecessorHistory?: RecoverySelectedResealHistory) => openAutomationTemplateStoredV1({ templateCiphertext,
       ...(retainedSession ? { retainedSession } : {}),
       accountMode: current.witness.mode, ...(isAvailableE2eeAutomationAccountEncryptionV1(current)
-        ? { material: current.material.material } : {}) });
+        ? { material: current.material.material, predecessorHistory } : {}) });
+    let opened = openTemplate();
+    if (!opened.ok && opened.code === 'invalid_template') {
+      const history = await readHistory(current);
+      if (history) opened = openTemplate(history);
+    }
     if (!opened.ok) unavailable(opened.code);
     const targetType = row.targetType === 'newSession' ? 'new_session' as const : 'existing_session' as const;
     return { template: opened.template, targetType, machineId: row.assignments.length === 1 ? row.assignments[0]!.machineId : null };
@@ -407,23 +459,28 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     return { target: { kind: 'inline' as const, definition }, context,
       ...(project.machineId === undefined ? {} : { project: { machineId: project.machineId, ...workspace } }) };
   };
-  const open = async (raw: unknown) => openWorkflowEnvelope(raw, await resolveReadEncryption());
   const openWorkflowDefinition = async (recipe: Pick<AutomationStoredWorkflowDefinitionRecipeV2, 'workflow'>) => {
     const current = await resolveReadEncryption();
-    return { current, context: openWorkflowEnvelope(recipe.workflow, current) };
+    const context = await openRetained(current, history => openWorkflowEnvelope(recipe.workflow, current, history));
+    return { current, context };
   };
   const sameEncryption = (before: AvailableAutomationAccountEncryptionV1) => async () => {
     const current = await params.resolveEncryption();
     assertSameAccountEncryption(before, current);
     return current;
   };
-  const materializePrivateDisplay = (
+  const readRetainedDisplay = (definition: AutomationDefinitionDetail, current: AvailableAutomationAccountEncryptionV1) =>
+    openRetained(current, predecessorHistory => {
+      const opened = readAutomationDefinitionDisplayV1({ definition, encryption: current, predecessorHistory });
+      if (opened.kind !== 'available') unavailable();
+      return opened;
+    });
+  const materializePrivateDisplay = async (
     row: AutomationDefinitionDetail,
     current: AvailableAutomationAccountEncryptionV1,
-  ): AutomationDefinitionDetail => {
+  ): Promise<AutomationDefinitionDetail> => {
     if (!hasPrivateAutomationDefinitionDisplayCarrierV1(row)) return row;
-    const opened = readAutomationDefinitionDisplayV1({ definition: row, encryption: current });
-    if (opened.kind !== 'available') unavailable();
+    const opened = await readRetainedDisplay(row, current);
     return { ...row, name: opened.display.name, description: opened.display.description };
   };
   const materializePrivateDetail = async (row: AutomationDefinitionDetail): Promise<AutomationDefinitionDetail> => {
@@ -439,9 +496,12 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
   };
   const openActionDefinition = async (recipe: AutomationStoredActionDefinitionRecipeV1) => {
     const current = await resolveReadEncryption();
-    const opened = openAutomationStoredActionDefinitionTemplateV1({ template: recipe.template, encryption: current });
-    if (opened.kind !== 'available') unavailable();
-    return { current, template: opened.template };
+    const template = await openRetained(current, predecessorHistory => {
+      const opened = openAutomationStoredActionDefinitionTemplateV1({ template: recipe.template, encryption: current, predecessorHistory });
+      if (opened.kind !== 'available') unavailable();
+      return opened.template;
+    });
+    return { current, template };
   };
   const sealActionPrivateDisplay = async (recipe: AutomationStoredActionDefinitionRecipeV1,
     templateVersion: number, display: AutomationDefinitionDisplayV1) => {
@@ -508,8 +568,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     row: AutomationDefinitionDetail, observationDisplayStored = false): Promise<AutomationDefinitionReconcileRequest> => {
     if (row.observationOnly) {
       if (!observationDisplayStored) {
-        const opened = readAutomationDefinitionDisplayV1({ definition: row, encryption: await params.resolveEncryption() });
-        if (opened.kind !== 'available') unavailable();
+        const opened = await readRetainedDisplay(row, await params.resolveEncryption());
         if (opened.source === 'legacy') return input;
       }
       return { ...input, name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, description: null };
@@ -591,10 +650,11 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     }
   };
   const assertSourceConfigurations = async (automationId: string, candidates: readonly ConfiguredEvent[],
-    current: AvailableAutomationAccountEncryptionV1, reuse?: (row: AutomationDefinitionDetail) => boolean) => {
-    if (!candidates.length) return [];
+    current: AvailableAutomationAccountEncryptionV1, reuse?: (row: AutomationDefinitionDetail,
+      definition: Pick<ConfiguredEvent, 'sourceInstanceId' | 'sourceConfig'>) => boolean) => {
+    if (!candidates.length) return;
     const retained: ConfiguredEvent[] = [];
-    const retainedDefinitions: AutomationDefinitionDetail[] = [];
+    let reusable: AutomationDefinitionDetail | undefined;
     let cursor: string | undefined;
     do {
       // Source identity/config are private in E2EE Accounts. The existing
@@ -616,12 +676,12 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
           // Current rows intentionally retain only a neutral display marker.
           // Source-consistency reuse must not later write that marker back over
           // the private display when it reconciles the retained definition.
-          const row = materializePrivateDisplay(raw, current);
-          retainedDefinitions.push(row);
+          const row = await materializePrivateDisplay(raw, current);
           for (const trigger of row.triggers) {
             if (trigger.kind !== 'pluginEvent' || !candidates.some(candidate => sameSourcePlugin(candidate.eventRef, trigger.eventRef))) continue;
-            const { definition } = readAccountStoredPluginEventTriggerV1(row, trigger.id, current);
+            const { definition } = await storedEvent(row, trigger.id, current);
             retained.push({ ...definition, eventRef: trigger.eventRef, watcher: retainedWatcher(trigger) });
+            if (!reusable && reuse?.(row, definition)) reusable = row;
           }
         }
       }
@@ -629,7 +689,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     } while (cursor);
     // Automatic Environment enrollment replays retain its admitted baseline.
     // Explicit source edits still pass the shared configuration consistency owner.
-    if (reuse && retainedDefinitions.some(reuse)) return retainedDefinitions;
+    if (reusable) return reusable;
     for (const candidate of candidates) {
       for (const existing of retained) {
         if (!sameSourcePlugin(existing.eventRef, candidate.eventRef)
@@ -649,28 +709,25 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
       // replacement against its own old revision or ignoring retained siblings.
       retained.push(candidate);
     }
-    return retainedDefinitions;
   };
   const openPullRequest = (binding: AutomationTriggerDefinitionBindingV1, envelope: unknown,
-    current: AvailableAutomationAccountEncryptionV1, storedRead = false) => {
-    const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ binding, envelope,
-      ...(isAvailableE2eeAutomationAccountEncryptionV1(current)
-        ? { mode: 'e2ee' as const, material: current.material.material } : { mode: 'plain' as const }) });
-    if (opened.kind !== 'available') unavailable();
+    current: AvailableAutomationAccountEncryptionV1, storedRead = false, predecessorHistory?: RecoverySelectedResealHistory) => {
+    const definition = openBoundAccountTrigger(binding, envelope, current, predecessorHistory);
     const parsed = (storedRead ? createStoredReadSchema(AutomationPullRequestTriggerSchema)
-      : AutomationPullRequestTriggerSchema).safeParse(opened.definition);
+      : AutomationPullRequestTriggerSchema).safeParse(definition);
     if (!parsed.success || parsed.data.kind !== binding.triggerKind) unavailable();
     return parsed.data;
   };
-  const storedPullRequest = (row: AutomationDefinitionDetail, triggerId: string, current: AvailableAutomationAccountEncryptionV1) => {
+  const storedPullRequest = async (row: AutomationDefinitionDetail, triggerId: string, current: AvailableAutomationAccountEncryptionV1) => {
     const trigger = row.triggers.find((item) => item.id === triggerId);
     if (!trigger || (trigger.kind !== 'prComment' && trigger.kind !== 'ciFailed')) unavailable();
     let envelope: unknown;
     try { envelope = JSON.parse(trigger.triggerDefinitionEnvelope); } catch { unavailable(); }
     const binding = pullRequestBinding(row.id, trigger.id, trigger.revision, trigger.kind);
-    return { trigger, binding, definition: openPullRequest(binding, envelope, current, true) };
+    const definition = await openRetained(current, history => openPullRequest(binding, envelope, current, true, history));
+    return { trigger, binding, definition };
   };
-const storedSessionLifecycle = (row: AutomationDefinitionDetail, triggerId: string,
+  const storedSessionLifecycle = async (row: AutomationDefinitionDetail, triggerId: string,
     current: AvailableAutomationAccountEncryptionV1) => {
     const trigger = row.triggers.find(item => item.id === triggerId);
     if (!trigger || trigger.kind !== 'sessionLifecycle') unavailable();
@@ -678,15 +735,12 @@ const storedSessionLifecycle = (row: AutomationDefinitionDetail, triggerId: stri
         triggerId, triggerRevision: trigger.revision, triggerKind: 'sessionLifecycle' });
     let envelope: unknown;
     try { envelope = JSON.parse(trigger.triggerDefinitionEnvelope); } catch { unavailable(); }
-    const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ binding, envelope,
-        ...(isAvailableE2eeAutomationAccountEncryptionV1(current)
-            ? { mode: 'e2ee' as const, material: current.material.material } : { mode: 'plain' as const }) });
-    if (opened.kind !== 'available') unavailable();
-    const definition = createStoredReadSchema(AutomationSessionLifecycleTriggerSchema).parse(opened.definition);
+    const opened = await openRetained(current, history => openBoundAccountTrigger(binding, envelope, current, history));
+    const definition = createStoredReadSchema(AutomationSessionLifecycleTriggerSchema).parse(opened);
     if (!pluginJsonValuesEqual(projectAutomationSessionLifecycleStructuralConfiguration(definition),
         canonicalizeAutomationSessionLifecycleStructuralConfiguration(trigger))) unavailable();
     return { trigger, binding, definition };
-};
+  };
 
 
   const prepareEvent = (automationId: string, triggerId: string, triggerRevision: number,
@@ -704,7 +758,7 @@ const storedSessionLifecycle = (row: AutomationDefinitionDetail, triggerId: stri
     return sealAutomationPluginEventTriggerInputV1({ trigger,
       binding: eventBinding(automationId, triggerId, triggerRevision, trigger.eventRef, sourceSelectorId),
       seal: ({ binding, definition }) => AutomationEncryptedTriggerDefinitionEnvelopeV1Schema.parse(
-        sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', material: current.material.material, writeRule: current.writePolicy.writeRule,
+        sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', material: current.material.material, writePolicy: current.writePolicy,
           randomBytes: params.randomBytes, binding, definition })),
     });
   };
@@ -724,7 +778,7 @@ const storedSessionLifecycle = (row: AutomationDefinitionDetail, triggerId: stri
       ...trigger,
       eventRef,
       triggerDefinitionEnvelope: AutomationEncryptedTriggerDefinitionEnvelopeV1Schema.parse(
-        sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', material: current.material.material, writeRule: current.writePolicy.writeRule,
+        sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', material: current.material.material, writePolicy: current.writePolicy,
           randomBytes: params.randomBytes, binding: { ...binding, eventRef },
           definition: AutomationEventTriggerDefinitionStoredPayloadV1Schema.parse({
             ...definition, automationDisplay: display,
@@ -732,11 +786,11 @@ const storedSessionLifecycle = (row: AutomationDefinitionDetail, triggerId: stri
       ),
     });
   };
-  const resealRetainedObservationDisplay = (row: AutomationDefinitionDetail,
+  const resealRetainedObservationDisplay = async (row: AutomationDefinitionDetail,
     trigger: Extract<AutomationDefinitionDetail['triggers'][number], { kind: 'pluginEvent' }>,
     enabled: boolean, display: AutomationDefinitionDisplayV1,
-    current: AdmittedAutomationAccountEncryptionV1): AutomationTriggerReconcileExistingItem => {
-    const previous = readAccountStoredPluginEventTriggerV1(row, trigger.id, current);
+    current: AdmittedAutomationAccountEncryptionV1): Promise<AutomationTriggerReconcileExistingItem> => {
+    const previous = await storedEvent(row, trigger.id, current);
     const binding = { ...previous.binding, triggerRevision: trigger.revision + 1 };
     const definition = AutomationEventTriggerDefinitionStoredPayloadV1Schema.parse({
       ...previous.definition,
@@ -749,7 +803,7 @@ const storedSessionLifecycle = (row: AutomationDefinitionDetail, triggerId: stri
       enabled,
       triggerDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
         ...(isAvailableE2eeAutomationAccountEncryptionV1(current)
-          ? { mode: 'e2ee' as const, material: current.material.material, writeRule: current.writePolicy.writeRule, randomBytes: params.randomBytes }
+          ? { mode: 'e2ee' as const, material: current.material.material, writePolicy: current.writePolicy, randomBytes: params.randomBytes }
           : { mode: 'plain' as const }),
         binding,
         definition,
@@ -776,7 +830,7 @@ if (trigger.kind === 'sessionLifecycle') {
     return { ...projectAutomationSessionLifecycleStructuralTrigger(definition), enabled: trigger.enabled,
         triggerDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
             ...(isAvailableE2eeAutomationAccountEncryptionV1(current)
-                ? { mode: 'e2ee' as const, material: current.material.material, writeRule: current.writePolicy.writeRule, randomBytes: params.randomBytes }
+                ? { mode: 'e2ee' as const, material: current.material.material, writePolicy: current.writePolicy, randomBytes: params.randomBytes }
                 : { mode: 'plain' as const }), binding, definition,
         }) };
 }
@@ -810,7 +864,7 @@ if (trigger.kind === 'sessionLifecycle') {
         triggerDefinitionEnvelope: artifactId ? await sealWorkflowAction(artifactId, binding, definition)
           : sealAutomationTriggerDefinitionStoredEnvelopeV1({
             ...(isAvailableE2eeAutomationAccountEncryptionV1(current)
-              ? { mode: 'e2ee' as const, material: current.material.material, writeRule: current.writePolicy.writeRule, randomBytes: params.randomBytes }
+              ? { mode: 'e2ee' as const, material: current.material.material, writePolicy: current.writePolicy, randomBytes: params.randomBytes }
               : { mode: 'plain' as const }), binding, definition,
           }) };
     }
@@ -824,7 +878,7 @@ if (trigger.kind === 'sessionLifecycle') {
     return { kind: trigger.kind, enabled: trigger.enabled,
       ...(trigger.deadline === undefined ? {} : { deadline: trigger.deadline }),
       triggerDefinitionEnvelope: AutomationEncryptedTriggerDefinitionEnvelopeV1Schema.parse(
-        sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', material: current.material.material, writeRule: current.writePolicy.writeRule,
+        sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', material: current.material.material, writePolicy: current.writePolicy,
           randomBytes: params.randomBytes, binding, definition: { kind: trigger.kind, pullRequest: trigger.pullRequest } })) };
   };
   const isPrivateTrigger = automationTriggerHasPrivateDefinitionV1;
@@ -833,7 +887,7 @@ if (trigger.kind === 'sessionLifecycle') {
     if (retained.kind !== requested.kind || retained.enabled !== requested.enabled || 'triggerDefinitionEnvelope' in requested) return false;
     if (requested.kind === 'sessionLifecycle' && retained.kind === 'sessionLifecycle') {
       const { enabled: _enabled, ...definition } = requested;
-      return pluginJsonValuesEqual(storedSessionLifecycle(row, retained.id, current).definition, definition);
+      return pluginJsonValuesEqual((await storedSessionLifecycle(row, retained.id, current)).definition, definition);
     }
     if (requested.kind === 'action' && !('consentFor' in requested) && retained.kind === 'action' && !('consentFor' in retained)) {
       const { enabled: _enabled, ...definition } = requested;
@@ -847,7 +901,7 @@ if (trigger.kind === 'sessionLifecycle') {
     if (requested.kind === 'prComment' || requested.kind === 'ciFailed') {
       if (retained.kind !== 'prComment' && retained.kind !== 'ciFailed') return false;
       return retained.watch?.deadline.scheduledAt === requested.deadline?.scheduledAt
-        && pluginJsonValuesEqual(storedPullRequest(row, retained.id, current).definition,
+        && pluginJsonValuesEqual((await storedPullRequest(row, retained.id, current)).definition,
         { kind: requested.kind, pullRequest: requested.pullRequest });
     }
     if (requested.kind !== 'pluginEvent' || retained.kind !== 'pluginEvent'
@@ -861,7 +915,7 @@ if (trigger.kind === 'sessionLifecycle') {
       const watcher = retainedWatcher(retained);
       if (!watcher || !arePluginMachineMaterializationRefsEqual(watcher, transport.watcherMaterializationRef)) return false;
     }
-    return pluginJsonValuesEqual(readAccountStoredPluginEventTriggerV1(row, retained.id, current).definition,
+    return pluginJsonValuesEqual((await storedEvent(row, retained.id, current)).definition,
       createAutomationPluginEventTriggerDefinitionV1(requested));
   };
   const requesterScopes = (row: Readonly<{
@@ -937,35 +991,31 @@ if (trigger.kind === 'sessionLifecycle') {
           && !('triggerDefinitionEnvelope' in requested) && isMachineHealthCheckEventSourceV1(requested)
           && HealthCheckSourceConfigV1Schema.safeParse(requested.sourceConfig).success;
         const reuse = current && environment && requested?.kind === 'pluginEvent' && !('triggerDefinitionEnvelope' in requested)
-          ? (row: AutomationDefinitionDetail) => {
+          ? (row: AutomationDefinitionDetail, definition: Pick<ConfiguredEvent, 'sourceInstanceId' | 'sourceConfig'>) => {
             const trigger = row.triggers[0];
             if (!pluginJsonValuesEqual(row.observationOnly?.deploymentEnvironment, environment)
               || row.triggers.length !== 1 || trigger?.kind !== 'pluginEvent'
               || !pluginJsonValuesEqual(trigger.eventRef, requested.eventRef)
               || trigger.sourceContractVersion !== requested.sourceContractVersion
               || trigger.observation.kind !== requested.observationTransport.kind) return false;
-            const definition = readAccountStoredPluginEventTriggerV1(row, trigger.id, current).definition;
             return definition.sourceInstanceId === requested.sourceInstanceId
               && (!savedHealthCheck || pluginJsonValuesEqual(definition.sourceConfig, requested.sourceConfig));
           } : undefined;
-        const retained = current ? await assertSourceConfigurations(input.automationId,
+        const existing = current ? await assertSourceConfigurations(input.automationId,
           triggers.flatMap(item => {
             const source = requestedEvent(input.automationId, item.triggerId, 0, item.trigger, current);
             return source ? [source] : [];
-          }), current, reuse) : [];
-        if (reuse) {
-          const existing = retained.find(reuse);
-          if (existing?.enabled) return existing;
-          if (existing) {
-            const nextScopes = requesterScopes({ ...existing, enabled: true });
-            return commitRequesterScopes(requesterScopes(existing), nextScopes, async () => materializePrivateDetail(
-              await params.automations.reconcile(existing.id, await sealReconcilePrivateDisplay({
+          }), current, reuse) : undefined;
+        if (existing?.enabled) return existing;
+        if (existing) {
+          const nextScopes = requesterScopes({ ...existing, enabled: true });
+          return commitRequesterScopes(requesterScopes(existing), nextScopes, async () => materializePrivateDetail(
+            await params.automations.reconcile(existing.id, await sealReconcilePrivateDisplay({
               expectedTemplateVersion: existing.templateVersion, name: existing.name, description: existing.description,
               enabled: true, assignments: [], removedTriggers: [], triggers: existing.triggers.map(trigger => ({
                 kind: 'existing' as const, triggerId: trigger.id, expectedRevision: trigger.revision,
               })),
-              }, existing), existing)), beforeWrite, signal);
-          }
+            }, existing), existing)), beforeWrite, signal);
         }
         const nextScopes = requesterScopes({ ...input, id: input.automationId,
           triggers: input.triggers.map(item => ({ id: item.triggerId, enabled: item.trigger.enabled })) });
@@ -1019,8 +1069,8 @@ if (trigger.kind === 'sessionLifecycle') {
         );
         const needsSourceCheck = hasChangedPluginEvent || enablingObservation;
         const current = needsPrivateWrite || needsSourceCheck ? await params.resolveEncryption() : null;
-        if (current && needsSourceCheck) await assertSourceConfigurations(automationId,
-          input.triggers.flatMap(item => {
+        if (current && needsSourceCheck) {
+          const candidates = await Promise.all(input.triggers.map(async item => {
             if (item.kind === 'new' || item.trigger !== undefined) {
               const trigger = item.kind === 'new' ? item.trigger : { ...item.trigger!, enabled: item.enabled ?? false };
               const source = requestedEvent(automationId, item.triggerId,
@@ -1030,17 +1080,18 @@ if (trigger.kind === 'sessionLifecycle') {
             const retained = row.triggers.find(trigger => trigger.id === item.triggerId);
             if (!retained || retained.revision !== item.expectedRevision) unavailable('currentness_conflict');
             if (retained.kind !== 'pluginEvent') return [];
-            const { definition } = readAccountStoredPluginEventTriggerV1(row, retained.id, current);
+            const { definition } = await storedEvent(row, retained.id, current);
             return [{ eventRef: retained.eventRef, sourceInstanceId: definition.sourceInstanceId, sourceConfig: definition.sourceConfig,
               watcher: retainedWatcher(retained) }];
-          }), current);
+          }));
+          await assertSourceConfigurations(automationId, candidates.flat(), current);
+        }
         const observationDisplay = row.observationOnly
           ? { name: input.name, description: input.description }
           : null;
         const observationDisplayRead = observationDisplay !== null && current !== null
-          ? readAutomationDefinitionDisplayV1({ definition: row, encryption: current })
+          ? await readRetainedDisplay(row, current)
           : null;
-        if (observationDisplayRead !== null && observationDisplayRead.kind !== 'available') unavailable();
         const mustStoreObservationDisplay = observationDisplay !== null && observationDisplayRead !== null
           && (observationDisplayRead.source === 'legacy'
             || observationDisplayRead.display.name !== observationDisplay.name
@@ -1078,7 +1129,7 @@ if (trigger.kind === 'sessionLifecycle') {
               ...(item.managedGithubRepositoryId === undefined ? {} : { managedGithubRepositoryId: item.managedGithubRepositoryId }) };
           }
           if (requested !== undefined) {
-            const previous = retained.kind === 'pluginEvent' ? readAccountStoredPluginEventTriggerV1(row, item.triggerId, current) : undefined;
+            const previous = retained.kind === 'pluginEvent' ? await storedEvent(row, item.triggerId, current) : undefined;
             const { enabled: _enabled, ...trigger } = await preparePrivateTrigger(automationId, item.triggerId, item.expectedRevision + 1,
               requested, current, previous, row.workflowDefinitionId);
             return { ...item, trigger: AutomationTriggerDefinitionSchema.parse(trigger) };
@@ -1093,10 +1144,10 @@ if (trigger.kind === 'sessionLifecycle') {
             return resealRetainedObservationDisplay(row, retained, item.enabled, observationDisplay, current);
           }
           if (retained.kind === 'sessionLifecycle') {
-            const previous = storedSessionLifecycle(row, item.triggerId, current);
+            const previous = await storedSessionLifecycle(row, item.triggerId, current);
             return { ...item, triggerDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
               ...(isAvailableE2eeAutomationAccountEncryptionV1(current)
-                ? { mode: 'e2ee' as const, material: current.material.material, writeRule: current.writePolicy.writeRule, randomBytes: params.randomBytes }
+                ? { mode: 'e2ee' as const, material: current.material.material, writePolicy: current.writePolicy, randomBytes: params.randomBytes }
                 : { mode: 'plain' as const }),
               binding: { ...previous.binding, triggerRevision: item.expectedRevision + 1 }, definition: previous.definition,
             }) };
@@ -1108,10 +1159,10 @@ if (trigger.kind === 'sessionLifecycle') {
               { ...previous.binding, triggerRevision: item.expectedRevision + 1 }, previous.definition) };
           }
           if (!isAvailableE2eeAutomationAccountEncryptionV1(current)) return item;
-          const previous = retained.kind === 'pluginEvent' ? readAccountStoredPluginEventTriggerV1(row, item.triggerId, current)
-            : retained.kind === 'action' ? readAccountStoredActionTriggerV1(row, item.triggerId, current) : storedPullRequest(row, item.triggerId, current);
+          const previous = retained.kind === 'pluginEvent' ? await storedEvent(row, item.triggerId, current)
+            : retained.kind === 'action' ? await storedAccountAction(row, item.triggerId, current) : await storedPullRequest(row, item.triggerId, current);
           return { ...item, triggerDefinitionEnvelope: AutomationEncryptedTriggerDefinitionEnvelopeV1Schema.parse(
-            sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', material: current.material.material, writeRule: current.writePolicy.writeRule,
+            sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', material: current.material.material, writePolicy: current.writePolicy,
               randomBytes: params.randomBytes, binding: { ...previous.binding, triggerRevision: item.expectedRevision + 1 },
               definition: previous.definition })) };
         }));
@@ -1147,9 +1198,9 @@ if (trigger.kind === 'sessionLifecycle') {
     ...(params.resolveManagedMachine ? { resolveManagedMachine: params.resolveManagedMachine } : {}),
     ...(params.resolveMaterializer ? { resolveMaterializer: params.resolveMaterializer } : {}),
     ...(params.pullRequests ? { pullRequests: params.pullRequests } : {}),
-    openPullRequestTrigger: async (row, trigger) => storedPullRequest(row, trigger.id, await resolveReadEncryption()).definition,
-    openPluginEventTrigger: async (row, trigger) => readAccountStoredPluginEventTriggerV1(row, trigger.id, await resolveReadEncryption()).definition,
-    openSessionLifecycleTrigger: async (row, trigger) => storedSessionLifecycle(row, trigger.id, await resolveReadEncryption()).definition,
+    openPullRequestTrigger: async (row, trigger) => (await storedPullRequest(row, trigger.id, await resolveReadEncryption())).definition,
+    openPluginEventTrigger: async (row, trigger) => (await storedEvent(row, trigger.id, await resolveReadEncryption())).definition,
+    openSessionLifecycleTrigger: async (row, trigger) => (await storedSessionLifecycle(row, trigger.id, await resolveReadEncryption())).definition,
     prepareBirthTrigger: async (automationId, triggerId, trigger) => preparePrivateTrigger(automationId, triggerId, 0, trigger, await params.resolveEncryption()),
     openActionTrigger: async (row, trigger) => (await storedAction(row, trigger.id, await resolveReadEncryption())).definition,
     openOwnActionTrigger,
@@ -1165,7 +1216,7 @@ if (trigger.kind === 'sessionLifecycle') {
     ...(params.resolveWorkflowTeamIds ? { resolveWorkflowTeamIds: params.resolveWorkflowTeamIds } : {}),
     openContext: async (row) => {
       if (row.executionRecipe?.v !== 2) unavailable('source_unavailable');
-      const { display: _display, ...context } = await open(row.executionRecipe.workflow);
+      const { context: { display: _display, ...context } } = await openWorkflowDefinition(row.executionRecipe);
       if ((context.workspace === undefined) !== (row.executionRecipe.placement === 'action_invocation')) unavailable('source_unavailable');
       return context;
     },
@@ -1203,8 +1254,7 @@ type HealthCheckSourceReaderParams = Readonly<{
 }>;
 
 function assertSameAccountEncryption(opened: AvailableAutomationAccountEncryptionV1, current: AvailableAutomationAccountEncryptionV1): void {
-  if (current.witness.mode !== opened.witness.mode
-    || current.witness.contentKeyFingerprint !== opened.witness.contentKeyFingerprint) unavailable();
+  if (!sameAvailableAutomationAccountContentIdentityV1(opened, current)) unavailable();
 }
 
 async function assertAccountDisclosureCurrent(opened: AvailableAutomationAccountEncryptionV1,
@@ -1215,15 +1265,16 @@ async function assertAccountDisclosureCurrent(opened: AvailableAutomationAccount
 
 /** Internal assembly consumers borrow the same decoded census before public selection. */
 export function createAccountHealthCheckSourceSnapshotReaderV1(params: HealthCheckSourceReaderParams) {
-  return async () => {
+  return () => withRetainedAccountHistory(async readHistory => {
     const current = await params.resolveEncryption();
     const sources = await readSavedHealthCheckSourceSnapshotV1({
       automations: params.automations,
-      openPluginEventTrigger: async (row, trigger) => readAccountStoredPluginEventTriggerV1(row, trigger.id, current).definition,
+      openPluginEventTrigger: async (row, trigger) => (await openRetainedAccountDefinition(readHistory, current,
+        history => readAccountStoredPluginEventTriggerV1(row, trigger.id, current, history))).definition,
     });
     await assertAccountDisclosureCurrent(current, params.resolveEncryption);
     return sources;
-  };
+  });
 }
 
 export function createAccountHealthCheckSourcesReaderV1(params: HealthCheckSourceReaderParams) {
@@ -1245,7 +1296,8 @@ export function createAccountHealthCheckSourceReaderV1(params: HealthCheckSource
 }
 
 export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccountHostParams): WorkflowTriggerActions {
-  const actions = createAccountWorkflowTriggerActionOwner(params);
+  const withOperationHistory = <Result>(run: (owner: WorkflowTriggerActions) => Promise<Result>, scopedParams = params) =>
+    withRetainedAccountHistory(readHistory => run(createAccountWorkflowTriggerActionOwner(scopedParams, readHistory)));
   const withAccountWitness = async <Result>(
     run: (owner: WorkflowTriggerActions) => Promise<Result>,
     readOnly: boolean,
@@ -1257,7 +1309,7 @@ export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccou
     const resolveWorkflowContent = params.resolveWorkflowContent;
     const resolveMemoized = () => (encryption ??= readOnly && params.resolveReadEncryption
       ? params.resolveReadEncryption() : resolveWrite());
-    const owner = createAccountWorkflowTriggerActionOwner({ ...params,
+    const result = await withOperationHistory(run, { ...params,
       resolveEncryption: resolveWrite,
       resolveReadEncryption: resolveMemoized,
       ...(resolveWorkflowContent ? { resolveWorkflowContent: (workflowId: string) => {
@@ -1266,7 +1318,7 @@ export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccou
         return content;
       } } : {}),
     });
-    return { result: await run(owner), encryption };
+    return { result, encryption };
   };
   const readWithAccountWitness = async <Result>(read: (owner: WorkflowTriggerActions) => Promise<Result>) => {
     // Borrow the connection witness for opening; a fresh read still fences disclosure.
@@ -1280,7 +1332,20 @@ export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccou
   };
   const writeWithAccountWitness = async <Result>(write: (owner: WorkflowTriggerActions) => Promise<Result>) =>
     (await withAccountWitness(write, false)).result;
-  return { ...actions,
+  return {
+    prepareMutation: input => withOperationHistory(owner => owner.prepareMutation(input)),
+    readActorConsent: (input, caller) => withOperationHistory(owner => owner.readActorConsent(input, caller)),
+    saveActorConsent: (input, caller) => withOperationHistory(owner => owner.saveActorConsent(input, caller)),
+    readWorkflowTriggerEvents: input => withOperationHistory(owner => owner.readWorkflowTriggerEvents(input)),
+    readSavedConsent: (input, caller) => withOperationHistory(owner => owner.readSavedConsent(input, caller)),
+    runNow: (input, caller) => withOperationHistory(owner => owner.runNow(input, caller)),
+    readWorkflowSummaries: ids => withOperationHistory(owner => owner.readWorkflowSummaries(ids)),
+    removeForWorkflow: (workflow, caller) => withOperationHistory(owner => owner.removeForWorkflow(workflow, caller)),
+    prepareSessionInitialTriggers: input => withOperationHistory(owner => owner.prepareSessionInitialTriggers(input)),
+    sessionList: (input, caller) => withOperationHistory(owner => owner.sessionList(input, caller)),
+    sessionAdd: (input, caller) => withOperationHistory(owner => owner.sessionAdd(input, caller)),
+    sessionRemove: (input, caller) => withOperationHistory(owner => owner.sessionRemove(input, caller)),
+    removeSessionKeepGoingTriggers: (input, caller) => withOperationHistory(owner => owner.removeSessionKeepGoingTriggers(input, caller)),
     prepareActionMatching: accountId => async (selection, context) => {
       const prepare = async (phaseSelection: ActionAutomationSelectionV1) => {
         try { return await readWithAccountWitness(owner => owner.prepareActionMatching(accountId)(phaseSelection, context)); }

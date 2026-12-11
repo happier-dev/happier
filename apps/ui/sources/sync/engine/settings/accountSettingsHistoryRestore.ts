@@ -6,22 +6,22 @@ import { captureAccountSettingsHistoryDestinationAuthorityV1, normalizeAccountSe
     type AccountSettingsHistoryNormalizationCheckpointV1,
     type AccountSettingsHistorySavedSecretRecoveryV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
-import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule, usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { SettingsDeclarationOperationInputV1Schema } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { admitReportedAccountMode } from '@happier-dev/sync-client';
+import { admitReportedAccountMode, projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import tweetnacl from 'tweetnacl';
 import { z } from 'zod/mini';
 
 import { areCredentialsEqual, readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { Encryption } from '@/sync/encryption/encryption';
+import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { accountSettingsScopeKeySuffix, areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { captureAccountSettingsRequest } from '@/sync/api/account/accountSettingsRequest';
 import type { ServerFetch } from '@/sync/http/client';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import {
     openAccountSettingsStoredContent,
@@ -122,8 +122,9 @@ async function fetchHistorySnapshot(
 }
 
 function createHistoryCapturePorts(params: Readonly<{
-    request: ServerFetch; isCurrent: () => boolean; credentials: AuthCredentials;
-}>): Pick<AccountSettingsHistoryClientPortsV1, 'request' | 'readCurrentness' | 'isCurrent' | 'resolveTransferMaterial' | 'unavailable'> {
+    request: ServerFetch; isCurrent: () => boolean; credentials: AuthCredentials; encryption: Encryption | null;
+    settingsScope: AccountSettingsScope;
+}>): Pick<AccountSettingsHistoryClientPortsV1, 'request' | 'readCurrentness' | 'isCurrent' | 'resolveTransferStorage' | 'unavailable'> {
     return {
         request: async (path, input) => {
             const response = await params.request(path, { method: input.method, headers: { 'Content-Type': 'application/json' },
@@ -132,13 +133,17 @@ function createHistoryCapturePorts(params: Readonly<{
         },
         readCurrentness: () => fetchAccountEncryptionCurrentness(params.credentials, { request: params.request }),
         isCurrent: params.isCurrent,
-        resolveTransferMaterial: mode => mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(params.credentials),
+        resolveTransferStorage: currentness => resolveAccountScopedStorageContext(params.credentials, {
+            encryption: params.encryption, request: params.request, serverId: params.settingsScope.serverId, usage: 'identity',
+            readIdentity: async () => projectAccountEncryptionIdentity(currentness),
+        }),
         unavailable: (status, message) => { throw new AccountSettingsHistoryRestoreUnavailableError(status, message); },
     };
 }
 
 function captureDestinationAuthority(params: Readonly<{
-    request: ServerFetch; isCurrent: () => boolean; credentials: AuthCredentials;
+    request: ServerFetch; isCurrent: () => boolean; credentials: AuthCredentials; encryption: Encryption | null;
+    settingsScope: AccountSettingsScope;
     currentness?: AccountEncryptionCurrentnessResponse;
     destinationAuthority?: AccountSettingsHistoryDestinationAuthorityV1;
 }>) {
@@ -524,16 +529,17 @@ async function runTrailingHistoryNormalization(own: HistoryNormalizationPass,
         openSnapshot: content => openAccountSettingsStoredContent({ content, encryption: params.encryption }).raw,
         resealSnapshot: async (raw, recorded, currentness) => {
             if (recorded.t === 'plain') return { t: 'plain', v: raw };
-            if (usesAccountScopedV2Writes(currentness)) {
+            const writePolicy = admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null });
+            if (writePolicy.writeRule === 'current') {
                 const admitted = await readAccountSettingsWriteMaterial({
                     ...params, request: captured.request, expectedMode: 'e2ee', admittedWriteCurrentness: currentness,
                 });
                 admitted.assertCurrent();
                 if (!admitted.material) throw new AccountSettingsHistoryRestoreUnavailableError(0, 'Account Settings write material unavailable');
                 return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
-                    material: admitted.material, ...admitted.writePolicy, writeRule: resolveAccountScopedWriteRule(admitted.writePolicy), payload: raw, randomBytes: getRandomBytes }) };
+                    material: admitted.material, writePolicy: admitted.writePolicy, payload: raw, randomBytes: getRandomBytes }) };
             }
-            return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+            return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy, kind: 'account_settings',
                 material: { type: 'dataKey', machineKey: params.encryption!.getContentPrivateKey() },
                 payload: raw, randomBytes: getRandomBytes }) };
         },

@@ -1,63 +1,72 @@
 import { describe, expect, it } from 'vitest';
 import { createAuthoringMemoryCipher } from './authoringMemoryEncryption';
 import { buildProjectLastOpenedMemoryKeyV1, buildWorkflowProjectMemoryKeyV1 } from '@happier-dev/protocol/account/authoringMemory';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 describe('authoring memory Account envelope', () => {
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(3) };
     const randomBytes = (length: number) => new Uint8Array(length).fill(4);
-    it.each(['plain', 'e2ee'] as const)('projects typed retained Workflow project memory in %s without relaxing writes', mode => {
+    it.each(['plain', 'e2ee'] as const)('projects typed retained Workflow project memory in %s without relaxing writes', async mode => {
         const key = buildWorkflowProjectMemoryKeyV1('workflow-one');
         const value = { machineId: 'machine-one', directory: '/workspace', retired: true };
-        const cipher = createAuthoringMemoryCipher({ mode, material: mode === 'plain' ? null : material, randomBytes });
+        const cipher = createAuthoringMemoryCipher({ mode, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), material: mode === 'plain' ? null : material, randomBytes });
         const content = (retained: typeof value | Readonly<{ machineId: number; directory: string; retired: boolean }>) =>
             mode === 'plain' ? { t: 'plain' as const, v: retained } : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 kind: 'authoring_memory', material, randomBytes, payload: { key, value: retained },
             }) };
-        expect(cipher.open(key, content(value))).toEqual({ machineId: 'machine-one', directory: '/workspace' });
-        expect(() => cipher.open(key, content({ ...value, machineId: 17 }))).toThrow();
+        await expect(cipher.open(key, content(value))).resolves.toEqual({ machineId: 'machine-one', directory: '/workspace' });
+        await expect(cipher.open(key, content({ ...value, machineId: 17 }))).rejects.toThrow();
         expect(() => cipher.seal(key, value)).toThrow();
     });
-    it('binds qualified Project timestamps in Plain and E2EE and rejects malformed retained values', () => {
+    it('binds qualified Project timestamps in Plain and E2EE and rejects malformed retained values', async () => {
         const key = buildProjectLastOpenedMemoryKeyV1({ serverId: 'home:one', projectKey: 'project/one' });
         const other = buildProjectLastOpenedMemoryKeyV1({ serverId: 'home:two', projectKey: 'project/one' });
         for (const mode of ['plain', 'e2ee'] as const) {
-            const cipher = createAuthoringMemoryCipher({ mode, material: mode === 'plain' ? null : material, randomBytes });
-            expect(cipher.open(key, cipher.seal(key, 123))).toBe(123);
+            const cipher = createAuthoringMemoryCipher({ mode, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), material: mode === 'plain' ? null : material, randomBytes });
+            await expect(cipher.open(key, cipher.seal(key, 123))).resolves.toBe(123);
             expect(() => cipher.seal(key, -1)).toThrow();
             const invalid = mode === 'plain' ? { t: 'plain' as const, v: -1 } : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 kind: 'authoring_memory', material, randomBytes, payload: { key, value: -1 },
             }) };
-            expect(() => cipher.open(key, invalid)).toThrow();
-            if (mode === 'e2ee') expect(() => cipher.open(other, cipher.seal(key, 123))).toThrow();
+            await expect(cipher.open(key, invalid)).rejects.toThrow();
+            if (mode === 'e2ee') await expect(cipher.open(other, cipher.seal(key, 123))).rejects.toThrow();
         }
     });
-    it('reads and writes a genuinely keyless plain value', () => {
-        const cipher = createAuthoringMemoryCipher({ mode: 'plain', material: null, randomBytes });
-        expect(cipher.open('lastUsedProfile', cipher.seal('lastUsedProfile', 'p'))).toBe('p');
-    });
-    it('binds E2EE content to the exact row, rejecting wrong mode, key and missing material', () => {
-        const cipher = createAuthoringMemoryCipher({ mode: 'e2ee', material, randomBytes });
+    it('uses the admitted current Account root to seal a memory row', async () => {
+        const mode = 'e2ee' as const;
+        const storage = { mode, material: { ...material, contentRoot: new Uint8Array(32).fill(7) }, randomBytes,
+            writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: 12 }) };
+        const cipher = createAuthoringMemoryCipher(storage);
         const content = cipher.seal('lastUsedProfile', 'p');
-        expect(cipher.open('lastUsedProfile', content)).toBe('p');
-        expect(() => cipher.open('recentMachinePaths', content)).toThrow();
-        expect(() => cipher.open('lastUsedProfile', { t: 'plain', v: 'p' })).toThrow();
-        const keyless = createAuthoringMemoryCipher({ mode: 'e2ee', material: null, randomBytes });
-        expect(() => keyless.open('lastUsedProfile', content)).toThrow();
-        expect(() => keyless.seal('lastUsedProfile', 'p')).toThrow();
-        const plain = createAuthoringMemoryCipher({ mode: 'plain', material: null, randomBytes });
-        expect(() => plain.open('lastUsedProfile', content)).toThrow();
+        expect(content).toMatchObject({ t: 'encrypted', c: expect.stringMatching(/^pqc2:/) });
+        await expect(cipher.open('lastUsedProfile', content)).resolves.toBe('p');
     });
-    it('opens persisted E2EE payloads with additive fields without weakening the row binding', () => {
-        const cipher = createAuthoringMemoryCipher({ mode: 'e2ee', material, randomBytes });
+    it('reads and writes a genuinely keyless plain value', async () => {
+        const cipher = createAuthoringMemoryCipher({ mode: 'plain', writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), material: null, randomBytes });
+        await expect(cipher.open('lastUsedProfile', cipher.seal('lastUsedProfile', 'p'))).resolves.toBe('p');
+    });
+    it('binds E2EE content to the exact row, rejecting wrong mode, key and missing material', async () => {
+        const cipher = createAuthoringMemoryCipher({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, randomBytes });
+        const content = cipher.seal('lastUsedProfile', 'p');
+        await expect(cipher.open('lastUsedProfile', content)).resolves.toBe('p');
+        await expect(cipher.open('recentMachinePaths', content)).rejects.toThrow();
+        await expect(cipher.open('lastUsedProfile', { t: 'plain', v: 'p' })).rejects.toThrow();
+        const keyless = createAuthoringMemoryCipher({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: null, randomBytes });
+        await expect(keyless.open('lastUsedProfile', content)).rejects.toThrow();
+        expect(() => keyless.seal('lastUsedProfile', 'p')).toThrow();
+        const plain = createAuthoringMemoryCipher({ mode: 'plain', writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), material: null, randomBytes });
+        await expect(plain.open('lastUsedProfile', content)).rejects.toThrow();
+    });
+    it('opens persisted E2EE payloads with additive fields without weakening the row binding', async () => {
+        const cipher = createAuthoringMemoryCipher({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, randomBytes });
         const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'authoring_memory', material, randomBytes,
             payload: { key: 'lastUsedProfile', value: 'p', futurePayloadField: { extra: true } },
         }), futureEnvelopeField: true };
-        expect(cipher.open('lastUsedProfile', content)).toBe('p');
-        expect(() => cipher.open('recentMachinePaths', content)).toThrow();
+        await expect(cipher.open('lastUsedProfile', content)).resolves.toBe('p');
+        await expect(cipher.open('recentMachinePaths', content)).rejects.toThrow();
     });
 });

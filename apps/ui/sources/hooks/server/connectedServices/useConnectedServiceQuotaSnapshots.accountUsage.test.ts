@@ -1,8 +1,11 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { sealProviderAccountUsageSnapshotCiphertext } from '@happier-dev/protocol/connect/accountUsage';
 import { createLegacyQuotaAuthWrapper, createLegacyQuotaTestHarness, makeProviderAccountUsageSnapshot, makeQuotaSnapshot,
     plainQuotaResponse, resetConnectedServiceQuotaSnapshotsTestState } from './useConnectedServiceQuotaSnapshots.testkit';
+
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 describe('useConnectedServiceQuotaSnapshots source-backed authority', () => {
     let boundary: Awaited<ReturnType<typeof createLegacyQuotaTestHarness>>;
@@ -35,7 +38,7 @@ describe('useConnectedServiceQuotaSnapshots source-backed authority', () => {
     it('opens predecessor provider-account usage ciphertext through the connected-service quota route', async () => {
         await boundary.dispose(); boundary = await createLegacyQuotaTestHarness({ accountMode: 'e2ee' });
         const canonicalSnapshot = makeProviderAccountUsageSnapshot();
-        const ciphertext = sealProviderAccountUsageSnapshotCiphertext({
+        const ciphertext = sealProviderAccountUsageSnapshotCiphertext({ writePolicy: predecessorUsageWritePolicy,
             material: { type: 'legacy', secret: new Uint8Array(32).fill(3) }, payload: canonicalSnapshot,
             randomBytes: length => new Uint8Array(length).fill(6),
         });

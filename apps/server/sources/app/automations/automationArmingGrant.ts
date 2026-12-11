@@ -8,7 +8,6 @@ import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/acco
 import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import {
     HostedRestrictedRunGrantOriginScopeV1Schema, readTeamControllerArmingDelegationV1,
     sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV2,
@@ -221,7 +220,6 @@ export async function readCurrentHostedChannelsArmInTx(tx: Tx, input: Readonly<{
     now: Date;
     selectCustodyRow?: (routingIdentityKey: string, connectionId: string) => Promise<string | null>;
 }>) {
-    if (!pqcWriterActivationEnabled) return null;
     const { accountId, automationId, dataViewId, dataViewRevision, now } = input;
     const automation = await tx.automation.findFirst({
         where: { id: automationId, accountId, enabled: true, deletedAt: null,
@@ -424,7 +422,6 @@ async function readVerifiedTeamControllerArmingRecipientInTx(
 export async function readAutomationTriggerRecipientContextInTx(tx: Tx, input: Readonly<{
     accountId: string; automationId: string; triggerId: string; triggerRevision: number;
 }>) {
-    if (!pqcWriterActivationEnabled) return null;
     const { accountId, automationId, triggerId, triggerRevision } = input;
     const trigger = await tx.automationTrigger.findFirst({
         where: {
@@ -519,7 +516,7 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
     if (resourceRefusal !== null) throw new AutomationValidationError(resourceRefusal);
 
     if (teamController) {
-        const delegation = pqcWriterActivationEnabled && preset?.controllerMachineId
+        const delegation = preset?.controllerMachineId
             ? await readTeamControllerArmingDelegationV1({ grant: { ...grant, accountId }, presetId: preset.presetId,
                 machineId: preset.controllerMachineId, accountMlDsa65Pk: account.mlDsa65Pk }) : null;
         if (!delegation) throw new AutomationValidationError('automation_rearm_required');
@@ -529,7 +526,7 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
     }
 
     if (grant.issuerMode === 'hosted_escrow') {
-        if (!pqcWriterActivationEnabled || !hasActiveServerSealingKey()) {
+        if (!hasActiveServerSealingKey()) {
             throw new AutomationValidationError('automation_rearm_required');
         }
         let deliveryIntent: 'alert' | 'digest' | undefined;
@@ -710,7 +707,7 @@ export async function readArmedWorkflowStartForRunInTx(
 
     const isTeamArm = grant.issuerMode !== 'hosted_escrow' && grant.armingDelegation?.delegate.kind === 'teamController';
     if (isTeamArm) {
-        if (row.scopeSessionId !== null || !pqcWriterActivationEnabled) return rearmRequired;
+        if (row.scopeSessionId !== null) return rearmRequired;
         if (!placedTarget && !installedController) return privateStartRequired;
     }
     if (installedController && (!isTeamArm || placedTarget)) return rearmRequired;
@@ -824,7 +821,6 @@ export async function readCurrentHostedArmedWorkflowGrantInTx(
 }
 
 async function readCurrentHostedWorkflowStartInTx(tx: Tx, job: HostedWorkflowArmTarget, replay?: ArmedWorkflowRunReplay) {
-    if (!pqcWriterActivationEnabled) return null;
     const current = await readArmedWorkflowStartForRunInTx(tx, {
         accountId: job.accountId, runId: job.runId,
         placedTarget: { homeId: job.homeId, presetId: job.presetId,

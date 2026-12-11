@@ -1,5 +1,5 @@
 import { accountSettingsParse } from '@happier-dev/protocol';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Credentials, TokenOnlyCredentials } from '@/persistence';
@@ -250,7 +250,7 @@ describe('applyAccountSettingsV2Update', () => {
       credentials: accountCredentials,
       update: {
         content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-          writeRule: 'predecessor',
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
           kind: 'account_settings',
           material: accountCredentials.encryption,
           payload: { sessionPendingQueueDeliveryTiming: 'after_runtime_idle' },

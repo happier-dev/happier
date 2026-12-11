@@ -6,6 +6,7 @@ import { createPluginHttpFixture } from "@happier-dev/plugin-sdk/testing";
 import { buildAutomationRunSummaryChangeEntityIdV1 } from "@happier-dev/protocol/changes";
 
 import {
+    admitAccountWritePolicy,
     signAccountContentKeyBindingV1,
     AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1,
     AutomationEventActionHttpPathsV1,
@@ -613,7 +614,7 @@ function encryptedStrictEventDefinitionRecipe(params: Readonly<{
         template: {
             t: "encrypted",
             c: sealAccountScopedBlobCiphertext({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 kind: "automation_template_payload",
                 material: params.snapshot.material,
                 payload: { v: 1, prompt: params.prompt },
@@ -1035,7 +1036,7 @@ function encryptedHostEvidence(params: Readonly<{
                 }),
                 occurredAt: event.occurredAt,
                 triggerEvidenceEnvelope: sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
-                    writeRule: 'predecessor', material: params.snapshot.material,
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: params.snapshot.material,
                     evidence,
                     randomBytes: (length) => Uint8Array.from(
                         { length },
@@ -1052,7 +1053,7 @@ function encryptedHostEvidence(params: Readonly<{
                     }),
             };
             const triggerEvidence = sealAutomationRunTriggerEvidenceEnvelopeV1({
-                writeRule: 'predecessor', material: params.snapshot.material,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: params.snapshot.material,
                 evidence: {
                     ...evidence,
                     sourceInstanceId: params.sourceInstanceId ?? "repository-happier-example",
@@ -2490,7 +2491,7 @@ describe("Automation Event admission", () => {
                 definitionEnvelope: JSON.stringify(
                     sealAutomationTriggerDefinitionStoredEnvelopeV1({
                         mode: "e2ee",
-                        writeRule: 'predecessor', material: e2ee.snapshot.material,
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: e2ee.snapshot.material,
                         randomBytes: (length) => new Uint8Array(length).fill(3),
                         binding: {
                             v: 1,
@@ -2578,7 +2579,7 @@ describe("Automation Event admission", () => {
         const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
             ...workflow,
             workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 kind: 'automation_template_payload', material: e2ee.snapshot.material,
                 payload: workflow.workflow.v,
                 randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index + 31),
@@ -2703,7 +2704,7 @@ describe("Automation Event admission", () => {
                     ...incumbent,
                     ...tags,
                     triggerEvidenceEnvelope: sealAutomationRunTriggerEvidenceEnvelopeV1({
-                        writeRule: encryption.writePolicy.writeRule,
+                        writePolicy: encryption.writePolicy,
                         material: encryption.material.material,
                         evidence: { ...evidence, sourceInstanceId: "repository-happier-example", sourceContractVersion: 1,
                             observationReceivedAt: originalInput.observationReceivedAt, filter: { version: null, result: "matched" } },
@@ -2890,7 +2891,7 @@ describe("Automation Event admission", () => {
             definitions: skippedBaseEvidence.definitions.map((definition) => ({
                 ...definition,
                 triggerEvidenceEnvelope: sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
-                    writeRule: 'predecessor', material: e2ee.snapshot.material,
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: e2ee.snapshot.material,
                     evidence: buildAutomationPluginEventOccurrenceEvidenceV1({
                         eventRef: skippedInput.eventRef,
                         sourceSelectorId: definition.sourceSelectorId,
@@ -2992,7 +2993,7 @@ describe("Automation Event admission", () => {
             definitions: schemaStaleSkippedBaseEvidence.definitions.map((definition) => ({
                 ...definition,
                 triggerEvidenceEnvelope: sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
-                    writeRule: 'predecessor', material: e2ee.snapshot.material,
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: e2ee.snapshot.material,
                     evidence: buildAutomationPluginEventOccurrenceEvidenceV1({
                         eventRef: schemaStaleSkippedInput.eventRef,
                         sourceSelectorId: definition.sourceSelectorId,
@@ -3755,7 +3756,7 @@ describe("Automation Event admission", () => {
             ? sealAutomationTriggerDefinitionStoredEnvelopeV1({
                 ...definition,
                 mode: "e2ee",
-                writeRule: 'predecessor', material: e2ee.snapshot.material,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: e2ee.snapshot.material,
                 randomBytes: (length) => new Uint8Array(length).fill(3),
             })
             : sealAutomationTriggerDefinitionStoredEnvelopeV1({ ...definition, mode: "plain" });

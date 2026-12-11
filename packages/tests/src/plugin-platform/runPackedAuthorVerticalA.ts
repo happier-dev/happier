@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -179,7 +180,7 @@ async function setPackedAccountPluginSetting(params: Readonly<{
       content: {
         t: 'encrypted',
         c: sealAccountScopedBlobCiphertext({
-          writeRule: 'predecessor',
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
           kind: 'plugin_declarative_settings',
           material: { type: 'legacy', secret: params.secret },
           payload: nextValues,

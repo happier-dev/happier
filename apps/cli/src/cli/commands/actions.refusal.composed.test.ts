@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { createProviderErrorV1, encodePlainMachineStoredContent, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -88,7 +89,7 @@ it.each(['provider', 'carrier'] as const)('prints a failed spawn with its typed 
       storageMode: 'plain', active: true, revokedAt: null, replacedByMachineId: null,
     });
     const purposeRow = ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
-      content: sealConnectedAccountCatalogContentV1({ mode: 'plain', material: null,
+      content: sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null,
         record: emptyConnectedAccountCatalogRecordV1('purposes') }) });
     const { agentId, title, ...agentFacts } = MachineAgentInventoryItemSchema.parse({ agentId: 'codex', title: 'Codex',
       installed: true, version: '1.2.3', latestVersion: null,

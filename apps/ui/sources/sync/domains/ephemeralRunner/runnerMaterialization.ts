@@ -49,7 +49,6 @@ import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '
 import { parseMachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -65,7 +64,6 @@ import {
     type AuthCredentials,
 } from '@/auth/storage/tokenStorage';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import {
     openRunnerActivationKeyCustody,
     readRunnerActivationSigningKey,
@@ -74,8 +72,7 @@ import { retainRunnerCreatorMachineContentKeyTrust } from './runnerCreatorMachin
 import type { Encryption } from '@/sync/encryption/encryption';
 import { openContextualXWingBox } from '@/sync/encryption/nativeCryptoWorker/openContextualXWingBox';
 import { withRunnerCurrentAccountRecipient } from './runnerCurrentAccountRecipient';
-import { createSessionDisplayCrypto } from '@/sync/encryption/sessionDisplayCrypto';
-import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createSessionDisplayCrypto, type SessionOwnerWriteContent } from '@/sync/encryption/sessionDisplayCrypto';
 import type { MachineMetadata } from '@/sync/domains/state/storageTypes';
 import { MetadataSchema, type Metadata, type AgentState } from '@happier-dev/session-core/state';
 import type { RunnerActivationClient } from '@/sync/api/ephemeralRunner/runnerActivationClient';
@@ -247,7 +244,7 @@ export async function prepareRunnerActivationReviewV1(input: Readonly<{
     connectedServiceReviewBindings: RunnerLaunchManifestV1['connectedServiceReviewBindings'];
     credentials: AuthCredentials;
     encryption: Encryption | null;
-    accountOwnerContent?: Readonly<{ material: AccountScopedContentCryptoMaterial; writePolicy: AccountScopedWritePolicy }>;
+    accountOwnerContent?: SessionOwnerWriteContent;
 }>): Promise<Readonly<{ review: RunnerActivationReviewV1; custody: RunnerReviewCustodyV1 }>> {
     const projection = RunnerActivationProjectionV1Schema.parse(input.projection);
     const expectedBinding = RunnerActivationBindingV1Schema.parse(input.expectedBinding);
@@ -264,7 +261,8 @@ export async function prepareRunnerActivationReviewV1(input: Readonly<{
     let machineContentKey: Uint8Array | null = null;
     let machineContentKeyBinding: RunnerLaunchManifestV1['machineContentKeyBinding'] = null;
     if (expectedBinding.endpointFactsRecipient.mode === 'e2ee') {
-        if (!input.encryption) throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
+        const accountOwnerContent = input.accountOwnerContent;
+        if (!input.encryption || !accountOwnerContent?.material) throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
         const secretKey = await openRunnerActivationSigningSecretKeyV1(expectedBinding);
         try {
             machineContentKey = getRandomBytes(32);
@@ -294,8 +292,8 @@ export async function prepareRunnerActivationReviewV1(input: Readonly<{
                         machineId: expectedBinding.machineId,
                         activationSigningPublicKey: expectedBinding.activationSigningPublicKey,
                     },
-                    material: input.accountOwnerContent?.material ?? resolveAccountScopedCryptoMaterialFromCredentials(input.credentials),
-                    writeRule: admitAccountWritePolicy({ mode: 'e2ee', ...input.accountOwnerContent?.writePolicy }).writeRule,
+                    material: accountOwnerContent.material,
+                    writePolicy: accountOwnerContent.writePolicy,
                     randomBytes: getRandomBytes,
                 }),
             };
@@ -349,8 +347,7 @@ export async function prepareRunnerActivationReviewV1(input: Readonly<{
 
 export async function prepareAndStoreRunnerActivationReviewV1(input: Parameters<typeof prepareRunnerActivationReviewV1>[0] & Readonly<{
     client: RunnerActivationClient;
-    resolveAccountOwnerContent?: () => Promise<(NonNullable<Parameters<typeof prepareRunnerActivationReviewV1>[0]['accountOwnerContent']>
-        & Readonly<{ release(): void }>) | undefined>;
+    resolveAccountOwnerContent?: () => Promise<SessionOwnerWriteContent & Readonly<{ release?: () => void }>>;
     readRetainedCustody?: () => Promise<RunnerReviewCustodyV1 | null>;
     retainPreparedCustody?: (custody: RunnerReviewCustodyV1) => Promise<void>;
 }>): Promise<Readonly<{ review: RunnerActivationReviewV1; custody: RunnerReviewCustodyV1 }>> {
@@ -377,7 +374,7 @@ export async function prepareAndStoreRunnerActivationReviewV1(input: Parameters<
         ? { review: retained.review, custody: retained }
         : await prepareRunnerActivationReviewV1({
             ...input, accountOwnerContent: accountOwnerContent ?? input.accountOwnerContent,
-        }).finally(() => accountOwnerContent?.release());
+        }).finally(() => accountOwnerContent?.release?.());
     if (!retained) await input.retainPreparedCustody?.(prepared.custody);
     await input.client.storeReview(prepared.custody.binding.activationId, prepared.review);
     return prepared;
@@ -417,7 +414,7 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
     custody: RunnerReviewCustodyV1;
     credentials: AuthCredentials;
     encryption: Encryption | null;
-    accountOwnerContent?: Readonly<{ material: AccountScopedContentCryptoMaterial; writePolicy: AccountScopedWritePolicy }>;
+    accountOwnerContent: SessionOwnerWriteContent;
     tag: string;
     agentState: AgentState | null;
     initialAccess?: RunnerMaterializationRequestV1['session']['initialAccess'];
@@ -466,7 +463,7 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
             throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
         }
         sessionKey = getRandomBytes(32);
-        if (pqcWriterActivationEnabled || binding.endpointFactsRecipient.accountRecipient) {
+        {
             if (hasSessionInitialAccessAudienceV1({ initialAccess, primaryTeamId: preparedAuthoring.authoring.primaryTeamId })) {
                 throw new RunnerMaterializationPreparationError('recipient_key_unavailable');
             }
@@ -498,11 +495,6 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
             } finally {
                 activationKey.fill(0);
             }
-        } else {
-            if (encodeBase64(input.encryption.contentDataKey, 'base64url') !== binding.endpointFactsRecipient.contentPublicKey) {
-                throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
-            }
-            sessionDataEncryptionKey = encodeBase64(await input.encryption.encryptEncryptionKey(sessionKey, { suite: 'legacy', purpose: 'session' }), 'base64');
         }
         if (!accountRecipientAdmission && initialAccess) {
             const grants = await Promise.all(initialAccess.grants.map(async (grant) => {
@@ -565,9 +557,10 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
         if (!sessionEncryption) throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
         metadata = await sessionEncryption.encryptRaw(shared);
         agentState = input.agentState === null ? null : await sessionEncryption.encryptRaw(input.agentState);
+        if (!input.accountOwnerContent.material) throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
         ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
-            material: input.accountOwnerContent?.material ?? resolveAccountScopedCryptoMaterialFromCredentials(input.credentials),
-            ...input.accountOwnerContent?.writePolicy,
+            material: input.accountOwnerContent.material,
+            writePolicy: input.accountOwnerContent.writePolicy,
             ownerMetadata: owner.ownerMetadata,
             randomBytes: getRandomBytes,
         });

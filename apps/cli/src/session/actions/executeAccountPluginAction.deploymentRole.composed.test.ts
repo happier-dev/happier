@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -105,7 +106,7 @@ it.each(['compact repository', 'compact repository build running', 'compact repo
             approvalWaivedSurfaces: { 'deployments.deploy': ['ui', 'cli'] },
             actions: { [requiredActionId]: { approvalRequiredSurfaces: ['ui', 'cli'] } },
         }) };
-        const settingsContent = prepareAccountSettingsV2Content({ credentials, raw: settings,
+        const settingsContent = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: settings,
             envelopeKind: encryptionMode === 'e2ee' ? 'encrypted' : 'plain', randomBytes: tweetnacl.randomBytes });
         const artifacts = authored.artifacts;
         const store = createCredentialedAccountArtifactStore(credentials);

@@ -3,7 +3,7 @@ import { importLegacySessionOrganization as importLegacySessionOrganizationApi }
 import type { ImportLegacySessionOrganizationRequest } from '@happier-dev/protocol/sessions/organization/mutations';
 
 import { fetchAndApplySessionOrganizationSnapshot } from './fetchSessionOrganizationSnapshot';
-import { prepareSessionOrganizationDisplayEnvelopeForWrite } from './sessionOrganizationDisplayEnvelope';
+import { captureSessionOrganizationDisplayWriter } from './sessionOrganizationDisplayEnvelope';
 
 export type LegacySessionTagAssignmentImport = Readonly<{
     sessionId: string;
@@ -15,41 +15,17 @@ export async function importLegacySessionOrganization(params: Readonly<{
     serverId: string;
     serverUrl?: string;
     requestAtEndpoint?: (path: string, init?: RequestInit) => Promise<Response>;
-    accountMode?: 'plain' | 'e2ee';
     request: ImportLegacySessionOrganizationRequest;
 }>): Promise<void> {
+    const displays = [...params.request.folders, ...params.request.tags, ...params.request.labels];
+    const prepare = displays.some(row => row.display?.t === 'plain')
+        ? await captureSessionOrganizationDisplayWriter({ ...params, request: params.requestAtEndpoint })
+        : (display: typeof displays[number]['display']) => display;
     const request: ImportLegacySessionOrganizationRequest = {
         ...params.request,
-        folders: await Promise.all(params.request.folders.map(async (folder) => ({
-            ...folder,
-            display: await prepareSessionOrganizationDisplayEnvelopeForWrite({
-                credentials: params.credentials,
-                serverUrl: params.serverUrl,
-                envelope: folder.display,
-                accountMode: params.accountMode,
-                request: params.requestAtEndpoint,
-            }),
-        }))),
-        tags: await Promise.all(params.request.tags.map(async (tag) => ({
-            ...tag,
-            display: await prepareSessionOrganizationDisplayEnvelopeForWrite({
-                credentials: params.credentials,
-                serverUrl: params.serverUrl,
-                envelope: tag.display,
-                accountMode: params.accountMode,
-                request: params.requestAtEndpoint,
-            }),
-        }))),
-        labels: await Promise.all(params.request.labels.map(async (label) => ({
-            ...label,
-            display: await prepareSessionOrganizationDisplayEnvelopeForWrite({
-                credentials: params.credentials,
-                serverUrl: params.serverUrl,
-                envelope: label.display,
-                accountMode: params.accountMode,
-                request: params.requestAtEndpoint,
-            }),
-        }))),
+        folders: params.request.folders.map(folder => ({ ...folder, display: prepare(folder.display) })),
+        tags: params.request.tags.map(tag => ({ ...tag, display: prepare(tag.display) })),
+        labels: params.request.labels.map(label => ({ ...label, display: prepare(label.display) })),
     };
     await importLegacySessionOrganizationApi({
         credentials: params.credentials,

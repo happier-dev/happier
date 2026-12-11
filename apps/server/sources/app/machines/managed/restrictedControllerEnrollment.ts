@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import type { z } from 'zod';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import type { AccountArmedWorkflowGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { deriveManagedRestrictedMachineIdV1, type ManagedRestrictedEnrollmentActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
@@ -34,7 +33,6 @@ export async function readRestrictedControllerEnrollmentInTx(tx: Tx, row: Stored
 
     const account = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { cloudMachineDefaultAccess: true } });
     if (account.cloudMachineDefaultAccess === 'full') return { kind: 'full' as const };
-    if (!pqcWriterActivationEnabled) throw new ManagedMachineError('admission_unavailable');
     const accountBinding = await readCurrentAccountPqBindingInTx(tx, accountId);
     if (current.status === 'no_run') {
         if (!accountBinding || !await hasFullControllerInTx(tx, accountId, controller.machineId, controller.installationId)) {

@@ -31,9 +31,9 @@ import type { createCliConnectedAccountCatalogStore } from '@/settings/connected
 import type { readActiveConnectedAccountCatalog } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
 import type { commitActiveConnectedAccountCatalog, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { AccountEncryptionCurrentnessUnavailableError } from '@/api/client/accountEncryptionCurrentness';
-import { openQualifiedConnectedAccountContentEnvelope, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { openQualifiedConnectedAccountContentEnvelope, openQualifiedConnectedAccountContentEnvelopeResultWithHistory, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountRefSchema, QualifiedConnectedAccountCredentialErrorV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import type { ConnectedMetadataCatalogV1 } from '@happier-dev/protocol/connect/connectedMetadataCatalogV1';
@@ -42,7 +42,7 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect
 export function createCliConnectedServiceQuotaAccountRead(input: Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
-  storage: Awaited<ReturnType<typeof resolveCliAccountStorageContext>>;
+  storage: Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>;
   source: Readonly<{ raw: Readonly<Record<string, unknown>>; version: number }>;
   settings: ReturnType<typeof accountSettingsParse>;
   signal?: AbortSignal;
@@ -51,6 +51,8 @@ export function createCliConnectedServiceQuotaAccountRead(input: Readonly<{
   let admittedCatalog: Promise<ConnectedMetadataCatalogV1> | undefined;
   return {
     mode: input.storage.mode,
+    material: input.storage.material ?? undefined,
+    readPredecessorHistory: input.storage.readPredecessorHistory,
     targets: input.settings.usagePacingTargetsV1,
     readHistoryWitness: input.readHistoryWitness,
     async readEnteredMonthlyPrice(ref: QualifiedConnectedAccountRef,
@@ -153,7 +155,7 @@ export function createCliConnectedServiceAction(params: Readonly<{
         await assertReadCurrent();
         const headers = authorizeRequest({ method: 'GET', path: '/v1/account/encryption/currentness' });
         if (!headers) throw Object.assign(new Error('action_authorization_unavailable'), { code: 'action_authorization_unavailable' });
-        const current = await resolveCliAccountStorageContext({ credentials: params.credentials, serverBaseUrl: serverHttpBaseUrl,
+        const current = await resolveCliAccountContentStorageContext({ credentials: params.credentials, serverBaseUrl: serverHttpBaseUrl,
           authorizationHeaders: headers, ...(signal ? { signal } : {}), usage: 'fresh-authority' });
         await assertReadCurrent();
         return current;
@@ -169,15 +171,16 @@ export function createCliConnectedServiceAction(params: Readonly<{
       },
       openAccountCredential: async envelope => {
         const current = await resolveCredentialStorage();
-        return current.mode === 'plain'
-          ? openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', envelope })
-          : openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', envelope, material: current.material });
+        if (current.mode === 'plain') return openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', envelope });
+        const opened = await openQualifiedConnectedAccountContentEnvelopeResultWithHistory({ kind: 'credential', accountMode: 'e2ee',
+          envelope, material: current.material, readPredecessorHistory: current.readPredecessorHistory });
+        return opened.status === 'opened' ? opened.value ?? null : null;
       },
       sealAccountCredential: async payload => {
         const current = await resolveCredentialStorage();
         return current.mode === 'plain'
           ? sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', payload, randomBytes })
-          : sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', payload, material: current.material, randomBytes });
+          : sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', payload, material: current.material, writePolicy: current.admittedWritePolicy, randomBytes });
       },
       createSavedSecretResourceId: randomUUID,
       rotateAccountCredentialSecrets: async ({ secrets }) => {
@@ -461,11 +464,11 @@ export function createCliConnectedServiceAction(params: Readonly<{
             const headers = authorizeRequest({ method: 'GET', path: '/v1/account/encryption/currentness' });
             if (!headers) throw Object.assign(new Error('action_authorization_unavailable'), { code: 'action_authorization_unavailable' });
             const { readAccountSettingsV2Raw } = await import("@/settings/accountSettings/updateAccountSettingsV2WithRetry");
-            const storage = await resolveCliAccountStorageContext({ credentials: params.credentials, serverBaseUrl: base,
+            const storage = await resolveCliAccountContentStorageContext({ credentials: params.credentials, serverBaseUrl: base,
               authorizationHeaders: headers, signal });
             await assertReadCurrent();
             const source = await readAccountSettingsV2Raw({ credentials: params.credentials, signal, deps: {
-              resolveAccountEncryptionMode: async () => storage.mode,
+              resolveAccountSettingsWriteAuthority: async () => ({ mode: storage.mode, writePolicy: storage.admittedWritePolicy }),
               fetchSettings: async () => {
                 await assertReadCurrent();
                 const fetched = await host.request({ path: '/v2/account/settings', method: 'GET' });
@@ -478,7 +481,8 @@ export function createCliConnectedServiceAction(params: Readonly<{
           })();
           await assertReadCurrent();
           return await readProviderAccountUsageQuotaV4(input, {
-            credentials: params.credentials, accountMode: admitted.mode,
+            credentials: params.credentials, accountMode: admitted.mode, material: admitted.material,
+            readPredecessorHistory: admitted.readPredecessorHistory,
             ...(quotaHead ? { head: quotaHead } : {}),
             readHistoryWitness: admitted.readHistoryWitness,
             ...(readPendingResetStarts ? { readPendingResetStarts } : {}),

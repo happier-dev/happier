@@ -1,6 +1,10 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { clearAuthoringMemoryLastUsedProfileIfEqual, readAuthoringMemoryLastUsedProfile } from './readAuthoringMemoryLastUsedProfile';
 
 describe('CLI authoring-memory profile read', () => {
@@ -25,7 +29,7 @@ describe('CLI authoring-memory profile read', () => {
   });
   it('authenticates encrypted row identity and rejects a transplanted sibling payload', async () => {
     const secret = new Uint8Array(32).fill(7);
-    const seal = (key: string) => sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'authoring_memory', material: { type: 'legacy', secret },
+    const seal = (key: string) => sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'authoring_memory', material: { type: 'legacy', secret },
       payload: { key, value: 'profile-a', futurePayloadField: true }, randomBytes: (length) => new Uint8Array(length).fill(8) });
     const get = vi.spyOn(axios, 'get');
     get.mockResolvedValueOnce({ status: 200, data: { mode: 'e2ee', updatedAt: 1 } })
@@ -56,12 +60,20 @@ describe('CLI authoring-memory profile read', () => {
     const secret = new Uint8Array(32).fill(7);
     const credentials = mode === 'plain' ? { token: 't', encryption: null } : { token: 't', encryption: { type: 'legacy' as const, secret } };
     const content = mode === 'plain' ? { t: 'plain', v: 'profile-a' } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'authoring_memory', material: { type: 'legacy', secret }, payload: { key: 'lastUsedProfile', value: 'profile-a' },
       randomBytes: length => new Uint8Array(length).fill(8),
     }) };
-    vi.spyOn(axios, 'get').mockResolvedValueOnce({ status: 200, data: { mode, updatedAt: 1 } })
+    const get = vi.spyOn(axios, 'get').mockResolvedValueOnce({ status: 200, data: { mode, updatedAt: 1 } })
       .mockResolvedValueOnce({ status: 200, data: { status: 'present', revision: 2, content } });
+    if (mode === 'e2ee') {
+      const { contentPublicKeyFingerprint } = createAccountScopedCryptoMaterialSnapshotV1({
+        accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret },
+      });
+      get.mockResolvedValueOnce({ status: 200, data: createAccountEncryptionCurrentnessFixture({
+        mode, contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(contentPublicKeyFingerprint),
+      }) });
+    }
     const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { status: 'updated', revision: 3, cursor: 3 } });
     await clearAuthoringMemoryLastUsedProfileIfEqual(credentials, 'profile-a');
     expect(post).toHaveBeenCalledTimes(1);

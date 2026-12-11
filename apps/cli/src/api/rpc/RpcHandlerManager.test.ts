@@ -646,7 +646,7 @@ it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody throu
   const seal = (root = authorization, payload = params, purposeMethod = 'machines.managed.list') => sealExternalActionRequesterAccountContextV1({ authorization: root,
     credentials: encodedCredentials, invocation, purpose: { kind: 'machine_rpc', method: purposeMethod, params: payload },
     installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
-  const settings = prepareAccountSettingsV2Content({ credentials, raw: {}, envelopeKind: mode === 'plain' ? 'plain' : 'encrypted' });
+  const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {}, envelopeKind: mode === 'plain' ? 'plain' : 'encrypted' });
   let current = true;
   let retired: (() => Promise<boolean>) | undefined;
   const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -2871,7 +2871,7 @@ describe('RpcHandlerManager external Action cancellation', () => {
           signingKeyFingerprint: null,
           contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(credentials.encryption.publicKey), updatedAt: 1 } };
         case '/v2/account/settings': return { status: 200, data: { version: 1,
-          content: prepareAccountSettingsV2Content({ credentials, raw: {}, envelopeKind: 'encrypted' }) } };
+          content: prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {}, envelopeKind: 'encrypted' }) } };
         default: throw new Error('Unexpected requester read');
       }
     });

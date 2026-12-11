@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
@@ -401,6 +402,7 @@ describe('fetchAndApplySessionById locked continuity', () => {
             },
         } satisfies AuthCredentials;
         const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: resolveAccountScopedCryptoMaterialFromCredentials(credentials),
             ownerMetadata: {
                 v: 1,
@@ -464,6 +466,7 @@ describe('fetchAndApplySessionById locked continuity', () => {
             },
         } satisfies AuthCredentials;
         const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: resolveAccountScopedCryptoMaterialFromCredentials(credentials),
             ownerMetadata: { v: 1, workspace: { path: '/home/u/owner', name: 'Owner title' } },
             randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -523,6 +526,7 @@ describe('fetchAndApplySessionById locked continuity', () => {
             },
         } satisfies AuthCredentials;
         const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: resolveAccountScopedCryptoMaterialFromCredentials(credentials),
             ownerMetadata: { v: 1, workspace: { path: '/home/u/owner' } },
             randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -591,6 +595,7 @@ describe('fetchAndApplySessionById locked continuity', () => {
             },
         } satisfies AuthCredentials;
         const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: resolveAccountScopedCryptoMaterialFromCredentials(credentials),
             ownerMetadata: { v: 1, workspace: { path: '/home/u/owner' } },
             randomBytes: (length) => new Uint8Array(length).fill(3),

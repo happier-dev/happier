@@ -4,7 +4,6 @@ import nacl from 'tweetnacl';
 import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { AES256Encryption } from './encryptor';
@@ -92,7 +91,7 @@ describe('Machine current key preparation', () => {
         expect(await encryption.readTransferableMachineDataKey(borrowedEnvelope)).toBeNull();
         expect(await encryption.readTransferableMachineDataKey(ownerEnvelope)).toEqual(key);
     });
-    it.runIf(pqcWriterActivationEnabled)('does not send a Machine key to an Account with only a predecessor recipient', async () => {
+    it('does not send a Machine key to an Account with only a predecessor recipient', async () => {
         let committed = false;
         const patchPage = vi.fn(async () => {
             committed = true;

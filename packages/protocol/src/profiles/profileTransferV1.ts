@@ -1,5 +1,6 @@
+import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 import tweetnacl from 'tweetnacl';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import {
   PROFILE_TRANSFER_ACCOUNT_SCOPED_BLOB_KIND_V1, ProfileTransferControlV1Schema,
   StoredProfileTransferContentV1Schema, StoredProfileTransferControlV1Schema,
@@ -10,7 +11,7 @@ export * from './profileTransferSchemaV1.js';
 
 /** Only the authorized Account client opens E2EE transfer authority. */
 export function openProfileTransferContentV1(input: Readonly<{
-  mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; content: unknown;
+  mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; predecessorHistory?: RecoverySelectedResealHistory | null; content: unknown;
 }>): Readonly<{ status: 'opened'; record: ProfileTransferControlV1 }> | Readonly<{
   status: 'unavailable'; reason: 'account-mode-mismatch' | 'encryption-material-unavailable' | 'invalid-stored-content';
 }> {
@@ -23,14 +24,14 @@ export function openProfileTransferContentV1(input: Readonly<{
   if (parsed.data.t === 'plain') payload = parsed.data.v;
   else {
     if (!input.material) return { status: 'unavailable', reason: 'encryption-material-unavailable' };
-    payload = openAccountScopedBlobCiphertext({ kind: PROFILE_TRANSFER_ACCOUNT_SCOPED_BLOB_KIND_V1, material: input.material, ciphertext: parsed.data.c })?.value;
+    payload = openAccountScopedBlobCiphertext({ kind: PROFILE_TRANSFER_ACCOUNT_SCOPED_BLOB_KIND_V1, material: input.material, predecessorHistory: input.predecessorHistory, ciphertext: parsed.data.c })?.value;
   }
   const record = StoredProfileTransferControlV1Schema.safeParse(payload);
   return record.success ? { status: 'opened', record: record.data } : { status: 'unavailable', reason: 'invalid-stored-content' };
 }
 
 export function sealProfileTransferContentV1(input: Readonly<{
-  mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; record: ProfileTransferControlV1;
+  mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; writePolicy: AdmittedAccountWritePolicy; record: ProfileTransferControlV1;
   randomBytes?: (length: number) => Uint8Array;
 }>): ProfileTransferContentV1 {
   const record = ProfileTransferControlV1Schema.parse(input.record);
@@ -39,6 +40,6 @@ export function sealProfileTransferContentV1(input: Readonly<{
     return { t: 'plain', v: record };
   }
   if (!input.material) throw new Error('encryption-material-unavailable');
-  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: PROFILE_TRANSFER_ACCOUNT_SCOPED_BLOB_KIND_V1,
+  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: input.writePolicy, kind: PROFILE_TRANSFER_ACCOUNT_SCOPED_BLOB_KIND_V1,
     material: input.material, payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }

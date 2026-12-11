@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { test, expect, type Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -329,7 +330,7 @@ test.describe('ui e2e: session action rail', () => {
       await patchSessionMetadataEnvelopeTupleV1({ baseUrl: serverUrl, token: accessKey.token, sessionId, patch: {
         mode: 'owner', metadataLayoutVersion: 1, expectedOwnerMetadata,
         sharedMetadata: { ciphertext: session.metadata, expectedVersion: session.metadataVersion },
-        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material, randomBytes, ownerMetadata: {
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, randomBytes, ownerMetadata: {
           ...opened.ownerMetadata,
           system: { ...opened.ownerMetadata.system,
             ...buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true }),

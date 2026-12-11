@@ -1,9 +1,12 @@
 import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
-import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { openQualifiedConnectedAccountContentEnvelopeResultWithHistory, sealQualifiedConnectedAccountContentEnvelope,
+  type QualifiedConnectedAccountContentKind } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 import { requireAccountEncryptionCredentials } from '@/api/client/encryptionKey';
 import type { StoredCredentials } from '@/persistence';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 
 export { resolveCliAccountScopedCryptoMaterial as resolveConnectedAccountCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 
@@ -28,16 +31,54 @@ export async function sealConnectedAccountCredentialForWrite(input: Readonly<{
   payload: unknown;
   randomBytes: (length: number) => Uint8Array;
   signal?: AbortSignal;
+  serverBaseUrl?: string;
 }>) {
-  const { credentials, randomBytes, payload, signal } = input;
-  const admitted = await resolveCliAccountStorageContext({ credentials, signal });
+  return sealConnectedAccountContentForWrite({ ...input, accountMode: 'e2ee', kind: 'credential' });
+}
+
+export async function sealConnectedAccountContentForWrite(input: Readonly<{
+  credentials: StoredCredentials;
+  kind: QualifiedConnectedAccountContentKind;
+  accountMode: 'plain' | 'e2ee';
+  payload: unknown;
+  randomBytes: (length: number) => Uint8Array;
+  signal?: AbortSignal;
+  serverBaseUrl?: string;
+}>) {
+  const { credentials, kind, accountMode, randomBytes, payload, signal, serverBaseUrl } = input;
+  if (accountMode === 'plain') return sealQualifiedConnectedAccountContentEnvelope({ kind, accountMode, payload, randomBytes });
+  const admitted = await resolveCliAccountContentStorageContext({ credentials, signal, serverBaseUrl });
   if (admitted.mode !== 'e2ee') throw new Error('connected_account_storage_mode_mismatch');
   return sealQualifiedConnectedAccountContentEnvelope({
-    kind: 'credential',
-    accountMode: 'e2ee',
+    kind,
+    accountMode,
     material: admitted.material,
     payload,
     randomBytes,
-    ...admitted.writePolicy,
+    writePolicy: admitted.admittedWritePolicy,
+  });
+}
+
+export async function openConnectedAccountContent(input: Readonly<{
+  credentials: StoredCredentials;
+  kind: QualifiedConnectedAccountContentKind;
+  accountMode: 'plain' | 'e2ee';
+  envelope: Parameters<typeof openQualifiedConnectedAccountContentEnvelopeResultWithHistory>[0]['envelope'];
+  signal?: AbortSignal;
+  serverBaseUrl?: string;
+}>) {
+  const { credentials, kind, accountMode, envelope, signal } = input;
+  if (accountMode === 'plain') return openQualifiedConnectedAccountContentEnvelopeResultWithHistory({ kind, accountMode, envelope });
+  const encryption = credentials.encryption;
+  const needsHistory = encryption && encryption.type !== 'dataKey' && encryption.recoveryLocator;
+  const serverBaseUrl = input.serverBaseUrl ?? resolveServerHttpBaseUrl();
+  return openQualifiedConnectedAccountContentEnvelopeResultWithHistory({
+    kind, accountMode, envelope,
+    material: requireConnectedAccountCryptoMaterial(credentials, resolveCliAccountScopedCryptoMaterial(credentials)),
+    ...(needsHistory ? { readPredecessorHistory: async () => {
+      const admitted = await resolveCliAccountContentStorageContext({ credentials, signal, serverBaseUrl, usage: 'identity' });
+      if (admitted.mode !== 'e2ee') throw new Error('connected_account_storage_mode_mismatch');
+      return await admitted.readPredecessorHistory?.() ?? null;
+    } } : {}),
   });
 }

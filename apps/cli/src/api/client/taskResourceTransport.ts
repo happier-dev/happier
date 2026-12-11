@@ -1,9 +1,8 @@
-import { createAccountKvCipher } from '@happier-dev/protocol/crypto/accountKvCipher';
 import { createTaskResourceClientV1, type TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import type { StoredCredentials } from '@/persistence';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import axios from './credentialAxios';
-import { resolveCliAccountStorageContext, createCliAccountKvJsonCollectionTransport } from './accountKvJsonTransport';
+import { createCliAccountKvCipher, createCliAccountKvJsonCollectionTransport, resolveCliAccountContentStorageContext } from './accountKvJsonTransport';
 import { decodeBase64, encodeBase64, getRandomBytes, encryptWithDataKey, decryptWithDataKeyResult } from '@/api/encryption';
 import { openResourceDataKey } from '@/api/encryption/resourceDataKey';
 
@@ -25,15 +24,14 @@ export function createCliTaskResourceOptions(params: Readonly<{
   };
   const seal = async (value: unknown, key: Uint8Array) => encodeBase64(encryptWithDataKey(value, key));
   // This adapter lives for one captured Action; identity admission is shared across its rows.
-  let identityAdmission: ReturnType<typeof resolveCliAccountStorageContext> | undefined;
+  let identityAdmission: ReturnType<typeof resolveCliAccountContentStorageContext> | undefined;
   const accountCipher = async (usage: 'identity' | 'fresh-authority') => {
-    const readContext = () => resolveCliAccountStorageContext({ credentials: params.credentials, serverBaseUrl: base,
+    const readContext = () => resolveCliAccountContentStorageContext({ credentials: params.credentials, serverBaseUrl: base,
       signal: params.signal, usage, shouldContinue: () => { params.requireCurrent(); return true; },
       authorizationHeaders: headers({ method: 'GET', path: '/v1/account/encryption/currentness' }) });
     const admitted = await (usage === 'identity' ? identityAdmission ??= readContext() : readContext());
     if (admitted.mode !== 'e2ee') throw Object.assign(new Error('task_encryption_mode_mismatch'), { code: 'task_encryption_mode_mismatch' });
-    return createAccountKvCipher({ mode: 'e2ee', material: admitted.material, dataKeyCipher: key => ({ seal: value => seal(value, key),
-      open: async ciphertext => decryptWithDataKeyResult(decodeBase64(ciphertext), key) }) });
+    return createCliAccountKvCipher(admitted);
   };
   return {
     accountId: params.accountId, requireCurrent: params.requireCurrent, signal: params.signal,
@@ -45,7 +43,7 @@ export function createCliTaskResourceOptions(params: Readonly<{
     crypto: {
       randomBytes: getRandomBytes, open, seal,
       openAccount: async ciphertext => (await accountCipher('identity')).open(ciphertext),
-      sealAccount: async value => (await accountCipher('fresh-authority')).seal(value),
+      sealAccount: async value => (await accountCipher('fresh-authority')).sealEncrypted(value),
       openKey: async dataEncryptionKey => (await openResourceDataKey({ credentials: params.credentials, mode: 'e2ee', dataEncryptionKey, purpose: 'task' })).dataKey,
     },
     request: async request => {

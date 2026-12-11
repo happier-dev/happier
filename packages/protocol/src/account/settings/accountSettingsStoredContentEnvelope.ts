@@ -7,10 +7,8 @@ import {
   openAccountScopedBlobCiphertext,
   openAccountScopedPredecessorCiphertext,
   sealAccountScopedBlobCiphertext,
-  resolveAccountScopedWriteRule,
-  usesAccountScopedV2Writes,
   type AccountScopedContentCryptoMaterial,
-  type AccountScopedWritePolicy,
+  type AdmittedAccountWritePolicy,
 } from '../../crypto/accountScopedCipher.js';
 import { resealAccountSettingsSecrets } from '../../crypto/settingsSecretStringsV1.js';
 import { AccountSettingsPersistedObjectSchema } from './accountSettingsPersistedObject.js';
@@ -92,8 +90,9 @@ export function prepareAccountSettingsReseal(params: Readonly<{
   snapshot: Readonly<{ version: number; content: AccountSettingsStoredContentEnvelope | null }>;
   material: AccountScopedContentCryptoMaterial;
   history?: RecoverySelectedResealHistory;
+  writePolicy: AdmittedAccountWritePolicy;
   randomBytes: (length: number) => Uint8Array;
-}> & AccountScopedWritePolicy):
+}>):
     | Readonly<{ status: 'inactive' | 'current' | 'unreadable' }>
     | Readonly<{
         status: 'replace';
@@ -101,7 +100,7 @@ export function prepareAccountSettingsReseal(params: Readonly<{
         content: { t: 'encrypted'; c: string };
         document: Readonly<Record<string, unknown>>;
       }> {
-  if (!usesAccountScopedV2Writes(params)) return { status: 'inactive' };
+  if (params.writePolicy.writeRule !== 'current') return { status: 'inactive' };
   const { version, content } = params.snapshot;
   if (!content || content.t === 'plain') return { status: 'current' };
 
@@ -118,7 +117,7 @@ export function prepareAccountSettingsReseal(params: Readonly<{
     status: 'replace',
     expectedVersion: version,
     document: inner.value,
-    content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ ...params, writeRule: resolveAccountScopedWriteRule(params), kind: 'account_settings', payload: inner.value }) },
+    content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ ...params, kind: 'account_settings', payload: inner.value }) },
   };
 }
 

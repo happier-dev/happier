@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
@@ -308,7 +309,7 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
             metadata: credential.credential.metadata,
             replacementCredentialContentEnvelope:
               sealQualifiedConnectedAccountContentEnvelope({
-                kind: 'credential',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential',
                 accountMode: 'e2ee',
                 material,
                 payload: {

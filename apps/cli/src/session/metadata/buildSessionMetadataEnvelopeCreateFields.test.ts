@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import {
@@ -51,6 +52,7 @@ const metadata = {
 describe('buildSessionMetadataEnvelopeCreateFields', () => {
   it.each(['plain', 'e2ee'] as const)('publishes only non-content timing beside a %s create tuple', storedContentMode => {
     const fields = buildSessionMetadataEnvelopeCreateFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials, accountEncryptionMode: 'e2ee', metadata,
       agentState: { requests: { privateRequestId: { tool: 'Private tool', turnId: 'turn-private', arguments: { secret: 'Private arguments' }, createdAt: 120 } },
         completedRequests: { privateCompletionId: { tool: 'Private tool', arguments: {}, createdAt: 10, completedAt: 80, status: 'approved' } } },
@@ -71,7 +73,7 @@ describe('buildSessionMetadataEnvelopeCreateFields', () => {
     const recovery = { ...credentials, encryption: { ...credentials.encryption, recoveryLocator } };
     const currentness = { accountScopedWriteV2At: 12 };
     for (const owner of [terminal, recovery]) {
-      const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: owner, accountEncryptionMode: 'e2ee',
+      const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: owner, accountEncryptionMode: 'e2ee',
         ...currentness, metadata, agentState: null, storedContentMode: 'e2ee',
         encryptionKey: new Uint8Array(32).fill(19), encryptionVariant: 'dataKey' });
       expect(fields.ownerMetadata).toMatchObject({ t: 'encrypted', c: expect.stringMatching(/^pqc2:/) });
@@ -86,7 +88,7 @@ describe('buildSessionMetadataEnvelopeCreateFields', () => {
     const warning = vi.spyOn(logger, 'warn').mockImplementation(() => {});
     vi.mocked(randomBytes).mockImplementationOnce(() => { throw new Error('display randomness unavailable'); });
     try {
-      const fields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'e2ee',
+      const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'e2ee',
         metadata, agentState: null, storedContentMode: 'plain' });
       expect(fields.displayProjectionV1).toBeNull();
       expect(SessionSharedMetadataV1Schema.parse(JSON.parse(fields.sharedMetadata.ciphertext))).toMatchObject({
@@ -105,7 +107,7 @@ describe('buildSessionMetadataEnvelopeCreateFields', () => {
       .mockImplementationOnce(() => { throw new Error('display randomness unavailable'); })
       .mockImplementationOnce(() => { throw new Error('full owner randomness unavailable'); });
     try {
-      expect(() => buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'e2ee',
+      expect(() => buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'e2ee',
         metadata, agentState: null, storedContentMode: 'plain' }))
         .toThrow('full owner randomness unavailable');
     } finally { warning.mockRestore(); }
@@ -119,6 +121,7 @@ describe('buildSessionMetadataEnvelopeCreateFields', () => {
   ] as const)('creates both display leaves before a final Session ID exists (Session %s, Account %s)', (sessionMode, accountMode) => {
     const sessionKey = new Uint8Array(32).fill(19);
     const fields = buildSessionMetadataEnvelopeCreateFields({
+      writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: null }),
       credentials,
       accountEncryptionMode: accountMode,
       metadata,
@@ -160,6 +163,7 @@ describe('buildSessionMetadataEnvelopeCreateFields', () => {
 
   it('creates a layout-1 plaintext tuple with a plain owner envelope and no account key', () => {
     const fields = buildSessionMetadataEnvelopeCreateFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
       credentials: {
         token: 'token-only',
         encryption: null,
@@ -199,6 +203,7 @@ describe('buildSessionMetadataEnvelopeCreateFields', () => {
   it('creates a layout-1 encrypted tuple with an account-sealed owner envelope', () => {
     const transcriptKey = new Uint8Array(32).fill(9);
     const fields = buildSessionMetadataEnvelopeCreateFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials,
       accountEncryptionMode: 'e2ee',
       metadata,

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol";
 import { deriveAccountMlDsa65PublicKey } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { deriveEd25519KeyPair } from "@happier-dev/protocol/crypto/ed25519";
@@ -25,12 +25,6 @@ import {
     setSessionMachineEnvelopeInTx,
 } from "./sessionMachineAccessKeyMutations";
 
-// The PQC writer switch is a release constant; this seam fixes it per test.
-const writerSeam = vi.hoisted(() => ({ enabled: true }));
-vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({
-    get pqcWriterActivationEnabled() { return writerSeam.enabled; },
-}));
-
 let counter = 0;
 const randomBytes = (length: number) => new Uint8Array(length).map(() => (counter++ * 37 + 11) & 0xff);
 const recoverySecret = new Uint8Array(32).fill(1);
@@ -55,7 +49,6 @@ describe("Machine installation data keys (SQLite integration)", () => {
     });
 
     afterEach(async () => {
-        writerSeam.enabled = true;
         await harness.resetDbTables([
             () => db.accessKey.deleteMany(),
             () => db.accountChange.deleteMany(),
@@ -164,7 +157,7 @@ describe("Machine installation data keys (SQLite integration)", () => {
             .toEqual({ ok: true, installationDataEncryptionKey: null });
     });
 
-    it("refuses installation envelopes without a signed binding, for a foreign Account, or while the writer switch is off", async () => {
+    it("refuses installation envelopes without a signed binding or for a foreign Account", async () => {
         const unbound = await boundMachine({ signed: false });
         const scope = { purpose: "session", sessionId: unbound.sessionId } as const;
         const envelope = (await unbound.seal(sessionKey, scope))!;
@@ -177,10 +170,5 @@ describe("Machine installation data keys (SQLite integration)", () => {
         await expect(inTx(tx => setMachineInstallationDataKeyInTx(tx, { accountId: other.accountId, machineId: bound.machineId,
             installationDataEncryptionKey: envelope }))).resolves.toEqual({ ok: false, reason: "not-found" });
 
-        const boundEnvelope = (await bound.seal(sessionKey, { purpose: "session", sessionId: bound.sessionId }))!;
-        writerSeam.enabled = false;
-        const boundBinding = { accountId: bound.accountId, machineId: bound.machineId, sessionId: bound.sessionId };
-        await expect(inTx(tx => createSessionMachineAccessKeyInTx(tx, { ...boundBinding, data: "nonce", machineEnvelope: boundEnvelope })))
-            .resolves.toEqual({ ok: false, reason: "machine-recipient-unavailable" });
     });
 });

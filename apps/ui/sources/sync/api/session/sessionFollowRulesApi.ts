@@ -1,11 +1,11 @@
 import {
-    SESSION_FOLLOW_RULES_ROUTE_V1,
+    SESSION_FOLLOW_RULES_ROUTE_V1, SESSION_FOLLOW_RULE_CIPHER_KIND_V1,
     ListSessionFollowRulesResponseV1Schema,
 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { openSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleContentCodecV1';
 import type { OpenedSessionFollowRuleV1 } from '@happier-dev/protocol/sessions/follow/actions';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { classifyAccountStorageReadFailure, resolveAccountStorageOpeningMaterial } from '@/sync/encryption/accountStorageContext';
+import { createAccountScopedStoredContentHistoryReader, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { classifyAccountStorageReadFailure, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { SESSION_FOLLOW_HTTP_PATHS_V1, SessionAutoFollowPreferencesResponseSchema } from '@happier-dev/protocol/sessions/follow/api';
 import type { SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
@@ -51,7 +51,8 @@ export function assertSessionFollowRulesScope(snapshot: SessionFollowRulesReadRe
 /** Complete private census: an unreadable neighbor cannot become an empty rule set. */
 export async function readSessionFollowRuleCensus(params: Readonly<{
     mode: 'plain' | 'e2ee';
-    material: AccountScopedCryptoMaterial | null;
+    material: AccountScopedContentCryptoMaterial | null;
+    readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
     request(path: string, init?: RequestInit): Promise<Response>;
     assertCurrent(): void;
     signal?: AbortSignal;
@@ -63,11 +64,21 @@ export async function readSessionFollowRuleCensus(params: Readonly<{
         : response.status === 404 ? 'unsupported' : 'unreachable');
     const value = ListSessionFollowRulesResponseV1Schema.parse(await response.json());
     params.assertCurrent();
-    return value.rules.map(({ content, ...rule }) => {
-        const opened = openSessionFollowRuleContentV1({ ...rule, content, mode: params.mode, material: params.material });
-        if (opened.status !== 'opened') throw new Error(opened.reason);
-        return { ...rule, definition: opened.definition };
-    });
+    const history = createAccountScopedStoredContentHistoryReader(params.readPredecessorHistory);
+    try {
+        const rules: OpenedSessionFollowRule[] = [];
+        for (const { content, ...rule } of value.rules) {
+            const opened = await history.open({ ...params, kind: SESSION_FOLLOW_RULE_CIPHER_KIND_V1, content },
+                predecessorHistory => openSessionFollowRuleContentV1({ ...rule, content, mode: params.mode, material: params.material, predecessorHistory }));
+            params.signal?.throwIfAborted();
+            params.assertCurrent();
+            if (opened.status !== 'opened') throw new Error(opened.reason);
+            rules.push({ ...rule, definition: opened.definition });
+        }
+        return rules;
+    } finally {
+        history.dispose();
+    }
 }
 
 type SessionFollowRuleReadOptions = Readonly<{
@@ -111,10 +122,13 @@ async function runAcquireSessionFollowRules(serverId: string, signal: AbortSigna
         try {
             context.assertCurrent();
             if (options?.expectedAccountId !== undefined && context.accountId !== options.expectedAccountId) throw new Error('scope-retired');
-            const readAdmission = () => resolveAccountStorageOpeningMaterial(context.credentials, {
-                serverId: context.serverId,
-                readIdentity: () => context.readBorrowedAccountEncryptionCurrentness(signal),
-            });
+            const readAdmission = async () => {
+                const { encryption } = await context.resolveAccountEncryption(signal);
+                return resolveAccountScopedStorageContext(context.credentials, {
+                    encryption, request: context.request, serverId: context.serverId, signal, usage: 'identity',
+                    readIdentity: () => context.readBorrowedAccountEncryptionCurrentness(signal),
+                });
+            };
             const account = await readAdmission();
             context.assertCurrent();
             const provenance = { serverId: context.serverId, accountId: context.accountId, mode: account.mode,
@@ -142,6 +156,7 @@ async function runAcquireSessionFollowRules(serverId: string, signal: AbortSigna
                 : followRuleCensusReads.run(censusScopeKey, (sharedSignal) => readSessionFollowRuleCensus({
                     mode: account.mode,
                     material: account.material,
+                    readPredecessorHistory: account.mode === 'e2ee' ? account.readPredecessorHistory : undefined,
                     request: context.request, assertCurrent: context.assertCurrent, signal: sharedSignal,
                 }), { scope: 'session-follow-rule-census', signal }), readDefaults()]);
             context.assertCurrent();

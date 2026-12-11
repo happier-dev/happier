@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
 import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
@@ -125,7 +126,7 @@ function plainSessionAdmission(token: string) {
 
 /** Bob's plain Session as Home returns it; its owner metadata carries the approval profile. */
 function ownedSessionRecord(owner: Readonly<{ approvalProfileId?: string; workspaceId?: string }> = {}, token = 'alice-daemon-token', machineId = 'alice-machine') {
-  const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: plainSessionAdmission(token).credentials, accountEncryptionMode: 'plain',
+  const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: plainSessionAdmission(token).credentials, accountEncryptionMode: 'plain',
     storedContentMode: 'plain', metadata: { ...createTestMetadata({ machineId, permissionMode: 'default' }), ...owner }, agentState: null });
   return { ...createSessionRecordFixture({ id: 'bob-session', share: null }), encryptionMode: 'plain',
     effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
@@ -716,6 +717,7 @@ describe('daemon Session Account authority', () => {
       const path = new URL(String(url)).pathname;
       if (path === '/v2/sessions/bob-session') return { status: 200, data: { session: ownedSessionRecord() } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (path === '/v1/reviews/comments/comment-1') {
         const header = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(String(config?.headers?.[REVIEW_COMMENT_PRINCIPAL_HEADER_V1]), 'base64url').toString()));
         expect(header.actor).toEqual(principal.actor);
@@ -997,7 +999,7 @@ describe('daemon Session Account authority', () => {
     const installInput = {
       path: pluginPath, machineId: source.machineId, dev: true,
     };
-    const rawSessionFields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+    const rawSessionFields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
       storedContentMode: 'plain', metadata: createTestMetadata({ machineId: source.machineId, permissionMode: 'default' }), agentState: null });
     const rawSession = { ...createSessionRecordFixture({ id: sessionId, share: null, active: true,
       encryptionMode: 'plain', metadata: JSON.stringify({ machineId: source.machineId, permissionMode: 'default' }),

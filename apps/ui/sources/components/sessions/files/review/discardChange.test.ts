@@ -28,10 +28,6 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 const rpc = vi.hoisted(() => ({ responses: [] as unknown[], requests: [] as unknown[] }));
 const transfer = vi.hoisted(() => ({ fetch: vi.fn<typeof fetch>() }));
-const writerActivation = vi.hoisted(() => ({ enabled: false }));
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
-  get pqcWriterActivationEnabled() { return writerActivation.enabled; },
-}));
 vi.mock('@/utils/system/runtimeFetch', async importOriginal => {
   const actual = await importOriginal<typeof import('@/utils/system/runtimeFetch')>();
   // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type; the getter's
@@ -108,7 +104,7 @@ describe('comparison Discard and guarded Undo', () => {
     await restoreConnectionToActiveServer({ token: homes.findByServerUrl('https://discard-review.test')!.token! });
   });
   afterEach(async () => {
-    writerActivation.enabled = false;
+
     retirePresentationNotice(); await standardCleanup();
     const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
     await disconnectActiveServerConnection(); await homes.reset();
@@ -579,7 +575,7 @@ describe('comparison Discard and guarded Undo', () => {
   });
 
   it('materializes a protected Undo export through the admitted Home carrier', async () => {
-    writerActivation.enabled = true;
+
     homes.answer(serverId, '/v1/features', { body: FeaturesResponseSchema.parse({
       features: { machines: { enabled: true, transfer: { enabled: true } } }, capabilities: {},
     }) });

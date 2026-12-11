@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -1063,6 +1064,7 @@ describe('qualified connected-account V4 wire contract', () => {
     })).toEqual(projected);
 
     const sealed = sealProviderAccountUsageSnapshot({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material,
       snapshot,
       randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -1223,6 +1225,7 @@ describe('qualified connected-account V4 wire contract', () => {
         content: {
           t: 'encrypted',
           c: sealProviderAccountUsageSnapshotCiphertext({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material,
             payload: substitutedSnapshot,
             randomBytes: (length) =>

@@ -1,5 +1,6 @@
 import {
     MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, McpServerCatalogContentV1Schema, StoredMcpServerCatalogContentV1Schema,
+    MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1,
     listMcpServerCatalogSavedSecretRefsV1, isMcpServerCatalogStoredContentCompleteV1,
     assertMcpServerCatalogContentForModeV1, type StoredMcpServerCatalogContentV1,
     type McpServerCatalogContentV1, type McpServerCatalogRowMutationV1, type McpServerCatalogRowMutationResponseV1,
@@ -11,8 +12,14 @@ import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/ac
 import { validateAccountSettingsVersionAtPublicationInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import type { Tx } from '@/storage/inTx';
-import { mutateReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowInSnapshot, readReservedAccountScopedKvRowInTx,
-    type ReservedAccountScopedKvRowDomain, type ReservedAccountScopedKvRowMutationInTxResult } from '@/app/kv/reservedAccountScopedKvRow';
+import {
+    mutateReservedAccountScopedKvRowInTx,
+    projectEncryptedReservedAccountScopedKvWrite,
+    readReservedAccountScopedKvRowInSnapshot,
+    readReservedAccountScopedKvRowInTx,
+    type ReservedAccountScopedKvRowDomain,
+    type ReservedAccountScopedKvRowMutationInTxResult,
+} from '@/app/kv/reservedAccountScopedKvRow';
 
 export const mcpServerCatalogRowDomain: ReservedAccountScopedKvRowDomain<StoredMcpServerCatalogContentV1, McpServerCatalogContentV1> = {
     label: 'MCP server catalog',
@@ -25,6 +32,7 @@ export const mcpServerCatalogRowDomain: ReservedAccountScopedKvRowDomain<StoredM
         return parsed.success ? parsed.data : null;
     },
     assertEnvelopeForMode: assertMcpServerCatalogContentForModeV1,
+    readAccountScopedCiphertext: projectEncryptedReservedAccountScopedKvWrite(MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1),
 };
 
 export function markMcpServerCatalogRowChangedInTx(tx: Tx, input: Readonly<{ accountId: string; revision: number }>): ReturnType<typeof markAccountChanged> {

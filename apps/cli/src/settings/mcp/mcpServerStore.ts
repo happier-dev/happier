@@ -14,7 +14,7 @@ import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSe
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema,
   McpServerCatalogRowMutationV1Schema, McpServerCatalogRowMutationResponseV1Schema, sealMcpServerCatalogContentV1,
   listMcpServerCatalogSavedSecretRefsV1, remapMcpServerCatalogSavedSecretReferencesV1, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
-import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { StoredCredentials } from '@/persistence';
@@ -126,7 +126,7 @@ function createCapturedStore(input: Readonly<{
   };
   const readStorageContext = async (usage: 'identity' | 'fresh-authority' = 'fresh-authority') => {
     await verifyCurrent();
-    const context = await resolveCliAccountStorageContext({ credentials: input.credentials, serverBaseUrl: base, usage,
+    const context = await resolveCliAccountContentStorageContext({ credentials: input.credentials, serverBaseUrl: base, usage,
       signal: input.signal, authorizationHeaders: await headers({ method: 'GET', path: '/v1/account/encryption/currentness' }),
       shouldContinue: () => { input.assertCurrent(); return true; } });
     await verifyCurrent();
@@ -142,7 +142,7 @@ function createCapturedStore(input: Readonly<{
   const readSourceSnapshot = async (admitted?: Awaited<ReturnType<typeof readStorageContext>>) => {
     const context = admitted ?? await readStorageContext('identity');
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
-      resolveAccountEncryptionMode: async () => context.mode,
+      resolveAccountSettingsWriteAuthority: async () => ({ mode: context.mode, writePolicy: context.admittedWritePolicy }),
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
     } });
     await publishObservedSource(source.raw, source.version);
@@ -181,7 +181,7 @@ function createCapturedStore(input: Readonly<{
     }
     const context = await readStorageContext();
     const mutation = McpServerCatalogRowMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
-      content: sealMcpServerCatalogContentV1({ ...context, catalog }), sourceSettingsVersion: value.sourceSettingsVersion,
+      content: sealMcpServerCatalogContentV1({ ...context, writePolicy: context.admittedWritePolicy, catalog }), sourceSettingsVersion: value.sourceSettingsVersion,
       referencedSavedSecretIds, savedSecretRevisions });
     const result = McpServerCatalogRowMutationResponseV1Schema.safeParse(await request(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, mutation));
     if (!result.success) throw Object.assign(new Error('MCP mutation outcome is unknown'), { code: 'outcome_unknown' });
@@ -247,7 +247,10 @@ function createCapturedStore(input: Readonly<{
           if (current.mode !== context.mode) throw Object.assign(new Error('Account mode changed'), { code: 'account-mode-mismatch' });
           const response = await replaceAccountSettingsV2RawForOwnerCutover({ credentials: input.credentials, signal: input.signal,
             raw: value.raw, expectedVersion: value.expectedVersion, envelopeKind: current.mode === 'plain' ? 'plain' : 'encrypted', deps: {
-              resolveAccountEncryptionMode: async () => current.mode,
+              resolveAccountSettingsWriteAuthority: async () => ({
+                mode: current.mode,
+                writePolicy: current.admittedWritePolicy,
+              }),
               updateSettings: async mutation => AccountSettingsV2UpdateResponseSchema.parse(await request('/v2/account/settings', mutation)),
             } });
           if (response.success) await publishObservedSource(value.raw, response.version);

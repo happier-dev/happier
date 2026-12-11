@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import {
@@ -123,7 +124,7 @@ export async function seedUsageQaAccount(input: Readonly<{
       projectKey: createHash('sha256').update(rootPath).digest('hex'),
     };
   });
-  const cipher = createProjectAccountRowCipherV1({ mode: account.mode, material, randomBytes });
+  const cipher = createProjectAccountRowCipherV1({ mode: account.mode, writePolicy: admitAccountWritePolicy({ mode: account.mode, accountScopedWriteV2At: null }), material, randomBytes });
   const workspaceRows = workspaces.map(value => ({
     key: { kind: 'workspace-ref' as const, serverId, id: value.id },
     value,

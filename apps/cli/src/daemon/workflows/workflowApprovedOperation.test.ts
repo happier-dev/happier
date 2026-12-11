@@ -86,7 +86,7 @@ async function fixture(withApproval = true, encrypted = false, initial = snapsho
   const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
     material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
   const accountEncryption = { kind: 'available' as const, witness: { mode: 'e2ee' as const, version: 1,
-    contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material };
+    contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material };
   const randomBytes = (length: number) => new Uint8Array(length).fill(3);
   const preparedKey = encrypted ? await prepareWorkflowRunDataKeyV1({ accountId, encryption: accountEncryption, randomBytes }) : null;
   const mode = preparedKey ? { ...preparedKey.runCrypto, randomBytes } : { mode: 'plain' as const };

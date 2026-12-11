@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createNativeSoftwareInstallFixture, osStore, type NativeSoftwareScenario } from '@/testkit/machines/nativeSoftwareInstall';
 import { nativeTerminal } from '@/testkit/machines/nativeSoftwareOs';
 import axios, { AxiosHeaders } from 'axios';
@@ -202,7 +203,7 @@ export async function exercisePublicPackagePlanApply(scenario: NativeSoftwareSce
     fixture.setHomeRead(url => {
       const path = new URL(url).pathname;
       if (/\/v[12]\/account\/settings$/u.test(path)) return { status: 200,
-        data: { content: sealAccountSettingsV2RawContent({ credentials: fixture.credentials,
+        data: { content: sealAccountSettingsV2RawContent({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: fixture.credentials,
           raw: { actionsSettingsV1: readActionsSettings() }, envelopeKind: fixture.accountEncryptionMode === 'plain' ? 'plain' : 'encrypted',
           randomBytes }), version: 1 } };
       if (path === '/v2/changes') return { status: 200, data: { changes: [], nextCursor: 0 } };

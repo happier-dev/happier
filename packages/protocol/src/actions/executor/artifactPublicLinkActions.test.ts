@@ -13,7 +13,6 @@ import {
   ENCRYPTED_DATA_KEY_OTHER_TAG,
   readEncryptedDataKeyEnvelopeV1Base64Tag,
 } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
-import { pqcWriterActivationEnabled } from '../../crypto/pqcWriterActivation.js';
 import { openEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { openPublicShareDataKeyV1 } from '../../crypto/publicShareEncryptedDataKeyEnvelopeV0.js';
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '../../crypto/sessionDataKeyBundleWebCrypto.js';
@@ -121,7 +120,7 @@ describe('keyholding Artifact public-link Actions', () => {
   it('gives E2EE reviews a separate Discussion key held by the owner and the link fragment', async () => {
     const ownerSecret = new Uint8Array(32).fill(11);
     const ownerPublic = x25519.getPublicKey(ownerSecret);
-    const enrolled = pqcWriterActivationEnabled ? await enrolledRecipient('owner', ownerSecret) : undefined;
+    const enrolled = await enrolledRecipient('owner', ownerSecret);
     const requests: unknown[] = [];
     let issued: ArtifactPublicLinkIssuedV1 | undefined;
     let seed = 0;
@@ -140,7 +139,7 @@ describe('keyholding Artifact public-link Actions', () => {
     const body = requests[0] as { reviewKeys: { sealedDiscussionKey: string; dataEncryptionKey: string } };
     const guestKey = openPublicShareDataKeyV1({ encryptedDataKey: body.reviewKeys.sealedDiscussionKey, secret: issued!.secret });
     expect(readEncryptedDataKeyEnvelopeV1Base64Tag(body.reviewKeys.dataEncryptionKey)).toBe(
-      pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG);
+      ENCRYPTED_DATA_KEY_OTHER_TAG);
     const ownerKey = await openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(body.reviewKeys.dataEncryptionKey, 'base64'),
       ...(enrolled ? { recipient: enrolled.xWing, purpose: 'discussion' as const, kem: await loadXWingDraft11() }
         : { recipientSecretKeyOrSeed: ownerSecret }) });
@@ -286,7 +285,7 @@ describe('keyholding Artifact public-link Actions', () => {
   it.each(['known', 'wrong_account', 'substituted_key'] as const)('binds the encrypted join envelope to local Account custody (%s)', async identity => {
     const signingSecret = new Uint8Array(32).fill(3);
     const signingPublic = ed25519.getPublicKey(signingSecret);
-    const enrolled = pqcWriterActivationEnabled ? await enrolledRecipient('recipient', signingSecret) : undefined;
+    const enrolled = await enrolledRecipient('recipient', signingSecret);
     const contentSecret = new Uint8Array(32).fill(4);
     const contentPublic = x25519.getPublicKey(contentSecret);
     const recipientContentKey = { status: 'available', accountSigningPublicKey: Buffer.from(signingPublic).toString('hex'),
@@ -325,7 +324,7 @@ describe('keyholding Artifact public-link Actions', () => {
     const body = requests[1]!.body as { keyEnvelope: { recipientAccountId: string; encryptedDataKey: string } };
     expect(body.keyEnvelope.recipientAccountId).toBe('recipient');
     expect(readEncryptedDataKeyEnvelopeV1Base64Tag(body.keyEnvelope.encryptedDataKey)).toBe(
-      pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG);
+      ENCRYPTED_DATA_KEY_OTHER_TAG);
     expect(await openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(body.keyEnvelope.encryptedDataKey),
       ...(enrolled ? { recipient: enrolled.xWing, purpose: 'artifact' as const, kem: await loadXWingDraft11() }
         : { recipientSecretKeyOrSeed: contentSecret }) })).toEqual(dataKey);

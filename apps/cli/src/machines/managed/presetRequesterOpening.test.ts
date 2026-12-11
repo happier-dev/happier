@@ -9,7 +9,6 @@ import {
 import { enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import type { AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -132,7 +131,7 @@ describe('openCliMachinePresetsForRequester', () => {
     ]);
   });
 
-  it.runIf(pqcWriterActivationEnabled)('opens a preset for the Session requester with current rotated custody', async () => {
+  it('opens a preset for the Session requester with current rotated custody', async () => {
     const homeId = 'srv_12345678901234567890123456789012';
     const accountId = 'owner';
     const token = tokenFor(accountId);

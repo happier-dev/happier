@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -164,6 +165,7 @@ describe('activatePendingInactiveSession', () => {
         metadataLayoutVersion: 1,
         metadata: encodeBase64(encrypt(key.dataKey, 'dataKey', { v: 1, agentPresentation: { agentId: 'codex' } })),
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
           material: nativeCredentials.encryption.type === 'dataKey'
             ? { type: 'dataKey', machineKey: nativeCredentials.encryption.machineKey }
             : nativeCredentials.encryption,
@@ -455,6 +457,7 @@ describe('activatePendingInactiveSession', () => {
       metadataLayoutVersion: 1,
       metadata: JSON.stringify({ v: 1, agentPresentation: { agentId: 'codex' } }),
       ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: historicalCredentials.encryption,
         ownerMetadata,
         randomBytes: length => new Uint8Array(length).fill(9),
@@ -633,6 +636,7 @@ describe('activatePendingInactiveSession', () => {
         agentPresentation: { agentId: 'codex' },
       }),
       ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: {
           type: 'legacy',
           secret: credentials.encryption.secret,

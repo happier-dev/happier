@@ -1,4 +1,4 @@
-import { usesAccountScopedV2Writes, type AccountScopedContentCryptoMaterial, type AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { projectAccountEncryptionIdentity, sameAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -14,7 +14,7 @@ import { readObservedAccountSettingsHeadVersion } from './accountSettingsRawSnap
 
 type AccountSettingsMaterial = Readonly<{
     identity: AccountEncryptionIdentity;
-    writePolicy: AccountScopedWritePolicy;
+    writePolicy: AdmittedAccountWritePolicy;
     settingsVersion: number | undefined;
     material: AccountScopedContentCryptoMaterial | null;
     assertCurrent: () => void;
@@ -72,18 +72,18 @@ async function readAccountSettingsMaterial(
         if (identity.mode === 'e2ee' && (!params.encryption || !lifetime.isCurrent())) throw unavailable();
     };
     assertCurrent();
-    const writePolicy = { accountScopedWriteV2At: currentness.accountScopedWriteV2At };
+    const writePolicy = admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null });
     const expected = params.expectedIdentity;
     // The initial write switch changes the cipher policy without changing the
     // admitted Account key. Keep all other identity checks on a retried write.
-    const expectedIdentity = expected && !usesAccountScopedV2Writes(expected) && usesAccountScopedV2Writes(writePolicy)
-        ? { ...expected, ...writePolicy }
+    const expectedIdentity = expected && expected.accountScopedWriteV2At == null && writePolicy.writeRule === 'current'
+        ? { ...expected, accountScopedWriteV2At: currentness.accountScopedWriteV2At }
         : expected;
     if ((expectedIdentity && !sameAccountEncryptionIdentity(identity, expectedIdentity))
         || (params.expectedMode && identity.mode !== params.expectedMode)) throw unavailable();
     if (identity.mode === 'plain') return { identity, writePolicy, settingsVersion, material: null, assertCurrent };
     if (identity.rotatedContentKeyFingerprint) {
-        if (!usesAccountScopedV2Writes(writePolicy)) throw unavailable();
+        if (writePolicy.writeRule !== 'current') throw unavailable();
         const contentRoot = await params.encryption?.borrowAdmittedRotatedContentRoot(identity.rotatedContentKeyFingerprint);
         assertCurrent();
         params.signal?.throwIfAborted();
@@ -93,7 +93,7 @@ async function readAccountSettingsMaterial(
     const snapshot = resolveCurrentAccountScopedCryptoMaterialSnapshot({
         credentials: params.credentials,
         accountCurrentness: identity,
-        includeContentRoot: usesAccountScopedV2Writes(writePolicy),
+        includeContentRoot: writePolicy.writeRule === 'current',
     });
     if (!snapshot) throw unavailable();
     return { identity, writePolicy, settingsVersion, material: snapshot.material, assertCurrent };

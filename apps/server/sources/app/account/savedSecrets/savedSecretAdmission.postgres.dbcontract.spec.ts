@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
@@ -292,7 +293,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             connectedAccountCredentialMutation: { ref, authenticationModeId: 'token', expectedCredentialRevision: null,
                 metadata: { scopes: [] }, savedSecretResourceIds: [resourceId],
                 content: mode === 'plain' ? { t: 'plain', v: credential }
-                    : sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: mode,
+                    : sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), kind: 'credential', accountMode: mode,
                         material: { type: 'dataKey', machineKey: keys.secretKey }, payload: credential, randomBytes: tweetnacl.randomBytes }) },
         }));
         expect(promoted).toMatchObject({ ok: true, value: { connectedAccountCredential: { credentialRevision: expect.any(String) } } });

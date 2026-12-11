@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionListQueryV1 } from '@happier-dev/protocol';
@@ -44,6 +45,7 @@ describe('daemon session lifecycle coordination concurrency cost contracts', () 
     const makeRaw = (id: string): RawSessionRecord => {
       const metadata = createTestMetadata({ path: '/work/app', machineId: 'machine-a' });
       const fields = buildSessionMetadataEnvelopeFields({
+        writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
         credentials,
         accountEncryptionMode: 'plain',
         storedContentMode: 'plain',

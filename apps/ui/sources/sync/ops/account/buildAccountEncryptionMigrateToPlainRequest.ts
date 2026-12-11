@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { deriveSettingsSecretsKeySet, unsealSecretsDeepWithKeysForPlainStorage } from '@/sync/encryption/secretSettings';
 import { stripLocalOnlyAccountSettings } from '@/sync/domains/settings/localOnlyAccountSettings';
@@ -179,6 +180,7 @@ export async function buildAccountEncryptionMigrateToPlainRequest(params: Readon
       qualifiedCredentials =
         await resealQualifiedConnectedAccountMigrationCredentials({
           toMode: 'plain',
+          writePolicy: admitAccountWritePolicy({ mode: 'plain' }),
           material,
           accounts: qualifiedAccounts,
           fetchCredential:
@@ -234,11 +236,12 @@ export async function buildAccountEncryptionMigrateToPlainRequest(params: Readon
     snapshot: params.profileRows, target: { mode: 'plain' },
   });
   const promptLibrary = buildAccountEncryptionPromptLibraryDirective({ candidates: params.promptLibrary ?? [], target: { mode: 'plain' } });
-  const acpCatalog = buildAccountEncryptionAcpCatalogDirective({ candidate: params.acpCatalog, target: { mode: 'plain' } });
-  const providerConnections = buildAccountEncryptionProviderConnectionsDirective({ candidate: params.providerConnections, target: { mode: 'plain' } });
-  const mcpServerCatalog = buildAccountEncryptionMcpServerCatalogDirective({ candidate: params.mcpServerCatalog, target: { mode: 'plain' } });
+  const catalogTarget = { mode: 'plain' as const, writePolicy: admitAccountWritePolicy({ mode: 'plain' }) };
+  const acpCatalog = buildAccountEncryptionAcpCatalogDirective({ candidate: params.acpCatalog, target: catalogTarget });
+  const providerConnections = buildAccountEncryptionProviderConnectionsDirective({ candidate: params.providerConnections, target: catalogTarget });
+  const mcpServerCatalog = buildAccountEncryptionMcpServerCatalogDirective({ candidate: params.mcpServerCatalog, target: catalogTarget });
   const entityCatalogs = buildAccountEncryptionEntityCatalogDirectives(params, { mode: 'plain' });
-  const connectedCatalogs = buildAccountEncryptionConnectedAccountCatalogDirectives(params, { mode: 'plain' });
+  const connectedCatalogs = buildAccountEncryptionConnectedAccountCatalogDirectives(params, catalogTarget);
   return AccountEncryptionMigrateRequestSchema.parse({
     toMode: 'plain',
     expectedAccountVersion: params.expectedAccountVersion,

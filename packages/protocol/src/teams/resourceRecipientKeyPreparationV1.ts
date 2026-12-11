@@ -6,7 +6,6 @@ import { AccountPqCurrentBindingProofSchema, createAccountPqCurrentBindingSignin
 import type { AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import type { EncryptedDataKeyPurpose } from '../crypto/keyDerivation.js';
-import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
 import type { XWingDraft11Kem } from '../crypto/xWingBoxV1.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import type { ResourceAccessRecipientCensusV1, ResourceCurrentAccountRecipientV1, ResourceRecipientCensusRowV1,
@@ -110,7 +109,7 @@ export async function sealAccountRecipientDataKey(params: Readonly<{
   randomBytes: (length: number) => Uint8Array;
   writePolicy?: AdmittedAccountWritePolicy;
 }>): Promise<ResourceRecipientKeyEnvelopeInputV1> {
-  const { recipient, dataKey, purpose, randomBytes, writePolicy } = params;
+  const { recipient, dataKey, purpose, randomBytes } = params;
   if (recipient.kind === 'unavailable') throw new AccountRecipientKeyUnavailableError(recipient.reason);
   if (recipient.kind === 'other') {
     const { loadXWingDraft11 } = await import('../crypto/xWingDraft11.js');
@@ -118,16 +117,7 @@ export async function sealAccountRecipientDataKey(params: Readonly<{
       recipient: recipient.recipient, dataKey, purpose, randomBytes, kem: await loadXWingDraft11(),
     });
   }
-  if (pqcWriterActivationEnabled || writePolicy?.writeRule === 'current') {
-    throw new AccountRecipientKeyUnavailableError('update_required');
-  }
-  return {
-    recipientAccountId: recipient.recipientAccountId,
-    recipientContentPublicKeyFingerprint: recipient.contentPublicKeyFingerprint,
-    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-      suite: 'legacy', purpose, dataKey, recipientPublicKey: recipient.contentPublicKey, randomBytes,
-    })),
-  };
+  throw new AccountRecipientKeyUnavailableError('update_required');
 }
 
 export type ResourceRecipientReadinessSummaryV1 = Readonly<{
@@ -265,7 +255,6 @@ export async function sealResourceRecipientKeyEnvelopesV1(params: Readonly<{
   replaceExisting?: boolean;
   homeId?: string;
 }>): Promise<ResourceRecipientKeyEnvelopeInputV1[]> {
-  if (!pqcWriterActivationEnabled) return prepareResourceRecipientKeyEnvelopesV1(params);
   const prepared: ResourceRecipientKeyEnvelopeInputV1[] = [];
   for (const row of params.recipients) {
     if (row.contentKey.status === 'unavailable' && !row.signedXWingRecipient) continue;

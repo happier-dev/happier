@@ -6,7 +6,7 @@ import { SessionFollowPersonalProgressRequestV1Schema, SessionFollowRuleStoredRo
 import { OpenedSessionFollowRuleV1Schema } from './actions.js';
 import { SESSION_FOLLOW_ZERO_FRONTIER_V1 } from './sessionFollowFrontierV1.js';
 import { matchSessionListFilterV1 } from '../listFilter/sessionListFilterV1.js';
-import { sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import { SESSION_FOLLOW_RULE_CIPHER_KIND_V1 } from './sessionFollowRuleV1.js';
 import { SessionFollowObserveSourceRoutesRequestV1Schema } from './sessionFollowTransportV1.js';
 
@@ -42,11 +42,11 @@ describe('private Follow rule content', () => {
     expect(opened.definition.filter).toEqual(future.filter);
     expect(matchSessionListFilterV1(opened.definition.filter, { serverId: 'home', kind: 'session', startedBy: 'you' }, 'daemonRule')).toBe('unavailable');
     expect(SessionFollowRuleDefinitionV1Schema.safeParse(future).success).toBe(false);
-    const encrypted = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: SESSION_FOLLOW_RULE_CIPHER_KIND_V1,
+    const encrypted = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: SESSION_FOLLOW_RULE_CIPHER_KIND_V1,
       material, payload: { ruleId: 'future', receiver, definition: future }, randomBytes: length => new Uint8Array(length).fill(7) }) };
     expect(openSessionFollowRuleContentV1({ ruleId: 'future', receiver, content: encrypted, mode: 'e2ee', material }))
       .toEqual({ status: 'opened', definition: future });
-    expect(() => sealSessionFollowRuleContentV1({ ruleId: 'future', receiver, definition: opened.definition, mode: 'e2ee', material })).toThrow();
+    expect(() => sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ruleId: 'future', receiver, definition: opened.definition, mode: 'e2ee', material })).toThrow();
   });
 
   it('rejects list-only attention, Branch and plugin conditions at current rule admission', () => {
@@ -66,13 +66,13 @@ describe('private Follow rule content', () => {
       receiver, definition, sources: [source] }).sources).toEqual([source]);
   });
   it('round-trips keyless plain and encrypted rules while binding rule and receiver identities', () => {
-    const encrypted = sealSessionFollowRuleContentV1({ ruleId: 'rule-a', receiver, definition, mode: 'e2ee', material });
+    const encrypted = sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ruleId: 'rule-a', receiver, definition, mode: 'e2ee', material });
     expect(openSessionFollowRuleContentV1({ ruleId: 'rule-a', receiver, content: encrypted, mode: 'e2ee', material })).toEqual({ status: 'opened', definition });
     for (const identity of [{ ruleId: 'rule-b', receiver }, { ruleId: 'rule-a', receiver: { kind: 'account' } as const }]) {
       expect(openSessionFollowRuleContentV1({ ...identity, content: encrypted, mode: 'e2ee', material })).toEqual({ status: 'unavailable', reason: 'invalid-stored-content' });
     }
     expect(openSessionFollowRuleContentV1({ ruleId: 'rule-a', receiver, content: encrypted, mode: 'e2ee', material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(24) } })).toEqual({ status: 'unavailable', reason: 'invalid-stored-content' });
-    const plain = sealSessionFollowRuleContentV1({ ruleId: 'rule-a', receiver, definition, mode: 'plain', material: null });
+    const plain = sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), ruleId: 'rule-a', receiver, definition, mode: 'plain', material: null });
     expect(openSessionFollowRuleContentV1({ ruleId: 'rule-a', receiver, content: plain, mode: 'plain', material: null })).toEqual({ status: 'opened', definition });
     expect(openSessionFollowRuleContentV1({ ruleId: 'rule-a', receiver, content: plain, mode: 'e2ee', material })).toEqual({ status: 'unavailable', reason: 'account-mode-mismatch' });
     expect(openSessionFollowRuleContentV1({ ruleId: 'rule-a', receiver, content: encrypted, mode: 'plain', material: null })).toEqual({ status: 'unavailable', reason: 'account-mode-mismatch' });

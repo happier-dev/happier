@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Linking, Platform } from 'react-native';
 
@@ -1643,7 +1644,7 @@ describe('first Account key external auth', () => {
         const fixture = await createFixture();
         const withMemory = family === 'authoring-memory';
         if (withMemory) {
-            const content = createAuthoringMemoryCipher({ mode: 'e2ee',
+            const content = createAuthoringMemoryCipher({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: resolveAccountScopedCryptoMaterialFromCredentials(fixture.proposedCredentials),
                 randomBytes: (length) => new Uint8Array(length),
             }).seal('lastUsedProfile', 'profile-a');
@@ -1656,7 +1657,7 @@ describe('first Account key external auth', () => {
         }
         if (family === 'project-rows') {
             const key = { kind: 'project-organization' as const, serverId: 'server-a', projectKey: 'project' };
-            const content = createProjectAccountRowCipherV1({ mode: 'e2ee',
+            const content = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material: resolveAccountScopedCryptoMaterialFromCredentials(fixture.proposedCredentials), randomBytes: length => new Uint8Array(length),
             }).seal({ key, value: { hidden: true } });
             fixture.request = AccountEncryptionMigrateRequestSchema.parse({ ...fixture.request, projectRows: { items: [{ key, expectedRevision: 3, content }] } });

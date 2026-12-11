@@ -1,7 +1,7 @@
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 
 import type { StoredCredentials } from '@/persistence';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { listPendingQueueV2ResetStartDemands, readPendingResetStartsForSource } from '@/api/session/pendingQueueV2Transport';
 import { runWithServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { deterministicStringify } from '@/utils/deterministicJson';
@@ -36,7 +36,7 @@ export function createPendingResetStartRecoveryPorts(input: Readonly<{
           || context.bootstrap.attribution.machineId !== input.machineId || !await context.isCurrent(signal))) return;
         await runWithServerHttpBaseUrl(serverUrl, async () => {
           signal?.throwIfAborted();
-          const authority = await fetchAccountEncryptionCurrentness({ credentials: credentials, token: credentials.token, signal });
+          const authority = await resolveCliAccountContentStorageContext({ credentials, signal });
           signal?.throwIfAborted();
           const rawSession = await fetchSessionById({ reason: 'session-control', token: credentials.token, sessionId, signal });
           signal?.throwIfAborted();
@@ -46,7 +46,8 @@ export function createPendingResetStartRecoveryPorts(input: Readonly<{
           if (metadata?.machineId !== input.machineId) return;
           // These shared readers retain cancellation between HTTP phases;
           // Session currentness was already decided at this wake's admission.
-          const readOptions = { credentials, accountMode: authority.mode, signal,
+          const readOptions = { credentials, accountMode: authority.mode, material: authority.material ?? undefined,
+            readPredecessorHistory: authority.readPredecessorHistory, signal,
             assertCurrent: async () => { signal?.throwIfAborted(); } };
           await run({
             read: async () => {

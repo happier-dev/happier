@@ -26,6 +26,43 @@ export type RecoverySelectedResealHistory = RecoveryContentHistory & Readonly<{
   legacySecretboxKey?: Uint8Array;
 }>;
 
+/** Release the secret byte arrays of one selected recovery history lease. */
+export function clearRecoverySelectedResealHistory(history: RecoverySelectedResealHistory | null | undefined): void {
+  history?.legacyContentKey.fill(0);
+  history?.legacySecretboxKey?.fill(0);
+  for (const root of history?.predecessorContentRoots ?? []) root.fill(0);
+}
+
+/** Borrow at most one authenticated history lease for a finite operation. */
+export function createRecoverySelectedResealHistoryReader(
+  readHistory?: () => Promise<RecoverySelectedResealHistory | null>,
+) {
+  let pending: Promise<RecoverySelectedResealHistory | null> | undefined;
+  let selected: RecoverySelectedResealHistory | null = null;
+  let disposed = false;
+  return {
+    async read(): Promise<RecoverySelectedResealHistory | null> {
+      if (!readHistory || disposed) return null;
+      pending ??= readHistory().then(history => {
+        if (disposed) {
+          clearRecoverySelectedResealHistory(history);
+          return null;
+        }
+        selected = history;
+        return history;
+      });
+      await pending;
+      return selected;
+    },
+    dispose(): void {
+      disposed = true;
+      clearRecoverySelectedResealHistory(selected);
+      selected = null;
+    },
+  };
+}
+
+
 function hasHistoryScope(scope: RecoveryHistoryScope): boolean {
   return scope.homeId.length > 0 && scope.accountId.length > 0 && scope.locator.byteLength === KEY_BYTES;
 }

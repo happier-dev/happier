@@ -13,9 +13,6 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { encodeBase64 } from '@/encryption/base64';
 
 const control = vi.hoisted(() => ({ enabled: true }));
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
-    get pqcWriterActivationEnabled() { return control.enabled; },
-}));
 installDisconnectedServerSocketBoundary();
 
 beforeAll(async () => { await import('@/sync/syncEngine'); }, 180_000);

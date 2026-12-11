@@ -227,7 +227,7 @@ describe('managed continuation through the ordinary public Action transport', ()
             : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
                 createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: mode,
                     material: { type: 'legacy', secret } }).contentPublicKeyFingerprint);
-        const purposeCatalog = sealConnectedAccountCatalogContentV1({ mode,
+        const purposeCatalog = sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode,
             material: mode === 'plain' ? null : { type: 'legacy', secret },
             record: { key: 'purposes', value: { v: 1, bindings: [] } } });
         const guest = new ApiMachineClient(credentials.token, { id: 'guest', encryptionMode: 'plain', metadataVersion: 0,

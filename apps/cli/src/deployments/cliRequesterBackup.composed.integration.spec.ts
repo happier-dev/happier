@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 import { mkdir } from 'node:fs/promises';
@@ -93,7 +94,7 @@ it.each(['plain', 'e2ee'] as const)('materializes a Saved Secret when an own-loc
                 `${home.baseUrl}/v2/account/settings`, { headers: settingsHeaders })).json());
             const settingsWrite = await fetch(`${home.baseUrl}/v2/account/settings`, {
                 method: 'POST', headers: settingsHeaders,
-                body: JSON.stringify({ expectedVersion: currentSettings.version, content: sealAccountSettingsV2RawContent({ credentials, raw: preferences,
+                body: JSON.stringify({ expectedVersion: currentSettings.version, content: sealAccountSettingsV2RawContent({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: preferences,
                     envelopeKind: encryptionMode === 'e2ee' ? 'encrypted' : 'plain', randomBytes }) }),
             });
             expect(AccountSettingsV2UpdateResponseSchema.parse(await settingsWrite.json())).toMatchObject({ success: true });

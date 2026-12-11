@@ -42,6 +42,8 @@ export async function recordProjectAccountRowAuthoringSession(input: Readonly<{ 
             const result = await mutateReservedAccountScopedKvRowInTx(tx, {
                 accountId: input.accountId, physicalKey: buildProjectAccountRowPhysicalKeyV1(key),
                 expectedRevision: current.row.revision, envelope: { ...current.row.content, authoringSession: session },
+                // This metadata mutation preserves the exact ciphertext observed under the fence.
+                fence,
                 domain: projectAccountRowStorageDomain(key),
                 markChanged: ({ tx, revision }) => markProjectAccountRowChangedInTx(tx, { accountId: input.accountId, key, revision }),
             });

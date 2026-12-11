@@ -50,7 +50,7 @@ describe('Account transition Automation recovery', () => {
             runId: 'run-a', expectedRunRevision: 1, automationId: 'automation-a',
             occurrenceKey, triggerId,
             summaryCiphertext: null, triggerEvidenceEnvelope: JSON.stringify({ t: 'encrypted',
-                c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_trigger_evidence', material: historicalMaterial,
+                c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'automation_trigger_evidence', material: historicalMaterial,
                     payload: knownEvidence, randomBytes: length => new Uint8Array(length).fill(9) }) }),
             occurrenceEvidenceEqualityTag: null, executionInputEnvelope: null, resultEnvelope: null,
             replyContextEnvelope: null, failureDetailEnvelope: null,
@@ -145,7 +145,7 @@ describe('Account transition Automation recovery', () => {
                 v: 1,
                 templateVersion: 2,
                 template: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-                    writeRule: 'predecessor',
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     kind: 'automation_template_payload', material: historicalMaterial,
                     payload: { v: 1, prompt: 'Current task', display: { name: 'Private action', description: null } },
                     randomBytes: length => new Uint8Array(length).fill(3),
@@ -167,7 +167,7 @@ describe('Account transition Automation recovery', () => {
                 v: 2,
                 templateVersion: 2,
                 workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-                    writeRule: 'predecessor',
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     kind: 'automation_template_payload', material: historicalMaterial,
                     payload: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
                         display: { name: 'Private workflow', description: 'Keep this title private' } },
@@ -191,7 +191,7 @@ describe('Account transition Automation recovery', () => {
         const sourceCredentials = { token: 'source', secret: Buffer.from(new Uint8Array(32).fill(7)).toString('base64url') };
         const eventDisplay = { name: 'Private event monitor', description: 'Keep this Event title private' };
         const triggerEnvelope = JSON.stringify({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'automation_trigger_definition', material: historicalMaterial,
             payload: { v: 1, binding: { v: 1, automationId: 'automation-current', triggerId: 'trigger-current',
                 triggerRevision: 1, triggerKind: 'pluginEvent',
@@ -269,7 +269,7 @@ describe('Account transition Automation recovery', () => {
         expect(opened.ok).toBe(true);
         if (!opened.ok) throw new Error('Pinned predecessor fixture unavailable');
         const encrypted = JSON.stringify({ kind: 'happier_automation_template_encrypted_v1', existingSessionId: 'session-old',
-            payloadCiphertext: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload', material: historicalMaterial,
+            payloadCiphertext: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'automation_template_payload', material: historicalMaterial,
                 payload: { ...opened.template, sessionEncryptionMode: 'e2ee', sessionEncryptionKeyBase64: 'old-session-key' },
                 randomBytes: (size) => new Uint8Array(size).fill(1) }),
         });

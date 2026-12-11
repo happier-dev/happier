@@ -5,7 +5,6 @@ import type { StoredCredentials } from '@/persistence';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 
 class ApiTokenCommandError extends Error {
   constructor(
@@ -432,14 +431,6 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
         if (error instanceof CliPrivateLabelError) throw new ApiTokenCommandError('private_label_unavailable');
         throw error;
       });
-      if (!pqcWriterActivationEnabled && author.label.content.t === 'encrypted' && !args.includes('--encryption')) {
-        const accountKey = await accountContentPrivateKey(credentials);
-        try {
-          if (!accountKey) throw new ApiTokenCommandError('private_label_unavailable');
-        } finally {
-          accountKey?.fill(0);
-        }
-      }
       const parsed = AccountApiTokensCreateActionInputV1Schema.safeParse({
         tokenId,
         label: author.label,

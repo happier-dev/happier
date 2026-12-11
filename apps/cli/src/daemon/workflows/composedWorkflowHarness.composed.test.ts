@@ -3760,7 +3760,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
     }) : undefined;
     const encryption: AdmittedAutomationAccountEncryptionV1 = material
       ? { kind: 'available', witness: { mode: 'e2ee', version: 1,
-        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material }
+        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material }
       : { kind: 'available', witness: currentness };
     const credentials: StoredCredentials = { token: 'token', encryption: mode === 'plain' ? null
       : { type: 'legacy', secret: new Uint8Array(32).fill(7) } };
@@ -4143,7 +4143,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
       const payload = AutomationStoredWorkflowDefinitionV2Schema.parse({ ...(savedSource ? {} : { inlineDefinition: definition }),
         workspace: { directory }, executionTarget: { kind: 'session' } });
       const definitionEnvelope = JSON.stringify(material
-        ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload',
+        ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'automation_template_payload',
           material: material.material, payload, randomBytes: (length: number) => new Uint8Array(length).fill(5) }) }
         : { t: 'plain', v: payload });
       let parentAttempt = 1;
@@ -4304,7 +4304,7 @@ describe.each(['plain', 'e2ee'] as const)('composed occurrence-seeded workflow (
     }) : undefined;
     const encryption: AdmittedAutomationAccountEncryptionV1 = material
       ? { kind: 'available', witness: { mode: 'e2ee', version: 1,
-        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), material }
+        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material }
       : { kind: 'available', witness: currentness };
     const sourceDefinition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks: [
       step('first'), step('second'), step('third', { input: [{ kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] }] }),

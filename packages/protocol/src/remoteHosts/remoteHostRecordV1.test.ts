@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
-import { sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
 import { AccountEncryptionMigrateRemoteHostsResultV1Schema, openRemoteHostCatalogContentV1, RemoteHostCatalogRecordV1Schema, RemoteHostCatalogRowReadResponseV1Schema, sealRemoteHostCatalogContentV1,
     readRetainedRemoteHostCatalogV1, type RemoteHostRecordV1 } from './remoteHostRecordV1.js';
 
@@ -34,7 +34,7 @@ describe('Remote host catalog admission', () => {
     it.each(['plain', 'e2ee'] as const)('refuses a whole-row census that would discard a catalog-level credential carrier but permits harmless extras (%s)', mode => {
         const material = mode === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
         const content = (record: unknown) => material === null ? { t: 'plain' as const, v: record }
-            : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_remote_host_catalog', material, payload: record,
+            : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_remote_host_catalog', material, payload: record,
                 randomBytes: length => new Uint8Array(length).fill(9) }) };
         for (const extra of [
             { secretRef: formatSharedSavedSecretRefV1('catalog-resource') },
@@ -74,7 +74,7 @@ describe('Remote host catalog admission', () => {
             });
     });
     it('round-trips reference-only catalogs keylessly in Plain and fails mismatched Account mode or material closed', () => {
-        const content = sealRemoteHostCatalogContentV1({ record: { v: 1, hosts: [host] }, mode: 'plain', material: null });
+        const content = sealRemoteHostCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), record: { v: 1, hosts: [host] }, mode: 'plain', material: null });
         expect(openRemoteHostCatalogContentV1({ content, mode: 'plain', material: null })).toEqual({ status: 'ready', hosts: [host], diagnostics: [] });
         expect(openRemoteHostCatalogContentV1({ content, mode: 'e2ee', material: null })).toEqual({ status: 'unavailable', reason: 'account-mode-mismatch' });
         expect(openRemoteHostCatalogContentV1({ content, mode: 'plain', material: { type: 'legacy', secret: new Uint8Array(32) } }))
@@ -82,7 +82,7 @@ describe('Remote host catalog admission', () => {
     });
     it('opens only the assigned E2EE kind with the captured real key', () => {
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
-        const content = sealRemoteHostCatalogContentV1({ record: { v: 1, hosts: [host] }, mode: 'e2ee', material,
+        const content = sealRemoteHostCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), record: { v: 1, hosts: [host] }, mode: 'e2ee', material,
             randomBytes: length => new Uint8Array(length).fill(9) });
         expect(openRemoteHostCatalogContentV1({ content, mode: 'e2ee', material })).toEqual({ status: 'ready', hosts: [host], diagnostics: [] });
         expect(openRemoteHostCatalogContentV1({ content, mode: 'e2ee', material: null })).toEqual({ status: 'unavailable', reason: 'encryption-material-unavailable' });

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import nacl from 'tweetnacl';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { adoptHomeProfile, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -7,17 +8,18 @@ import { createSocketAccountEncryptionObservation, invalidateAccountEncryptionMo
 import { encodeBase64 } from '@/encryption/base64';
 import { createFakeCryptoWorker } from './nativeCryptoWorker/fakeCryptoWorker';
 import { resolveScopedAccountEncryption } from './scopedAccountEncryption';
-import { fetchAndApplySessionById } from '@/sync/engine/sessions/sessionById';
-import { getScopedSessionByIdEncryption } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
 import { DataKeyOpeningCancelledError } from './dataKeyOpenings';
 import { AccountEncryptionMaterialUnavailableError } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
-import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { clearRecoverySelectedResealHistory, sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { Encryption, deriveLegacyAccountContentKey } from './encryption';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -33,12 +35,17 @@ describe('Home Account encryption material lifetime', () => {
         const accountId = 'rotated-material-account';
         const homeId = 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z';
         const url = 'https://rotated-material.example.test';
-        const token = `e30.${btoa(JSON.stringify({ sub: accountId }))}.signature`;
+        const claims = btoa(JSON.stringify({ sub: accountId }));
+        const token = `e30.${claims}.signature`;
+        const pairedToken = `e30.${claims}.paired-signature`;
         const locator = deriveAccountSigningPublicKey(oldSecret);
         const root = deriveAccountContentRootV2(currentSecret);
         const oldRoot = deriveAccountContentRootV2(oldSecret);
         const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(root));
         const legacyContentKey = await deriveLegacyAccountContentKey(oldSecret);
+        const accountCurrentness = { ...createLegacyAccountEncryptionCurrentnessFixture({ secret: oldSecret }),
+            accountScopedWriteV2At: 2, signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(locator),
+            rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey) };
         const credentials = {
             token,
             secret: encodeBase64(currentSecret, 'base64url'),
@@ -61,14 +68,15 @@ describe('Home Account encryption material lifetime', () => {
             const path = new URL(String(input)).pathname;
             requests.push(path);
             if (path === '/v1/account/encryption/currentness') {
-                return Response.json({ ...createLegacyAccountEncryptionCurrentnessFixture({ secret: oldSecret }),
-                    signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(locator),
-                    rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey) });
+                return Response.json(accountCurrentness);
             }
             if (path === ACCOUNT_RECOVERY_HISTORY_PATH_V1) {
                 expect(init?.method).toBe('POST');
-                expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${token}`);
-                expect(JSON.parse(String(init?.body))).toEqual({ homeId, accountId, locator: credentials.recoveryLocator });
+                const authorization = new Headers(init?.headers).get('authorization');
+                const paired = authorization === `Bearer ${pairedToken}`;
+                expect(authorization).toBe(`Bearer ${paired ? pairedToken : token}`);
+                expect(JSON.parse(String(init?.body))).toEqual(paired ? { homeId, accountId }
+                    : { homeId, accountId, locator: credentials.recoveryLocator });
                 return Response.json({ binding, possessionSignature: encodeBase64(signature, 'base64url'), historyCapsule });
             }
             return new Response(null, { status: 404 });
@@ -86,6 +94,60 @@ describe('Home Account encryption material lifetime', () => {
             }));
             expect(await encryption.decryptEncryptionKey(self(root), demand)).toEqual(dataKey);
             expect(requests).toEqual(['/v1/account/encryption/currentness']);
+            const { storage } = await import('@/sync/domains/state/storage');
+            const { fetchAndApplySessions } = await import('@/sync/engine/sessions/sessionSnapshot');
+            const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+            const { createCompactSessionListRowFixture } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+            const { fetchAndApplySessionById } = await import('@/sync/engine/sessions/sessionById');
+            const { getScopedSessionByIdEncryption } = await import('@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope');
+            const createOwnerRow = async (id: string, generation: 'v1' | 'previous-root' | 'current') => {
+                const ownerMetadata = { v: 1 as const, workspace: { name: id, path: `/workspace/${id}` } };
+                const sharedMetadata = { v: 1 as const, summary: { text: 'Shared Session title', updatedAt: 3 } };
+                const facts = projectSessionDisplayV1({ ownerMetadata, sharedMetadata });
+                const material = generation === 'v1' ? { type: 'legacy' as const, secret: oldSecret }
+                    : { type: 'contentRoot' as const, contentRoot: generation === 'current' ? root : oldRoot };
+                const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: generation === 'v1' ? null : 2 });
+                const openedSharedDisplay = await sealSessionSharedDisplayEnvelopeV1({ sessionMode: 'plain', display: facts.shared });
+                const openedOwnerDisplay = sealSessionOwnerDisplayEnvelopeV1({
+                    accountMode: 'e2ee', display: facts.owner!, material, writePolicy, randomBytes: getRandomBytes,
+                });
+                if (!openedSharedDisplay.ok || !openedOwnerDisplay.ok) throw new Error('Expected typed Session display fixtures');
+                return { ...createPlainSessionCurrentProjectionRecordFixture({ id, metadataVersion: 3 }),
+                    metadata: JSON.stringify(sharedMetadata),
+                    ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata, material, writePolicy, randomBytes: getRandomBytes }),
+                    displayProjectionV1: { v: 1 as const, metadataLayoutVersion: 1 as const, sourceMetadataVersion: 3,
+                        shared: openedSharedDisplay.envelope, owner: openedOwnerDisplay.envelope } };
+            };
+            const currentRow = await createOwnerRow('current-owner', 'current');
+            const retainedV1 = await createOwnerRow('retained-owner-v1', 'v1');
+            const retainedV2 = await createOwnerRow('retained-owner-v2', 'previous-root');
+            const readRow = (id: string) => storage.getState().sessionListRowsByServerId[home.id]?.[id];
+            const readList = async (rows: readonly (typeof currentRow)[]) => {
+                await fetchAndApplySessions({ serverId: home.id, credentials, encryption, accountCurrentness,
+                    sessionDataKeys: new Map(), contentDemand: 'list-display', sessionListBackgroundHydrationMaxRows: 0,
+                    request: async path => path.startsWith('/v2/sessions?')
+                        ? Response.json({ sessions: rows.map(createCompactSessionListRowFixture), nextCursor: null, hasNext: false })
+                        : new Response(null, { status: 404 }),
+                    getCurrentSessionListRenderable: readRow,
+                    applySessionListRenderables: visible => storage.getState().applyServerScopedSessionListRows(home.id, visible, { source: 'ordinary', mode: 'replace' }),
+                    applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(home.id, patches),
+                    applySessions: () => {}, log: { log: () => {} },
+                });
+                return rows.map(row => readRow(row.id)?.metadata?.name);
+            };
+            const beforeSessionOwnerReads = requests.length;
+            await expect(readList([currentRow])).resolves.toEqual(['current-owner']);
+            expect(requests.slice(beforeSessionOwnerReads)).toEqual([]);
+            await expect(readList([retainedV1, retainedV2, currentRow])).resolves.toEqual([
+                'retained-owner-v1', 'retained-owner-v2', 'current-owner',
+            ]);
+            expect(requests.slice(beforeSessionOwnerReads)).toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
+            await expect(fetchAndApplySessionById({
+                sessionId: retainedV1.id, credentials, accountCurrentness, encryption: getScopedSessionByIdEncryption(encryption),
+                sessionDataKeys: new Map(), request: async () => Response.json({ session: retainedV1 }),
+                applySessions: () => {}, log: { log: () => {} },
+            })).resolves.toMatchObject({ ok: true, session: { ownerMetadataView: { name: retainedV1.id, path: `/workspace/${retainedV1.id}` } } });
+            expect(requests.splice(beforeSessionOwnerReads)).toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1, ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
             const predecessor = await Encryption.create(oldSecret);
             try {
                 await predecessor.initializeSessions(new Map([['raw-history', null]]));
@@ -154,6 +216,19 @@ describe('Home Account encryption material lifetime', () => {
                 await expect(attached.decryptEncryptionKey(self(deriveAccountContentRootV2(wrongSecret)), demand))
                     .rejects.toMatchObject({ code: 'encryption-material-unavailable' });
                 expect(requests).toHaveLength(startupRequests);
+
+                historyCapsule = encodeBase64(capsule, 'base64url');
+                const keyPair = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(59));
+                const paired = await resolveScopedAccountEncryption({ serverId: home.id, serverUrl: url, credentials: {
+                    token: pairedToken,
+                    encryption: { publicKey: encodeBase64(keyPair.publicKey, 'base64'),
+                        machineKey: encodeBase64(keyPair.secretKey, 'base64'), contentRoot: encodeBase64(root, 'base64') },
+                } });
+                if (!paired) throw new Error('Expected the paired Account encryption to attach');
+                const history = await paired.readAdmittedAccountResealHistory(computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey));
+                try {
+                    expect(history).toEqual({ legacyContentKey, predecessorContentRoots: [oldRoot] });
+                } finally { clearRecoverySelectedResealHistory(history); }
             } finally { predecessor.retireAccountMaterial(); }
         } finally { locks.restore(); }
     });

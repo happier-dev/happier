@@ -5,7 +5,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { PROJECT_TRUST_ROUTE_V1, ProjectTrustMutationRequestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import type { ProjectAccountRowsSnapshot } from '@/sync/store/domains/projectAccountRows';
@@ -30,7 +30,7 @@ const mutatePath = `${PROJECT_TRUST_ROUTE_V1}/mutate`;
 const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
 const randomBytes = (size: number) => new Uint8Array(size).fill(9);
 function encrypted(payload: unknown, kind: 'project_setup_trust' | 'account_profile_record' = 'project_setup_trust') {
-    return { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload, randomBytes }) };
+    return { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind, material, payload, randomBytes }) };
 }
 beforeEach(async () => {
     machineTransport.read.mockReset();
@@ -56,6 +56,28 @@ afterEach(async () => { vi.restoreAllMocks(); await homes.reset(); });
 
 // Dynamic import keeps the existing Action-owner RED runnable before this new API producer lands.
 describe('Project Trust captured UI Account API', () => {
+    it('opens retained inventory through one authenticated history selection', async () => {
+        const { fetchProjectTrustInventory } = await import('./apiProjectTrust');
+        const secondProject = { ...project, projectId: 'second-project' };
+        const secondValue = { ...value, project: secondProject };
+        const currentMaterial = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(17) };
+        const request = async () => Response.json({ rows: [
+            { project, revision: 4, content: encrypted(value) },
+            { project: secondProject, revision: 6, content: encrypted(secondValue) },
+        ] });
+        const readPredecessorHistory = vi.fn(async () => ({
+            legacyContentKey: resolveAccountContentSecretKey(material),
+            predecessorContentRoots: [],
+        }));
+        const input = { mode: 'e2ee' as const, material: currentMaterial, request };
+
+        await expect(fetchProjectTrustInventory({ ...input, readPredecessorHistory })).resolves.toEqual([
+            { project, revision: 4, value },
+            { project: secondProject, revision: 6, value: secondValue },
+        ]);
+        expect(readPredecessorHistory).toHaveBeenCalledOnce();
+        await expect(fetchProjectTrustInventory(input)).rejects.toMatchObject({ code: 'project_trust_storage_unavailable' });
+    });
     it.each(['read', 'list'] as const)('reuses owned identity for initial Trust %s while preserving fresh disclosure and writer authority', async operation => {
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const { createServerFetchAtEndpoint } = await import('@/sync/http/client');

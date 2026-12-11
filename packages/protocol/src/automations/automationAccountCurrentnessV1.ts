@@ -9,7 +9,7 @@ import {
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
   isRotatedAccountContentRootV1 } from '../account/encryptionKeyFingerprintV1.js';
 import { admitAccountWritePolicy, type AccountScopedCryptoMaterialSnapshotV1,
-  type AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
+  type AdmittedAccountWritePolicy, type ReadAccountScopedPredecessorHistory } from '../crypto/accountScopedCipher.js';
 
 import { AutomationNonnegativeSafeIntegerV1Schema } from './automationResultDeliveryV1.js';
 
@@ -54,12 +54,16 @@ type AvailablePlainAutomationAccountEncryptionV1 = Readonly<{
   kind: 'available';
   witness: PlainAutomationAccountCurrentnessWitnessV1;
   material?: never;
+  readPredecessorHistory?: never;
+  rotatedContentKeyFingerprint?: never;
 }>;
 
 export type AvailableE2eeAutomationAccountEncryptionV1 = Readonly<{
   kind: 'available';
   witness: E2eeAutomationAccountCurrentnessWitnessV1;
   material: AccountScopedCryptoMaterialSnapshotV1;
+  readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
+  rotatedContentKeyFingerprint?: string;
 }>;
 
 /** The resolver's form: a writer seals under this Home-admitted rule; under 'current' the material holds the current root. */
@@ -151,7 +155,10 @@ export async function resolveValidatedAutomationAccountEncryptionV1(params: Read
     version: witness.version,
     contentKeyFingerprint: currentness.contentKeyFingerprint,
   };
-  const writePolicy = admitAccountWritePolicy(currentness);
+  const writePolicy = admitAccountWritePolicy({
+    mode: currentness.mode,
+    accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null,
+  });
   const localFingerprint = snapshot.contentPublicKeyFingerprint;
   if (localFingerprint === null) {
     // Root-only custody has no classical identity to compare. Require the Home's
@@ -172,7 +179,8 @@ export async function resolveValidatedAutomationAccountEncryptionV1(params: Read
     if (params.signal.aborted) return { kind: 'unavailable' };
     if (!holdsRoot) return { kind: 'retry', witness: e2eeWitness };
   }
-  return { kind: 'available', witness: e2eeWitness, material: snapshot, writePolicy };
+  return { kind: 'available', witness: e2eeWitness, material: snapshot, writePolicy,
+    ...(currentness.rotatedContentKeyFingerprint ? { rotatedContentKeyFingerprint: currentness.rotatedContentKeyFingerprint } : {}) };
 }
 
 /**
@@ -221,4 +229,13 @@ export function sameAutomationAccountContentIdentityV1(
 ): boolean {
   return left.mode === right.mode
     && left.contentKeyFingerprint === right.contentKeyFingerprint;
+}
+
+/** Recovery rotation changes the validated root while retaining the classical content-key fingerprint. */
+export function sameAvailableAutomationAccountContentIdentityV1(
+  left: AvailableAutomationAccountEncryptionV1,
+  right: AvailableAutomationAccountEncryptionV1,
+): boolean {
+  return sameAutomationAccountContentIdentityV1(left.witness, right.witness)
+    && left.rotatedContentKeyFingerprint === right.rotatedContentKeyFingerprint;
 }

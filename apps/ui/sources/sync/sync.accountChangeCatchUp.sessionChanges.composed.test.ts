@@ -1,3 +1,4 @@
+import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 // Load the Account fixture before modules that depend on its platform boundaries.
 import { ACCOUNT_ID, ACCOUNT_TOKEN, type SyncAccountChangeCatchUpHarness, type SyncAccountChangeWakeSchedulingHarness, account, changesResponse, domainHttp, jsonResponse, restoreTestAccount, syncRuntime } from './accountChangeCatchUpTestFixture';
 import { describe, expect, it, vi } from 'vitest';
@@ -181,7 +182,7 @@ describe('sync AccountChange catch-up projection · Session change rows', () => 
             sharedMetadata: SessionSharedMetadataV1Schema.parse(JSON.parse(row.metadata)),
             ownerMetadata: SessionOwnerMetadataV1Schema.parse(row.ownerMetadata.v),
         });
-        const crypto = createSessionDisplayCrypto({ sessionMode: 'plain', accountMode: 'plain', credentials: { token: ACCOUNT_TOKEN } });
+        const crypto = createSessionDisplayCrypto({ accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('plain', { token: ACCOUNT_TOKEN }), sessionMode: 'plain', accountMode: 'plain', credentials: { token: ACCOUNT_TOKEN } });
         const shared = await crypto.encodeSharedDisplay(display.shared);
         const owner = crypto.encodeOwnerDisplay(display.owner!);
         // Current list wire already carries display facts. A full tuple instead

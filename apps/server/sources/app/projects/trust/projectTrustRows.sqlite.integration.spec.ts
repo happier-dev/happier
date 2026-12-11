@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 
 import type { Fastify } from "@/app/api/types";
@@ -137,7 +137,7 @@ describe("Project Trust reserved Account rows", () => {
         const value = { project, reviewedEffectDigest: "private-reviewed-effect", approvedAtMs: 1 };
         const material = { type: "dataKey" as const, machineKey: new Uint8Array(32).fill(7) };
         const content = { t: "encrypted" as const, c: sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: "project_setup_trust", material, payload: value, randomBytes: length => new Uint8Array(length).fill(11),
         }) };
         const app = await createTestApp();
@@ -157,7 +157,7 @@ describe("Project Trust reserved Account rows", () => {
             const hint = await db.accountChange.findFirstOrThrow({ where: { accountId: account.id } });
             expect(hint.hint).toEqual({ projectTrust: true, project, revision: 0 });
             const wrongPurpose = { t: "encrypted", c: sealAccountScopedBlobCiphertext({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 kind: "account_settings", material, payload: value, randomBytes: length => new Uint8Array(length).fill(12),
             }) };
             expect((await app.inject({ method: "POST", url: "/v1/account/project-trust/mutate", headers,
@@ -172,7 +172,7 @@ describe("Project Trust reserved Account rows", () => {
         const value = { project, reviewedEffectDigest: "private-reviewed-effect", approvedAtMs: 1 };
         const material = { type: "dataKey" as const, machineKey: new Uint8Array(32).fill(7), contentRoot: new Uint8Array(32).fill(9) };
         const seal = (accountScopedWriteV2At: number | null) => ({ t: "encrypted", c: sealAccountScopedBlobCiphertext({
-            kind: "project_setup_trust", material, payload: value, writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At }), randomBytes: length => new Uint8Array(length).fill(5),
+            kind: "project_setup_trust", material, payload: value, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At ?? null }), randomBytes: length => new Uint8Array(length).fill(5),
         }) });
         const legacyContent = seal(null);
         const app = await createTestApp();
@@ -201,7 +201,7 @@ describe("Project Trust reserved Account rows", () => {
         const value = { project, digestsByPath: { [privatePath]: "a".repeat(64), ".happier/workflows/other.yaml": "b".repeat(64) } };
         const material = { type: "dataKey" as const, machineKey: new Uint8Array(32).fill(7) };
         const seal = (payload: unknown) => ({ t: "encrypted", c: sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: "project_setup_trust", material, payload, randomBytes: length => new Uint8Array(length).fill(5),
         }) });
         const setup = seal({ project, reviewedEffectDigest: "setup-effect", approvedAtMs: 1 });

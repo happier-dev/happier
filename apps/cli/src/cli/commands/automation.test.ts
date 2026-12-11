@@ -5,6 +5,8 @@ import { createActionExecutor, createWorkflowActionExecutor, createWorkflowDefin
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { ActionsSettingsV1Schema,  isActionEnabledByActionsSettings } from '@happier-dev/protocol';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, resolveAccountContentSecretKey,
+  sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
 // Configuration is the process/environment Home boundary; the Action owner stays real.
@@ -94,10 +96,22 @@ describe('handleAutomationCommand', () => {
     expect(listAutomationDefinitionsFn).toHaveBeenNthCalledWith(2, { token: 'token-1' });
   });
 
-  it('opens a current private Workflow display carrier before printing a list label', async () => {
-    const resolveAutomationEncryptionFn = vi.fn(async () => ({
+  it.each(['plain', 'rotated'] as const)('prints retained private Workflow labels for a %s Account', async (mode) => {
+    const display = { name: 'Nightly release review', description: 'Review the release branch' };
+    const workflow = { workspace: { directory: '/workspace/project' }, executionTarget: { kind: 'session' }, display };
+    const legacy = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
+    const contentRoot = new Uint8Array(32).fill(8);
+    const legacyContentKey = resolveAccountContentSecretKey(legacy);
+    const readHistory = vi.fn(async () => ({ legacyContentKey, predecessorContentRoots: [] }));
+    const resolveAutomationEncryptionFn = vi.fn(async () => mode === 'plain' ? ({
+      kind: 'available' as const, witness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null },
+    }) : ({
       kind: 'available' as const,
-      witness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null },
+      witness: { mode: 'e2ee' as const, version: 2, contentKeyFingerprint: 'rotated' },
+      material: createAccountScopedCryptoMaterialSnapshotV1({
+        accountEncryptionMode: 'e2ee', material: { type: 'contentRoot', contentRoot },
+      }),
+      readPredecessorHistory: readHistory,
     }));
     const output = captureConsoleText();
     try {
@@ -109,10 +123,13 @@ describe('handleAutomationCommand', () => {
             enabled: true, targetType: null, existingSessionId: null, templateVersion: 1,
             lastRunAt: null, createdAt: 1, updatedAt: 2, assignments: [], triggers: [],
             executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
-              workflow: { t: 'plain', v: {
-                workspace: { directory: '/workspace/project' }, executionTarget: { kind: 'session' },
-                display: { name: 'Nightly release review', description: 'Review the release branch' },
-              } } },
+              workflow: mode === 'plain' ? { t: 'plain', v: workflow } : {
+                t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                  writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                  kind: 'automation_template_payload', material: legacy, payload: workflow,
+                  randomBytes: length => new Uint8Array(length).fill(9),
+                }),
+              } },
           }],
           nextCursor: null,
         }),
@@ -125,6 +142,7 @@ describe('handleAutomationCommand', () => {
       output.restore();
     }
     expect(resolveAutomationEncryptionFn).toHaveBeenCalledTimes(2);
+    expect(readHistory).toHaveBeenCalledTimes(mode === 'rotated' ? 1 : 0);
   });
 
   it('forwards the opaque list cursor and prints the exact continuation command', async () => {

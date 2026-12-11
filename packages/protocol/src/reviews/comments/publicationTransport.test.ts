@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -50,13 +51,14 @@ const migratedDataKeyMaterial: AccountScopedCryptoMaterial = {
 const foreignMaterial: AccountScopedCryptoMaterial = { type: 'legacy', secret: new Uint8Array(32).fill(6) };
 
 function e2eeContext(accountId: string, material: AccountScopedCryptoMaterial): ReviewCommentPublicationCryptoContextV1 {
-  return { accountId, mode: 'e2ee', material };
+  return { accountId, mode: 'e2ee', material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) };
 }
 
 const plainContext: ReviewCommentPublicationCryptoContextV1 = {
   accountId: 'account-1',
   mode: 'plain',
   material: null,
+  writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
 };
 
 function publicationEntry(happierCommentId: string, expectedServerRevision: number) {
@@ -174,7 +176,7 @@ function encryptedCiphertext(outcome: TransportOutcome): string {
   return outcome.content.c;
 }
 
-function openSealedOutcome(ciphertext: string, material: AccountScopedCryptoMaterial): unknown {
+function openSealedOutcome(ciphertext: string, material: AccountScopedContentCryptoMaterial): unknown {
   const opened = openAccountScopedBlobCiphertext({
     kind: 'review_comment_sensitive',
     material,
@@ -221,6 +223,22 @@ function publishedAndFailedResult(
 }
 
 describe('review comment publication transport', () => {
+  it('preserves existing publication claims after rotation with authenticated predecessor history', () => {
+    const plan = publicationPlan();
+    const precedingClaim = buildClaimRequest(plan, e2eeContext('account-1', legacyMaterial));
+    const rotatedAccount = {
+      accountId: 'account-1',
+      mode: 'e2ee' as const,
+      material: { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(8) },
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+    };
+    expect(() => buildClaimRequest(plan, rotatedAccount)).toThrow('review_comment_encryption_material_unavailable');
+    expect(buildClaimRequest(plan, {
+      ...rotatedAccount,
+      predecessorHistory: { legacyContentKey: migratedDataKeyMaterial.machineKey, predecessorContentRoots: [] },
+    })).toEqual(precedingClaim);
+  });
+
   it('keeps the whole private plan off the E2EE claim wire behind opaque bound identities', () => {
     const plan = publicationPlan();
     const request = buildClaimRequest(plan, e2eeContext('account-1', legacyMaterial));
@@ -286,15 +304,16 @@ describe('review comment publication transport', () => {
 
   it('fails closed when the Account mode and the supplied key material disagree', () => {
     const plan = publicationPlan();
-    expect(() => buildClaimRequest(plan, { accountId: 'account-1', mode: 'e2ee', material: null }))
+    expect(() => buildClaimRequest(plan, { ...e2eeContext('account-1', legacyMaterial), material: null }))
       .toThrow('review_comment_encryption_material_unavailable');
-    expect(() => buildClaimRequest(plan, { accountId: 'account-1', mode: 'plain', material: legacyMaterial }))
+    expect(() => buildClaimRequest(plan, { ...plainContext, material: legacyMaterial }))
       .toThrow('review_comment_encryption_mode_mismatch');
   });
 
   it('seals each E2EE settlement outcome in its own envelope and keeps published refs and failure text off the wire', () => {
     const plan = publicationPlan();
-    const context = e2eeContext('account-1', legacyMaterial);
+    const rotatedMaterial = { ...migratedDataKeyMaterial, predecessorReadOnly: true as const, contentRoot: new Uint8Array(32).fill(8) };
+    const context = { ...e2eeContext('account-1', rotatedMaterial), writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) };
     const claimRequest = buildClaimRequest(plan, context);
     const claim = claimFor(plan, context, claimRequest);
     const settlement = buildReviewCommentPublicationTransportRequestV1({
@@ -319,7 +338,7 @@ describe('review comment publication transport', () => {
     expect(outcomes[0]!.externalRefTag).toBe(outcomes[2]!.externalRefTag);
     expect(outcomes[1]!.externalRefTag).toBeUndefined();
 
-    expect(openSealedOutcome(ciphertexts[0]!, legacyMaterial)).toEqual({
+    expect(openSealedOutcome(ciphertexts[0]!, rotatedMaterial)).toEqual({
       v: 1,
       purpose: 'publicationOutcome',
       accountId: 'account-1',
@@ -327,7 +346,7 @@ describe('review comment publication transport', () => {
       publicationCorrelationId: claim.entries[0]!.publicationCorrelationId,
       outcome: { kind: 'published', externalRef: 'CANARY-native-comment-ref' },
     });
-    expect(openSealedOutcome(ciphertexts[1]!, legacyMaterial)).toEqual({
+    expect(openSealedOutcome(ciphertexts[1]!, rotatedMaterial)).toEqual({
       v: 1,
       purpose: 'publicationOutcome',
       accountId: 'account-1',
@@ -337,7 +356,7 @@ describe('review comment publication transport', () => {
     });
     expect(openAccountScopedBlobCiphertext({
       kind: 'review_comment_sensitive',
-      material: foreignMaterial,
+      material: { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(6) },
       ciphertext: ciphertexts[0]!,
     })).toBeNull();
   });
@@ -483,7 +502,7 @@ describe('review comment publication transport', () => {
             content: {
               t: 'encrypted',
               c: sealAccountScopedBlobCiphertext({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 kind: 'review_comment_sensitive',
                 material: foreignMaterial,
                 payload: {

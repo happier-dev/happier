@@ -7,7 +7,6 @@ vi.mock('@/sync/api/session/apiSocket', () => ({ apiSocket: { request: vi.fn() }
 import {
     createAccountScopedCryptoMaterialSnapshotV1} from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import {
     convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -85,7 +84,6 @@ const e2eeContentKeyFingerprint =
     );
 
 async function prepareHostedRecipient() {
-    if (!pqcWriterActivationEnabled) return { lifetime: createLifetime().lifetime };
     const homeId = 'srv_hosted_artifact_test';
     const serverId = await saveAccountResourceRecipientTestHome(homeId);
     const { projection } = await makeSignedAccountResourceRecipient({ homeId, accountId: scope.accountId, recoverySecret: e2eeSecret });
@@ -138,7 +136,7 @@ describe('active Account package Asset publisher', () => {
         const body = JSON.parse(String(init?.body));
         if (mode === 'e2ee') {
             expect(readEncryptedDataKeyEnvelopeV1Base64Tag(body.artifact.dataEncryptionKey))
-                .toBe(pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG);
+                .toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
         }
         const encryption = mode === 'e2ee' ? await createEncryptionFromAuthCredentials(e2eeCredentials) : null;
         const envelope = await openAccountArtifactStoredEnvelope({ mode, envelope: body.artifact,
@@ -432,7 +430,7 @@ describe('active Account-hosted plugin Artifact publisher', () => {
         const [, init] = request.mock.calls[0]!;
         const requestBody = JSON.parse(String(init?.body));
         expect(readEncryptedDataKeyEnvelopeV1Base64Tag(requestBody.artifact.dataEncryptionKey))
-            .toBe(pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG);
+            .toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
         const encryption = await createEncryptionFromAuthCredentials(e2eeCredentials);
         const openedEnvelope = await openAccountArtifactStoredEnvelope({
             mode: 'e2ee',

@@ -1,3 +1,5 @@
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { normalizeAcquiredProviderAccountUsageSnapshot } from '@/daemon/connectedServices/accountUsage/acquiredSnapshot';
 import {
     buildProviderAccountUsageRecordId,
@@ -9,6 +11,9 @@ import {
 } from '@happier-dev/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 
 import type { StoredCredentials } from '@/persistence';
 import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '@/daemon/serverWork';
@@ -20,6 +25,8 @@ import {
     persistProviderAccountUsageWithDaySummaries,
     type QualifiedProviderAccountUsagePersistenceTarget,
 } from './persistence';
+
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 type WriteQualifiedProviderAccountUsage = NonNullable<
     Parameters<typeof createProviderAccountUsagePersistenceScheduler>[0]['writeQualifiedProviderAccountUsage']
@@ -82,13 +89,42 @@ beforeEach(() => { vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data:
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('provider account usage persistence scheduler', () => {
+    it('publishes in-band quota history with only the admitted rotated Account content root', async () => {
+        const contentRoot = new Uint8Array(32).fill(89);
+        const { publicKey, secretKey } = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+        secretKey.fill(0);
+        const credentials: StoredCredentials = { token: 'token', encryption: {
+            type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32).fill(7),
+        } };
+        const fingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(publicKey);
+        vi.spyOn(axios, 'get').mockImplementation(async url => String(url).endsWith('/v1/account/encryption/currentness')
+            ? { status: 200, data: { mode: 'e2ee', version: 1, updatedAt: 940, signingKeyFingerprint: null, settingsVersion: 1,
+                contentKeyFingerprint: fingerprint, rotatedContentKeyFingerprint: fingerprint, accountScopedWriteV2At: 940 } }
+            : { status: 404, data: {} });
+        const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { success: true } });
+        const scheduler = createProviderAccountUsagePersistenceScheduler({ credentials,
+            now: () => 1_500, randomBytes: length => new Uint8Array(length).fill(6),
+            fingerprintKey: new Uint8Array(32).fill(3),
+        });
+        try {
+            const snapshot = createSnapshot();
+            await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(snapshot,
+                { kind: 'acquired', acquiredAtMs: 1_000 }), { targets: [createTarget()] });
+            await scheduler.flush(1_000);
+
+            expect(post).toHaveBeenCalledOnce();
+            const sealed = SealedProviderAccountUsageSnapshotV1Schema.parse(post.mock.calls[0]?.[1]?.sealedPayload);
+            expect(openSealedProviderAccountUsageSnapshot({ material: { type: 'contentRoot', contentRoot }, sealed })).toEqual(snapshot);
+        } finally { scheduler.dispose(); }
+    });
+
     it('parses each quota source once when it enters the persistence scheduler', async () => {
         const target = createTarget();
         QualifiedConnectedServiceUsageSourceV4Schema.parse(target.source);
         const parse = vi.spyOn(QualifiedConnectedServiceUsageSourceV4Schema, 'parse');
         const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { success: true } });
         const scheduler = createProviderAccountUsagePersistenceScheduler({
-            api: { getAccountEncryptionMode: async () => 'plain' }, credentials: plainCredentials,
+            currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(plainCredentials), credentials: plainCredentials,
             now: () => 1_500, fingerprintKey: new Uint8Array(32).fill(3),
         });
         try {
@@ -147,7 +183,7 @@ describe('provider account usage persistence scheduler', () => {
             .mockResolvedValueOnce({ status: 200, data: { success: true, source: { status: 'skipped', reason } } })
             .mockResolvedValue({ status: 200, data: { success: true, source: { status: 'linked' } } });
         const scheduler = createProviderAccountUsagePersistenceScheduler({
-            api: { getAccountEncryptionMode: async () => 'plain' }, credentials: plainCredentials,
+            currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(plainCredentials), credentials: plainCredentials,
             now: () => Date.now(), fingerprintKey: new Uint8Array(32).fill(3), minFreshnessMs: 60_000,
         });
         const previous = createSnapshot({ meters: [{ meterId: 'weekly', label: 'Weekly', used: 20, limit: 100, unit: 'requests', utilizationPct: 20, resetsAt: null, status: 'ok', details: {} }] });
@@ -175,7 +211,7 @@ describe('provider account usage persistence scheduler', () => {
         });
         let now = 1_500;
         const scheduler = createProviderAccountUsagePersistenceScheduler({
-            api: { getAccountEncryptionMode: async () => 'plain' }, credentials: plainCredentials,
+            currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(plainCredentials), credentials: plainCredentials,
             now: () => now, fingerprintKey: new Uint8Array(32).fill(3),
         });
         const snapshot = createSnapshot({ staleAfterMs: 24 * 60 * 60_000 });
@@ -200,14 +236,14 @@ describe('provider account usage persistence scheduler', () => {
         const target = createTarget();
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
         const { sealProviderAccountUsageSnapshot } = await import('@happier-dev/protocol/connect/accountUsage');
-        const sealed = sealProviderAccountUsageSnapshot({ snapshot, material, randomBytes: length => new Uint8Array(length).fill(9) });
+        const sealed = sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, snapshot, material, randomBytes: length => new Uint8Array(length).fill(9) });
         const post = vi.spyOn(axios, 'post').mockRejectedValue({ response: { status: 503, data: { error: 'database_transaction_conflict_exhausted' } } });
         const get = vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: String(url).includes('/day-summaries') ? 404 : 200, data: {
             content: mode === 'plain' ? { t: 'plain', v: snapshot } : { t: 'encrypted', c: sealed.ciphertext },
             metadata: { fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs, status: 'ok' }, sources: [target.source],
         } }));
         const scheduler = createProviderAccountUsagePersistenceScheduler({
-            api: { getAccountEncryptionMode: async () => mode },
+            currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(mode === 'plain' ? plainCredentials : { token: 'token', encryption: material }),
             credentials: mode === 'plain' ? plainCredentials : { token: 'token', encryption: material },
             now: () => 1_500, randomBytes: length => new Uint8Array(length).fill(9),
         });
@@ -230,7 +266,7 @@ describe('provider account usage persistence scheduler', () => {
             return { status: 200, data: { success: true, source: { status: 'linked' } } };
         });
         const scheduler = createProviderAccountUsagePersistenceScheduler({
-            api: { getAccountEncryptionMode: async () => 'plain' }, credentials: plainCredentials,
+            currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(plainCredentials), credentials: plainCredentials,
             now: () => 1_500, fingerprintKey: new Uint8Array(32).fill(3),
         });
         const snapshot = createSnapshot();
@@ -253,7 +289,7 @@ describe('provider account usage persistence scheduler', () => {
         const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { success: true, source: { status: 'linked' } } });
         const encryption = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
         const scheduler = createProviderAccountUsagePersistenceScheduler({
-            api: { getAccountEncryptionMode: async () => mode },
+            currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(mode === 'plain' ? plainCredentials : { token: 'token', encryption }),
             credentials: mode === 'plain' ? plainCredentials : { token: 'token', encryption },
             now: () => 1_500, fingerprintKey: new Uint8Array(32).fill(3),
             randomBytes: (length) => new Uint8Array(length).fill(6), minFreshnessMs: 60_000,
@@ -282,7 +318,7 @@ describe('provider account usage persistence scheduler', () => {
 
     it('publishes subscription freshness separately from unchanged quota history material', async () => {
         const writeQualifiedProviderAccountUsage = vi.fn<WriteQualifiedProviderAccountUsage>(async () => ({ success: true as const, source: { status: 'linked' as const } }));
-        const scheduler = createProviderAccountUsagePersistenceScheduler({ api: { getAccountEncryptionMode: async () => 'plain' }, credentials: plainCredentials, writeQualifiedProviderAccountUsage, now: () => 1_500, fingerprintKey: new Uint8Array(32).fill(3), minFreshnessMs: 60_000 });
+        const scheduler = createProviderAccountUsagePersistenceScheduler({ currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(plainCredentials), credentials: plainCredentials, writeQualifiedProviderAccountUsage, now: () => 1_500, fingerprintKey: new Uint8Array(32).fill(3), minFreshnessMs: 60_000 });
         const previous = createSnapshot({ subscription: { status: 'subscribed', renewal: 'on', observedAtMs: 900, staleAfterMs: 60_000 } });
         const refreshed = createSnapshot({ subscription: { ...previous.subscription!, observedAtMs: 950 } });
         const targets = [createTarget()];
@@ -306,9 +342,7 @@ describe('provider account usage persistence scheduler', () => {
         const snapshot = createSnapshot();
         const target = createTarget();
         const scheduler = createProviderAccountUsagePersistenceScheduler({
-            api: {
-                getAccountEncryptionMode: async () => 'plain',
-            },
+            currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(plainCredentials),
             credentials: plainCredentials,
             writeQualifiedProviderAccountUsage,
             now: () => 1_500,
@@ -324,7 +358,7 @@ describe('provider account usage persistence scheduler', () => {
                 enqueue: 'accepted',
             });
             await scheduler.flush(1_000);
-            expect(writeQualifiedProviderAccountUsage).toHaveBeenCalledWith({
+            expect(writeQualifiedProviderAccountUsage).toHaveBeenCalledWith(expect.objectContaining({
                 token: 'token',
                 write: expect.objectContaining({
                     source: target.source,
@@ -340,7 +374,7 @@ describe('provider account usage persistence scheduler', () => {
                         materialFingerprint: expect.any(String),
                     },
                 }),
-            });
+            }));
             await expect(scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(snapshot, { kind: 'acquired', acquiredAtMs: 1_000 }), {
                 targets: [target],
             })).resolves.toEqual({
@@ -364,7 +398,7 @@ describe('provider account usage persistence scheduler', () => {
             expectedConfigurationRevision: 'cfg-next',
         });
         const scheduler = createProviderAccountUsagePersistenceScheduler({
-            api: { getAccountEncryptionMode: async () => 'plain' },
+            currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(plainCredentials),
             credentials: plainCredentials,
             writeQualifiedProviderAccountUsage,
             now: () => 1_500,
@@ -424,7 +458,7 @@ describe('provider account usage persistence scheduler', () => {
             },
         });
         const scheduler = createProviderAccountUsagePersistenceScheduler({
-            api: { getAccountEncryptionMode: async () => 'e2ee' },
+            currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(credentials),
             credentials,
             writeQualifiedProviderAccountUsage,
             randomBytes: (length) => new Uint8Array(length).fill(6),
@@ -452,7 +486,7 @@ describe('provider account usage persistence scheduler', () => {
             });
             await scheduler.flush(1_000);
 
-            expect(writeQualifiedProviderAccountUsage).toHaveBeenCalledWith({
+            expect(writeQualifiedProviderAccountUsage).toHaveBeenCalledWith(expect.objectContaining({
                 token: 'token',
                 // Only the custody projection's open material reaches the writer, never the stored public key.
                 material: { type: 'dataKey', machineKey: encryption.machineKey },
@@ -467,7 +501,7 @@ describe('provider account usage persistence scheduler', () => {
                         },
                     },
                 }),
-            });
+            }));
             const call = writeQualifiedProviderAccountUsage.mock.calls[0]?.[0];
             const write = call && typeof call === 'object' && 'write' in call
                 ? call.write
@@ -504,7 +538,7 @@ describe('provider account usage persistence scheduler', () => {
             success: true as const,
         }));
         const scheduler = createProviderAccountUsagePersistenceScheduler({
-            api: { getAccountEncryptionMode: async () => 'plain' },
+            currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(plainCredentials),
             credentials: plainCredentials,
             writeQualifiedProviderAccountUsage,
             now: () => 1_500,
@@ -528,7 +562,7 @@ describe('provider account usage persistence scheduler', () => {
             source: { status: 'linked' as const },
         }));
         const scheduler = createProviderAccountUsagePersistenceScheduler({
-            api: { getAccountEncryptionMode: async () => 'plain' },
+            currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(plainCredentials),
             credentials: plainCredentials,
             writeQualifiedProviderAccountUsage,
             now: () => 10_000,

@@ -28,7 +28,6 @@ const { mockPost, mockGet, testHome } = vi.hoisted(() => ({ mockPost: vi.fn(), m
   testHome: { directory: '', serverId: 'native-home' },
 }));
 
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ pqcWriterActivationEnabled: true }));
 
 vi.mock('axios', () => ({
   default: {

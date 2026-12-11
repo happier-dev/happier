@@ -16,9 +16,6 @@ const { createToken, linkFindUnique, linkFindFirst } = vi.hoisted(() => ({
     linkFindUnique: vi.fn(),
     linkFindFirst: vi.fn(),
 }));
-vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({
-    pqcWriterActivationEnabled: true,
-}));
 vi.mock("@/storage/db", () => {
     const transaction = {
         $queryRaw: vi.fn(async () => [{ statement_timeout: "0" }]),

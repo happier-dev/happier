@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it, vi } from 'vitest';
 import { storage } from '@/sync/domains/state/storage';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -230,6 +231,7 @@ it('does not let an older failed display open lock a newer admitted display', as
     const credentials = { token: 'display-failure-account', secret: encodeBase64(secret) };
     const accountCurrentness = createLegacyAccountEncryptionCurrentnessFixture({ secret });
     const ownerEnvelope = (materialSecret: Uint8Array, name: string) => sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: { type: 'legacy', secret: materialSecret },
         ownerMetadata: { v: 1, workspace: { name, path: '/display-failure', host: 'localhost' } },
         randomBytes: length => new Uint8Array(length).fill(3),

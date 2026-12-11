@@ -15,7 +15,7 @@ import { deriveSavedSecretImportResourceIdV1 } from '@happier-dev/protocol/accou
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { AccountSettingsHistorySavedSecretRecoveryV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
-import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -71,7 +71,7 @@ function createCapturedStore(input: Readonly<{
   const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.credentials.token}`,
     'Content-Type': 'application/json' };
   const assertCurrent = input.assertCurrent;
-  let admittedStorage: Awaited<ReturnType<typeof resolveCliAccountStorageContext>> | undefined;
+  let admittedStorage: Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>> | undefined;
   const verifyCurrent = async () => { assertCurrent(); await input.verifyCurrent?.(); assertCurrent(); };
   const isCurrent = async () => { try { await verifyCurrent(); return true; } catch { return false; } };
   const request = async (path: string, body?: unknown): Promise<unknown> => {
@@ -89,7 +89,7 @@ function createCapturedStore(input: Readonly<{
   };
   const readStorageContext = async (usage: 'identity' | 'fresh-authority' = 'fresh-authority') => {
     await verifyCurrent();
-    const context = await resolveCliAccountStorageContext({ credentials: input.credentials, serverBaseUrl: base,
+    const context = await resolveCliAccountContentStorageContext({ credentials: input.credentials, serverBaseUrl: base,
       authorizationHeaders: headers, usage, signal: input.signal, shouldContinue: () => { assertCurrent(); return true; } });
     await verifyCurrent();
     admittedStorage = context;
@@ -107,7 +107,7 @@ function createCapturedStore(input: Readonly<{
   const readSource = async (): Promise<Source> => {
     const context = await readStorageContext();
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
-      resolveAccountEncryptionMode: async () => context.mode,
+      resolveAccountSettingsWriteAuthority: async () => ({ mode: context.mode, writePolicy: context.admittedWritePolicy }),
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
     } });
     await verifyCurrent();
@@ -202,7 +202,10 @@ function createCapturedStore(input: Readonly<{
       const storage = await readStorageContext();
       const result = await replaceAccountSettingsV2RawForOwnerCutover({ credentials: input.credentials, expectedVersion: source.version,
         raw, envelopeKind: storage.mode === 'plain' ? 'plain' : 'encrypted', signal: input.signal, deps: {
-          resolveAccountEncryptionMode: async () => storage.mode,
+          resolveAccountSettingsWriteAuthority: async () => ({
+            mode: storage.mode,
+            writePolicy: storage.admittedWritePolicy,
+          }),
           updateSettings: async mutation => AccountSettingsV2UpdateResponseSchema.parse(await request('/v2/account/settings', mutation)),
         } });
       if (!result.success) return false;
@@ -234,7 +237,7 @@ function createCapturedStore(input: Readonly<{
   };
   const readCatalog = async (): Promise<RemoteHostCatalogSnapshotV1> => {
     const storage = await readStorageContext();
-    return loadRemoteHostCatalogProjectionV1({ ...storage, signal: input.signal, assertCurrent,
+    return loadRemoteHostCatalogProjectionV1({ ...storage, writePolicy: storage.admittedWritePolicy, signal: input.signal, assertCurrent,
       readRow, readSource, prepareSource, mutateCatalog, verifySource, cleanupSource });
   };
   const readCatalogForOperation = async (): Promise<RemoteHostCatalogSnapshotV1> => {
@@ -304,7 +307,7 @@ function createCapturedStore(input: Readonly<{
       if (referenceCensus && 'host' in value && value.referenceCensus && !isDeepStrictEqual(value.referenceCensus, referenceCensus))
         return { status: 'unavailable', reason: 'references-conflict' };
       const result = await mutateCatalog({ mutation: RemoteHostCatalogRowMutationV1Schema.parse({ expectedRevision: catalog.revision,
-        content: sealRemoteHostCatalogContentV1({ ...storage, record: { v: 1, hosts }, randomBytes: length => new Uint8Array(randomBytes(length)) }),
+        content: sealRemoteHostCatalogContentV1({ ...storage, writePolicy: storage.admittedWritePolicy, record: { v: 1, hosts }, randomBytes: length => new Uint8Array(randomBytes(length)) }),
         referencedSavedSecretRevisions, ...(source ? { sourceSettingsVersion: source.version } : {}),
       }), ...(savedSecretResources?.length ? { savedSecretResources, referenceCensus } : {}) });
       return result.status === 'updated' ? { status: 'updated', hostId, revision: result.revision }

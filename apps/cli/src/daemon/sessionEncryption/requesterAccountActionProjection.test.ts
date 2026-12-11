@@ -846,7 +846,7 @@ describe('admitted requester Action projection', () => {
     const secret = nacl.randomBytes(32);
     const credentials: StoredCredentials = { token: 'fx18-test-requester', encryption: { type: 'legacy', secret } };
     const settings = { experiments: true };
-    const settingsContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+    const settingsContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
       material: { type: 'legacy', secret }, payload: settings, randomBytes: nacl.randomBytes }) };
     const currentness = { mode: 'e2ee', version: 1, signingKeyFingerprint: 'test-signing',
       contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(nacl.box.keyPair.fromSecretKey(
@@ -2789,10 +2789,10 @@ describe('admitted requester Action projection', () => {
     expect(projection).toBeDefined();
     const key = { kind: 'project-organization', serverId: 'home-profile', projectKey: 'project' } as const;
     const payload = { key, value: { pinned: true } };
-    const sealed = projection!.projectAccountRowCipher.seal(payload);
-    expect(createProjectAccountRowCipherV1({ mode: 'e2ee', material: { type: 'legacy', secret },
+    const sealed = projection!.projectAccountRowCipher.seal!(payload);
+    expect(createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret },
       randomBytes: length => new Uint8Array(length) }).open(key, sealed)).toEqual(payload);
-    expect(() => createProjectAccountRowCipherV1({ mode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(8) },
+    expect(() => createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret: new Uint8Array(32).fill(8) },
       randomBytes: length => new Uint8Array(length) }).open(key, sealed)).toThrow();
     expect(JSON.parse(JSON.stringify(result))).toEqual(authorization);
     expect(ExternalActionExecutionAuthorizationV1Schema.parse(result)).toEqual(authorization);
@@ -3001,7 +3001,7 @@ it('admits a rotated Account paired with only its current root and refuses a sta
   const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');
   const fingerprintOf = async (root: Uint8Array) => computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(root));
   const contentRoot = new Uint8Array(32).fill(81);
-  const settingsContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'current', kind: 'account_settings',
+  const settingsContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), kind: 'account_settings',
     material: { type: 'contentRoot', contentRoot }, payload: {}, randomBytes: nacl.randomBytes }) };
   // The Home keeps advertising the stable predecessor fingerprint after rotation.
   const currentness = { mode: 'e2ee', version: 1, settingsVersion: 1, accountScopedWriteV2At: 1, accountScopedResealComplete: true,

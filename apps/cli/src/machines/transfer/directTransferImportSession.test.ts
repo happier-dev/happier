@@ -19,11 +19,7 @@ import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/acces
 let failNextUploadPromotionWithExdev = false;
 let failNextUploadSourceCleanup = false;
 let beforeImportDestinationCommit: ((path: string) => Promise<void>) | undefined;
-const writerActivation = vi.hoisted(() => ({ enabled: false }));
 
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
-  get pqcWriterActivationEnabled() { return writerActivation.enabled; },
-}));
 
 vi.mock('node:fs/promises', async () => {
   const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
@@ -60,7 +56,7 @@ afterEach(() => {
   failNextUploadPromotionWithExdev = false;
   failNextUploadSourceCleanup = false;
   beforeImportDestinationCommit = undefined;
-  writerActivation.enabled = false;
+
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -73,7 +69,7 @@ describe('direct transfer import session manager', () => {
   it.each([Buffer.from([0, 255, 128, 10]), Buffer.alloc(0)])('requires finite admission to write and finalize a protected filesystem upload (%j)', async bytes => {
     const root = await mkdtemp(join(tmpdir(), 'happier-finite-upload-digest-'));
     const manager = createDirectTransferImportSessionManager();
-    writerActivation.enabled = true;
+
     const admission = { homeId: 'home', accountId: 'owner', grantId: 'grant' };
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     try {

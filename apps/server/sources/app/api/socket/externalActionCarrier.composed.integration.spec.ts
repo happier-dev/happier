@@ -57,13 +57,16 @@ import {
     bindExternalActionExecutionAuthorizationHttpPathV1,
     createExternalActionDaemonDispatchResponseV1,
 } from "@happier-dev/protocol/actions";
+import { RPC_ERROR_CODES } from "@happier-dev/protocol/rpc/errors";
 import { RPC_METHODS } from "@happier-dev/protocol/rpc/methods";
 import {
     SOCKET_RPC_EVENTS,
     type SocketRpcRequestPayload,
 } from "@happier-dev/protocol/socketRpc";
 
+import { qualifyCurrentAccountStoredContentSocket } from "@/app/api/testkit/accountStoredContentCompatibility";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { db } from "@/storage/db";
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -79,6 +82,7 @@ import { DEFAULT_SOCKET_MAX_HTTP_BUFFER_SIZE } from "../socket";
 import { registerSocketRpcHandlers } from "./rpc/registerSocketRpcHandlers";
 import { buildRpcMethodRoom } from "./rpc/rpcMethodRoom";
 import { registerExternalActionRoutes } from "../routes/actions/registerExternalActionRoutes";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 const machineId = "machine-external-action-carrier";
@@ -392,7 +396,7 @@ describe("external Action server-to-daemon request carrier", () => {
     });
 
     it.each(['account', 'terminal'] as const)('relays opaque Machine-targeted Session input for an original %s credential and checks the resolved Session', async (kind) => {
-        const account = await db.account.create({ data: { publicKey: `qa7-${kind}`, encryptionMode: 'e2ee' } });
+        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
         const other = await db.account.create({ data: { publicKey: `qa7-other-${kind}` } });
         const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
         const installationId = 'qa7-installation';
@@ -406,14 +410,18 @@ describe("external Action server-to-daemon request carrier", () => {
         const foreign = await db.session.create({ data: { accountId: other.id, tag: `qa7-foreign-${kind}`, metadata: 'opaque' } });
         const unbound = await db.session.create({ data: { accountId: account.id, tag: `qa7-unbound-${kind}`, metadata: 'opaque' } });
         await db.accessKey.create({ data: { accountId: account.id, machineId, sessionId: session.id, data: 'opaque' } });
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind,
-            authority: kind === 'account' ? 'present_user' : 'account_automation' });
+        const token = await inTx(async tx => {
+            const signInId = await createAccountSignInInTx(tx, { accountId: account.id, kind });
+            await tx.machine.update({ where: { id: machineId }, data: { signInId } });
+            return await auth.createTokenInTx(tx, account.id, undefined, { signIn: { existing: signInId }, kind,
+                authority: kind === 'account' ? 'present_user' : 'account_automation' });
+        });
         const homeId = await getOrCreateServerIdentityId();
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         const io = new Server(app.server, { path: '/v1/updates', transports: ['websocket'] });
         let receivingSocket: import('socket.io').Socket | undefined;
         let received = 0;
-        const ready = new Promise<void>(resolve => io.on('connection', async socket => {
+        const waitForDaemonRoom = () => new Promise<void>(resolve => io.once('connection', async socket => {
             receivingSocket = socket;
             socket.data.clientType = 'machine-scoped'; socket.data.userId = account.id;
             socket.data.machineId = machineId; socket.data.verifiedMachineInstallationId = installationId;
@@ -425,11 +433,14 @@ describe("external Action server-to-daemon request carrier", () => {
         const address = app.server.address();
         if (!address || typeof address === 'string') throw new Error('Test server address unavailable');
         const daemon = ioClient(`http://127.0.0.1:${address.port}`, { path: '/v1/updates', transports: ['websocket'], reconnection: false, autoConnect: false });
-        const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
+        const materialFor = (requestId: string) => requestId === 'qa7-current-after-rotation'
+            ? { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(9) }
+            : { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
         const bindingFor = (requestId: string) => ({ serverIdentityId: homeId, accountId: account.id,
             authentication: { kind, tokenEpoch: account.tokenEpoch }, actionId: 'session.message.send', requestId,
             target: { kind: 'machine' as const, machineId } });
         const verificationStatuses: number[] = [];
+        const stamp = new Date();
         // Only the remote daemon transport edge is represented here. Ingress,
         // minting, exact installation guard, crypto and signed resolved-target
         // admission are the real production owners.
@@ -438,6 +449,7 @@ describe("external Action server-to-daemon request carrier", () => {
             const request = ExternalActionDaemonDispatchRequestSchema.parse(raw.params);
             if (request.envelope.v !== 2 || !request.envelope.requestId || !request.executionAuthorization) throw new Error('Expected protected dispatch');
             const binding = bindingFor(request.envelope.requestId);
+            const material = materialFor(request.envelope.requestId);
             const opened = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request.envelope, binding, material });
             const parsed = getActionSpec('session.message.send').inputSchema.parse(opened?.input);
             const reconciled = reconcileExternalActionTarget({ actionId: 'session.message.send', rawInput: parsed,
@@ -461,11 +473,17 @@ describe("external Action server-to-daemon request carrier", () => {
                 execution: verified.statusCode === 200 ? { ok: true, result: { accepted: true } }
                     : { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' }, material,
                 randomBytes: length => new Uint8Array(length).fill(3) });
+            if (request.envelope.requestId === 'qa7-rotation-during-response') {
+                await db.account.update({ where: { id: account.id }, data: { accountScopedWriteV2At: stamp } });
+            }
             acknowledge({ kind: 'response', body: new TextEncoder().encode(prepared.body) });
         });
-        const relay = async (sessionId: string, requestId: string) => {
+        const relay = async (sessionId: string, requestId: string, writeStamp: number | null = null) => {
             const binding = bindingFor(requestId);
-            const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, randomBytes: length => new Uint8Array(length).fill(4), input: {
+            const material = materialFor(requestId);
+            const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: writeStamp }),
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
+                randomBytes: length => new Uint8Array(length).fill(4), input: {
                 sessionId, message: 'Reply without tools', localId: requestId, permissionModeOverride: 'read_only', reply: 'none',
             } });
             const response = await app.inject({ method: 'POST', url: '/v1/actions/session.message.send',
@@ -474,7 +492,13 @@ describe("external Action server-to-daemon request carrier", () => {
                 ? openExternalActionResponseV2({ envelope: response.json(), binding, material, request: envelope }) : null };
         };
         try {
-            const connected = waitForConnection(daemon); daemon.connect(); await connected; await ready;
+            const connect = async () => {
+                const connected = waitForConnection(daemon);
+                const joined = waitForDaemonRoom();
+                daemon.connect();
+                await Promise.all([connected, joined]);
+            };
+            await connect();
             const valid = await relay(session.id, 'qa7-valid');
             expect(valid.response.statusCode, valid.response.body).toBe(200);
             expect(valid.execution).toMatchObject({ ok: true, result: { accepted: true } });
@@ -490,14 +514,35 @@ describe("external Action server-to-daemon request carrier", () => {
             // A valid room with the wrong installed daemon must never receive
             // input. This is the composed wiring sensitivity check.
             receivingSocket!.data.verifiedMachineInstallationId = 'wrong-installation';
-            expect((await relay(session.id, 'qa7-miswired')).response.statusCode).toBe(409);
+            const miswired = await relay(session.id, 'qa7-miswired');
+            expect(miswired.response.statusCode, miswired.response.body).toBe(400);
+            expect(miswired.response.json()).toMatchObject({ code: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
             expect(received).toBe(3);
-            receivingSocket!.data.verifiedMachineInstallationId = installationId;
+            const disconnected = new Promise<void>(resolve => receivingSocket!.once('disconnect', () => resolve()));
+            daemon.disconnect();
+            await disconnected;
             await db.machine.update({ where: { id: machineId }, data: { active: false } });
             const offline = await relay(session.id, 'qa7-offline');
-            expect(offline.response.statusCode).toBe(409);
+            expect(offline.response.statusCode, offline.response.body).toBe(409);
             expect(offline.response.json()).toMatchObject({ code: 'target_unavailable' });
             expect(received).toBe(3);
+
+            await db.machine.update({ where: { id: machineId }, data: { active: true } });
+            await connect();
+            const raced = await relay(session.id, 'qa7-rotation-during-response');
+            expect(raced.response.statusCode, raced.response.body).toBe(502);
+            expect(raced.response.json()).toMatchObject({
+                code: 'action_outcome_unknown', diagnostic: { reason: 'daemon_response_invalid' },
+            });
+            expect(received).toBe(4);
+
+            const predecessor = await relay(session.id, 'qa7-predecessor-after-rotation');
+            expect(predecessor.response.json()).toMatchObject({ code: 'invalid_encrypted_envelope' });
+            expect(received).toBe(4);
+            const current = await relay(session.id, 'qa7-current-after-rotation', stamp.getTime());
+            expect(current.response.statusCode, current.response.body).toBe(200);
+            expect(current.execution).toMatchObject({ ok: true, result: { accepted: true } });
+            expect(received).toBe(5);
         } finally { daemon.disconnect(); await io.close(); await app.close(); }
     });
 
@@ -511,7 +556,7 @@ describe("external Action server-to-daemon request carrier", () => {
             .toBeGreaterThanOrEqual(expectedResponseCarrierLimitBytes);
 
         const account = await db.account.create({
-            data: { publicKey: "external-action-carrier-account" },
+            data: { publicKey: "external-action-carrier-account", encryptionMode: "plain" },
             select: { id: true },
         });
         await db.machine.create({
@@ -519,8 +564,9 @@ describe("external Action server-to-daemon request carrier", () => {
                 id: machineId,
                 accountId: account.id,
                 installationId: "installation-external-action-carrier",
-                metadata: "metadata",
+                metadata: encodePlainMachineStoredContent({ host: 'carrier-boundary', platform: 'linux', happyCliVersion: 'test' }),
                 metadataVersion: 1,
+                dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
                 daemonState: null,
                 daemonStateVersion: 0,
                 active: true,
@@ -555,6 +601,7 @@ describe("external Action server-to-daemon request carrier", () => {
                 serverSocket.data.userId = account.id;
                 serverSocket.data.machineId = machineId;
                 serverSocket.data.verifiedMachineInstallationId = "installation-external-action-carrier";
+                qualifyCurrentAccountStoredContentSocket(serverSocket);
                 await serverSocket.join(buildRpcMethodRoom({
                     userId: account.id,
                     method,
@@ -627,7 +674,8 @@ describe("external Action server-to-daemon request carrier", () => {
                 payload: exactLimitPayload,
             });
 
-            expect(exactLimitResponse.statusCode).toBe(200);
+            expect(exactLimitResponse.statusCode, exactLimitResponse.body).toBe(200);
+            expect(exactLimitResponse.json()).toMatchObject({ execution: { ok: true } });
             expect(relayedRequests).toEqual([{
                 actionId: "session.spawn_new",
                 socketPayloadBytes: expect.any(Number),

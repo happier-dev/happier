@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -48,6 +49,7 @@ const currentFeatures = FeaturesResponseSchema.parse({
 function createOwnerSession(options: Parameters<typeof createPlainSessionFixture>[0]) {
   const session = createPlainSessionFixture(options);
   const tuple = buildSessionMetadataEnvelopeFields({
+    writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
     credentials: { token: 'tok', encryption: null }, accountEncryptionMode: 'plain',
     metadata: session.metadata, agentState: session.agentState, storedContentMode: 'plain',
   });
@@ -57,6 +59,7 @@ function createOwnerSession(options: Parameters<typeof createPlainSessionFixture
 
 function createOwnerRow(session: ReturnType<typeof createOwnerSession>) {
   const tuple = buildSessionMetadataEnvelopeFields({
+    writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
     credentials: { token: 'tok', encryption: null }, accountEncryptionMode: 'plain',
     metadata: session.metadata, agentState: session.agentState, storedContentMode: 'plain',
   });
@@ -297,7 +300,7 @@ describe('ApiSessionClient exact request settlement recovery', () => {
     const contentMode = mode === 'e2ee'
       ? { storedContentMode: 'e2ee' as const, encryptionKey: ownerCredentials.encryption.secret, encryptionVariant: 'legacy' as const }
       : { storedContentMode: 'plain' as const };
-    const tuple = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: mode,
+    const tuple = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode,
       metadata: source.metadata, agentState: source.agentState, ...contentMode });
     const storedSession: Session = mode === 'e2ee'
       ? { ...source, encryptionMode: mode, encryptionKey: ownerCredentials.encryption.secret, encryptionVariant: 'legacy' }

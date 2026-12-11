@@ -6,10 +6,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MachineTransferReceiveEnvelope, MachineTransferSendEnvelope } from '@happier-dev/protocol';
 import { MachineTransferSendEnvelopeSchema } from '@happier-dev/protocol/machines/transfer/transferStream';
 
-const writerActivation = vi.hoisted(() => ({ enabled: false }));
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
-  get pqcWriterActivationEnabled() { return writerActivation.enabled; },
-}));
 
 let observeTransferFileOpened: ((path: string, handle: FileHandle) => void) | undefined;
 
@@ -132,7 +128,6 @@ describe('server routed machine transfer', () => {
       expect(await readFile(beforePath)).toEqual(bytes);
       const oldOpen = sentEnvelopes.find(entry => isSendOpenEnvelope(entry.envelope))!;
 
-      writerActivation.enabled = true;
       await expect.soft(requestServerRoutedTransferToFile({
         ...transfer, transferId: 'new-client', destinationPath: join(directory, 'after'),
       })).rejects.toMatchObject({ code: 'machine_carrier_unavailable' });
@@ -144,7 +139,7 @@ describe('server routed machine transfer', () => {
         envelope: { transferId: 'old-client', kind: 'abort', reason: 'machine_carrier_unavailable' },
       }));
     } finally {
-      writerActivation.enabled = false;
+
       dispose();
       await rm(directory, { recursive: true, force: true });
     }

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, onTestFailed, vi } from 'vitest';
@@ -149,7 +150,7 @@ async function withCurrentDocumentFixture(run: (fixture: Readonly<{
     body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1,
       markdown: `quartz ${projectKey} context`, createdAtMs: 1, updatedAtMs: 1 }) }) };
   const sessionRecord = (index = 0) => {
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
       ...(sessionSharedContentUnavailable
         ? { storedContentMode: 'e2ee', encryptionKey: new Uint8Array(32).fill(19), encryptionVariant: 'dataKey' } as const
         : { storedContentMode: 'plain' } as const),
@@ -164,6 +165,7 @@ async function withCurrentDocumentFixture(run: (fixture: Readonly<{
       metadataVersion: 1, dataEncryptionKey: null, share: null,
       metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
       ownerMetadata: inventoryState === 'unreadable' ? sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
         ownerMetadata: fields.ownerMetadataValue, randomBytes: length => new Uint8Array(length).fill(3),
       }) : fields.ownerMetadata, agentState: fields.agentState, agentStateVersion: 0 };

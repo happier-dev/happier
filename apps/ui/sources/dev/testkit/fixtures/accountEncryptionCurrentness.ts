@@ -1,10 +1,13 @@
 import { createEmptyActionAutomationIndexHttpResponse } from './actionAutomationIndex';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { isDataKeyAuthCredentials, isLegacyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { decodeBase64 } from '@/encryption/base64';
+
+/** Restore fixtures for rows written before Account-scoped V2 activation. */
+export const PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 /** A supported legacy Account whose advertised identity matches its actual recovery material. */
 export function createLegacyAccountEncryptionCurrentnessFixture(input: Readonly<{ secret: Uint8Array }>): AccountEncryptionCurrentnessResponse {

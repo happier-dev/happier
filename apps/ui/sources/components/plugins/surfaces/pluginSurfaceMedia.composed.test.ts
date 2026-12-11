@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -104,7 +105,7 @@ it('uses the public UI client of installed external plugins for per-view consent
         });
         vi.spyOn(accountEncryption, 'fetchAccountEncryptionCurrentness').mockResolvedValue({ mode: 'plain', version: 1,
             signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
-        const metadata = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+        const metadata = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
             metadata: { path: cwd, machineId: 'media-machine' }, agentState: null });
         vi.spyOn(sessionsHttp, 'fetchSessionById').mockResolvedValue(V2SessionRecordSchema.parse({
             id: image.file.sessionId, seq: 0, createdAt: 0, updatedAt: 0, active: false, activeAt: 0, metadataVersion: 1, dataEncryptionKey: null,

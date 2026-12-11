@@ -4,7 +4,6 @@ import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import tweetnacl from 'tweetnacl';
 import {
   AccountSettingsSchema,
@@ -33,8 +32,15 @@ import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalog
 import { refreshSavedSecretCatalogForOperation, refreshSavedSecretCatalogAdmissionForOperation } from "./hydrateSavedSecretCatalog";
 import * as savedSecretOperationOwner from './hydrateSavedSecretCatalog';
 import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import {
+  admitAccountWritePolicy,
+  createAccountScopedCryptoMaterialSnapshotV1,
+  deriveAccountMachineKeyFromRecoverySecret,
+} from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { decodeBase64 } from '@/api/encryption';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { emptyMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
@@ -354,7 +360,9 @@ describe('Saved Secret catalog hydration', () => {
       profileCatalog: { status: 'ready' as const, source: 'legacy' as const, records: [], tombstones: [], diagnostics: [],
         referenceGuardRevision: 'absent' as const, authority: 'inactive' as const, control: null, controlRevision: 'absent' as const },
       randomBytes: (length: number) => new Uint8Array(length).fill(7) };
-    const plain = await prepare({ ...base, credentials: { token, encryption: null }, accountMode: 'plain',
+    const plainCustody = { material: null,
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }) };
+    const plain = await prepare({ ...base, ...plainCustody, credentials: { token, encryption: null }, accountMode: 'plain',
       referenceCensus: { accountMode: 'plain', profiles: { referenceGuardRevision: 'absent', rows: [] } } });
     expect(plain.encryptionMode).toBe('plain');
     expect(plain.nextSettings).toMatchObject({ t: 'plain', v: { opaque: rawSettings.opaque,
@@ -364,7 +372,15 @@ describe('Saved Secret catalog hydration', () => {
     const secret = new Uint8Array(32).fill(4);
     const credentials = { token, encryption: { type: 'legacy' as const, secret } };
     const serverHttpBaseUrl = 'https://saved-secret-promotion.example';
-    if (pqcWriterActivationEnabled) {
+    const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: credentials.encryption });
+    vi.mocked(axios.get).mockImplementation(async url => {
+      expect(url).toBe(`${serverHttpBaseUrl}/v1/account/encryption/currentness`);
+      return { status: 200, data: createAccountEncryptionCurrentnessFixture({
+        mode: 'e2ee', settingsVersion: base.expectedSettingsVersion,
+        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint),
+      }) };
+    });
+    {
       const homeId = 'srv_saved_secret_promotion';
       const ed25519Pk = encodeBase64(tweetnacl.sign.keyPair.fromSeed(secret).publicKey, 'base64url');
       const facts = { homeId, accountId: base.accountId, ed25519Pk, predecessorInstallations: [] };
@@ -392,27 +408,28 @@ describe('Saved Secret catalog hydration', () => {
         }] } };
       });
     }
+    const storage = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: serverHttpBaseUrl });
     const encrypted = await prepare({ ...base, credentials, serverHttpBaseUrl, accountMode: 'e2ee',
+      material: storage.material, writePolicy: storage.admittedWritePolicy,
       referenceCensus: { accountMode: 'e2ee', profiles: { referenceGuardRevision: 'absent', rows: [] } } });
     expect(encrypted.resourceId).toBe(plain.resourceId);
     expect(encrypted.nextSettings?.t).toBe('encrypted');
     const envelope = encrypted.keyEnvelopes?.[0];
     expect(envelope?.recipientAccountId).toBe('account-a');
     if (!envelope) throw new Error('missing_owner_envelope');
-    if (pqcWriterActivationEnabled) {
+    {
       expect(readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(envelope.encryptedDataKey)))
         .toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
     }
-    const resourceDataKey = pqcWriterActivationEnabled ? await openResourceDataKeyEnvelope({
+    const resourceDataKey = await openResourceDataKeyEnvelope({
       credentials, dataEncryptionKey: envelope.encryptedDataKey, purpose: 'saved-secret',
-    }) : openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope.encryptedDataKey),
-      recipientSecretKeyOrSeed: deriveAccountMachineKeyFromRecoverySecret(secret) });
+    });
     if (!resourceDataKey) throw new Error('unreadable_owner_envelope');
     expect(openSavedSecretResourceStoredContentV1({ resourceId: encrypted.resourceId, mode: 'e2ee',
       storedContent: encrypted.storedContent, resourceDataKey })).toMatchObject({ v: 1, value: 'private-fixture' });
-    await expect(prepare({ ...base, credentials: { token, encryption: null }, accountMode: 'e2ee',
+    await expect(prepare({ ...base, ...plainCustody, credentials: { token, encryption: null }, accountMode: 'e2ee',
       referenceCensus: { accountMode: 'e2ee', profiles: { referenceGuardRevision: 'absent', rows: [] } } })).rejects.toThrow();
-    await expect(prepare({ ...base, credentials: { token, encryption: null }, accountMode: 'plain', accountId: 'other-account',
+    await expect(prepare({ ...base, ...plainCustody, credentials: { token, encryption: null }, accountMode: 'plain', accountId: 'other-account',
       referenceCensus: { accountMode: 'plain', profiles: { referenceGuardRevision: 'absent', rows: [] } } })).rejects.toThrow();
   });
 
@@ -428,6 +445,7 @@ describe('Saved Secret catalog hydration', () => {
       tombstones: [], diagnostics: [], referenceGuardRevision: 3, authority: 'inactive' as const, control: null,
       controlRevision: 'absent' as const };
     const sourceInput = { credentials: { token, encryption: null }, accountId: 'account-a', accountMode: 'plain' as const,
+      material: null, writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
       rawSettings: { profiles: [profile] }, expectedSettingsVersion: 4,
       source: { kind: 'profile-environment-variable' as const, profileId: 'p', envName: 'API_KEY' },
       displayName: 'Imported credential', kind: 'apiKey' as const, profileRows: captured.records, profileCatalog: captured,

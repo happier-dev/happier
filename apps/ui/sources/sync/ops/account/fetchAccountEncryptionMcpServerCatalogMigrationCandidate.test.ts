@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -45,6 +46,7 @@ describe('MCP Account conversion census', () => {
     const recipient = tweetnacl.box.keyPair().publicKey;
     const binding = signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: recipient });
     const encryptedRequest = await buildAccountEncryptionMigrateToE2eeRequest({
+      targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       ...common, accountId: 'owner', credentials, mcpServerCatalog: candidate,
       keyProof: { v: 1, publicKey: encodeBase64(signing.publicKey), contentPublicKey: encodeBase64(recipient),
         contentPublicKeySig: encodeBase64(binding), sign: input => encodeBase64(tweetnacl.sign.detached(input, signing.secretKey)) },

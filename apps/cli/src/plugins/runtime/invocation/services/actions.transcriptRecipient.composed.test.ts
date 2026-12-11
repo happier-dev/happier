@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealEncryptedDataKeyEnvelopeV1, TranscriptOpenedFollowOutputV1Schema } from '@happier-dev/protocol';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -38,6 +39,7 @@ it('follows opened shared transcript and metadata as the admitted viewer while r
         } as const;
         const agentState = { requests: { request: { tool: 'write', arguments: { path: privatePath }, createdAt: 1 } } };
         const fields = buildSessionMetadataEnvelopeFields({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             credentials: owner, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee', encryptionKey: sessionKey,
             encryptionVariant: 'dataKey',
             metadata: { name: 'Shared transcript', path: privatePath, host: 'owner-host', externalSessionOperationPresentationV1: presentation },

@@ -5,10 +5,9 @@ import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema, Pr
     PromptLibraryRowMutationResponseV1Schema, PromptLibraryRowReadResponseV1Schema, sealPromptLibraryContentV1,
     PromptLibraryRowsInitializationV1Schema, PromptLibraryRowsInitializationResponseV1Schema,
     type PromptLibraryCatalogKeyV1, type PromptLibraryRecordV1, type PromptLibraryRowsInitializationResponseV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy, ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
+import { classifyAccountStorageReadFailure, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
 import { readCurrentAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -37,12 +36,11 @@ export function requireUpdatedPromptLibraryMutation(result: PromptLibraryRowMuta
     if (result.status !== 'updated') throw new PromptLibraryRowOperationError(result.status, result);
 }
 async function admit<T>(context: PromptLibraryAccountContext, usage: 'identity' | 'fresh-authority',
-    operation: (mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null) => Promise<T>): Promise<T> {
+    operation: (mode: 'plain' | 'e2ee', material: AccountScopedContentCryptoMaterial | null, writePolicy: AdmittedAccountWritePolicy, readPredecessorHistory?: ReadAccountScopedPredecessorHistory) => Promise<T>): Promise<T> {
     const { encryption } = await context.resolveAccountEncryption();
-    const storage = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request, usage });
+    const storage = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request, serverId: context.serverId, usage });
     context.assertCurrent();
-    const material = storage.mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials);
-    return operation(storage.mode, material);
+    return operation(storage.mode, storage.material, storage.writePolicy, storage.mode === 'e2ee' ? storage.readPredecessorHistory : undefined);
 }
 async function withAccount<T>(scope: ServerAccountScope, signal: AbortSignal | undefined,
     operation: (context: PromptLibraryAccountContext) => Promise<T>): Promise<T> {
@@ -97,9 +95,9 @@ async function readPromptLibraryRetainedSource(context: PromptLibraryAccountCont
 async function acquirePromptLibraryCatalog(context: PromptLibraryAccountContext, signal?: AbortSignal): Promise<PromptLibraryCatalogProjection> {
     const artifactStore = createRoleArtifactStoreV1({ ...context.workflowArtifacts, read: context.readArtifactContent });
     try {
-        return await admit(context, 'identity', async (mode, material) => {
+        return await admit(context, 'identity', async (mode, material, _writePolicy, readPredecessorHistory) => {
             let source: Awaited<ReturnType<typeof readPromptLibraryRetainedSource>> | undefined;
-            const catalog = await loadPromptLibraryCatalogV1({ mode, material, signal, readRows: () => readRows(context, signal),
+            const catalog = await loadPromptLibraryCatalogV1({ mode, material, readPredecessorHistory, signal, readRows: () => readRows(context, signal),
                 maintainSource: false, deferEmptyInitialization: true,
                 skillMigration: {
                     writeRecord: input => writePromptLibraryRecordInContext(context, input, signal),
@@ -120,7 +118,7 @@ async function acquirePromptLibraryCatalog(context: PromptLibraryAccountContext,
                 },
             });
             const { encryption } = await context.resolveAccountEncryption();
-            const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
+            const current = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request, serverId: context.serverId, usage: 'identity' });
             context.assertCurrent();
             return {
                 catalog: current.mode === mode ? catalog : { status: 'unavailable', reason: 'account-mode-mismatch' },
@@ -175,12 +173,12 @@ export async function readPromptLibraryCatalogRowsProjection(scope: ServerAccoun
 }> | null> {
     const { signal, activateMissing } = options ?? {};
     try {
-        return await withAccount(scope, signal, context => admit(context, 'identity', async (mode, material) => {
+        return await withAccount(scope, signal, context => admit(context, 'identity', async (mode, material, _writePolicy, readPredecessorHistory) => {
             let absent = false;
             let source: Awaited<ReturnType<typeof readPromptLibraryRetainedSource>> | undefined;
             const requestedKeys = [...new Set(keys)].sort();
             const catalog = await loadPromptLibraryCatalogV1({
-                mode, material, signal,
+                mode, material, readPredecessorHistory, signal,
                 ...(activateMissing ? { transferKeys: requestedKeys, deferEmptyInitialization: true, transfer: {
                     readSourceSnapshot: async () => {
                         source = await readPromptLibraryRetainedSource(context, mode, signal);
@@ -211,7 +209,7 @@ export async function readPromptLibraryCatalogRowsProjection(scope: ServerAccoun
                 },
             });
             const { encryption } = await context.resolveAccountEncryption();
-            const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
+            const current = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request, serverId: context.serverId, usage: 'identity' });
             context.assertCurrent();
             const projection: PromptLibraryCatalogProjection = { catalog: current.mode === mode ? catalog
                 : { status: 'unavailable', reason: 'account-mode-mismatch' },
@@ -224,20 +222,20 @@ export async function readPromptLibraryCatalogRowsProjection(scope: ServerAccoun
 
 /** One admitted Account's sealed row content and saved-secret reference proofs. */
 async function sealPromptLibraryRecordInAdmission(context: PromptLibraryAccountContext, mode: 'plain' | 'e2ee',
-    material: AccountScopedCryptoMaterial | null, input: Pick<PromptLibraryRecordWriteInput, 'record' | 'savedSecretRevisions' | 'pendingResourceIds'>,
+    material: AccountScopedContentCryptoMaterial | null, writePolicy: AdmittedAccountWritePolicy, input: Pick<PromptLibraryRecordWriteInput, 'record' | 'savedSecretRevisions' | 'pendingResourceIds'>,
     signal?: AbortSignal) {
     const references=input.record.key==='registry-sources'?listSavedSecretReferenceCatalogRefsV1({profileRecords:[],registrySources:input.record.value}).map(ref=>ref.secretId):[];
     const proofs=references.length?await captureSavedSecretReferenceRevisionsInContext(context,{references:references.filter(ref=>parseSavedSecretRefV1(ref).kind==='shared_resource'),
         savedSecretRevisions:input.savedSecretRevisions,pendingResourceIds:input.pendingResourceIds,signal}):null;
-    return { content: sealPromptLibraryContentV1({ mode, material, record: input.record, randomBytes: getRandomBytes }),
+    return { content: sealPromptLibraryContentV1({ mode, material, writePolicy, record: input.record, randomBytes: getRandomBytes }),
         ...(proofs?{referencedSavedSecretIds:references,savedSecretRevisions:proofs.savedSecretRevisions}:{}) };
 }
 /** Preparation is shared by the sole row writer and atomic credential promotion. */
 export function preparePromptLibraryRecordMutationInContext(context: PromptLibraryAccountContext, input: PromptLibraryRecordWriteInput, signal?:AbortSignal) {
-    return admit(context, 'fresh-authority', async (mode, material) => {
+    return admit(context, 'fresh-authority', async (mode, material, writePolicy) => {
         if (input.expectedRevision === 'absent' && input.sourceSettingsVersion === undefined) throw new PromptLibraryRowOperationError('source-currentness-unavailable');
         const mutation = PromptLibraryRowMutationV1Schema.parse({ expectedRevision: input.expectedRevision,
-            ...await sealPromptLibraryRecordInAdmission(context, mode, material, input, signal),
+            ...await sealPromptLibraryRecordInAdmission(context, mode, material, writePolicy, input, signal),
             ...(input.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: input.sourceSettingsVersion }) });
         context.assertCurrent();
         return mutation;
@@ -260,9 +258,9 @@ function invalidatePromptLibraryReads(context: PromptLibraryAccountContext): voi
 async function initializePromptLibraryRecordsInContext(context: PromptLibraryAccountContext,
     input: Readonly<{ records: readonly PromptLibraryRecordV1[]; sourceSettingsVersion: number }>,
     signal?: AbortSignal): Promise<PromptLibraryRowsInitializationResponseV1> {
-    const body = await admit(context, 'fresh-authority', async (mode, material) => {
+    const body = await admit(context, 'fresh-authority', async (mode, material, writePolicy) => {
         const rows = [];
-        for (const record of input.records) rows.push({ key: record.key, ...await sealPromptLibraryRecordInAdmission(context, mode, material, { record }, signal) });
+        for (const record of input.records) rows.push({ key: record.key, ...await sealPromptLibraryRecordInAdmission(context, mode, material, writePolicy, { record }, signal) });
         const initialization = PromptLibraryRowsInitializationV1Schema.parse({ sourceSettingsVersion: input.sourceSettingsVersion, rows });
         context.assertCurrent();
         return initialization;

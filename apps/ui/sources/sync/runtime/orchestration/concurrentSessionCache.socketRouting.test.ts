@@ -1,3 +1,5 @@
+import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createConcurrentCacheNetworkHarness } from '@/dev/testkit/harness/concurrentCacheNetworkHarness';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
@@ -681,7 +683,7 @@ describe('concurrent session cache socket routing', () => {
         if (plain.ownerMetadata?.t !== 'plain') throw new Error('Expected owner metadata fixture');
         const row = { ...plain, encryptionMode: 'e2ee' as const,
             metadata: await cipher.encryptRaw(JSON.parse(plain.metadata)),
-            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
+            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret },
                 ownerMetadata: plain.ownerMetadata.v, randomBytes: length => new Uint8Array(length).fill(73) }),
             dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })),
         };
@@ -972,13 +974,13 @@ describe('concurrent session cache socket routing', () => {
             await encryption.initializeSessions(new Map([[id, key]]));
             const cipher = encryption.getSessionEncryption(id);
             if (!cipher) throw new Error('Expected the Session fixture cipher');
-            const displayCrypto = createSessionDisplayCrypto({ sessionMode: 'e2ee', accountMode: 'e2ee',
+            const displayCrypto = createSessionDisplayCrypto({ accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', { token: h.homeB.token, secret: encodeBase64(secret, 'base64url') }), sessionMode: 'e2ee', accountMode: 'e2ee',
                 credentials: { token: h.homeB.token, secret: encodeBase64(secret, 'base64url') }, sessionEncryption: cipher });
             return { ...row, encryptionMode: 'e2ee' as const,
                 displayProjectionV1: { ...display, shared: await displayCrypto.encodeSharedDisplay(display.shared.v.display),
                     owner: displayCrypto.encodeOwnerDisplay(display.owner.v.display) },
                 metadata: await cipher.encryptRaw(JSON.parse(row.metadata)),
-                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret },
                     ownerMetadata: row.ownerMetadata.v, randomBytes: length => new Uint8Array(length).fill(index + 3) }),
                 dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })),
             };

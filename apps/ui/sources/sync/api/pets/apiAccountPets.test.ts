@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AuthCredentials } from "@/auth/storage/tokenStorage";
@@ -90,6 +91,19 @@ describe("apiAccountPets", () => {
         });
     });
 
+    it("keeps the Pet library unavailable when this device cannot open Account content", async () => {
+        const request = vi.fn<ServerFetch>(async () => Response.json(createLegacyAccountEncryptionCurrentnessFixture({
+            secret: new Uint8Array(32).fill(31),
+        })));
+        const { listAccountPets } = await import("./apiAccountPets");
+
+        await expect(listAccountPets(credentials, { request })).resolves.toMatchObject({
+            ok: false,
+            errorCode: "custom_pet_sync_unavailable",
+        });
+        expect(request.mock.calls.map(([path]) => path)).toEqual(["/v1/account/encryption/currentness"]);
+    });
+
     it("draws an E2EE pet's decrypted spritesheet bound to its opened entry, and fails closed otherwise", async () => {
         const secret = new Uint8Array(32).fill(31);
         const e2eeCredentials: AuthCredentials = { token: "token-1", secret: encodeBase64(secret, "base64url") };
@@ -99,7 +113,7 @@ describe("apiAccountPets", () => {
             mediaType: "image/png", spritesheetBytes: png, origin: { kind: "manualImport" },
         }), { inspectAtlas: async () => ({ width: 1536, height: 1872, hasAlpha: true }) });
         if (!validated.ok) throw new Error(validated.reason);
-        const sealed = sealAccountPetPackageV1({ validated, material: { type: "legacy", secret },
+        const sealed = sealAccountPetPackageV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), validated, material: { type: "legacy", secret },
             randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) });
         if (!sealed.ok) throw new Error(sealed.reason);
         const ciphertext = decodeBase64(sealed.request.spritesheet.data, "base64");

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -128,11 +129,12 @@ function individualHttpFixture(execute: ReviewCommentActionExecutor): ReviewComm
 }
 
 function transport(batch = false, mode: 'plain' | 'e2ee' = 'plain') {
+  const material = mode === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(5) };
   const execute = createCliReviewCommentActionExecutorFromCredentials({
-    credentials: { token: 'token-1', encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(5) } },
+    credentials: { token: 'token-1', encryption: material },
     resolveAccountId: () => 'account-1',
     // Account mode and installation signing key are genuine server/OS boundaries.
-    resolveAccountEncryptionMode: async () => mode,
+    resolveAccountStorage: async () => ({ mode, material, admittedWritePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }) }),
     resolvePrincipalSigningContext: async () => ({
       machineId: workspace.machineId, installationId: 'installation-1',
       privateKeyBase64Url: Buffer.from(signingKeys.secretKey).toString('base64url'),
@@ -1325,7 +1327,8 @@ describe('canonical review Run comments', () => {
     const execute = createCliReviewCommentActionExecutorFromCredentials({
       credentials: { token: 'token-1', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(5) } },
       resolveAccountId: () => 'account-1',
-      resolveAccountEncryptionMode: async () => 'e2ee',
+      resolveAccountStorage: async () => ({ mode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(5) },
+        admittedWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }),
       resolvePrincipalSigningContext: async () => ({
         machineId: workspace.machineId, installationId: 'installation-1',
         privateKeyBase64Url: Buffer.from(signingKeys.secretKey).toString('base64url'),

@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -178,15 +177,13 @@ export async function prepareMembershipHistorySessionDataKeyEnvelopes(
             }
             // The target binding is verified once per page, not once per Session.
             let verified: VerifiedTargetBinding | null;
-            if (pqcWriterActivationEnabled) {
+            {
                 const homeId = resolvePortableServerIdentityForRoutingId(scope.serverId);
                 const recipient = homeId && page.currentRecipient ? await resolveVerifiedResourceRecipientV1({
                     ...page.currentRecipient, homeId, accountId: scope.recipientAccountId,
                 }) : null;
                 if (!isScopeCurrent()) return { items: [], nextCursor: null };
                 verified = recipient ? { kind: 'current', recipient } : null;
-            } else {
-                verified = verifyTargetBinding(page.contentKey);
             }
             if (!verified) {
                 stop.reason = { status: 'invalid_recipient_binding' };

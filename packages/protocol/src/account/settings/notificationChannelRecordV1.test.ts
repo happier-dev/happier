@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 import { readLegacyNotificationChannelInventoryV1, NotificationChannelCatalogRecordV1Schema,
   NotificationChannelCatalogMutationV1Schema, NotificationChannelCatalogMutationResponseV1Schema,
@@ -101,7 +102,7 @@ describe('notification channel catalog', () => {
         connectedServiceQuotaBlocked: false, connectedServiceQuotaRecovered: false },
       readyIncludeMessageText: false, requestIncludeMessageText: true, signingSecretRef: formatSharedSavedSecretRefV1('resource-1') };
     const record = NotificationChannelCatalogRecordV1Schema.parse({ v: 1, channels: [channel] });
-    const content = sealNotificationChannelCatalogContentV1({ mode: 'plain', material: null, record });
+    const content = sealNotificationChannelCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record });
     expect(openNotificationChannelCatalogContentV1({ mode: 'plain', material: null, content: {
       ...content, extra: true, v: { ...record, channels: [{ ...channel, extra: 'retained-extension' }] },
     } })).toEqual({ status: 'opened', record });

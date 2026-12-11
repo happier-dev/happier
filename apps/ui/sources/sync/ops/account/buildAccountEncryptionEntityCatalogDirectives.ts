@@ -1,5 +1,5 @@
 import type { AccountEncryptionMigrateRequest } from '@happier-dev/protocol/account/encryptionMigrate';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, type AccountScopedCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openRemoteHostCatalogContentV1, sealRemoteHostCatalogContentV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { openNotificationChannelCatalogContentV1, sealNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { openConnectedPresentationContentV1, openConnectedAcknowledgementsContentV1,
@@ -16,7 +16,7 @@ export type AccountEncryptionEntityCatalogMigrationCandidates = Readonly<{
 }>;
 
 type Target = Readonly<{ mode: 'plain' }> | Readonly<{
-  mode: 'e2ee'; material: AccountScopedCryptoMaterial; randomBytes(length: number): Uint8Array;
+  mode: 'e2ee'; material: AccountScopedCryptoMaterial; writePolicy: AdmittedAccountWritePolicy; randomBytes(length: number): Uint8Array;
 }>;
 type Directives = Pick<AccountEncryptionMigrateRequest,
   'remoteHosts' | 'notificationChannels' | 'connectedPresentation' | 'connectedAcknowledgements'>;
@@ -26,6 +26,7 @@ export function buildAccountEncryptionEntityCatalogDirectives(
   target: Target,
 ): Directives {
   const sealTarget = { mode: target.mode, material: target.mode === 'plain' ? null : target.material,
+    writePolicy: target.mode === 'plain' ? admitAccountWritePolicy({ mode: 'plain' }) : target.writePolicy,
     ...(target.mode === 'e2ee' ? { randomBytes: target.randomBytes } : {}) };
   const directives: Directives = {};
   if (candidates.remoteHosts) {

@@ -8,6 +8,8 @@ import {
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import {
   ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES,
+  ACCOUNT_SCOPED_BLOB_V2_MAGIC,
+  ACCOUNT_SCOPED_BLOB_V2_PREFIX,
   ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES,
   ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES,
   getAccountScopedBlobCiphertextLengthV2,
@@ -16,9 +18,13 @@ import {
   readAccountScopedCiphertextKindByte,
 } from '../crypto/accountScopedCipherEnvelope.js';
 import {
+  AccountScopedContentRootRequiredError,
+  createAccountScopedBlobHistoryReader,
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
-  type AccountScopedCryptoMaterial,
+  type AccountScopedContentCryptoMaterial,
+  type AdmittedAccountWritePolicy,
+  type ReadAccountScopedPredecessorHistory,
 } from '../crypto/accountScopedCipher.js';
 import {
   AccountPetEncryptedCreateRequestV1Schema,
@@ -106,7 +112,8 @@ export type AccountPetSealResultV1 =
 export function sealAccountPetPackageV1(
   input: Readonly<{
     validated: Extract<AccountPetCreateValidationResultV1, { ok: true }>;
-    material: AccountScopedCryptoMaterial;
+    material: AccountScopedContentCryptoMaterial;
+    writePolicy: AdmittedAccountWritePolicy;
     randomBytes: (length: number) => Uint8Array;
   }>,
 ): AccountPetSealResultV1 {
@@ -139,27 +146,31 @@ export function sealAccountPetPackageV1(
     };
   }
   const content = sealAccountScopedBlobCiphertext({
-    writeRule: 'predecessor',
+    writePolicy: input.writePolicy,
     kind: ACCOUNT_PET_METADATA_BLOB_KIND_V1,
     material: input.material,
     payload: metadata,
     randomBytes: input.randomBytes,
   });
   const spritesheet = sealAccountScopedBlobCiphertext({
-    writeRule: 'predecessor',
+    writePolicy: input.writePolicy,
     kind: ACCOUNT_PET_SPRITESHEET_BLOB_KIND_V1,
     material: input.material,
     payload: encodeBase64(spritesheetBytes),
     randomBytes: input.randomBytes,
   });
-  const ciphertextBytes = decodeBase64(spritesheet);
+  // The asset transport carries the packed frame bytes in padded Base64.
+  const spritesheetData = spritesheet.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
+    ? spritesheet.slice(ACCOUNT_SCOPED_BLOB_V2_PREFIX.length)
+    : spritesheet;
+  const ciphertextBytes = decodeBase64(spritesheetData);
   return {
     ok: true,
     request: {
       content: { t: 'encrypted', c: content },
       spritesheet: {
         encoding: 'base64',
-        data: spritesheet,
+        data: spritesheetData,
         sizeBytes: ciphertextBytes.byteLength,
         digest: `sha256:${computeSha256HexDigest(ciphertextBytes)}`,
       },
@@ -170,6 +181,7 @@ export function sealAccountPetPackageV1(
 export type AccountPetEncryptedCreateAdmissionV1 = Readonly<{
   content: Readonly<{ t: 'encrypted'; c: string }>;
   spritesheetCiphertext: Uint8Array;
+  spritesheetFrame: string;
   spritesheetDigest: string;
 }>;
 
@@ -197,16 +209,17 @@ export function admitAccountPetEncryptedCreateRequestV1(
     spritesheet.sizeBytes >
       bounds.maxSpritesheetCiphertextBytes ||
     readCanonicalPaddedBase64DecodedLength(spritesheet.data) !==
-      spritesheet.sizeBytes ||
-    readAccountScopedCiphertextKindByte(spritesheet.data, 'canonical') !==
-      getAccountScopedBlobKindByte(ACCOUNT_PET_SPRITESHEET_BLOB_KIND_V1)
+      spritesheet.sizeBytes
   ) {
     return null;
   }
   const spritesheetCiphertext = decodeBase64(spritesheet.data);
+  const spritesheetFrame = encodeAccountPetSpritesheetFrame(spritesheetCiphertext, spritesheet.data);
+  if (readAccountScopedCiphertextKindByte(spritesheetFrame, 'canonical') !==
+    getAccountScopedBlobKindByte(ACCOUNT_PET_SPRITESHEET_BLOB_KIND_V1)) return null;
   const digest = `sha256:${computeSha256HexDigest(spritesheetCiphertext)}`;
   if (digest !== spritesheet.digest) return null;
-  return { content, spritesheetCiphertext, spritesheetDigest: digest };
+  return { content, spritesheetCiphertext, spritesheetFrame, spritesheetDigest: digest };
 }
 
 /** True when the wire create request is the E2EE shape; Plain requests carry a manifest instead. */
@@ -219,7 +232,7 @@ export function isAccountPetEncryptedCreateRequestV1(raw: unknown): boolean {
 /** Open one E2EE library entry; any decrypt, domain or shape failure is `null`, never plaintext. */
 export function openAccountPetLibraryEntryV1(
   entry: AccountPetEncryptedLibraryEntryV1,
-  material: AccountScopedCryptoMaterial,
+  material: AccountScopedContentCryptoMaterial,
 ): AccountPetLibraryEntryV1 | null {
   if (
     !isAccountScopedBlobCiphertextForKind({
@@ -238,6 +251,10 @@ export function openAccountPetLibraryEntryV1(
   } catch {
     return null;
   }
+  return parseOpenedAccountPetLibraryEntry(entry, opened);
+}
+
+function parseOpenedAccountPetLibraryEntry(entry: AccountPetEncryptedLibraryEntryV1, opened: unknown): AccountPetLibraryEntryV1 | null {
   const metadata = AccountPetSealedMetadataV1Schema.safeParse(opened);
   if (!metadata.success) return null;
   const value = metadata.data;
@@ -266,7 +283,7 @@ export function openAccountPetLibraryEntryV1(
 
 export type AccountPetEntryOpenModeV1 =
   | Readonly<{ mode: 'plain' }>
-  | Readonly<{ mode: 'e2ee'; material: AccountScopedCryptoMaterial }>;
+  | Readonly<{ mode: 'e2ee'; material: AccountScopedContentCryptoMaterial }>;
 
 /**
  * Mode/envelope check at the client read boundary: a Plain Account reads only plaintext
@@ -284,15 +301,20 @@ export function openAccountPetStoredEntryForModeV1(
   return account.mode === 'plain' ? entry : null;
 }
 
+function encodeAccountPetSpritesheetFrame(bytes: Uint8Array, encoded = encodeBase64(bytes)): string {
+  return bytes[0] === ACCOUNT_SCOPED_BLOB_V2_MAGIC ? ACCOUNT_SCOPED_BLOB_V2_PREFIX + encoded : encoded;
+}
+
+type AccountPetSpritesheetInput = Readonly<{
+  ciphertext: Uint8Array;
+  expected: Readonly<{ mediaType: PetAssetMediaTypeV1; digest: string }>;
+}>;
+
 /** Open the served spritesheet ciphertext and bind it to the opened entry's digest and media type. */
 export function openAccountPetSpritesheetV1(
-  input: Readonly<{
-    ciphertext: Uint8Array;
-    material: AccountScopedCryptoMaterial;
-    expected: Readonly<{ mediaType: PetAssetMediaTypeV1; digest: string }>;
-  }>,
+  input: AccountPetSpritesheetInput & Readonly<{ material: AccountScopedContentCryptoMaterial }>,
 ): Uint8Array | null {
-  const ciphertext = encodeBase64(input.ciphertext);
+  const ciphertext = encodeAccountPetSpritesheetFrame(input.ciphertext);
   if (
     !isAccountScopedBlobCiphertextForKind({
       kind: ACCOUNT_PET_SPRITESHEET_BLOB_KIND_V1,
@@ -310,15 +332,49 @@ export function openAccountPetSpritesheetV1(
   } catch {
     return null;
   }
+  return parseOpenedAccountPetSpritesheet(opened, input.expected);
+}
+
+function parseOpenedAccountPetSpritesheet(opened: unknown, expected: AccountPetSpritesheetInput['expected']): Uint8Array | null {
   if (
     typeof opened !== 'string' ||
     readCanonicalPaddedBase64DecodedLength(opened) === null
   )
     return null;
   const bytes = decodeBase64(opened);
-  if (`sha256:${computeSha256HexDigest(bytes)}` !== input.expected.digest)
+  if (`sha256:${computeSha256HexDigest(bytes)}` !== expected.digest)
     return null;
-  return isAccountPetSpritesheetMediaTypeV1(bytes, input.expected.mediaType)
+  return isAccountPetSpritesheetMediaTypeV1(bytes, expected.mediaType)
     ? bytes
     : null;
+}
+
+/** Read a finite Account pet selection under current custody and explicitly admitted predecessor history. */
+export function createAccountPetLibraryReaderV1(
+  account: AccountPetEntryOpenModeV1,
+  readPredecessorHistory?: ReadAccountScopedPredecessorHistory,
+) {
+  const reader = createAccountScopedBlobHistoryReader(readPredecessorHistory);
+  async function open(kind: typeof ACCOUNT_PET_METADATA_BLOB_KIND_V1 | typeof ACCOUNT_PET_SPRITESHEET_BLOB_KIND_V1, ciphertext: string) {
+    if (account.mode !== 'e2ee') return null;
+    try {
+      const opened = await reader.open({ kind, material: account.material, ciphertext });
+      return opened?.kindTag === 'canonical' ? opened.value : null;
+    } catch (error) {
+      if (error instanceof AccountScopedContentRootRequiredError) return null;
+      throw error;
+    }
+  }
+  return {
+    async openEntry(entry: AccountPetStoredLibraryEntryV1): Promise<AccountPetLibraryEntryV1 | null> {
+      if (!isAccountPetEncryptedLibraryEntryV1(entry)) return account.mode === 'plain' ? entry : null;
+      return parseOpenedAccountPetLibraryEntry(entry, await open(ACCOUNT_PET_METADATA_BLOB_KIND_V1, entry.content.c));
+    },
+    async openSpritesheet(input: AccountPetSpritesheetInput): Promise<Uint8Array | null> {
+      return parseOpenedAccountPetSpritesheet(
+        await open(ACCOUNT_PET_SPRITESHEET_BLOB_KIND_V1, encodeAccountPetSpritesheetFrame(input.ciphertext)), input.expected,
+      );
+    },
+    dispose: reader.dispose,
+  };
 }

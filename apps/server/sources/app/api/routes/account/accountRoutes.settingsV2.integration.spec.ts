@@ -4,7 +4,7 @@ import {
     ACCOUNT_SETTINGS_MAX_ENCRYPTED_CIPHERTEXT_UTF8_BYTES,
     ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
 } from "@happier-dev/protocol";
-import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { auth } from "@/app/auth/auth";
 
 import {
@@ -219,7 +219,7 @@ describe("accountRoutes (/v2/account/settings) (integration)", () => {
             const ciphertext = sealAccountScopedBlobCiphertext({
                 kind: "account_settings",
                 material: { type: "contentRoot", contentRoot: new Uint8Array(32).fill(key) },
-                writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At: switchedAt.getTime() }),
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: switchedAt.getTime() ?? null }),
                 payload: { theme: "dark" },
                 randomBytes: (length) => new Uint8Array(length),
             });

@@ -622,7 +622,7 @@ describe('createScopedSnapshotLoader', () => {
                                         mode: 'plain', version: 1, settingsVersion: 503, updatedAt: 1,
                                         signingKeyFingerprint: null, contentKeyFingerprint: null,
                                     }),
-                                    resolveTransferMaterial: () => null,
+                                    resolveTransferStorage: () => ({ material: null }),
                                     openSnapshot: () => { throw new Error('The failed detail cannot be opened'); },
                                     resealSnapshot: () => { throw new Error('The failed detail cannot be rewritten'); },
                                     unavailable: (_status, message): never => { throw new Error(message); },

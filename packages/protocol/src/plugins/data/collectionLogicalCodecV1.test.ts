@@ -72,7 +72,7 @@ const parseStoredLogicalValue = (value: PluginCollectionLogicalValueV1): PluginC
 };
 
 const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(5) };
-const historicalWritePolicy = admitAccountWritePolicy({ mode: 'e2ee' });
+const historicalWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 const randomBytes = (length: number): Uint8Array => new Uint8Array(length).fill(3);
 
 describe('plugin Collection logical row codec', () => {
@@ -112,7 +112,7 @@ describe('plugin Collection logical row codec', () => {
     if (encoded.status !== 'encoded') return;
     expect(encoded.content).toMatchObject({ t: 'encrypted', k: 'collection' });
     expect(encoded.content).toEqual({ t: 'encrypted', k: 'collection', c: sealPluginCollectionPrivatePayloadV1({
-      writeRule: 'predecessor', material: { type: 'dataKey', machineKey: resourceDataKey },
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: resourceDataKey },
       payload: { privateNote: 'shared secret' }, randomBytes,
     }) });
     const row = { rowId: encoded.rowId, revision: 2, content: encoded.content, projection: encoded.projection };
@@ -140,7 +140,7 @@ describe('plugin Collection logical row codec', () => {
     const envelope = encryptionMode === 'plain'
       ? { t: 'plain', v: { privateNote: value.privateNote } }
       : { t: 'encrypted', c: sealPluginCollectionPrivatePayloadV1({
-        writeRule: 'predecessor',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material, payload: { privateNote: value.privateNote }, randomBytes,
       }) };
     const outcome = encodePluginCollectionLogicalValueV1({ contract: largeContract,
@@ -468,7 +468,7 @@ describe('plugin Collection logical row codec', () => {
         content: {
           t: 'encrypted',
           c: sealPluginCollectionPrivatePayloadV1({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
             payload: { privateNote: 'other account' },
             randomBytes,

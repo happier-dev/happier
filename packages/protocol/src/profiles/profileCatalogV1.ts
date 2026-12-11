@@ -1,7 +1,8 @@
-import type { AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { createAccountScopedStoredContentHistoryReader, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '../crypto/accountScopedCipher.js';
 import type { ProfileRecordV1, ProfileRowsListResponseV1 } from './profileRecordV1.js';
-import { ProfileReferenceGuardReadResponseV1Schema, openProfileRecordContentV1 } from './profileRecordV1.js';
+import { ProfileReferenceGuardReadResponseV1Schema, openProfileRecordContentV1, PROFILE_RECORD_ACCOUNT_SCOPED_BLOB_KIND_V1 } from './profileRecordV1.js';
 import { openProfileTransferContentV1, type ProfileTransferControlV1, type ProfileTransferRowReadResponseV1 } from './profileTransferV1.js';
+import { PROFILE_TRANSFER_ACCOUNT_SCOPED_BLOB_KIND_V1 } from './profileTransferSchemaV1.js';
 import { resolveProfileCatalogAuthorityV1 } from './read.js';
 import { convertStackSkillEntriesV1, readStackSkillIdsV1 } from '../prompts/library/skills/convertStackSkillEntriesV1.js';
 
@@ -44,9 +45,10 @@ export type ProfileCatalogSnapshotV1 =
   | (ProfileCatalogInventoryV1 & Readonly<{ status: 'ready' }>)
   | (ProfileCatalogInventoryV1 & Readonly<{ status: 'partial' }>);
 
-export async function loadProfileCatalogV1(input: Readonly<{
+type ProfileCatalogLoadInputV1 = Readonly<{
   mode: 'plain' | 'e2ee';
-  material: AccountScopedCryptoMaterial | null;
+  material: AccountScopedContentCryptoMaterial | null;
+  readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
   readPage(cursor?: string): Promise<ProfileRowsListResponseV1>;
   readReferenceGuard(): Promise<ReturnType<typeof ProfileReferenceGuardReadResponseV1Schema.parse>>;
   readTransfer(): Promise<ProfileTransferRowReadResponseV1>;
@@ -55,7 +57,19 @@ export async function loadProfileCatalogV1(input: Readonly<{
   /** Runtime projections opt in; reference/transfer censuses remain read-only. */
   skillMigration?: ProfileSkillMigrationV1;
   signal?: AbortSignal;
-}>): Promise<ProfileCatalogSnapshotV1> {
+}>;
+
+export async function loadProfileCatalogV1(input: ProfileCatalogLoadInputV1): Promise<ProfileCatalogSnapshotV1> {
+  const history = createAccountScopedStoredContentHistoryReader(input.readPredecessorHistory);
+  try {
+    return await readProfileCatalogV1(input, history);
+  } finally {
+    history.dispose();
+  }
+}
+
+async function readProfileCatalogV1(input: ProfileCatalogLoadInputV1,
+  history: ReturnType<typeof createAccountScopedStoredContentHistoryReader>): Promise<ProfileCatalogSnapshotV1> {
   if (input.mode === 'e2ee' && input.material === null) {
     return { status: 'unavailable', reason: 'encryption-material-unavailable' };
   }
@@ -93,9 +107,9 @@ export async function loadProfileCatalogV1(input: Readonly<{
         tombstones.push({ id: row.id, revision: row.revision });
         continue;
       }
-      const opened = openProfileRecordContentV1({
-        mode: input.mode, material: input.material, expectedId: row.id, content: row.content,
-      });
+      const opened = await history.open({ ...input, kind: PROFILE_RECORD_ACCOUNT_SCOPED_BLOB_KIND_V1, content: row.content },
+        predecessorHistory => openProfileRecordContentV1({ ...input, expectedId: row.id, content: row.content, predecessorHistory }));
+      if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
       if (opened.status === 'unavailable') {
         if (opened.reason !== 'invalid-stored-content') return opened;
         diagnostics.push({ id: row.id, revision: row.revision, reason: opened.reason });
@@ -117,8 +131,11 @@ export async function loadProfileCatalogV1(input: Readonly<{
   if (!transfer || referenceGuardRevision === undefined) return { status: 'unavailable', reason: 'incomplete-pages' };
   let guard: Readonly<{ status: 'ready'; revision: number | 'absent' }> = { status: 'ready', revision: referenceGuardRevision };
   let currentTransfer: ProfileTransferRowReadResponseV1 = transfer;
-  const pageControl = transfer.status === 'present'
-    ? openProfileTransferContentV1({ mode: input.mode, material: input.material, content: transfer.content }) : null;
+  const transferContent = transfer.status === 'present' ? transfer.content : null;
+  const pageControl = transferContent
+    ? await history.open({ ...input, kind: PROFILE_TRANSFER_ACCOUNT_SCOPED_BLOB_KIND_V1, content: transferContent },
+      predecessorHistory => openProfileTransferContentV1({ ...input, content: transferContent, predecessorHistory })) : null;
+  if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
   const pageControlActive = pageControl?.status === 'opened' && pageControl.record.phase === 'active';
   if (!input.readSource || pageControlActive) {
     const [read, checkedTransfer] = await Promise.all([input.readReferenceGuard(), input.readTransfer()]);
@@ -134,9 +151,9 @@ export async function loadProfileCatalogV1(input: Readonly<{
   let control: ProfileCatalogInventoryV1['control'] = null;
   let controlRevision: number | 'absent' = 'absent';
   if (currentTransfer.status === 'present') {
-    const opened = openProfileTransferContentV1({ mode: input.mode, material: input.material, content: currentTransfer.content });
-    if (opened.status !== 'opened') return opened;
-    control = { record: opened.record, revision: currentTransfer.revision };
+    if (!pageControl) return { status: 'unavailable', reason: 'reference-conflict' };
+    if (pageControl.status !== 'opened') return pageControl;
+    control = { record: pageControl.record, revision: currentTransfer.revision };
     controlRevision = currentTransfer.revision;
   } else if (currentTransfer.status === 'deleted') {
     controlRevision = currentTransfer.revision;
@@ -187,7 +204,7 @@ export async function loadProfileCatalogV1(input: Readonly<{
     }
     // Updates advance the reference guard. Admit a fresh full census, rather than
     // pairing new records with the pre-write reference/transfer capture.
-    if (updates.length > 0) return loadProfileCatalogV1(input);
+    if (updates.length > 0) return readProfileCatalogV1(input, history);
   }
   return { ...inventory, status: complete && diagnostics.length === 0 ? 'ready' : 'partial' };
 }

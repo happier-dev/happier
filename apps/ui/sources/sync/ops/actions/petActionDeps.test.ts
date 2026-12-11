@@ -43,7 +43,7 @@ function account(request: ServerFetch, credentials: AuthCredentials = { token: '
         : createPlainAccountEncryptionCurrentnessFixture();
     const home: ServerFetch = async (path, init, options) => path === '/v1/account/encryption/currentness'
         ? Response.json(currentness) : request(path, init, options);
-    return { serverId: 'home', credentials, assertCurrent: () => {}, request: home };
+    return { serverId: 'home', endpointUrl: 'https://home.example.test', credentials, assertCurrent: () => {}, request: home };
 }
 
 describe('pet Actions through their import and Account boundaries', () => {

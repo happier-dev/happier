@@ -1,5 +1,6 @@
 import {
   NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1, NotificationChannelCatalogContentV1Schema,
+  NOTIFICATION_CHANNELS_CIPHER_KIND_V1,
   NotificationChannelCatalogMutationV1Schema, StoredNotificationChannelCatalogContentV1Schema,
   assertNotificationChannelCatalogContentForModeV1, hasUnrepresentedNotificationChannelSavedSecretReferencesV1,
   openNotificationChannelCatalogContentV1, NotificationChannelCatalogMutationResponseV1Schema,
@@ -12,7 +13,7 @@ import { validateSavedSecretResourceReferencesInTx } from '@/app/account/savedSe
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { AccountSettingsPublicationConflict, validateAccountSettingsVersionAtPublicationInTx, writeAccountSettingsInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
 import { mutateReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowInSnapshot,
-  readReservedAccountScopedKvRowInTx,
+  readReservedAccountScopedKvRowInTx, projectEncryptedReservedAccountScopedKvWrite,
   readReservedAccountScopedKvRowMutationConflict,
   type ReservedAccountScopedKvRowDomain } from '@/app/kv/reservedAccountScopedKvRow';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
@@ -39,6 +40,7 @@ export const notificationChannelCatalogRowDomain = {
     return opened.status === 'opened' ? { t: 'plain', v: opened.record } : null;
   },
   assertEnvelopeForMode: assertNotificationChannelCatalogContentForModeV1,
+  readAccountScopedCiphertext: projectEncryptedReservedAccountScopedKvWrite(NOTIFICATION_CHANNELS_CIPHER_KIND_V1),
 } satisfies ReservedAccountScopedKvRowDomain<NotificationChannelCatalogReadContentV1>;
 
 export async function readNotificationChannelCatalogInTx(tx: Tx, input: Readonly<{ accountId: string }>) {

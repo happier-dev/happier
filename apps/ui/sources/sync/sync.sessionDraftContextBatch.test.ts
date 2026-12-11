@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -121,7 +122,7 @@ describe('Session draft collection context batching', () => {
         await flushHookEffects({ cycles: 12, turns: 2 });
         const scope = getActiveServerAccountScope();
         if (!scope) throw new Error('Expected the real active draft Account');
-        const cipher = createSessionDraftCipher({ accountMode, accountCryptoMaterial: accountMode === 'plain' ? null : { type: 'legacy', secret },
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture(accountMode, { type: 'legacy', secret }),
             getSessionContext: sessionId => accountMode === 'plain' ? { mode: 'plain' }
                 : { mode: 'e2ee', encryption: authorEncryption.getSessionEncryption(sessionId) }, randomBytes: length => new Uint8Array(length) });
         const author = drafts.createSessionDraftRepository({ storage: { getString: () => undefined, getAllKeys: () => [], set: () => {}, delete: () => {} },
@@ -250,7 +251,7 @@ describe('Session draft collection context batching', () => {
         await flushHookEffects({ cycles: 12, turns: 2 });
         const scope = getActiveServerAccountScope();
         if (!scope) throw new Error('Expected the real active draft Account');
-        const cipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => ({ mode: 'plain' }), randomBytes: length => new Uint8Array(length) });
         const author = drafts.createSessionDraftRepository({ storage: { getString: () => undefined, getAllKeys: () => [], set: () => {}, delete: () => {} },
             scope, cipher, syncEnabled: false });
@@ -353,7 +354,7 @@ describe('Session draft collection context batching', () => {
         await flushHookEffects({ cycles: 12, turns: 2 });
         const scope = getActiveServerAccountScope();
         if (!scope) throw new Error('Expected the real active draft Account');
-        const cipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => ({ mode: 'plain' }), randomBytes: length => new Uint8Array(length) });
         const author = drafts.createSessionDraftRepository({ storage: { getString: () => undefined, getAllKeys: () => [], set: () => {}, delete: () => {} },
             scope, cipher, syncEnabled: false });
@@ -428,7 +429,7 @@ describe('Session draft collection context batching', () => {
         // A distinctive sealing nonce identifies exactly these drafts' secretbox opens at the
         // crypto library boundary, apart from any other Account decryption in a sync pass.
         const DRAFT_NONCE_BYTE = 0xa7;
-        const cipher = createSessionDraftCipher({ accountMode: 'e2ee', accountCryptoMaterial: { type: 'legacy', secret },
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('e2ee', { type: 'legacy', secret }),
             getSessionContext: () => null, randomBytes: length => new Uint8Array(length).fill(DRAFT_NONCE_BYTE) });
         const author = drafts.createSessionDraftRepository({ storage: { getString: () => undefined, getAllKeys: () => [], set: () => {}, delete: () => {} },
             scope, cipher, syncEnabled: false });

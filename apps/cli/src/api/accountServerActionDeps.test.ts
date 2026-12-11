@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -78,7 +79,7 @@ function sessionKeyBoundRowFields(params: Readonly<{ sessionDataKey: Uint8Array;
     metadataLayoutVersion: 1 as const,
     metadata: encodeBase64(encrypt(params.sessionDataKey, 'dataKey', { v: 1 })),
     share: null,
-    ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'dataKey', machineKey: params.ownerMachineKey },
+    ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: params.ownerMachineKey },
       ownerMetadata: opened.ownerMetadata, randomBytes: getRandomBytes }),
   };
 }
@@ -1468,7 +1469,7 @@ describe('Account API token HTTP adapter', () => {
       display: { t: 'plain'; v: { name: string; icon: string | null } }; archivedAt: null; createdAt: number; updatedAt: number;
     }>();
     let writes = 0;
-    app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain', updatedAt: 1 }));
     app.get('/v2/session-organization', async () => ({ snapshot: {
       schemaVersion: 1, version: folders.size, pins: [], folders: [...folders.values()], tags: [],
       folderAssignments: [], tagAssignments: [], orderEntries: [], labels: [],
@@ -1506,7 +1507,10 @@ describe('Account API token HTTP adapter', () => {
     const { SetSessionTagAssignmentsResponseSchema } = await import('@happier-dev/protocol/sessions/organization/mutations');
     let tagIds: string[] = [];
     let encryptionReads = 0;
-    app.get('/v1/account/encryption', async () => { encryptionReads += 1; return { mode: 'e2ee', updatedAt: 1 }; });
+    app.get('/v1/account/encryption/currentness', async () => {
+      encryptionReads += 1;
+      return createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', updatedAt: 1 });
+    });
     app.post('/v2/session-organization/batch', async request => {
       const { sessionIds, op } = SessionOrganizationBatchRequestV1Schema.parse(request.body);
       if (op.kind !== 'tags' || !('tagIds' in op.request)) throw new Error('Unexpected batch op');
@@ -1537,18 +1541,21 @@ describe('Account API token HTTP adapter', () => {
     const display = { t: 'plain' as const, v: { name: 'Research' } };
     const tagDisplay = { t: 'plain' as const, v: { label: 'Research' } };
     const encrypted = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'session_organization_display', material, payload: display.v, randomBytes: tweetnacl.randomBytes,
     }) };
     const folder = { folderId: 'folder-1', folderKey: 'folder-key', parentFolderId: null,
       parentFolderKey: null, sortKey: 'a0', display: encrypted, archivedAt: null, createdAt: 1, updatedAt: 1 };
     const tag = { tagId: 'tag-1', tagKey: 'tag-key', sortKey: null, display: {
-      t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_organization_display',
+      t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'session_organization_display',
         material, payload: tagDisplay.v, randomBytes: tweetnacl.randomBytes }),
     },
       archivedAt: null, createdAt: 1, updatedAt: 1 };
     const stored: unknown[] = [];
-    app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({
+      mode: 'e2ee', updatedAt: 1,
+      contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(credentials.encryption.publicKey),
+    }));
     app.post('/v2/session-organization/folders', async (request, reply) => {
       const parsed = (await import('@happier-dev/protocol')).CreateOrUpdateSessionOrganizationFolderRequestSchema.parse(request.body);
       stored.push(parsed.display);
@@ -1981,7 +1988,7 @@ describe('Session access HTTP adapter', () => {
     app.get('/v2/sessions/session-team', async () => ({ session: { id: 'session-team', seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
       encryptionMode: 'e2ee', metadataLayoutVersion: 1, metadataVersion: 1, share: null, agentState: null, agentStateVersion: 0,
       metadata: encode(encrypt(sessionKey, 'dataKey', { v: 1 })),
-      ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'dataKey', machineKey: holder.secretKey }, ownerMetadata: opened.ownerMetadata, randomBytes: getRandomBytes }),
+      ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: holder.secretKey }, ownerMetadata: opened.ownerMetadata, randomBytes: getRandomBytes }),
       dataEncryptionKey: encode(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey, recipientPublicKey: holder.publicKey, randomBytes: getRandomBytes })) } }));
     app.get('/v1/account/encryption/currentness', async () => ({
       mode: 'e2ee', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));

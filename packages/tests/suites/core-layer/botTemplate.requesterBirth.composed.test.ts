@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
@@ -62,7 +63,7 @@ describe('ordinary Account template Session birth over real HTTP', () => {
     afterAll(async () => { await harness?.close(); });
 
     function create(tag: string) {
-        return createSessionCreateOrLoad({ credentials, accountMode: 'plain', encryption: null,
+        return createSessionCreateOrLoad({ accountOwnerContent: { material: null, writePolicy: admitAccountWritePolicy({ mode: 'plain' }) }, credentials, accountMode: 'plain', encryption: null,
             tag, metadata: { path: '/tmp', host: 'shared', machineId: fixture.machine.id, flavor: 'codex' }, randomBytes,
             assertCurrent: () => {}, request: requestAsBearer });
     }

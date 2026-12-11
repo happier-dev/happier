@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import fastify from 'fastify';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -127,7 +128,7 @@ it.each([
       }) };
     if (checkBirth) {
       const layout1Metadata = { machineId: 'machine', path: '/workspace', sessionCreationCorrespondenceV1: correspondence };
-      layout1Tuple = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'e2ee',
+      layout1Tuple = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'e2ee',
         storedContentMode: 'e2ee', metadata: layout1Metadata, agentState: null, encryptionKey: secret, encryptionVariant: 'legacy' });
       const ownerMetadata = createSessionOwnerMetadataV1({ metadata: layout1Metadata });
       if (!ownerMetadata.ok) throw new Error('Expected the committed owner metadata');
@@ -144,7 +145,7 @@ it.each([
       // Valid private facts cannot cover unreadable shared state when its bytes changed.
       layout1Tuple = { ...layout1Tuple, sharedMetadata: { ...layout1Tuple.sharedMetadata, ciphertext: 'invalid' } };
       expect(await verifyRequesterSessionCredentialBinding(exactBinding)).toBe(false);
-      layout1Tuple = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'e2ee',
+      layout1Tuple = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'e2ee',
         storedContentMode: 'e2ee', metadata: { ...layout1Metadata, sessionCreationCorrespondenceV1: {
           ...correspondence, sessionCreationTag: `create:v1:${'b'.repeat(43)}`,
         } }, agentState: null, encryptionKey: secret, encryptionVariant: 'legacy' });

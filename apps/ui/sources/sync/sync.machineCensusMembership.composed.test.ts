@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { createDeferred, createMachineFixture, countStoreNotifications, flushHookEffects, renderScreen } from '@/dev/testkit';
@@ -71,7 +72,7 @@ describe('Machine census membership through public Sync and real stores', () => 
                 secret: encodeBase64(secret, 'base64') };
             const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
             const { ProjectAccountRowReadRequestV1Schema, buildProjectAccountRowPhysicalKeyV1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
-            const projectCipher = createProjectAccountRowCipherV1({ mode: 'e2ee', material: { type: 'legacy', secret },
+            const projectCipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret },
                 randomBytes: length => new Uint8Array(length).fill(75) });
             const workspaceRef = { id: `cold-ui-workspace-${attempt}`, serverId: homeIdentityId,
                 machineId: row.id, rootPath: `/cold-project-${attempt}`, createdAtMs: 1 };
@@ -202,6 +203,7 @@ describe('Machine census membership through public Sync and real stores', () => 
             encryptionMode, dataEncryptionKey: null, metadataLayoutVersion: encryptionMode === 'e2ee' ? 1 : 0,
             metadataVersion: 1, metadata,
             ...(encryptionMode === 'e2ee' ? { ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { path: '/repo' } }),
                 material: { type: 'legacy', secret: new Uint8Array(32).fill(63) },
                 randomBytes: length => new Uint8Array(length).fill(64),

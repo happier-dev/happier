@@ -1,7 +1,7 @@
 import { AccountEncryptionMigrateMcpServerCatalogDirectiveV1Schema, sealMcpServerCatalogMigrationContentV1,
   type AccountEncryptionMigrateMcpServerCatalogDirectiveV1, type McpServerCatalogV1,
   type McpServerCatalogMigrationSourceV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 export type AccountEncryptionMcpServerCatalogMigrationCandidate = Readonly<{ revision: number; catalog: null }>
   | Readonly<{ revision: number; catalog: McpServerCatalogV1; migrationSource: McpServerCatalogMigrationSourceV1 }>;
@@ -19,8 +19,8 @@ export function restoreAccountEncryptionMcpServerCatalogSettingsSource(input: Re
 /** A deleted catalog remains authoritative and keeps its incumbent tombstone revision. */
 export function buildAccountEncryptionMcpServerCatalogDirective(params: Readonly<{
   candidate?: AccountEncryptionMcpServerCatalogMigrationCandidate;
-  target: Readonly<{ mode: 'plain' }> | Readonly<{
-    mode: 'e2ee'; material: AccountScopedCryptoMaterial; randomBytes(length: number): Uint8Array;
+  target: Readonly<{ mode: 'plain'; writePolicy: AdmittedAccountWritePolicy }> | Readonly<{
+    mode: 'e2ee'; writePolicy: AdmittedAccountWritePolicy; material: AccountScopedContentCryptoMaterial; randomBytes(length: number): Uint8Array;
   }>;
 }>): AccountEncryptionMigrateMcpServerCatalogDirectiveV1 | undefined {
   if (!params.candidate) return undefined;
@@ -28,7 +28,7 @@ export function buildAccountEncryptionMcpServerCatalogDirective(params: Readonly
     expectedRevision: params.candidate.revision,
     content: params.candidate.catalog === null ? null : sealMcpServerCatalogMigrationContentV1({
       source: params.candidate.migrationSource, mode: params.target.mode,
-      material: params.target.mode === 'plain' ? null : params.target.material,
+      writePolicy: params.target.writePolicy, material: params.target.mode === 'plain' ? null : params.target.material,
       ...(params.target.mode === 'e2ee' ? { randomBytes: params.target.randomBytes } : {}),
     }),
   });

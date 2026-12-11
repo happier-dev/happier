@@ -109,7 +109,7 @@ describe('setPinned', () => {
         const collections: Pick<CorpusCollectionsV1, 'userMarks'> = { userMarks: {
             ...fixture.collections.userMarks,
             async batch(operations, options) {
-                const prepared = preparePluginCollectionLogicalMutationRequestV1({ writePolicy: admitAccountWritePolicy({ mode: encryptionMode }), contract, operations,
+                const prepared = preparePluginCollectionLogicalMutationRequestV1({ writePolicy: admitAccountWritePolicy({ mode: encryptionMode, accountScopedWriteV2At: null }), contract, operations,
                     isValidLogicalValue: (candidate: CorpusStoredValueV1): candidate is CorpusStoredValueV1 =>
                         isValidPluginJsonSchemaValue(validate, candidate),
                     encryptionMode, material, randomBytes: length => new Uint8Array(length).fill(3), absenceEpoch: 0 });

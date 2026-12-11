@@ -445,7 +445,7 @@ async function resolveExternalActionAccountCrypto(
             return await fetchAccountEncryptionMode(account.credentials, { request: account.request, signal, usage: 'fresh-authority' });
         }
     })();
-    const writePolicy = admitAccountWritePolicy(identity ?? { mode });
+    const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: identity?.accountScopedWriteV2At ?? null });
     account.assertCurrent();
     signal?.throwIfAborted();
     if (mode !== 'e2ee') throw new AccountScopedContentRootRequiredError();

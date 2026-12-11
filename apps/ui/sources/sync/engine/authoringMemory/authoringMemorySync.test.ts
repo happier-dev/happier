@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it } from 'vitest';
 import { createAuthoringMemorySync, type AuthoringMemoryTransport } from './authoringMemorySync';
 import type { AuthoringMemoryContentV1 } from '@happier-dev/protocol/account/authoringMemory';
@@ -33,12 +34,12 @@ function harness(options: { rejectMutation?: boolean; mode?: 'plain' | 'e2ee' } 
             return { status: 'updated' as const, revision, cursor: revision + 1 };
         },
     };
-    const cipher = createAuthoringMemoryCipher({ mode: options.mode ?? 'plain',
+    const cipher = createAuthoringMemoryCipher({ mode: options.mode ?? 'plain', writePolicy: admitAccountWritePolicy({ mode: options.mode ?? 'plain', accountScopedWriteV2At: null }),
         material: options.mode === 'e2ee' ? { type: 'dataKey', machineKey: new Uint8Array(32).fill(3) } : null,
         randomBytes: length => new Uint8Array(length).fill(4) });
     const owner = createAuthoringMemorySync({
         transport,
-        cipher: { ...cipher, open: (key, content) => { opens += 1; return cipher.open(key, content); } },
+        resolveCipher: async () => ({ ...cipher, open: (key, content) => { opens += 1; return cipher.open(key, content); } }),
         isCurrent: () => current,
         apply: (delta) => { applied.push(delta); projection = { ...projection, ...delta }; },
         onProjectLastOpenedChanged: (anchor, timestamp) => { projectChanges.push({ anchor, timestamp }); },

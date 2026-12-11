@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { readIndexedBundledDeclarationManifest } from '../../plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import fastify from 'fastify';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/database-protocol';
@@ -148,7 +149,7 @@ it.each(['plain', 'e2ee'] as const)('routes declared and host-attached Session s
         app.get('/v1/account/encryption/currentness', async () => ({ mode: encryptionMode, version: 1,
             signingKeyFingerprint: 'fixture-signing', contentKeyFingerprint: 'fixture-content', updatedAt: 1 }));
         app.get('/v1/account/profile', async () => ({ id: accountId }));
-        app.get('/v2/account/settings', async () => ({ content: prepareAccountSettingsV2Content({ credentials, raw: {},
+        app.get('/v2/account/settings', async () => ({ content: prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {},
             envelopeKind: 'encrypted', randomBytes: nacl.randomBytes }), version: 1 }));
     }
     const authored = await registerAuthoredAccountActionRelease(app, accountId, { encryptionMode, primary: {

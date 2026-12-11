@@ -1,12 +1,12 @@
 import type { AccountEncryptionMode } from '../../features/payload/capabilities/encryptionCapabilities.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
 import { migrateRetainedSessionMetadataContextV1 } from '../context/sessionContextV1.js';
 import {
   createAccountScopedBlobOpener,
   sealAccountScopedBlobCiphertext,
-  resolveAccountScopedWriteRule,
   type AccountScopedContentCryptoMaterial,
-  type AccountScopedWritePolicy,
+  type AdmittedAccountWritePolicy,
 } from '../../crypto/accountScopedCipher.js';
 import {
   SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND,
@@ -25,7 +25,8 @@ export function sealSessionOwnerMetadataV1(params: Readonly<{
   material: AccountScopedContentCryptoMaterial;
   ownerMetadata: SessionOwnerMetadataV1;
   randomBytes: (length: number) => Uint8Array;
-}> & AccountScopedWritePolicy): string {
+  writePolicy: AdmittedAccountWritePolicy;
+}>): string {
   const ownerMetadata = SessionOwnerMetadataV1Schema.parse(
     params.ownerMetadata,
   );
@@ -34,7 +35,7 @@ export function sealSessionOwnerMetadataV1(params: Readonly<{
     material: params.material,
     payload: ownerMetadata,
     randomBytes: params.randomBytes,
-    writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At: params.accountScopedWriteV2At }),
+    writePolicy: params.writePolicy,
   });
 }
 
@@ -42,7 +43,8 @@ export function sealSessionOwnerMetadataEnvelopeV1(params: Readonly<{
   material: AccountScopedContentCryptoMaterial;
   ownerMetadata: SessionOwnerMetadataV1;
   randomBytes: (length: number) => Uint8Array;
-}> & AccountScopedWritePolicy): SessionOwnerMetadataEnvelopeV1 {
+  writePolicy: AdmittedAccountWritePolicy;
+}>): SessionOwnerMetadataEnvelopeV1 {
   return {
     t: 'encrypted',
     c: sealSessionOwnerMetadataV1(params),
@@ -100,8 +102,9 @@ export function openSessionOwnerMetadataV1(params: Readonly<{
 /** Opens owner metadata using one key derivation for this reader's finite batch. */
 export function createSessionOwnerMetadataOpenerV1(
   material: AccountScopedContentCryptoMaterial,
+  predecessorHistory?: RecoverySelectedResealHistory,
 ): (ciphertext: string) => SessionOwnerMetadataV1 | null {
-  const open = createAccountScopedBlobOpener({ kind: SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND, material });
+  const open = createAccountScopedBlobOpener({ kind: SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND, material, predecessorHistory });
   return (ciphertext) => {
     const opened = open(ciphertext);
     if (!opened || opened.kindTag !== 'canonical') return null;
@@ -119,7 +122,8 @@ export function rewrapSessionOwnerMetadataV1(params: Readonly<{
   targetMaterial: AccountScopedContentCryptoMaterial;
   ciphertext: string;
   randomBytes: (length: number) => Uint8Array;
-}> & AccountScopedWritePolicy): string | null {
+  writePolicy: AdmittedAccountWritePolicy;
+}>): string | null {
   const ownerMetadata = openSessionOwnerMetadataV1({
     material: params.sourceMaterial,
     ciphertext: params.ciphertext,
@@ -129,6 +133,6 @@ export function rewrapSessionOwnerMetadataV1(params: Readonly<{
     material: params.targetMaterial,
     ownerMetadata,
     randomBytes: params.randomBytes,
-    accountScopedWriteV2At: params.accountScopedWriteV2At,
+    writePolicy: params.writePolicy,
   });
 }

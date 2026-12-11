@@ -6,6 +6,9 @@ import { PET_ANIMATION_ROWS_V1, PET_ATLAS_V1 } from '@happier-dev/protocol';
 import { buildAccountPetCreateRequestV1 } from '@happier-dev/protocol/pets/importActionV1';
 import { admitAccountPetEncryptedCreateRequestV1 } from '@happier-dev/protocol/pets/accountPetEncryptionV1';
 
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createAccountPetViaActiveServer } from './createAccountPetClient';
 
 const plainPetResponse = {
@@ -29,12 +32,21 @@ const plainRequest = {
   origin: { kind: 'manualImport' },
 } as const;
 
-/** The Home boundary: the mode read and the pets endpoint answer by path. */
-function homeFetcher(mode: 'plain' | 'e2ee', answerCreate: (body: unknown) => Response,
+const serverUrl = 'https://happier.example.test';
+const currentnessPath = '/v1/account/encryption/currentness';
+const machineKey = new Uint8Array(32).fill(4);
+const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+const plain = createAccountEncryptionCurrentnessFixture();
+const e2ee = createAccountEncryptionCurrentnessFixture({
+  mode: 'e2ee', contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey),
+});
+
+/** The Home boundary: currentness and the pet endpoint answer by path. */
+function homeFetcher(currentness: ReturnType<typeof createAccountEncryptionCurrentnessFixture>, answerCreate: (body: unknown) => Response,
   requests: Array<Readonly<{ url: string; init: RequestInit }>> = []) {
   return async (url: string, init: RequestInit) => {
     requests.push({ url, init });
-    if (url.endsWith('/v1/account/encryption')) return new Response(JSON.stringify({ mode, updatedAt: 1 }), { status: 200 });
+    if (url.endsWith(currentnessPath)) return Response.json(currentness);
     return answerCreate(JSON.parse(String(init.body)));
   };
 }
@@ -56,7 +68,7 @@ describe('createAccountPetViaActiveServer', () => {
     const result = await createAccountPetViaActiveServer(plainRequest, {
       serverUrl: 'https://happier.example.test/',
       readCredentials: async () => ({ token: 'token-1', encryption: null }),
-      fetcher: homeFetcher('plain', () => new Response(JSON.stringify(plainPetResponse), { status: 200 }), requests),
+      fetcher: homeFetcher(plain, () => new Response(JSON.stringify(plainPetResponse), { status: 200 }), requests),
     });
 
     expect(result).toMatchObject({ ok: true, pet: { accountPetId: 'pet_account_1' } });
@@ -65,8 +77,13 @@ describe('createAccountPetViaActiveServer', () => {
     expect(JSON.parse(String(create?.init.body))).toMatchObject({ manifest: { id: 'blink' }, spritesheet: { encoding: 'base64' } });
   });
 
-  it('validates and seals the package for an E2EE Account and returns the opened entry', async () => {
-    const machineKey = new Uint8Array(32).fill(4);
+  it.each(['predecessor', 'current'] as const)('seals and reads the Account Pet with %s policy', async policy => {
+    const contentRoot = new Uint8Array(32).fill(8);
+    const currentness = policy === 'current' ? {
+      ...e2ee,
+      accountScopedWriteV2At: 1,
+      rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot)),
+    } : e2ee;
     const spritesheet = await createAtlasPng();
     let posted: unknown;
     const result = await createAccountPetViaActiveServer(buildAccountPetCreateRequestV1({
@@ -74,10 +91,10 @@ describe('createAccountPetViaActiveServer', () => {
       mediaType: 'image/png', spritesheetBytes: spritesheet, origin: { kind: 'manualImport' },
     }), {
       serverUrl: 'https://happier.example.test',
-      readCredentials: async () => ({ token: 'token-1', encryption: {
-        type: 'dataKey', machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
-      } }),
-      fetcher: homeFetcher('e2ee', body => {
+      readCredentials: async () => ({ token: 'token-1', encryption: policy === 'current'
+        ? { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32).fill(11) }
+        : { type: 'dataKey', machineKey, publicKey } }),
+      fetcher: homeFetcher(currentness, body => {
         posted = body;
         const admitted = admitAccountPetEncryptedCreateRequestV1(body);
         if (!admitted) return new Response(JSON.stringify({ ok: false, errorCode: 'invalid_request', error: 'invalid_request' }), { status: 400 });
@@ -90,12 +107,13 @@ describe('createAccountPetViaActiveServer', () => {
     });
 
     expect(JSON.stringify(posted)).not.toContain('Tide');
+    if (policy === 'current') expect(posted).toMatchObject({ content: { c: expect.stringMatching(/^pqc2:/) } });
     expect(result).toMatchObject({ ok: true, pet: { accountPetId: 'pet-1', manifest: { displayName: 'Tide' },
       opaqueBounds: { x: 96, y: 104, width: 1, height: 1 } } });
   });
 
-  it.each(['predecessor-only', 'current-only'] as const)('refuses an upload with rotated %s custody', async custody => {
-    const fetcher = vi.fn(homeFetcher('e2ee', () => new Response('{}', { status: 500 })));
+  it.each(['predecessor-only', 'current-only'] as const)('refuses an upload when the Home does not admit the supplied %s custody', async custody => {
+    const fetcher = vi.fn(homeFetcher(e2ee, () => new Response('{}', { status: 500 })));
     const recoveryLocator = new Uint8Array(32).fill(11);
     await expect(createAccountPetViaActiveServer(plainRequest, {
       serverUrl: 'https://happier.example.test',
@@ -104,29 +122,55 @@ describe('createAccountPetViaActiveServer', () => {
         : { type: 'rotatedContent', contentRoot: new Uint8Array(32).fill(8), recoveryLocator } }),
       fetcher,
     })).resolves.toMatchObject({ ok: false, errorCode: 'internal_error' });
-    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['https://happier.example.test/v1/account/encryption']);
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([serverUrl + currentnessPath]);
   });
 
   it('refuses an invalid package for an E2EE Account before uploading anything', async () => {
-    const machineKey = new Uint8Array(32).fill(4);
     const requests: Array<Readonly<{ url: string; init: RequestInit }>> = [];
     const result = await createAccountPetViaActiveServer(plainRequest, {
       serverUrl: 'https://happier.example.test',
       readCredentials: async () => ({ token: 'token-1', encryption: {
-        type: 'dataKey', machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+        type: 'dataKey', machineKey, publicKey,
       } }),
-      fetcher: homeFetcher('e2ee', () => new Response('{}', { status: 500 }), requests),
+      fetcher: homeFetcher(e2ee, () => new Response('{}', { status: 500 }), requests),
     });
 
     expect(result).toMatchObject({ ok: false, errorCode: 'invalid_request' });
-    expect(requests.map(request => request.url)).toEqual(['https://happier.example.test/v1/account/encryption']);
+    expect(requests.map(request => request.url)).toEqual([serverUrl + currentnessPath]);
+  });
+
+  it.each([404, 403, 503])('uses the released mode route only after currentness HTTP %s', async status => {
+    const request = vi.fn(async (url: string) => {
+      if (url.endsWith(currentnessPath)) return Response.json({ error: 'unavailable' }, { status });
+      if (url.endsWith('/v1/account/encryption')) return Response.json({ mode: 'plain', updatedAt: 1 });
+      return Response.json(plainPetResponse);
+    });
+    const result = await createAccountPetViaActiveServer(plainRequest, {
+      serverUrl, readCredentials: async () => ({ token: 'token-1', encryption: null }), fetcher: request,
+    });
+    expect(result.ok).toBe(status === 404);
+    expect(request.mock.calls.map(([url]) => url)).toEqual((status === 404
+      ? [currentnessPath, '/v1/account/encryption', '/v1/account/pets'] : [currentnessPath]).map(path => serverUrl + path));
+  });
+
+  it('refuses rotated-only custody when the released mode route supplies no write stamp', async () => {
+    const request = vi.fn(async (url: string) => url.endsWith(currentnessPath)
+      ? new Response(null, { status: 404 })
+      : Response.json({ mode: 'e2ee', updatedAt: 1 }));
+    await expect(createAccountPetViaActiveServer(plainRequest, {
+      serverUrl, fetcher: request,
+      readCredentials: async () => ({ token: 'token-1', encryption: {
+        type: 'rotatedContent', contentRoot: new Uint8Array(32).fill(8), recoveryLocator: new Uint8Array(32).fill(11),
+      } }),
+    })).resolves.toMatchObject({ ok: false, errorCode: 'internal_error' });
+    expect(request.mock.calls.map(([url]) => url)).toEqual([serverUrl + currentnessPath, serverUrl + '/v1/account/encryption']);
   });
 
   it('preserves the conservative plaintext-required account import error code', async () => {
     const result = await createAccountPetViaActiveServer(plainRequest, {
       serverUrl: 'https://happier.example.test/',
       readCredentials: async () => ({ token: 'token-1', encryption: null }),
-      fetcher: homeFetcher('plain', () => new Response(JSON.stringify({
+      fetcher: homeFetcher(plain, () => new Response(JSON.stringify({
         ok: false,
         errorCode: 'custom_pet_sync_requires_plaintext',
         error: 'custom_pet_sync_requires_plaintext',

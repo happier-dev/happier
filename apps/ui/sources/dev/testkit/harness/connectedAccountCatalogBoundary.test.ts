@@ -1,3 +1,4 @@
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { describe, expect, it } from 'vitest';
 import {
     ConnectedAccountCatalogRowMutationResponseV1Schema,
@@ -9,7 +10,7 @@ import { createConnectedPurposeCatalogHttpBoundary } from './connectedAccountCat
 describe('Connected Purpose catalog HTTP fixture Settings receipts', () => {
     const updated = { v: 1 as const, bindings: [], teamResourceSelections: [] };
     const mutation = () => ({ method: 'POST', body: JSON.stringify({ expectedRevision: 1,
-        content: sealConnectedAccountCatalogContentV1({ record: { key: 'purposes', value: updated }, mode: 'plain', material: null }),
+        content: sealConnectedAccountCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, record: { key: 'purposes', value: updated }, mode: 'plain', material: null }),
         settingsMutation: { expectedSettingsVersion: 1, content: { t: 'plain', v: {} } },
     }) });
 

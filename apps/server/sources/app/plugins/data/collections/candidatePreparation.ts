@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { PluginAccountPluginIntentV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
 import { PluginCollectionCandidatePreparationErrorV1Schema, PluginCollectionCandidatePreparationRetireRequestV1Schema, PluginCollectionCandidatePreparationRetireResultV1Schema, PluginCollectionCandidatePreparationSourcePageRequestV1Schema, PluginCollectionCandidatePreparationSourcePageResultV1Schema, PluginCollectionCandidatePreparationStageRequestV1Schema, PluginCollectionCandidatePreparationStageResultV1Schema, PluginCollectionProjectionV1Schema, isPluginCollectionSchemaWideningV1, measurePluginCollectionCandidatePreparationStageRequestEncodedBytesV1, normalizePluginAccountCollectionContractsV1, type NormalizedPluginAccountCollectionContractV1, type PluginCollectionCandidatePreparationBindingV1, type PluginCollectionCandidatePreparationRetireResultV1, type PluginCollectionCandidatePreparationSourcePageResultV1, type PluginCollectionCandidatePreparationStageResultV1, type PluginCollectionProjectionV1, type PluginCollectionQuotaDimensionV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PluginCollectionContractRefV1Schema, type PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
+import { PluginCollectionContentEnvelopeV1Schema, type PluginCollectionContentEnvelopeV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -11,7 +12,8 @@ import { PluginUiArtifactDigestV1Schema } from '@happier-dev/protocol/plugins/ui
 import { z } from "zod/mini";
 import { createReleaseLessDeclarationV1, type ReleaseLessDeclarationV1 } from "@/app/plugins/availability/currentDeclaration";
 
-import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
+import { areAccountScopedWritesAllowedForFence } from "@/app/encryption/accountScopedWritePolicy";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { readPluginsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
@@ -37,6 +39,7 @@ import {
     preparePluginCollectionRelationReplacementInTx,
     resolveDerivedCollectionInTx,
     retirePluginCollectionRelationsForSourceCollectionInTx,
+    readPluginCollectionAccountScopedWrites,
     PluginCollectionMutationOperationError,
     type ResolvedWritableCollection,
 } from "./mutation";
@@ -89,6 +92,7 @@ type ResolvedCandidateContract = Readonly<{
 
 type ResolvedCandidatePreparationBinding = Readonly<{
     encryptionMode: "plain" | "e2ee";
+    fence: ReadyAccountEncryptionTransitionFence;
     source: ResolvedCandidateContract;
     target: ResolvedCandidateContract;
     candidateIdentity: string;
@@ -117,7 +121,7 @@ type CandidatePreparationStageQuotaRecord = Readonly<{
 }>;
 
 type CandidatePreparationStageBindingRecord = Omit<CandidatePreparationStageQuotaRecord,
-    "targetContentEnvelope" | "targetProjection" | "targetContract">;
+    "targetContentEnvelope" | "targetProjection" | "targetContract"> & Readonly<{ targetContentEnvelope?: unknown }>;
 
 type CandidatePreparationSourcePageRow = Readonly<{
     id: string;
@@ -147,6 +151,7 @@ function assertCandidateResourceLayout(source: unknown, target: unknown): void {
 type CandidatePreparationStageRevisionRow = Readonly<{
     sourceRowDbId: string;
     sourceRevision: number;
+    targetContentEnvelope?: unknown;
 }>;
 
 type CandidatePreparationPromotableLiveRow = Readonly<{
@@ -173,7 +178,7 @@ type CandidatePromotionRow = Readonly<{
     id: string;
     rowId: string;
     expectedRevision: number;
-    contentEnvelope: unknown;
+    contentEnvelope: PluginCollectionContentEnvelopeV1;
     projection: PluginCollectionProjectionV1;
 }>;
 
@@ -549,6 +554,7 @@ async function resolveCandidatePreparationBindingInTx(input: Readonly<{
     ]);
     return {
         encryptionMode: fence.account.currentness.encryptionMode,
+        fence,
         source,
         target,
         candidateIdentity: candidatePreparationBindingIdentity(input),
@@ -577,7 +583,7 @@ function validateCandidateTarget(input: Readonly<{
     content: unknown;
     projection: PluginCollectionProjectionV1;
 }>): Readonly<{
-    content: unknown;
+    content: PluginCollectionContentEnvelopeV1;
     projection: PluginCollectionProjectionV1;
 }> {
     try {
@@ -1382,6 +1388,10 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                 liveRows,
                 stages,
             });
+            if (!areAccountScopedWritesAllowedForFence(input.tx, input.accountId, fence,
+                promotionRows.flatMap(row => readPluginCollectionAccountScopedWrites(row.contentEnvelope)))) {
+                promotionNotReady();
+            }
             try {
                 prepareCandidatePromotionMaterializedRows({
                     contract: target.contract,
@@ -1631,7 +1641,23 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
     return { contracts, promoted };
 }
 
-/** The bounded source-page owner; it never reads staged target bytes. */
+function shouldInspectStagedWritePolicy(binding: ResolvedCandidatePreparationBinding): boolean {
+    return binding.encryptionMode === "e2ee" && binding.fence.account.accountScopedWriteV2At !== null;
+}
+
+function stagedWriteStillAdmitted(
+    tx: Tx,
+    accountId: string,
+    binding: ResolvedCandidatePreparationBinding,
+    stage: Readonly<{ targetContentEnvelope?: unknown }>,
+): boolean {
+    if (!shouldInspectStagedWritePolicy(binding)) return true;
+    const parsed = PluginCollectionContentEnvelopeV1Schema.safeParse(stage.targetContentEnvelope);
+    return parsed.success && areAccountScopedWritesAllowedForFence(tx, accountId, binding.fence,
+        readPluginCollectionAccountScopedWrites(parsed.data));
+}
+
+/** Source pages expose which exact revisions still have an admissible prepared target. */
 export async function pagePluginCollectionCandidatePreparationSource(input: Readonly<{
     accountId: string;
     request: unknown;
@@ -1700,12 +1726,14 @@ export async function pagePluginCollectionCandidatePreparationSource(input: Read
                         ...pageStageBinding,
                         sourceRowDbId: { in: [...rowIdChunk] },
                     },
-                    select: { sourceRowDbId: true, sourceRevision: true },
+                    select: { sourceRowDbId: true, sourceRevision: true,
+                        ...(shouldInspectStagedWritePolicy(resolved) ? { targetContentEnvelope: true } : {}) },
                 }));
             }
         }
         const stagedRevisionBySourceRowId = new Map(
-            stages.map((stage) => [stage.sourceRowDbId, stage.sourceRevision]),
+            stages.filter(stage => stagedWriteStillAdmitted(tx, input.accountId, resolved, stage))
+                .map(stage => [stage.sourceRowDbId, stage.sourceRevision]),
         );
         const recipientKeys = await readCollectionRecipientKeysInTx(tx, { ownerAccountId: input.accountId, actorAccountId: input.accountId,
             pluginId: resolved.source.ref.pluginId, collectionId: resolved.source.ref.collectionId, rowIds: pageRows.map(row => row.rowId) });
@@ -1738,7 +1766,7 @@ export async function pagePluginCollectionCandidatePreparationSource(input: Read
     });
 }
 
-/** The first valid target for one exact source revision wins; replay never overwrites it. */
+/** The first admissible target for one exact source revision wins. */
 export async function stagePluginCollectionCandidatePreparation(input: Readonly<{
     accountId: string;
     request: unknown;
@@ -1821,7 +1849,8 @@ export async function stagePluginCollectionCandidatePreparation(input: Readonly<
                 select: { id: true, accountId: true, pluginId: true, collectionId: true, rowId: true,
                     candidateIdentity: true, sourceRowDbId: true, sourceContractId: true, sourceSchemaVersion: true,
                     sourceContractDigest: true, sourceRevision: true, targetContractId: true, targetSchemaVersion: true,
-                    targetContractDigest: true, candidateReleaseVersion: true, candidateArtifactDigest: true },
+                    targetContractDigest: true, candidateReleaseVersion: true, candidateArtifactDigest: true,
+                    ...(shouldInspectStagedWritePolicy(resolved) ? { targetContentEnvelope: true } : {}) },
             }));
         }
         const existingBySourceRowDbId = new Map<string, CandidatePreparationStageBindingRecord>();
@@ -1836,10 +1865,17 @@ export async function stagePluginCollectionCandidatePreparation(input: Readonly<
         const results: Array<CandidatePreparationStageItemResult | undefined> = new Array(request.items.length);
         const prospective: CandidatePreparationProspectiveStage[] = [];
         const admittedSourceRowDbIds = new Set<string>();
+        const staleSourceRowDbIds: string[] = [];
         for (const item of prepared) {
             if (!item.sourceRow) {
                 results[item.index] = { status: "sourceChanged" };
                 continue;
+            }
+            if (!areAccountScopedWritesAllowedForFence(tx, input.accountId, resolved.fence,
+                readPluginCollectionAccountScopedWrites(item.target.content))) {
+                throw new PluginCollectionCandidatePreparationOperationError(
+                    "collection_candidate_preparation_content_mode_mismatch",
+                );
             }
             const existing = existingBySourceRowDbId.get(item.sourceRow.id);
             if (existing) {
@@ -1855,8 +1891,11 @@ export async function stagePluginCollectionCandidatePreparation(input: Readonly<
                         "collection_candidate_preparation_invalid",
                     );
                 }
-                results[item.index] = { status: "staged" };
-                continue;
+                if (stagedWriteStillAdmitted(tx, input.accountId, resolved, existing)) {
+                    results[item.index] = { status: "staged" };
+                    continue;
+                }
+                staleSourceRowDbIds.push(item.sourceRow.id);
             }
             if (admittedSourceRowDbIds.has(item.sourceRow.id)) {
                 results[item.index] = { status: "staged" };
@@ -1877,6 +1916,12 @@ export async function stagePluginCollectionCandidatePreparation(input: Readonly<
         }
 
         if (prospective.length > 0) {
+            if (staleSourceRowDbIds.length > 0) {
+                await retirePluginCollectionCandidatePreparationStagesTx({
+                    tx, accountId: input.accountId, candidateIdentity: resolved.candidateIdentity,
+                    sourceRowDbIds: staleSourceRowDbIds,
+                });
+            }
             await assertCandidateStageBatchQuotaInTx({
                 tx,
                 accountId: input.accountId,

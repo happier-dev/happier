@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { matchSessionListFilterV1, normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -84,7 +85,7 @@ describe('captured Account current filter facts', () => {
   });
   it('carries one opened layout-one owner view without losing shared content on an Account-mode refusal', async () => {
     const secret = new Uint8Array(32).fill(7);
-    const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
+    const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret },
       ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1,
         workspace: { machineId: 'facts-private-machine', path: '/private/facts' } }),
       randomBytes: length => new Uint8Array(length).fill(3) });
@@ -246,7 +247,7 @@ describe('captured Account current filter facts', () => {
     get.mockResolvedValue({ status: 200, data: { mode: 'e2ee', updatedAt: 1 } });
     const secret = new Uint8Array(32).fill(7);
     const credentials = { token: bob.token, encryption: { type: 'legacy' as const, secret } };
-    const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', material: { type: 'legacy', secret },
+    const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret },
       randomBytes: n => new Uint8Array(n).fill(3) });
     const key = { kind: 'workspace-ref' as const, serverId: ref.serverId, id: ref.id };
     let encrypted = true;

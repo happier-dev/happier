@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -183,7 +184,7 @@ function harness(
   const approvalId = 'coordinator-ask';
   let receipt: ApprovalRequestV2 | undefined;
   const receiptReads: string[] = [];
-  const settingsContent = mode === 'e2ee' ? prepareAccountSettingsV2Content({ credentials, raw: {}, envelopeKind: 'encrypted' }) : null;
+  const settingsContent = mode === 'e2ee' ? prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {}, envelopeKind: 'encrypted' }) : null;
   const dataKey = createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
   const receiverApproval = vi.fn(async () => ({ artifactId: 'receiver-ask' }));
   const receiverBackup = vi.fn(async () => cases['deployments.backups.run'].result);

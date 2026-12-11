@@ -3036,7 +3036,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         pluginId: action.pluginId, contribution: { ...databaseConnections, schema: DatabaseConnectionV1Schema.jsonSchema, migrations: [] },
       });
       const connection = encodePluginCollectionLogicalValueV1({
-        writePolicy: admitAccountWritePolicy({ mode }),
+        writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
         contract, encryptionMode: mode, material: encrypted ? contentMaterial : null, randomBytes: length => new Uint8Array(length),
         isValidLogicalValue: value => DatabaseConnectionV1Schema.safeParse(value).success,
         value: { ownerAccountId, connectionId: operation.target.connectionId, label: 'Fixture App', engine: 'postgres',

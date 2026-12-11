@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { WebSocket } from 'ws';
@@ -144,7 +145,7 @@ async function exerciseProvider(provider: typeof providers[number], prepared: Aw
   const metadata = { displayName: 'Constructed journey bot', scopes: [], providerIdentity: { accountId: ref.accountId } };
   const payload = projectQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: provider.mode,
     payload: { v: 1, values: provider.values }, metadata, now: Date.now() });
-  const content = sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee',
+  const content = sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
     material: { type: 'dataKey', machineKey: actor.credentials.encryption.machineKey }, payload, randomBytes });
   const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse({ ref, authenticationModeId: provider.mode,
     content, metadata, expectedCredentialRevision: null, directExportContract: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 });

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { BrokerProtocolError } from '@/workspaces/sync/transport/workspaceSyncBrokerProtocol';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -416,7 +417,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       readAdditionalHttpPostResponse: async (url, body) => url.includes('/v1/account/project-rows/')
         ? await http(url, body) : await transport?.homeResponse(url, body) });
     sourceDaemonToken = fixture.credentials.token;
-    settingsContent = settings.prepareAccountSettingsV2Content({ credentials: fixture.credentials, raw: {}, envelopeKind: 'plain' });
+    settingsContent = settings.prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: fixture.credentials, raw: {}, envelopeKind: 'plain' });
     const cipher = createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: n => new Uint8Array(n) });
     const key = { kind: 'workspace-ref' as const, serverId: fixture.serverId, id: fixture.sourceRef.id };
     rows.push(ProjectAccountRowV1Schema.parse({ key, revision: 0, content: cipher.seal({ key, value: fixture.sourceRef }) }));

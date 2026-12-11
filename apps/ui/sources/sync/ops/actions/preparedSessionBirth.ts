@@ -42,7 +42,6 @@ import { sealSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol
 import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { buildRequesterSessionCreationContext } from './requesterSessionSpawnPreparation';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 
@@ -128,7 +127,7 @@ export async function createUiPreparedSessionBirthV1(
     if (!machine || !installationId || !installationPublicKey) return { type: 'error', code: 'target_unavailable', retryable: true };
     const ownContentRootTarget = machine.access?.custodian.accountId === account.accountId
         && machine.access.resourceMode === 'e2ee' && machine.kind === 'persistent' && !machine.managedMachineRef && !machine.deploymentApp;
-    const writesSessionSelf = pqcWriterActivationEnabled && accountMode === 'e2ee'
+    const writesSessionSelf = accountMode === 'e2ee'
         && accountEncryption.pqEnrollmentAvailable === true && ownContentRootTarget
         && !hasSessionInitialAccessAudienceV1(input);
     const nativeSandbox = await resolvePreparedBirthNativeSandbox(account, input, machine, accountEncryption, args.signal);
@@ -177,11 +176,11 @@ export async function createUiPreparedSessionBirthV1(
         agentModeId: input.agentModeId, accountSettings,
         materializationIdentity: generateConnectedServiceMaterializationIdentityV1({ randomBytes }) });
     const accountOwnerContent = await resolveSessionOwnerContentForWrite({ credentials: account.credentials,
-        identity: accountEncryption.identity, encryption, serverId: account.serverId });
+        identity: accountEncryption.identity ?? { mode: accountMode }, encryption, serverId: account.serverId });
     const result = await commitPreparedSessionBirthV1({
         commit: async () => {
             const created = await createSessionCreateOrLoad({ credentials: account.credentials, accountMode, encryption,
-                ...(accountOwnerContent ? { accountOwnerContent } : {}),
+                accountOwnerContent,
                 tag: correspondence.sessionCreationTag, metadata, randomBytes,
                 recordAssociationKey: correspondence.recipe.recordAssociationKey,
                 ...(writesSessionSelf ? { selfBirthTarget: { machineId: machine.id, installationId } } : {}),
@@ -198,7 +197,7 @@ export async function createUiPreparedSessionBirthV1(
             const ownerEnvelope = birth.value.ownerMetadata;
             const material = accountMode !== 'e2ee' ? null
                 : ownerEnvelope?.t === 'encrypted' && ownerEnvelope.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
-                    ? accountOwnerContent?.material ?? null
+                    ? accountOwnerContent.material
                     : accountEncryption.identity?.rotatedContentKeyFingerprint ? null
                         : resolveAccountScopedCryptoMaterialFromCredentials(account.credentials);
             const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope: ownerEnvelope, material });
@@ -321,7 +320,7 @@ export async function createUiPreparedSessionBirthV1(
                 return { status: 'outcomeUnknown', localId, code: 'session_input_action_execution_failed' };
             }
         },
-    }).finally(() => accountOwnerContent?.release());
+    }).finally(() => accountOwnerContent.release?.());
     return { type: 'success' as const, sessionId: result.birth.sessionId, executionTarget: input.executionTarget,
         organizationPlacement: correspondence.recipe.organization,
         disposition: result.birth.disposition, initialInput: result.initialInput };

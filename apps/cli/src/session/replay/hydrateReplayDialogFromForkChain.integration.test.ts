@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import nacl from 'tweetnacl';
@@ -89,7 +90,7 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
         metadataLayoutVersion: 1,
         metadata: JSON.stringify({ v: 1, summary: { text: 'Shared Replay title', updatedAt: 5 } }),
         metadataVersion: 0,
-        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret }, ownerMetadata, randomBytes: length => new Uint8Array(length).fill(5) }),
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret }, ownerMetadata, randomBytes: length => new Uint8Array(length).fill(5) }),
         agentState: null,
         agentStateVersion: 0,
         pendingCount: 0,
@@ -364,7 +365,7 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
         id: childSessionId,
         metadataLayoutVersion: 1,
         metadata: JSON.stringify({ v: 1 }),
-        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret }, ownerMetadata, randomBytes: length => new Uint8Array(length).fill(5) }),
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret }, ownerMetadata, randomBytes: length => new Uint8Array(length).fill(5) }),
       }],
       [parentSessionId, {
         ...baseSession,

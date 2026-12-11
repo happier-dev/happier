@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
-import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ProfileRecordV1Schema, sealProfileRecordContentV1, PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -17,7 +17,7 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -90,7 +90,7 @@ it.each([
             settingsReads++;
             authorityAtFirstSettings ??= authorityReads;
             const payload = { version: 1, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-                writeRule: 'predecessor',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 kind: 'account_settings', material, payload: {}, randomBytes: tweetnacl.randomBytes }) } };
             return new Response(new ReadableStream<Uint8Array>({ start(controller) {
                 requested.resolve(undefined);
@@ -98,7 +98,7 @@ it.each([
             } }), { headers: { 'Content-Type': 'application/json' } });
         }
         if (path === PROFILE_ROWS_ROUTE_V1) return Response.json({ status: 'listed', rows: [{ id: record.id, revision: 1,
-            content: sealProfileRecordContentV1({ mode: 'e2ee', material, record }) }], complete: true, nextCursor: null,
+            content: sealProfileRecordContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'e2ee', material, record }) }], complete: true, nextCursor: null,
             diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } });
         if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 1 });
         if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
@@ -175,7 +175,7 @@ it.each((['plain', 'e2ee'] as const).flatMap(mode => (['cold', 'warm'] as const)
         if (path === '/v1/account/entity-rows/remote-hosts') {
             rowRead = true;
             return Response.json({ status: 'present', revision: 1,
-                content: sealRemoteHostCatalogContentV1({ mode, material, record: { v: 1, hosts: [] } }) });
+                content: sealRemoteHostCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode, material, record: { v: 1, hosts: [] } }) });
         }
         return home.request(rawUrl, init);
     });

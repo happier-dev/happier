@@ -4,7 +4,6 @@ import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
-import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
 import { loadXWingDraft11, readXWingDraft11PublicKeyBase64 } from '../crypto/xWingDraft11.js';
 import { AutomationCloudGrowthMediaHandoffSchema, AutomationCloudGrowthMediaKeyHandoffSchema } from '../automations/automationApiV3.js';
 import { hmac } from '@noble/hashes/hmac.js';
@@ -23,7 +22,7 @@ export type ScheduledArtifactMediaHandoff = z.infer<typeof ScheduledArtifactMedi
 export type ScheduledArtifactBinding = ScheduledArtifactKeyHandoff['binding'];
 export type ScheduledMediaWorkerRecipientTag = typeof ENCRYPTED_DATA_KEY_LEGACY_TAG | typeof ENCRYPTED_DATA_KEY_OTHER_TAG;
 export const scheduledMediaWorkerRecipientTag: ScheduledMediaWorkerRecipientTag =
-  pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG;
+  ENCRYPTED_DATA_KEY_OTHER_TAG;
 
 const bindingBytes = (binding: ScheduledArtifactBinding) => new TextEncoder().encode(JSON.stringify([
   'happier/social/scheduled-artifact/v1', binding.requesterAccountId, binding.teamId,

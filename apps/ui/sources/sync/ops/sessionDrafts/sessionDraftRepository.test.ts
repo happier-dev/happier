@@ -1,3 +1,4 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import { describe, expect, it, vi } from 'vitest';
 import type {
     SessionDraftAddressV1,
@@ -204,7 +205,7 @@ describe('sessionDraftRepository', () => {
         const address = { kind: 'newDiscussion' } as const;
         const passage = { ref: { kind: 'doc' as const, artifactId: 'notes', serverId: scope.serverId },
             revision: { headerVersion: 3, bodyVersion: 7 }, range: { start: 8, end: 21 }, quote: 'private quote' };
-        const cipher = createSessionDraftCipher({ accountMode: 'e2ee', accountCryptoMaterial: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('e2ee', { type: 'legacy', secret: new Uint8Array(32).fill(7) }),
             getSessionContext: () => null, randomBytes: length => new Uint8Array(length).fill(9) });
         const remote = createRemote(undefined, address);
         const first = createSessionDraftRepository({ storage: createMemoryStorage(), cipher, transport: remote.transport, syncEnabled: true });
@@ -335,7 +336,7 @@ describe('sessionDraftRepository', () => {
         };
         const storageKey = `session-drafts-repository-v1:${serverAccountScopeKeySuffix(scope)}`;
         storage.set(storageKey, JSON.stringify({ v: 2, replicas: { [oldKey]: oldReplica } }));
-        const cipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => { throw new Error('A retired Session draft must not be opened'); },
             randomBytes: length => new Uint8Array(length) });
         const repository = createSessionDraftRepository({ storage, cipher, syncEnabled: false, randomUUID: () => uuid(4) });
@@ -1523,7 +1524,7 @@ describe('sessionDraftRepository', () => {
     it.each(['clean', 'pending'] as const)('retains Project setup origin added during a synchronized read of a %s draft', async (state) => {
         const address = { kind: 'newSession', draftId: uuid(1012) } as const;
         const storage = createMemoryStorage();
-        const cipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => null, randomBytes: length => new Uint8Array(length) });
         const remote = createRemote(undefined, address);
         const options = { storage, cipher, transport: remote.transport, syncEnabled: true };
@@ -1629,7 +1630,7 @@ describe('sessionDraftRepository', () => {
     it('preserves the immutable create anchor and concrete Account and Session invitations with the same retry IDs after reload', () => {
         const storage = createMemoryStorage();
         const address = { kind: 'newDiscussion' } as const;
-        const cipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => { throw new Error('No Session is required'); }, randomBytes: length => new Uint8Array(length) });
         const repository = createSessionDraftRepository({ storage, syncEnabled: false, cipher });
         repository.writeDiscussionSessionDraft({ scope, address, patch: { text: 'same question', title: 'same title' } });
@@ -2155,7 +2156,7 @@ describe('sessionDraftRepository', () => {
         const address = { kind: 'newSession', draftId: uuid(244) } as const;
         const storage = createMemoryStorage();
         const remote = createRemote(undefined, address);
-        const cipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => null, randomBytes: length => new Uint8Array(length) });
         const options = { storage, transport: remote.transport, cipher, syncEnabled: true,
             randomUUID: (() => { let next = 600; return () => uuid(next++); })(), now: () => 4 };
@@ -3004,7 +3005,7 @@ describe('sessionDraftRepository', () => {
     it('retains local Instructions authored while accepted launch tombstone acknowledgement is in flight', async () => {
         const address = { kind: 'newSession', draftId: uuid(650) } as const;
         const storage = createMemoryStorage();
-        const cipher = createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
             getSessionContext: () => null, randomBytes: length => new Uint8Array(length) });
         const remote = createRemote(undefined, address);
         const tombstoneSubmitted = createDeferred<void>();

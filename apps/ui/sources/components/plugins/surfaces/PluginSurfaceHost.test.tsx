@@ -1,3 +1,5 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { TriageSourcesContributionProtocolV1 } from '@happier-dev/triage-protocol/v1';
 // Resolve the actual lazily consumed document module during collection, not
@@ -2364,9 +2366,9 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
         signingKeyFingerprint: 'fixture-signing', updatedAt: 1,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint),
         recipientEnvelopeReadiness: { status: 'available' } };
-    const settings = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: material.material,
+    const settings = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material: material.material,
         payload: {}, randomBytes: getRandomBytes });
-    const projectRowCipher = createProjectAccountRowCipherV1({ mode: 'e2ee', material: material.material, randomBytes: getRandomBytes });
+    const projectRowCipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: material.material, randomBytes: getRandomBytes });
     const graphKey = { kind: 'relationship-graph' as const };
     const projectRows = ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [{
         key: graphKey, revision: 0, content: projectRowCipher.seal({ key: graphKey, value: { relationships: [] } }),
@@ -18605,7 +18607,7 @@ describe('installed Session widget through the mounted plugin controller', () =>
         // An existing empty Account purpose row is not an unavailable catalog. Serve its real wire codec
         // through the same Home HTTP boundary; the internal catalog loader and missing-selection policy run.
         const emptyPurposes = ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
-            content: sealConnectedAccountCatalogContentV1({ mode: 'plain', material: null,
+            content: sealConnectedAccountCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'plain', material: null,
                 record: emptyConnectedAccountCatalogRecordV1('purposes') }) });
         await pluginSurfaceAccountLifetime.setScope({ serverId: 'server_1', accountId: 'account-a' }, {
             serverIdentityId: 'srv_server_1',

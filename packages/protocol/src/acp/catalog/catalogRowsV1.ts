@@ -1,3 +1,4 @@
+import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { AcpCatalogRecordV1Schema, StoredAcpCatalogRecordV1Schema, StoredAcpCatalogContentV1Schema } from "./catalogSchemasV1.js";
 import type { AcpCatalogRecordV1, AcpCatalogContentV1, StoredAcpCatalogContentV1, AcpCatalogDiagnosticV1, AcpCatalogSnapshotV1 } from "./catalogSchemasV1.js";
@@ -11,7 +12,7 @@ import { StrictJsonValueSchema, sameStrictJsonValue, type JsonValue } from '../.
 import { listSavedSecretReferenceCarrierPathsV1 } from '../../account/settings/savedSecretReferenceV1.js';
 
 import { isAccountScopedBlobCiphertextForKind } from '../../crypto/accountScopedCipherEnvelope.js';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { AcpCatalogSettingsV1StoredSchema } from './settingsV1.js';
 import { listValueRefSavedSecretRefsV1, remapValueRefSavedSecretReferencesV1 } from '../../valueRefs/valueRefV1.js';
 import { appendSavedSecretReferencePathV1 } from '../../account/settings/savedSecretReferenceV1.js';
@@ -47,7 +48,7 @@ export function assertAcpCatalogContentForModeV1(content: Readonly<{ t: 'plain';
 
 export type AcpCatalogMigrationSourceV1 = Readonly<{ content: StoredAcpCatalogContentV1; payload: JsonValue }>;
 type AcpCatalogOpenInputV1 = Readonly<{
-  mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; content: unknown; admission?: 'migration';
+  mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; predecessorHistory?: RecoverySelectedResealHistory | null; content: unknown; admission?: 'migration';
 }>;
 type AcpCatalogOpenResultV1 = Readonly<{ status: 'opened'; record: AcpCatalogRecordV1; migrationSource?: AcpCatalogMigrationSourceV1 }>
   | Readonly<{ status: 'partial'; reason: 'incomplete-inventory'; record: AcpCatalogRecordV1; diagnostics: readonly AcpCatalogDiagnosticV1[] }>
@@ -69,7 +70,7 @@ export function openAcpCatalogContentV1(input: AcpCatalogOpenInputV1): AcpCatalo
   else {
     if (!input.material) return { status: 'unavailable', reason: 'encryption-material-unavailable' };
     raw = openAccountScopedBlobCiphertext({ kind: ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1,
-      material: input.material, ciphertext: content.data.c })?.value;
+      material: input.material, predecessorHistory: input.predecessorHistory, ciphertext: content.data.c })?.value;
   }
   const projection = projectStoredAcpCatalogRecordV1(raw);
   if (projection.status === 'unavailable') return projection;
@@ -144,7 +145,7 @@ function projectStoredAcpCatalogRecordV1(raw: unknown): ReturnType<typeof openAc
 }
 
 export function sealAcpCatalogContentV1(input: Readonly<{
-  record: AcpCatalogRecordV1; mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; randomBytes?: (length: number) => Uint8Array;
+  record: AcpCatalogRecordV1; mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; writePolicy: AdmittedAccountWritePolicy; randomBytes?: (length: number) => Uint8Array;
 }>): AcpCatalogContentV1 {
   const record = AcpCatalogRecordV1Schema.parse(input.record);
   if (input.mode === 'plain') {
@@ -152,13 +153,13 @@ export function sealAcpCatalogContentV1(input: Readonly<{
     return { t: 'plain', v: record };
   }
   if (!input.material) throw new Error('encryption-material-unavailable');
-  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1,
+  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: input.writePolicy, kind: ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1,
     material: input.material, payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }
 
 /** Account conversion reseals complete original JSON; ordinary new writes remain closed above. */
 export function sealAcpCatalogMigrationContentV1(input: Readonly<{
-  source: AcpCatalogMigrationSourceV1; mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null;
+  source: AcpCatalogMigrationSourceV1; mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; writePolicy: AdmittedAccountWritePolicy;
   randomBytes?: (length: number) => Uint8Array;
 }>): StoredAcpCatalogContentV1 {
   const sourceContent = parseAcpCatalogMigrationContentV1(input.source.content);
@@ -175,7 +176,7 @@ export function sealAcpCatalogMigrationContentV1(input: Readonly<{
   } else {
     if (!input.material) throw new Error('encryption-material-unavailable');
     converted = { ...metadata, t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: input.writePolicy,
       kind: ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, material: input.material, payload,
       randomBytes: input.randomBytes ?? tweetnacl.randomBytes,
     }) };

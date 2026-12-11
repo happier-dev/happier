@@ -1,21 +1,19 @@
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import { readHttpStatus } from '@/api/client/httpStatusError';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/utils/logger';
-import { openQualifiedConnectedAccountContentEnvelope, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol';
+import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { createConnectedAccountEstablishedRuntimeOwner, readQualifiedConnectedAccountCredentialMaterial as readCredentialMaterial, type ConnectedAccountEstablishedRuntimeRegistry, type QualifiedConnectedAccountEstablishedRuntimeOwner as PortableEstablishedRuntimeOwner, type QualifiedConnectedAccountScheduledReceipt as PortableScheduledReceipt, type QualifiedConnectedAccountMaterialSnapshot, type QualifiedConnectedAccountScheduledOperationOptions, type QualifiedConnectedAccountEstablishedInvocationBasis, type QualifiedConnectedAccountCredentialMutationPreparationInput, type QualifiedConnectedAccountCredentialReplacementPreparation } from '@happier-dev/cli-common/connectedAccounts';
 import { QualifiedConnectedAccountCredentialConflictError, mutateQualifiedConnectedAccountCredentialHealthV4, readQualifiedConnectedAccountConfigurationV4, readQualifiedConnectedAccountCredentialV4 } from '@/api/client/qualifiedConnectedAccountApi';
-import { requireConnectedAccountCryptoMaterial as requireCryptoMaterial,
-  resolveConnectedAccountCryptoMaterial as resolveCryptoMaterial,
-  sealConnectedAccountCredentialForWrite } from './accountScopedCryptoMaterial';
+import { openConnectedAccountContent, sealConnectedAccountCredentialForWrite } from './accountScopedCryptoMaterial';
 import type { AccountEncryptionModeReadOptions, ConnectedServiceAccountEncryptionMode } from '@/api/client/connectedServiceCredentialApi';
 import type { StoredCredentials } from '@/persistence';
 import type { ConnectedAccountDaemonPersistence } from './ConnectedAccountDaemonRuntime';
 import type { ConnectedAccountConfigurationOwner } from '@happier-dev/cli-common/connectedAccounts';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { QualifiedConnectedAccountRef, QualifiedConnectedAccountCredentialPayloadV1 } from '@happier-dev/protocol';
-import type { QualifiedConnectedAccountCredentialSnapshotV4, QualifiedConnectedAccountConfigurationSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import type { QualifiedConnectedAccountCredentialSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountMaterialError } from './qualifiedConnectedAccountMaterialError';
 import { createAccountSettingsConnectedAccountSecrets } from './qualifiedConnectedAccountDaemonPersistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -29,32 +27,13 @@ type Quota = Awaited<ReturnType<NonNullable<ConnectedAccountRuntime['quota']>>>;
 export type QualifiedConnectedAccountEstablishedRuntimeOwner = PortableEstablishedRuntimeOwner<Quota>;
 export type QualifiedConnectedAccountScheduledReceipt<K extends 'status' | 'quota'> = PortableScheduledReceipt<K, Quota>;
 export type { QualifiedConnectedAccountMaterialSnapshot, QualifiedConnectedAccountScheduledOperationOptions, QualifiedConnectedAccountEstablishedInvocationBasis, QualifiedConnectedAccountCredentialMutationPreparationInput, QualifiedConnectedAccountCredentialReplacementPreparation };
-function openEnvelope(input: Readonly<{
-  kind: 'credential' | 'configuration';
-  accountMode: Exclude<ConnectedServiceAccountEncryptionMode, 'unknown'>;
-  credentials: StoredCredentials;
-  material: AccountScopedCryptoMaterial | null;
-  envelope:
-    | QualifiedConnectedAccountCredentialSnapshotV4['content']
-    | QualifiedConnectedAccountConfigurationSnapshotV4['configurationContent'];
-}>): unknown {
-  const opened = input.accountMode === 'plain'
-    ? openQualifiedConnectedAccountContentEnvelope({
-        kind: input.kind,
-        accountMode: 'plain',
-        envelope: input.envelope,
-      })
-    : openQualifiedConnectedAccountContentEnvelope({
-        kind: input.kind,
-        accountMode: 'e2ee',
-        material: requireCryptoMaterial(input.credentials, input.material),
-        envelope: input.envelope,
-      });
-  if (opened === null) {
+async function openEnvelope(input: Parameters<typeof openConnectedAccountContent>[0]): Promise<unknown> {
+  const opened = await openConnectedAccountContent(input);
+  if (opened.status !== 'opened' || opened.value == null) {
     throw new QualifiedConnectedAccountMaterialError(input.kind === 'credential' ? 'credential_content_unavailable' : 'configuration_content_unavailable',
       `Connected-account ${input.kind} content is unavailable for the current account mode`);
   }
-  return opened;
+  return opened.value;
 }
 
 /** Credential-only read for host consumers that do not need runtime configuration.
@@ -73,6 +52,7 @@ export async function readQualifiedConnectedAccountCredentialMaterial(input: Rea
   credential: QualifiedConnectedAccountCredentialPayloadV1;
   storageMode: 'plain' | 'e2ee';
 }> | null> {
+  const serverBaseUrl = resolveServerHttpBaseUrl();
   return await readCredentialMaterial({
     account: input.account,
     getAccountEncryptionMode: input.getAccountEncryptionMode,
@@ -84,7 +64,7 @@ export async function readQualifiedConnectedAccountCredentialMaterial(input: Rea
     }),
     openCredentialContent: (accountMode, envelope) => openEnvelope({
       kind: 'credential', accountMode, credentials: input.credentials,
-      material: resolveCryptoMaterial(input.credentials), envelope,
+      envelope, signal: input.signal, serverBaseUrl,
     }),
     secrets: input.secrets ?? createAccountSettingsConnectedAccountSecrets({
       expectedScopeKey: resolveAccountSettingsScopeKey(input.credentials),
@@ -127,7 +107,7 @@ export function createQualifiedConnectedAccountEstablishedRuntimeOwner<TRegistry
   }>,
 ): QualifiedConnectedAccountEstablishedRuntimeOwner & Pick<ReturnType<typeof createConnectedAccountEstablishedRuntimeOwner>, 'refreshExportProjection'> {
 
-  const material = resolveCryptoMaterial(params.credentials);
+  const serverBaseUrl = resolveServerHttpBaseUrl();
   const randomBytes = params.randomBytes ?? ((length: number) => new Uint8Array(nodeRandomBytes(length)));
   return createConnectedAccountEstablishedRuntimeOwner<Quota, TRegistry>({
     ...params,
@@ -141,10 +121,10 @@ export function createQualifiedConnectedAccountEstablishedRuntimeOwner<TRegistry
     publishCredentialHealth: input => (params.mutateCredentialHealth ?? mutateQualifiedConnectedAccountCredentialHealthV4)({ ...input, token: params.credentials.token }),
     readCredential: input => (params.readCredential ?? readQualifiedConnectedAccountCredentialV4)({ ...input, token: params.credentials.token }),
     readConfiguration: input => (params.readConfiguration ?? readQualifiedConnectedAccountConfigurationV4)({ ...input, token: params.credentials.token }),
-    openContent: input => openEnvelope({ ...input, credentials: params.credentials, material }),
+    openContent: input => openEnvelope({ ...input, credentials: params.credentials, serverBaseUrl }),
     sealCredentialContent: (accountMode, payload, signal) => accountMode === 'plain'
       ? sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', payload, randomBytes })
-      : sealConnectedAccountCredentialForWrite({ credentials: params.credentials, payload, randomBytes, signal }),
+      : sealConnectedAccountCredentialForWrite({ credentials: params.credentials, serverBaseUrl, payload, randomBytes, signal }),
     observePhase: observeMaterializationPhase,
   });
 }

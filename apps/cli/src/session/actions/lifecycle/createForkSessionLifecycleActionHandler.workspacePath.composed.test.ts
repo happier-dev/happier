@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { AccountSelfProfileV1Schema } from '@happier-dev/protocol/account/profile';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
@@ -51,7 +52,7 @@ describe('fork workspace path through the lifecycle RPC', () => {
       encryption: mode === 'plain' ? null : { type: 'legacy', secret } };
     const parentSessionId = 'c1234567890123456789012345';
     const machineId = 'machine-1';
-    const fields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: mode,
+    const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode,
       metadata: { path: candidatePath, host: 'fixture-host', machineId, flavor: 'claude', approvalProfileId: 'profile:source',
         sessionWorkspaceLocationV1: buildSessionWorkspaceLocationV1({ machineId,
           agentPath: '/agent/project', machinePath: '/host/project' }) }, agentState: null,

@@ -231,10 +231,9 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
         const { createAuthoringMemoryClient } = await import("@/settings/authoringMemory/createAuthoringMemoryClient");
         const memory = await createAuthoringMemoryClient({ credentials: params.credentials, signal: context.signal });
         const row = await memory.read('lastUsedProfile');
-        if (row.status === 'present') LastUsedProfileSchema.parse(memory.open('lastUsedProfile', row.content));
+        if (row.status === 'present') LastUsedProfileSchema.parse(await memory.open('lastUsedProfile', row.content));
         assertCurrent();
-        const result = await memory.mutate('lastUsedProfile', row.status === 'absent' ? 'absent' : row.revision,
-          memory.seal('lastUsedProfile', id));
+        const result = await memory.mutate('lastUsedProfile', row.status === 'absent' ? 'absent' : row.revision, { value: id });
         if (result.status !== 'updated') return { status: 'unavailable', reason: 'authoring_memory_revision_conflict' };
         return { status: 'selected', id };
       },

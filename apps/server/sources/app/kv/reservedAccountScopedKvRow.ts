@@ -3,7 +3,7 @@ import {
     type AccountEncryptionInconsistencyReason,
 } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
-import { readAccountScopedWritePolicyRejectionInTx } from "@/app/encryption/accountScopedWritePolicy";
+import { readAccountScopedTargetWritesRejectionInTx, readAccountScopedWritesRejectionInTx, type AccountScopedWrite } from "@/app/encryption/accountScopedWritePolicy";
 import { transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/prisma";
 import type { AccountChangePublication } from "@/app/changes/markAccountChanged";
@@ -97,8 +97,14 @@ export type ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate = TEnvelope> 
     parseMigrationStoredEnvelope?(value: unknown): TEnvelope | null;
     parseCandidateEnvelope(value: unknown): TCandidate | null;
     assertEnvelopeForMode(envelope: TEnvelope | TCandidate, mode: "plain" | "e2ee"): void;
-    readAccountScopedCiphertext?(envelope: TEnvelope | TCandidate): Parameters<typeof readAccountScopedWritePolicyRejectionInTx>[3] | null;
+    readAccountScopedCiphertext?(envelope: TEnvelope | TCandidate): AccountScopedWrite | null;
 }>;
+
+/** Projects the opaque Account ciphertext from a reserved row's admitted JSON envelope. */
+export function projectEncryptedReservedAccountScopedKvWrite(kind: Exclude<AccountScopedWrite['kind'], 'raw_kv'>) {
+    return (envelope: Readonly<{ t: 'encrypted'; c: string }> | Readonly<{ t: 'plain' }>): AccountScopedWrite | null =>
+        envelope.t === 'encrypted' ? { kind, ciphertext: envelope.c } : null;
+}
 
 type AccountScope =
     | Readonly<{ status: "ready"; mode: "plain" | "e2ee" }>
@@ -601,6 +607,7 @@ async function mutateReservedRows<TEnvelope, TCandidate>(
     const mode = fence.account.currentness.encryptionMode;
 
     const mutations: UserKvMutation[] = [];
+    const accountScopedWrites: AccountScopedWrite[] = [];
     const domains = new Map<string, ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>>();
     for (const candidate of input.mutations) {
         if (domains.has(candidate.physicalKey)) {
@@ -614,9 +621,7 @@ async function mutateReservedRows<TEnvelope, TCandidate>(
             return { status: "account-mode-mismatch" };
         }
         const ciphertext = envelope === null ? null : candidate.domain.readAccountScopedCiphertext?.(envelope);
-        if (ciphertext && await readAccountScopedWritePolicyRejectionInTx(tx, input.accountId, fence, ciphertext)) {
-            return { status: "invalid-stored-content" };
-        }
+        if (ciphertext) accountScopedWrites.push(ciphertext);
         const value = envelope === null ? null : encodeAccountScopedKvJson(envelope);
         if (envelope !== null && value === null) return { status: "invalid-stored-content" };
         mutations.push({
@@ -625,6 +630,10 @@ async function mutateReservedRows<TEnvelope, TCandidate>(
             version: expectedRevision,
             initialVersion: candidate.domain.initialRevision,
         });
+    }
+
+    if (await readAccountScopedWritesRejectionInTx(tx, input.accountId, accountScopedWrites, fence)) {
+        return { status: "invalid-stored-content" };
     }
 
     let application: UserKvMutationApplication;
@@ -722,6 +731,13 @@ export async function migrateReservedAccountScopedKvRowsForAccountModeInTx<TEnve
         return { status: 'migration_incomplete' };
     }
     if (rows.length === 0) return { status: 'applied', rows: [] };
+    const accountScopedWrites = [...items.values()].flatMap(({ envelope }) => {
+        const write = input.domain.readAccountScopedCiphertext?.(envelope);
+        return write ? [write] : [];
+    });
+    if (await readAccountScopedTargetWritesRejectionInTx(tx, input.accountId, input.toMode, accountScopedWrites)) {
+        return { status: 'invalid_content' };
+    }
     const application = await applyUserKvMutationsInTx(tx, { uid: input.accountId }, rows.map(row => {
         const item = items.get(row.physicalKey)!;
         const value = encodeAccountScopedKvJson(item.envelope);

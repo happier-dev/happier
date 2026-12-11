@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -48,7 +49,7 @@ describe('MI-R3 registered Project Open authority/effect boundary', () => {
       requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
     }, requesterAccountProjection: {
       accountId, serverId: 'srv_test_home', accountEncryptionMode: 'plain', projectAccountRowCipher: cipher,
-      resolveProjectTrustRowCipher: async () => createProjectSetupTrustRowCipher({ mode: 'plain', material: null, accountScopedWriteV2At: null }),
+      resolveProjectTrustRowCipher: async () => createProjectSetupTrustRowCipher({ mode: 'plain', material: null, writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }) }),
       resolveMachineContentEncryptionContext: () => ({ encryptionMode: 'plain' as const }),
       isCurrent: async () => true, readArtifact: async () => null,
     }, requesterHttpProjection: {

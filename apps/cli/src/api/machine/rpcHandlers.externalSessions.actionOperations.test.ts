@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createExternalSessionActionOperationOwner, projectExternalSessionActionOperation } from '@/session/actions/externalSessions/actionOperationOwner';
 import { createExternalSessionMaterializeActionExecutor } from '@/session/actions/externalSessions/materializeAction';
 import { createExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
@@ -223,6 +224,7 @@ describe('durable external operations in shared Action Operations', () => {
   it('reads semantic linked status through the same local transport owner', async () => {
     const { hostActionExecutor } = await register();
     const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
       credentials: { token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null },
       accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
       metadata: { machineId: 'machine-1', externalSessionV1: { v: 1, machineId: 'machine-1',
@@ -254,6 +256,7 @@ describe('durable external operations in shared Action Operations', () => {
     const scopeA = { activeServerDir: environment.activeServerDir, accountSubject: 'account-1' };
     await writeExternalSessionOperationRecord(environment.activeServerDir, initial, { accountScope: scopeA });
     const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
       credentials: { token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null },
       accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata: {}, agentState: null,
     });

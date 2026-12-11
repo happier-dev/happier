@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -111,6 +112,7 @@ describe('daemon RPC to protected Session input admission composition', () => {
     });
     if (path === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) return ConnectedAccountCatalogRowReadResponseV1Schema.parse({
       status: 'present', revision: 0, content: sealConnectedAccountCatalogContentV1({
+        writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: null }),
         mode: accountMode, material: accountMode === 'plain' ? null : accountCrypto.material,
         record: emptyConnectedAccountCatalogRecordV1('purposes'),
       }),
@@ -136,6 +138,7 @@ describe('daemon RPC to protected Session input admission composition', () => {
       } };
     }
     if (path === '/v2/account/settings') return { version: 0, content: sealAccountSettingsV2RawContent({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials: accountMode === 'plain' ? { ...credentials, encryption: null } : credentials,
       raw: {}, envelopeKind: accountMode === 'plain' ? 'plain' : 'encrypted',
       randomBytes,

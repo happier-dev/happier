@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
@@ -157,7 +158,7 @@ async function prepareRedeemedSlackChannel(input: Readonly<{
     const material = { type: 'dataKey' as const, machineKey: input.machineKey };
     const settlement = createConnectedAccountCredentialSettlement({
         now: Date.now, resolveAccountMode: async () => 'e2ee', parseConfigurationContent: value => value,
-        seal: (kind, _mode, payload) => sealQualifiedConnectedAccountContentEnvelope({ accountMode: 'e2ee', kind, material, payload,
+        seal: (kind, _mode, payload) => sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountMode: 'e2ee', kind, material, payload,
             randomBytes: tweetnacl.randomBytes }),
         open: (kind, _mode, envelope) => openQualifiedConnectedAccountContentEnvelope({ accountMode: 'e2ee', kind, material, envelope }),
         mutateCredential: async payload => {

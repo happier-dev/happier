@@ -5,6 +5,8 @@ import { projectComparableQuotaContribution } from '@happier-dev/protocol/connec
 import { selectConnectedServiceQuotaMetersForLimitSelection } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 import type { ProviderBrokerQuotaAdmissionResponseV4, ProviderBrokerQuotaProjectionV4, SignedProviderBrokerQuotaRouteGrantV4, WithBrokerQuotaFreshness } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
+import { createProviderAccountUsageRecoveryReader } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { readProviderAccountUsageQuotaV4 } from '@/daemon/connectedServices/accountUsage/readQuota';
 import type { StoredCredentials } from '@/persistence';
@@ -17,7 +19,6 @@ export function createTeamCredentialQuotaContributionReader(input: Readonly<{
     credentials: StoredCredentials;
     admit(authority: SignedProviderBrokerQuotaRouteGrantV4, signal: AbortSignal): Promise<ProviderBrokerQuotaAdmissionResponseV4>;
     readInstallationPrivateKey(): Uint8Array | null;
-    readAccountEncryptionMode(signal: AbortSignal): Promise<'plain' | 'e2ee' | 'unknown'>;
     now?: () => number;
 }>) {
     return async ({ authority, signal }: Readonly<{
@@ -38,8 +39,9 @@ export function createTeamCredentialQuotaContributionReader(input: Readonly<{
             if (!material) return { ok: false, reasonCode: 'quota_unavailable' };
             const decoded = QuotaSources.safeParse(JSON.parse(new TextDecoder().decode(material)));
             if (!decoded.success) return { ok: false, reasonCode: 'quota_unavailable' };
-            const accountMode = await input.readAccountEncryptionMode(signal);
-            if (accountMode !== 'e2ee') return { ok: false, reasonCode: 'quota_unavailable' };
+            const storage = await resolveCliAccountContentStorageContext({ credentials: input.credentials, usage: 'identity', signal });
+            if (storage.mode !== 'e2ee') return { ok: false, reasonCode: 'quota_unavailable' };
+            const recoveryReader = createProviderAccountUsageRecoveryReader(storage.readPredecessorHistory);
             const nowMs = input.now?.() ?? Date.now();
             const readingsBySource = await Promise.all(decoded.data.map(async source => {
                 const group = source.kind === 'connected_pool'
@@ -54,7 +56,8 @@ export function createTeamCredentialQuotaContributionReader(input: Readonly<{
                             bindingKind: 'group_member' as const, groupId: source.target.groupId }] : []);
                 return await Promise.all(usageSources.map(async usageSource => {
                     const result = await readProviderAccountUsageQuotaV4({ source: usageSource }, {
-                        credentials: input.credentials, accountMode, signal, nowMs, includePendingWork: false,
+                        credentials: input.credentials, accountMode: storage.mode, material: storage.material,
+                        recoveryReader, signal, nowMs, includePendingWork: false,
                         ...(source.kind === 'connected_account' ? { expectedCredentialIncarnation: source.credentialIncarnation } : {}),
                     });
                     return result.current ? [{
@@ -62,7 +65,7 @@ export function createTeamCredentialQuotaContributionReader(input: Readonly<{
                         meters: selectConnectedServiceQuotaMetersForLimitSelection(result.current.meters, quotaLimitSelection),
                     }] : [];
                 }));
-            }));
+            })).finally(recoveryReader.dispose);
             signal.throwIfAborted();
             const contribution = projectComparableQuotaContribution(readingsBySource.flat(2), nowMs);
             return contribution.windows.length > 0 ? { ok: true, ...contribution } : { ok: false, reasonCode: 'quota_unavailable' };

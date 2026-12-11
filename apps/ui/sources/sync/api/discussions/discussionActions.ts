@@ -1,6 +1,5 @@
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import type { z } from 'zod/mini';
 import type { DiscussionCreateResultV1, DiscussionReadResultV1 } from '@happier-dev/protocol/discussions/actions';
 import { DocCollaborationActionOutputSchemasV1, deriveDocCommentDiscussionCreationLocalIdV1,
@@ -415,7 +414,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     taskKey = prepared.taskKey;
                     key = prepared.mode === 'plain' ? { mode: 'plain', dataKey: null, dataEncryptionKey: null }
                         : { mode: 'e2ee', dataKey: prepared.dataKey, dataEncryptionKey: prepared.taskKey.wrappedDiscussionKey };
-                } else if (pqcWriterActivationEnabled && account?.accountMode === 'e2ee') {
+                } else if (account?.accountMode === 'e2ee') {
                     const recipient = await readAccountResourceSealRecipient({ request: options.request,
                         homeId: options.serverIdentityId, accountId: options.scope.accountId, signal, assertCurrent,
                         readLocalXWingPublicKey: async () => await account.encryption?.readOwnAccountXWingPublicKey() });
@@ -609,15 +608,6 @@ export async function executeDiscussionActionInAccountContext(account: LazyActio
         resolveCreationCrypto: async () => {
             const { accountMode, encryption } = await account.resolveAccountEncryption();
             let ownerContentPublicKeyFingerprint: string | undefined;
-            if (accountMode === 'e2ee' && !pqcWriterActivationEnabled) {
-                const { createAccountScopedCryptoMaterialSnapshotV1 } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
-                const { resolveAccountScopedCryptoMaterialFromCredentials } = await import('@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials');
-                const { decodeBase64 } = await import('@/encryption/base64');
-                const { isDataKeyAuthCredentials } = await import('@/auth/storage/tokenStorage');
-                ownerContentPublicKeyFingerprint = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-                    material: resolveAccountScopedCryptoMaterialFromCredentials(account.credentials),
-                    ...(isDataKeyAuthCredentials(account.credentials) ? { dataKeyPublicKey: decodeBase64(account.credentials.encryption.publicKey, 'base64') } : {}) }).contentPublicKeyFingerprint;
-            }
             account.assertCurrent();
             return { accountMode, encryption, ownerContentPublicKeyFingerprint };
         } })(args);

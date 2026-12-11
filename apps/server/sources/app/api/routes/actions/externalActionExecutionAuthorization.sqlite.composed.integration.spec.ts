@@ -405,10 +405,6 @@ type TestAdmittedRequester = Readonly<{
 }>;
 
 const restrictedGrantWriter = vi.hoisted(() => ({ enabled: false }));
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', async importOriginal => {
-    const build = await importOriginal<typeof import('@happier-dev/protocol/crypto/pqcWriterActivation')>();
-    return { get pqcWriterActivationEnabled() { return restrictedGrantWriter.enabled || build.pqcWriterActivationEnabled; } };
-});
 
 describe("external Action execution authorization", () => {
     let harness: LightSqliteHarness;
@@ -879,7 +875,7 @@ describe("external Action execution authorization", () => {
             { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: null };
         const metadata = createTestMetadata({ machineId: fixture.machine.id, path: '/repo' });
-        const fields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+        const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
             storedContentMode: 'plain', metadata, agentState: null });
         const session = await db.session.create({ data: { accountId: requester, tag: crypto.randomUUID(),
             encryptionMode: 'plain', metadataLayoutVersion: fields.metadataLayoutVersion,
@@ -2263,7 +2259,7 @@ describe("external Action execution authorization", () => {
             dataEncryptionKey: fixture.machine.dataEncryptionKey,
         } });
         const sessionOn = async (machineId: string) => {
-            const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: { token: device, encryption: null },
+            const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token: device, encryption: null },
                 accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata: createTestMetadata({ machineId }), agentState: null });
             return await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
                 encryptionMode: 'plain', metadataLayoutVersion: fields.metadataLayoutVersion,
@@ -5373,24 +5369,29 @@ describe("external Action execution authorization", () => {
             // unchanged terminal root, so it reads the requester's own preferences.
             const opensShell = actionId === 'machines.terminal.open' || actionId === 'machines.terminal.restart';
             const configBody = WorkspaceExecutionConfigReadRequestV1Schema.parse({ address: { serverId: homeId, refId: ref.id } });
-            const readMode = async () => {
-                const path = '/v1/account/encryption';
+            const readEncryptionState = async (path: string) => {
                 return await app.inject({ method: 'GET', url: path, headers: machineHeaders({ authorizationToken: authorization.token,
                     effectActionId: actionId, method: 'GET', path, body: undefined, privateKey: fixture.keyPair.secretKey }) });
             };
             if (actionId.startsWith('machines.terminal.') && !opensShell) {
-                expect.soft((await readMode()).statusCode, 'a root that opens no shell reads no preferences').toBe(401);
+                expect.soft((await readEncryptionState('/v1/account/encryption')).statusCode).toBe(401);
+                expect.soft((await readEncryptionState('/v1/account/encryption/currentness')).statusCode).toBe(401);
                 expect.soft((await send('/v1/projects/execution/config/read', configBody)).statusCode).toBe(401);
             }
             if (actionId === 'projects.script.run' || actionId === 'projects.compute.exec' || actionId === 'localServices.launcher.start'
                 || actionId === 'localServices.actions.restartManaged' || actionId === 'approval.request.decide' || opensShell) {
-                const mode = await readMode();
+                const mode = await readEncryptionState('/v1/account/encryption');
                 expect.soft(mode.statusCode, mode.body).toBe(200);
+                const currentness = await readEncryptionState('/v1/account/encryption/currentness');
+                expect.soft(currentness.statusCode, currentness.body).toBe(200);
                 const config = await send('/v1/projects/execution/config/read', configBody);
                 expect.soft(config.statusCode, config.body).toBe(200);
                 if (config.statusCode === 200) expect(WorkspaceExecutionConfigReadResponseV1Schema.parse(config.json())).toEqual({ status: 'absent' });
                 expect((await send('/v1/projects/execution/config/mutate', { ...configBody, expectedRevision: 'absent', content: null })).statusCode).toBe(401);
-                if (opensShell) expect.soft((await send('/v1/projects/execution/config/read?unbound=1', configBody)).statusCode).toBe(401);
+                if (opensShell) {
+                    expect.soft((await send('/v1/projects/execution/config/read?unbound=1', configBody)).statusCode).toBe(401);
+                    expect.soft((await readEncryptionState('/v1/account/encryption/currentness?unbound=1')).statusCode).toBe(401);
+                }
                 if (actionId === 'approval.request.decide' || opensShell) {
                     // Replay keeps the decision root, and a package_script spends the
                     // terminal root; the real preparation reader must spend that root.
@@ -5812,7 +5813,7 @@ describe("external Action execution authorization", () => {
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey, active: true,
             installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(workerKeys.publicKey) } });
         await db.machine.update({ where: { id: fixture.machine.id }, data: { active: true } });
-        const metadata = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+        const metadata = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
             storedContentMode: 'plain', metadata: createTestMetadata({ machineId: worker.id }), agentState: null });
         const member = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
             encryptionMode: 'plain', active: true, metadataLayoutVersion: metadata.metadataLayoutVersion,
@@ -7690,7 +7691,7 @@ describe("external Action execution authorization", () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: null };
-        const fields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+        const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
             storedContentMode: 'plain', metadata: createTestMetadata({ machineId: fixture.machine.id }), agentState: null });
         const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
             encryptionMode: 'plain', metadataLayoutVersion: fields.metadataLayoutVersion,
@@ -7738,7 +7739,7 @@ describe("external Action execution authorization", () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: null };
-        const metadataFields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+        const metadataFields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
             storedContentMode: 'plain', metadata: createTestMetadata({ machineId: fixture.machine.id }), agentState: null });
         const session = await db.session.create({ data: { accountId: fixture.account.id,
             tag: crypto.randomUUID(), encryptionMode: 'plain',
@@ -7890,7 +7891,7 @@ describe("external Action execution authorization", () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: null };
-        const fields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+        const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
             storedContentMode: 'plain', metadata: createTestMetadata({ machineId: fixture.machine.id }), agentState: null });
         const session = await db.session.create({ data: { accountId: fixture.account.id,
             tag: crypto.randomUUID(), active: true, encryptionMode: 'plain', metadataLayoutVersion: fields.metadataLayoutVersion,
@@ -8374,7 +8375,7 @@ describe("external Action execution authorization", () => {
         const ruleId = 'private-project';
         const definition = SessionFollowRuleDefinitionV1Schema.parse({ v: 1, enabled: true,
             filter: normalizeSessionListFilterV1(), policy: { preset: 'important' } });
-        const content = sealSessionFollowRuleContentV1({ ruleId, receiver, definition, mode: 'plain', material: null });
+        const content = sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), ruleId, receiver, definition, mode: 'plain', material: null });
         const source = { kind: 'rule', ruleId } as const;
         const path = `/v2/account/session-follow-rules/${ruleId}`;
         try {
@@ -8496,7 +8497,7 @@ describe("external Action execution authorization", () => {
             rootPath: '/fresh-project', projectKey: crypto.randomUUID(), createdAtMs: 1 };
         const nativeRequest = { tool: 'Bash', kind: 'permission' as const, turnId: 'pending-native-turn',
             arguments: { command: 'git status --short --untracked-files=all' }, createdAt: 1 };
-        const fields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+        const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
             storedContentMode: 'plain', metadata: createTestMetadata({ machineId: ref.machineId, path: ref.rootPath,
                 workspaceId: ref.id, projectId: ref.projectKey }), agentState: { requests: { 'pending-native-call': nativeRequest } } });
         const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
@@ -8588,7 +8589,7 @@ describe("external Action execution authorization", () => {
                 acceptedWorkspace: { checkout: { serverId: homeId, workspaceId: ref.id, machineId: ref.machineId, rootPath: ref.rootPath } } } });
             expect(reads).toEqual([{ path: '/v1/account/project-rows/list', status: 200 }]);
             // Older path-associated Sessions use the same signed Project context read.
-            const pathFields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+            const pathFields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
                 storedContentMode: 'plain', metadata: createTestMetadata({ machineId: ref.machineId, path: ref.rootPath,
                     projectId: ref.projectKey }), agentState: null });
             await db.session.update({ where: { id: session.id }, data: {
@@ -11838,7 +11839,7 @@ describe("external Action execution authorization", () => {
             const rows = await app.inject({ method: 'POST', url: '/v1/account/project-rows/mutate',
                 headers: { authorization: `Bearer ${token}`, ...currentAccountStoredContentCompatibilityHeaders },
                 payload: { mutations: rowPayloads.map(payload => ({ key: payload.key, expectedRevision: 'absent', content: material
-                    ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'project_account_row', payload, material, randomBytes: tweetnacl.randomBytes }) }
+                    ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'project_account_row', payload, material, randomBytes: tweetnacl.randomBytes }) }
                     : { t: 'plain', v: payload } })), expectedRefs: [], topologyChange: true } });
             expect(rows.statusCode, rows.body).toBe(200);
             expect(rows.json()).toMatchObject({ status: 'updated' });
@@ -17548,7 +17549,7 @@ describe("external Action execution authorization", () => {
         // The host retains requester custody, but preparation must spend the captured root rather than its ambient bearer.
         const credentials = { token: await auth.createToken(fixture.account.id, undefined,
             { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }), encryption: null } as const;
-        const fields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+        const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
             storedContentMode: 'plain', metadata: createTestMetadata({ machineId: fixture.machine.id }), agentState: null });
         const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(), active: true,
             encryptionMode: 'plain', metadataLayoutVersion: fields.metadataLayoutVersion,
@@ -18136,7 +18137,7 @@ describe("external Action execution authorization", () => {
             launch: { provider: { pluginId: 'happier.lima', localId: 'lima' }, schemaVersion: 1, name: 'History guest', choices: {} },
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
         } });
-        const fields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+        const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
             storedContentMode: 'plain', metadata: createTestMetadata({ machineId, path: directory }), agentState: null });
         const session = await db.session.create({ data: { accountId, tag: crypto.randomUUID(), encryptionMode: 'plain',
             metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,

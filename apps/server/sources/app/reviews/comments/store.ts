@@ -20,6 +20,7 @@ import {
 import {
     acquireAccountEncryptionTransitionFenceInTx,
 } from "@/app/encryption/accountEncryptionTransition";
+import { areAccountScopedWritesAllowedForFence, type AccountScopedWrite } from "@/app/encryption/accountScopedWritePolicy";
 import { db } from "@/storage/db";
 import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -538,7 +539,7 @@ async function assertReviewCommentAccountWriteCurrentnessInTx(
         accountVersion?: number;
         accountEncryptionCurrentness?: AccountEncryptionCurrentness;
     }>,
-): Promise<void> {
+) {
     const fence = await acquireAccountEncryptionTransitionFenceInTx(
         tx,
         params.accountId, "content",
@@ -561,6 +562,7 @@ async function assertReviewCommentAccountWriteCurrentnessInTx(
             "Review-comment Account encryption state changed before persistence",
         );
     }
+    return fence;
 }
 
 function parseStoredEnvelope(value: unknown, fieldName: string): StoredJsonContentEnvelope {
@@ -1385,7 +1387,23 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
         }
         const failures = new Map<ReviewCommentCanonicalCommitParams, ReviewCommentOperationError>();
         for (const { admission, items } of admissions.values()) {
-            try { await assertReviewCommentAccountWriteCurrentnessInTx(tx, admission); }
+            try {
+                const fence = await assertReviewCommentAccountWriteCurrentnessInTx(tx, admission);
+                for (const item of items) {
+                    if (item.comment.reviewId) continue;
+                    const writes: AccountScopedWrite[] = [];
+                    if (item.sensitiveEnvelope.t === "encrypted") {
+                        writes.push({ kind: "review_comment_sensitive", ciphertext: item.sensitiveEnvelope.c });
+                    }
+                    if (item.eventEnvelope?.t === "encrypted") {
+                        writes.push({ kind: "review_comment_event_sensitive", ciphertext: item.eventEnvelope.c });
+                    }
+                    if (!areAccountScopedWritesAllowedForFence(tx, admission.accountId, fence, writes)) {
+                        failures.set(item, new ReviewCommentOperationError("review_comment_encryption_mode_mismatch",
+                            "Review comment ciphertext does not match the Account write policy"));
+                    }
+                }
+            }
             catch (error) {
                 if (!(error instanceof ReviewCommentOperationError)) throw error;
                 for (const item of items) failures.set(item, error);
@@ -1710,12 +1728,13 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
                     throw new ReviewCommentOperationError("review_comment_encryption_mode_mismatch",
                         "Publication Account encryption state changed before persistence");
                 }
+                return fence;
             };
             const resolveInTx = async (tx: Tx, options: Readonly<{
                 settlement: ReviewCommentStorePublicationClaimParams["settlement"];
                 allowNew: boolean;
             }>): Promise<ReviewCommentStorePublicationClaimResult> => {
-                await assertPublicationAccountCurrent(tx);
+                const fence = await assertPublicationAccountCurrent(tx);
                 const rows = await tx.$queryRaw<Array<{
                     publication_correlation_id: string;
                     target_json: string;
@@ -1790,6 +1809,15 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
                             "review_comment_idempotency_conflict",
                             "The publication completion belongs to a stale dispatch",
                         );
+                    }
+                    const { entries, verdict } = options.settlement.result;
+                    const contents = entries.map(entry => entry.outcome.content);
+                    if (!("kind" in verdict)) contents.push(verdict.outcome.content);
+                    const writes = contents.flatMap((content): AccountScopedWrite[] => content?.t === "encrypted"
+                        ? [{ kind: "review_comment_sensitive", ciphertext: content.c }] : []);
+                    if (!areAccountScopedWritesAllowedForFence(tx, params.accountId, fence, writes)) {
+                        throw new ReviewCommentOperationError("review_comment_encryption_mode_mismatch",
+                            "Publication ciphertext does not match the Account write policy");
                     }
                     const lifecycle: ReviewCommentStoredPublicationLifecycle = {
                         dispatchToken: mayRelease

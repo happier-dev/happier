@@ -4,7 +4,7 @@ import tweetnacl from "tweetnacl";
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
-import { deriveAccountMachineKeyFromRecoverySecret } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { createConnectedAccountEstablishedRuntimeOwner, type QualifiedConnectedAccountMaterialSnapshot,
     type ConnectedAccountEstablishedRuntimeRegistry, type ConnectedAccountEstablishedReadScope } from "@happier-dev/cli-common/connectedAccounts";
 import { PluginConnectedAccountDescriptorContributionV2Schema } from "@happier-dev/protocol/connect/plugin-connected-account-authentication-v2";
@@ -224,7 +224,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         let revision: string | null = null;
         const cryptoMaterial = identities[0]!.encryption;
         async function writeSource(value: string) {
-            const content = sealQualifiedConnectedAccountContentEnvelope({ kind: "credential", accountMode: "e2ee",
+            const content = sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), kind: "credential", accountMode: "e2ee",
                 material: cryptoMaterial, payload: { v: 1, values: { token: value } },
                 randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) });
             const result = await mutateQualifiedConnectedServiceCredential({ accountId: custodian.id, ref: account,
@@ -344,7 +344,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                 },
                 configuration: { read: async () => null, secrets: { admit: async () => {}, has: async () => false, read: async () => null } },
                 openContent: ({ kind, envelope }) => openQualifiedConnectedAccountContentEnvelope({ kind, envelope, accountMode: "e2ee", material: cryptoMaterial }),
-                sealCredentialContent: (_mode, payload) => sealQualifiedConnectedAccountContentEnvelope({ kind: "credential", accountMode: "e2ee",
+                sealCredentialContent: (_mode, payload) => sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), kind: "credential", accountMode: "e2ee",
                     material: cryptoMaterial, payload, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }),
             });
             for (const value of ["initial", "rotated"]) {

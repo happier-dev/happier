@@ -1,3 +1,5 @@
+import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it } from 'vitest';
 import {
   AccountEncryptionMigrateSessionDraftsDirectiveSchema} from '@happier-dev/protocol/account/encryptionMigrate';
@@ -38,21 +40,21 @@ describe('buildAccountEncryptionSessionDraftsDirective', () => {
     const document = ProjectOpenDraftDocumentV2Schema.parse({ v: 2, target: { kind: 'projectOpen' }, selection: field(input),
       uncertainInputs: field([input]), result: field({ kind: 'outcomeUnknown' }), retiredAttempt: field(null) });
     const directive = buildAccountEncryptionSessionDraftsDirective({ candidates: [{ address, baseRevision: 5, document }],
-      target: mode === 'plain' ? { mode } : { mode, material, randomBytes } });
+      target: mode === 'plain' ? { mode } : { mode, material, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), randomBytes } });
     expect(directive).toMatchObject({ v: 2, items: [{ address }] });
-    const cipher = createSessionDraftCipher({ accountMode: mode, accountCryptoMaterial: mode === 'plain' ? null : material,
+    const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture(mode, material),
       randomBytes, getSessionContext: () => { throw new Error('Open cannot use Session keys'); } });
     await expect(cipher.open(address, directive!.items[0]!.content)).resolves.toEqual(document);
   });
   it.each(['plain', 'e2ee'] as const)('preserves successor intent through the migration wire and real Account cipher (%s)', async (mode) => {
     const directive = buildAccountEncryptionSessionDraftsDirective({
       candidates: [{ address, baseRevision: 5, document }],
-      target: mode === 'plain' ? { mode } : { mode, material, randomBytes },
+      target: mode === 'plain' ? { mode } : { mode, material, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), randomBytes },
     });
     expect(directive).toMatchObject({ v: 2, items: [{ address, expectedRevision: 5 }] });
     const parsed = AccountEncryptionMigrateSessionDraftsDirectiveSchema.parse(directive);
     const cipher = createSessionDraftCipher({
-      accountMode: mode, accountCryptoMaterial: mode === 'plain' ? null : material,
+      accountStorage: createSessionDraftAccountStorageFixture(mode, material),
       randomBytes, getSessionContext: () => { throw new Error('New-session drafts must use Account encryption'); },
     });
     await expect(cipher.open(address, parsed.items[0]!.content)).resolves.toEqual(document);

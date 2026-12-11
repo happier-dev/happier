@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
   createSessionOwnerMetadataV1,
   projectSessionSharedMetadataV1,
@@ -91,6 +92,7 @@ function displayCryptoAdapter() {
   return {
     encryptPayload: async (payload: unknown) => JSON.stringify(payload),
     encodeOwnerMetadata: (ownerMetadata: SessionOwnerMetadataV1) => sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: displayAccountMaterial, ownerMetadata, randomBytes,
     }),
     encodeSharedDisplay: (display: SessionSharedDisplayV1) => {
@@ -99,7 +101,7 @@ function displayCryptoAdapter() {
       return sealed.envelope;
     },
     encodeOwnerDisplay: (display: SessionOwnerDisplayV1) => {
-      const sealed = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', display,
+      const sealed = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountMode: 'e2ee', display,
         material: displayAccountMaterial, randomBytes });
       if (!sealed.ok) throw new Error(sealed.reason);
       return sealed.envelope;

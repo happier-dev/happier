@@ -1,3 +1,4 @@
+import { decryptSecretValueForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import { REMOTE_HOST_ROWS_ROUTE_V1, RemoteHostCatalogRecordV1Schema, RemoteHostCatalogRowReadResponseV1Schema, loadRemoteHostCatalogV1,
     RemoteHostCatalogRowMutationV1Schema, RemoteHostCatalogRowMutationResponseV1Schema, sealRemoteHostCatalogContentV1,
@@ -10,17 +11,16 @@ import type { LegacyRemoteHostRecordV1 } from '@happier-dev/protocol/remoteHosts
 import { readRetainedRemoteHostCatalogV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { loadRemoteHostCatalogProjectionV1, type RemoteHostRetainedSourceV1 } from '@happier-dev/protocol/remoteHosts/remoteHostCatalogV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy, ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ServerFetch } from '@/sync/http/client';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { withProfileAccount, type ProfileAccountContext } from './apiProfileCatalog';
-import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { classifyAccountStorageReadFailure, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { captureSavedSecretReferenceRevisionsInContext, readSavedSecretCatalogInContext, readSavedSecretReferenceInContext,
     type SavedSecretReferenceRevisionProof } from './apiSavedSecretCatalog';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
-import { decryptSecretValueWithKeys, deriveSettingsSecretsKeySet } from '@/sync/encryption/secretSettings';
+import { decryptSecretValueWithKeys } from '@/sync/encryption/secretSettings';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
 import { randomUUID } from '@/platform/randomUUID';
 import { SavedSecretCatalogReferenceCensusV1Schema, type SavedSecretCatalogReferenceCensusV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -61,11 +61,11 @@ export function readRemoteHostCatalogRowInContext(context: Pick<ProfileAccountCo
 }
 
 async function admit<T>(context: RemoteHostAccountContext, usage: 'identity' | 'fresh-authority',
-    operation: (mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null) => Promise<T>): Promise<T> {
+    operation: (mode: 'plain' | 'e2ee', material: AccountScopedContentCryptoMaterial | null, writePolicy: AdmittedAccountWritePolicy, readPredecessorHistory?: ReadAccountScopedPredecessorHistory) => Promise<T>): Promise<T> {
     const { encryption } = await context.resolveAccountEncryption();
-    const storage = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request, usage });
+    const storage = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request, serverId: context.serverId, usage });
     context.assertCurrent();
-    return operation(storage.mode, storage.mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials));
+    return operation(storage.mode, storage.material, storage.writePolicy, storage.mode === 'e2ee' ? storage.readPredecessorHistory : undefined);
 }
 function failure(error: unknown, signal?: AbortSignal): RemoteHostCatalogSnapshotV1 {
     return { status: 'unavailable', reason: classifyAccountStorageReadFailure(error, signal) };
@@ -73,37 +73,37 @@ function failure(error: unknown, signal?: AbortSignal): RemoteHostCatalogSnapsho
 
 /** Complete opened destination census; absence never consults retired Settings. */
 async function readAdmittedRemoteHostCatalog(context: RemoteHostAccountContext, mode: 'plain' | 'e2ee',
-    material: AccountScopedCryptoMaterial | null, signal?: AbortSignal): Promise<RemoteHostCatalogSnapshotV1> {
-    const catalog = await loadRemoteHostCatalogV1({ mode, material, signal,
+    material: AccountScopedContentCryptoMaterial | null, readPredecessorHistory: ReadAccountScopedPredecessorHistory | undefined, signal?: AbortSignal): Promise<RemoteHostCatalogSnapshotV1> {
+    const catalog = await loadRemoteHostCatalogV1({ mode, material, readPredecessorHistory, signal,
         readRow: () => readRemoteHostCatalogRow({ request: context.request, isCurrent: () => {
             try { context.assertCurrent(); return true; } catch { return false; }
         } }, signal) });
     const { encryption } = await context.resolveAccountEncryption();
-    const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
+    const current = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request, serverId: context.serverId, usage: 'identity' });
     context.assertCurrent();
     return current.mode === mode ? catalog : { status: 'unavailable', reason: 'account-mode-mismatch' };
 }
 export async function readRemoteHostCatalogInContext(context: RemoteHostAccountContext,
     signal?: AbortSignal): Promise<RemoteHostCatalogSnapshotV1> {
-    try { return await admit(context, 'identity', (mode, material) => readAdmittedRemoteHostCatalog(context, mode, material, signal)); }
+    try { return await admit(context, 'identity', (mode, material, _writePolicy, readPredecessorHistory) => readAdmittedRemoteHostCatalog(context, mode, material, readPredecessorHistory, signal)); }
     catch (error) { return failure(error, signal); }
 }
 export async function readRemoteHostCatalog(scope: ServerAccountScope, signal?: AbortSignal): Promise<RemoteHostCatalogSnapshotV1> {
     try { return await withProfileAccount(scope, signal,
-        (context, mode, material) => readAdmittedRemoteHostCatalog(context, mode, material, signal), 'identity'); }
+        (context, mode, material, _writePolicy, readPredecessorHistory) => readAdmittedRemoteHostCatalog(context, mode, material, readPredecessorHistory, signal), 'identity'); }
     catch (error) { return failure(error, signal); }
 }
 
 /** Current-row operations need cutover only when there is no destination yet. */
 async function readCapturedRemoteHostCatalogForOperation(context: RemoteHostAccountContext, mode: 'plain' | 'e2ee',
-    material: AccountScopedCryptoMaterial | null, signal?: AbortSignal): Promise<RemoteHostCatalogSnapshotV1> {
-    const destination = await readAdmittedRemoteHostCatalog(context, mode, material, signal);
+    material: AccountScopedContentCryptoMaterial | null, writePolicy: AdmittedAccountWritePolicy, readPredecessorHistory: ReadAccountScopedPredecessorHistory | undefined, signal?: AbortSignal): Promise<RemoteHostCatalogSnapshotV1> {
+    const destination = await readAdmittedRemoteHostCatalog(context, mode, material, readPredecessorHistory, signal);
     return destination.status === 'ready' && destination.revision === 'absent'
-        ? readCapturedRemoteHostCatalogProjection(context, mode, material, signal) : destination;
+        ? readCapturedRemoteHostCatalogProjection(context, mode, material, writePolicy, readPredecessorHistory, signal) : destination;
 }
 export async function readRemoteHostCatalogForOperationInContext(context: RemoteHostAccountContext,
     signal?: AbortSignal): Promise<RemoteHostCatalogSnapshotV1> {
-    try { return await admit(context, 'fresh-authority', (mode, material) => readCapturedRemoteHostCatalogForOperation(context, mode, material, signal)); }
+    try { return await admit(context, 'fresh-authority', (mode, material, writePolicy, readPredecessorHistory) => readCapturedRemoteHostCatalogForOperation(context, mode, material, writePolicy, readPredecessorHistory, signal)); }
     catch (error) { return failure(error, signal); }
 }
 
@@ -111,20 +111,20 @@ export async function readRemoteHostCatalogForOperationInContext(context: Remote
 export async function readRemoteHostCatalogProjection(scope: ServerAccountScope, signal?: AbortSignal,
     publication?: Readonly<{ onReady?(catalog: RemoteHostCatalogSnapshotV1, current: () => boolean): void; hasPendingCleanup?(): boolean }>): Promise<RemoteHostCatalogSnapshotV1> {
     try {
-        return await withProfileAccount(scope, signal, (context, mode, material) => readCapturedRemoteHostCatalogProjection(context, mode, material, signal, publication));
+        return await withProfileAccount(scope, signal, (context, mode, material, writePolicy, readPredecessorHistory) => readCapturedRemoteHostCatalogProjection(context, mode, material, writePolicy, readPredecessorHistory, signal, publication));
     } catch (error) { return failure(error, signal); }
 }
 export async function readRemoteHostCatalogProjectionInContext(context: RemoteHostAccountContext, signal?: AbortSignal,
     publication?: Readonly<{ onReady?(catalog: RemoteHostCatalogSnapshotV1, current: () => boolean): void; hasPendingCleanup?(): boolean }>): Promise<RemoteHostCatalogSnapshotV1> {
-    try { return await admit(context, 'fresh-authority', (mode, material) => readCapturedRemoteHostCatalogProjection(context, mode, material, signal, publication)); }
+    try { return await admit(context, 'fresh-authority', (mode, material, writePolicy, readPredecessorHistory) => readCapturedRemoteHostCatalogProjection(context, mode, material, writePolicy, readPredecessorHistory, signal, publication)); }
     catch (error) { return failure(error, signal); }
 }
 async function readCapturedRemoteHostCatalogProjection(context: RemoteHostAccountContext, mode: 'plain' | 'e2ee',
-    material: AccountScopedCryptoMaterial | null, signal?: AbortSignal,
+    material: AccountScopedContentCryptoMaterial | null, writePolicy: AdmittedAccountWritePolicy, readPredecessorHistory: ReadAccountScopedPredecessorHistory | undefined, signal?: AbortSignal,
     publication?: Readonly<{ onReady?(catalog: RemoteHostCatalogSnapshotV1, current: () => boolean): void; hasPendingCleanup?(): boolean }>): Promise<RemoteHostCatalogSnapshotV1> {
     const assertModeCurrent = async () => {
         const { encryption } = await context.resolveAccountEncryption();
-        const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
+        const current = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request, serverId: context.serverId, usage: 'identity' });
         context.assertCurrent();
         if (current.mode !== mode) throw new RemoteHostCatalogOperationError('account-mode-mismatch');
     };
@@ -134,7 +134,7 @@ async function readCapturedRemoteHostCatalogProjection(context: RemoteHostAccoun
         context.assertCurrent();
         return { version: baseline.version, raw: baseline.raw ?? {} };
     };
-    return loadRemoteHostCatalogProjectionV1({ mode, material, signal, assertCurrent: context.assertCurrent,
+    return loadRemoteHostCatalogProjectionV1({ mode, material, writePolicy, readPredecessorHistory, signal, assertCurrent: context.assertCurrent,
         hasPendingCleanup: publication?.hasPendingCleanup,
         ...(publication?.onReady && !isLaunchUsable() ? { beforeMaintenance: whenLaunchUsable } : {}),
         readRow: () => readRemoteHostCatalogRowInContext(context, signal), readSource,
@@ -149,7 +149,7 @@ async function readCapturedRemoteHostCatalogProjection(context: RemoteHostAccoun
                     const next = { ...host, ssh: { ...ssh, passwordSecretRef: null as string | null, identityPrivateKeySecretRef: null as string | null } };
                     for (const [slot, raw] of [['password', passwordEnc], ['identityPrivateKey', identityPrivateKeyEnc]] as const) {
                         if (!raw) continue;
-                        const value = decryptSecretValueWithKeys(raw, material ? deriveSettingsSecretsKeySet(material).readKeys : []);
+                        const value = material ? decryptSecretValueForAccount(raw, material) : decryptSecretValueWithKeys(raw, []);
                         if (value === null) throw new RemoteHostCatalogOperationError('encryption-material-unavailable');
                         const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: context.accountId,
                             source: { kind: 'remote-host-ssh-credential', hostId: host.id, slot } });
@@ -226,7 +226,7 @@ async function readCapturedRemoteHostCatalogProjection(context: RemoteHostAccoun
     });
 }
 
-async function retainedHostMatches(context: RemoteHostAccountContext, material: AccountScopedCryptoMaterial | null,
+async function retainedHostMatches(context: RemoteHostAccountContext, material: AccountScopedContentCryptoMaterial | null,
     old: LegacyRemoteHostRecordV1, host: RemoteHostRecordV1, signal?: AbortSignal): Promise<boolean> {
     const { passwordEnc, identityPrivateKeyEnc, ...oldSsh } = old.ssh;
     const { passwordSecretRef, identityPrivateKeySecretRef, ...ssh } = host.ssh;
@@ -234,7 +234,7 @@ async function retainedHostMatches(context: RemoteHostAccountContext, material: 
     for (const [raw, ref] of [[passwordEnc, passwordSecretRef], [identityPrivateKeyEnc, identityPrivateKeySecretRef]] as const) {
         if (!raw) { if (ref) return false; continue; }
         if (!ref) return false;
-        const value = decryptSecretValueWithKeys(raw, material ? deriveSettingsSecretsKeySet(material).readKeys : []);
+        const value = material ? decryptSecretValueForAccount(raw, material) : decryptSecretValueWithKeys(raw, []);
         const current = await readSavedSecretReferenceInContext(context, ref, signal);
         context.assertCurrent();
         if (value === null || !current.ok || value !== current.value) return false;
@@ -328,7 +328,7 @@ export async function prepareRemoteHostCatalogMutationInContext(context: RemoteH
     savedSecretRevisions?: readonly SavedSecretReferenceRevisionProof[];
     pendingResourceIds?: readonly string[];
 }>, signal?: AbortSignal): Promise<RemoteHostCatalogRowMutationV1> {
-    return admit(context, 'fresh-authority', async (mode, material) => {
+    return admit(context, 'fresh-authority', async (mode, material, writePolicy) => {
         signal?.throwIfAborted();
         if (input.expectedMode !== undefined && input.expectedMode !== mode) {
             throw new RemoteHostCatalogOperationError('account-mode-mismatch');
@@ -345,7 +345,7 @@ export async function prepareRemoteHostCatalogMutationInContext(context: RemoteH
             referencedSavedSecretRevisions: proofs.savedSecretRevisions.map(proof => ({
                 resourceId: proof.resourceId, revision: proof.expectedRevision,
             })),
-            content: sealRemoteHostCatalogContentV1({ record, mode, material }),
+            content: sealRemoteHostCatalogContentV1({ record, mode, material, writePolicy }),
         });
     });
 }
@@ -360,8 +360,8 @@ export async function saveRemoteHostInContext(context: RemoteHostAccountContext,
     input: RemoteHostActionInputByIdV1['remote_hosts.save'], signal?: AbortSignal): Promise<RemoteHostMutationResult> {
     try {
         const prepared = RemoteHostSaveActionInputV1Schema.parse(input);
-        return await admit(context, 'fresh-authority', async (mode, material) => {
-            const catalog = await readCapturedRemoteHostCatalogForOperation(context, mode, material, signal);
+        return await admit(context, 'fresh-authority', async (mode, material, writePolicy, readPredecessorHistory) => {
+            const catalog = await readCapturedRemoteHostCatalogForOperation(context, mode, material, writePolicy, readPredecessorHistory, signal);
             if (catalog.status !== 'ready') return { ok: false, reason: 'unavailable' };
             if (catalog.revision !== prepared.expectedRevision) return { ok: false, reason: 'changed' };
             const referenceCensus = prepared.savedSecretResources?.length ? SavedSecretCatalogReferenceCensusV1Schema.parse({
@@ -382,7 +382,7 @@ export async function saveRemoteHostInContext(context: RemoteHostAccountContext,
                 expectedRevision: prepared.expectedRevision,
                 ...(source ? { sourceSettingsVersion: source.version } : {}),
                 referencedSavedSecretRevisions: revisions,
-                content: sealRemoteHostCatalogContentV1({ mode, material, record: { v: 1, hosts } }),
+                content: sealRemoteHostCatalogContentV1({ mode, material, writePolicy, record: { v: 1, hosts } }),
             }, { v: 1, hosts }, prepared.savedSecretResources, signal, referenceCensus);
         });
     } catch (error) {
@@ -428,8 +428,8 @@ export async function removeRemoteHost(scope: ServerAccountScope, input: Readonl
 export async function removeRemoteHostInContext(context: RemoteHostAccountContext,
     input: Readonly<{ hostId: string; expectedRevision: number | 'absent' }>, signal?: AbortSignal): Promise<RemoteHostMutationResult> {
     try {
-        return await admit(context, 'fresh-authority', async (mode, material) => {
-            const catalog = await readCapturedRemoteHostCatalogForOperation(context, mode, material, signal);
+        return await admit(context, 'fresh-authority', async (mode, material, writePolicy, readPredecessorHistory) => {
+            const catalog = await readCapturedRemoteHostCatalogForOperation(context, mode, material, writePolicy, readPredecessorHistory, signal);
             if (catalog.status !== 'ready') return { ok: false, reason: 'unavailable' };
             if (catalog.revision !== input.expectedRevision || !catalog.hosts.some(host => host.id === input.hostId))
                 return { ok: false, reason: 'changed' };
@@ -437,7 +437,7 @@ export async function removeRemoteHostInContext(context: RemoteHostAccountContex
             const revisions = await captureRemoteHostResourceRevisions(context, hosts, { host: catalog.hosts[0]!, expectedRevision: catalog.revision }, signal);
             if (!revisions) return { ok: false, reason: 'references-conflict' };
             return mutateRemoteHostCatalogInContext(context, { expectedRevision: input.expectedRevision,
-                referencedSavedSecretRevisions: revisions, content: sealRemoteHostCatalogContentV1({ mode, material, record: { v: 1, hosts } }) },
+                referencedSavedSecretRevisions: revisions, content: sealRemoteHostCatalogContentV1({ mode, material, writePolicy, record: { v: 1, hosts } }) },
                 { v: 1, hosts }, undefined, signal);
         });
     } catch (error) {

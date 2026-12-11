@@ -8,7 +8,7 @@ import {
   sessionCreationCorrespondenceMatchesV1,
 } from './sessionCreationCorrespondenceV1.js';
 import { openSessionOwnerMetadataEnvelopeV1 } from '../metadata/sessionMetadataEnvelopesV1.js';
-import { sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import { ExternalActionExecutionAuthorizationV1Schema } from '../../actions/externalActionApi.js';
 import { computeWorkspaceSyncPolicyDigest } from '../control/handoff/workspaceSyncSchemas.js';
 
@@ -187,7 +187,7 @@ describe('SessionCreationCorrespondenceV1', () => {
     const ownerMetadata = { v: 1, system: { sessionCreationCorrespondenceV1: retained } };
     for (const accountMode of ['plain', 'e2ee'] as const) {
       const envelope = accountMode === 'plain' ? { t: 'plain', v: ownerMetadata } : { t: 'encrypted',
-        c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_metadata', material, payload: ownerMetadata,
+        c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'session_owner_metadata', material, payload: ownerMetadata,
           randomBytes: length => new Uint8Array(length).fill(7) }) };
       expect(openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope, material: accountMode === 'plain' ? null : material }))
         .toMatchObject({ ok: true, ownerMetadata: { system: { sessionCreationCorrespondenceV1: expected } } });

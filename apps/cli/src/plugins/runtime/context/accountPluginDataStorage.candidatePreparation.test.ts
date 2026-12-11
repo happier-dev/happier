@@ -301,7 +301,7 @@ describe.each([7, 8])('Channels V%s to current through Account Data candidate pr
                 post: async (url, body) => {
                     if (url.endsWith(PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1)) {
                         const rows = [currentLogical, ...(version === 7 ? [retained.eventObligation] : []), retained.checkpoint].map(value => {
-                            const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: admitAccountWritePolicy({ mode }), contract: source,
+                            const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), contract: source,
                                 isValidLogicalValue: candidate => isValidPluginJsonSchemaValue(sourceValidator, candidate),
                                 value, encryptionMode: mode, material, randomBytes: length => new Uint8Array(length).fill(4),
                             });
@@ -583,7 +583,7 @@ describe.each([
         const targetValidator = compilePluginJsonSchema(target.schema);
         if (id === 'channel-deliveries') {
             for (const value of rows) {
-                const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: admitAccountWritePolicy({ mode }), contract: source,
+                const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), contract: source,
                     isValidLogicalValue: value => isValidPluginJsonSchemaValue(sourceValidator, value),
                     value, encryptionMode: mode, material, randomBytes: length => new Uint8Array(length).fill(4) });
                 if (encoded.status !== 'encoded') throw new Error(`Retained delivery invalid: ${encoded.reason}`);
@@ -607,7 +607,7 @@ describe.each([
                 post: async (url, body) => {
                     if (url.endsWith(PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1)) {
                         return { status: 200, data: { rows: rows.map(value => {
-                            const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: admitAccountWritePolicy({ mode }), contract: source,
+                            const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), contract: source,
                                 isValidLogicalValue: value => isValidPluginJsonSchemaValue(sourceValidator, value),
                                 value, encryptionMode: mode, material, randomBytes: length => new Uint8Array(length).fill(4) });
                             if (encoded.status !== 'encoded') throw new Error(`Retained source invalid: ${encoded.reason}`);
@@ -672,7 +672,7 @@ describe('Channels configured-Fix migration boundary', () => {
             const expected = { ...row, payload: { ...row.payload, request: { ...retainedRequest, expectedHeadSha: head.sha } } };
             const migrated = await edge.migrate(row, { currentRevision: 22 });
             expect(migrated).toEqual(expected);
-            const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: admitAccountWritePolicy({ mode }), contract: target,
+            const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), contract: target,
                 isValidLogicalValue: value => isValidPluginJsonSchemaValue(validator, value),
                 value: migrated, encryptionMode: mode, material, randomBytes: length => new Uint8Array(length).fill(4) });
             if (encoded.status !== 'encoded') throw new Error(`Migrated configured-Fix invalid: ${encoded.reason}`);

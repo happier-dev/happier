@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
@@ -17,6 +18,7 @@ import { openSealedProviderAccountUsageSnapshot, sealProviderAccountUsageSnapsho
 import { QualifiedProviderAccountUsageWriteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
 import { createConnectedAccountHostRuntimeInvoker } from '@/plugins/runtime/connectedAccounts/runtimeInvoker';
 import { createGlobalFetchRuntime } from '@/plugins/runtime/fetch/globalFetchRuntime';
@@ -27,6 +29,8 @@ import { activate, manifest } from '../../../../../../packages/plugin-sdk/exampl
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota, ConnectedServiceQuotasCoordinator } from './ConnectedServiceQuotasCoordinator';
 import { invokeQuota } from './invokeQuota';
+
+const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 const account = { service: { pluginId: manifest.id, localId: 'http-quota' }, accountId: 'exact-account' };
 const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
@@ -77,6 +81,7 @@ async function fixture(endpoint: string, { storageMode = 'e2ee', bearerToken = t
   const encryption = { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) };
   const seal = (kind: 'credential' | 'configuration', payload: unknown) =>
     sealQualifiedConnectedAccountContentEnvelope({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind, payload, randomBytes: (length) => new Uint8Array(length).fill(42),
       ...(storageMode === 'e2ee' ? { accountMode: 'e2ee' as const, material: encryption } : { accountMode: 'plain' as const }),
     });
@@ -204,13 +209,16 @@ describe('configured HTTP quota through the qualified operation', () => {
     let refreshRequestedAt: number | undefined;
     const writes: unknown[] = [];
     const storedRecord = () => ({
-      content: { t: 'encrypted' as const, c: sealProviderAccountUsageSnapshot({ material: encryption, snapshot,
+      content: { t: 'encrypted' as const, c: sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy, material: encryption, snapshot,
         randomBytes: length => new Uint8Array(length).fill(42) }).ciphertext },
       metadata: { fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs, status,
         ...(refreshRequestedAt === undefined ? {} : { refreshRequestedAt }) },
     });
     const get = vi.spyOn(axios, 'get').mockImplementation(async requestUrl => {
       const url = new URL(String(requestUrl));
+      if (url.pathname === '/v1/account/encryption/currentness') {
+        return createAccountEncryptionCurrentnessRequestFixture({ token: 'home-bearer', encryption })();
+      }
       if (url.pathname === '/v4/connect/qualified/provider-account-usage/day-summaries') {
         return { status: 200, data: { summaries: [], missingDays: [] } };
       }
@@ -227,7 +235,7 @@ describe('configured HTTP quota through the qualified operation', () => {
       readAccountSettings: () => ({ connectedServicesAccountUsageReadsByServiceIdV1: {
         [buildQualifiedConnectedAccountLocalSubjectId(account)]: consented,
       } }),
-      api: { getAccountEncryptionMode: async () => 'e2ee',
+      api: {
         getConnectedServiceQuotaSnapshotSealed: async () => null, getConnectedServiceCredentialSealed: async () => null },
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: owner,

@@ -1,5 +1,4 @@
 import { isAutomationArmingSecretAllowedV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import type { AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { HostedDeploymentExecution } from '@/app/deployments/deploymentService';
@@ -1160,9 +1159,7 @@ export async function listOwedSavedSecretResourceEnvelopesInTx(
     const fingerprints: { accountId: string; fingerprint: string }[] = [];
     const candidates = await attachResourceRecipientPqBindingsInTx(tx, await readOwedSavedSecretCandidateAccountsInTx(tx, input.accountId));
     for (const account of candidates) {
-        const fingerprint = pqcWriterActivationEnabled
-            ? readResourceRecipientEnvelopeBinding(account)?.fingerprint
-            : account.contentPublicKey && computeContentPublicKeyFingerprint(account.contentPublicKey);
+        const fingerprint = readResourceRecipientEnvelopeBinding(account)?.fingerprint;
         if (!fingerprint) continue;
         candidatesById.set(account.id, account);
         fingerprints.push({ accountId: account.id, fingerprint });
@@ -1830,7 +1827,7 @@ async function writeSavedSecretResourceInTx(
     }
     if (input.encryptionMode === "plain" && owner.encryptionMode === "e2ee") {
         // Explicit owner-only disclosure for consented hosted credential readers.
-        const linkedLogin = pqcWriterActivationEnabled && input.storedContent.t === 'plain' && input.storedContent.v.v === 3;
+        const linkedLogin = input.storedContent.t === 'plain' && input.storedContent.v.v === 3;
         const consents = hostedWorkerConsents(input.storedContent);
         if (consents.length === 0 || consents.some(grant => {
             if (linkedLogin && hostedArmedWorkflowSecretUses.some(use => use.service === grant.service && use.purpose === grant.purpose)) return false;

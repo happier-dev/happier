@@ -31,9 +31,6 @@ import {
 } from './hostedPresetController';
 
 const pqc = vi.hoisted(() => ({ enabled: false }));
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
-    get pqcWriterActivationEnabled() { return pqc.enabled; },
-}));
 
 function createHostedPresetWorkflowTemplate(params: Readonly<{
     homeId: string;

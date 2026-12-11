@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -38,7 +39,7 @@ const botSecret = new Uint8Array(32).fill(17);
 const botMaterial = { type: 'legacy' as const, secret: botSecret };
 function sealBotOwner(ownerMetadata: Parameters<typeof createPlainSessionOwnerMetadataEnvelopeV1>[0]) {
   return boundary.accountMode === 'plain' ? createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata)
-    : sealSessionOwnerMetadataEnvelopeV1({ material: botMaterial, ownerMetadata,
+    : sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: botMaterial, ownerMetadata,
       randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) });
 }
 function readBotOwner() {

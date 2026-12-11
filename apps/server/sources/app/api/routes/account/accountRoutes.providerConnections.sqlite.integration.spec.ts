@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { accountRoutes } from './accountRoutes';
 import { kvRoutes } from '../kv/kvRoutes';
@@ -179,7 +180,7 @@ describe('Provider connection catalog Account rows (SQLite)', () => {
         const machineKey = new Uint8Array(32).fill(17);
         const account = await db.account.create({ data: { encryptionMode: 'e2ee', settingsVersion: 7,
             ...createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey) } });
-        const content = sealProviderConnectionsContentV1({ catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+        const content = sealProviderConnectionsContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
             mode: 'e2ee', material: { type: 'dataKey', machineKey } });
         const stored = { ...content, ...(incomplete
             ? { retainedCredential: { secretRef: 'happier:shared-secret:v1:unclassified' } }

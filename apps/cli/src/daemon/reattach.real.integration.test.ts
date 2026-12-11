@@ -90,7 +90,7 @@ describe.skipIf(!shouldRunDaemonReattachIntegration())(
       const happyProcesses = await findAllHappyProcesses();
       const map = new Map<SessionTrackingKey, TrackedSession>();
       const identity = await readProcessIdentityByPid(p.pid);
-      const { adopted } = adoptSessionsFromMarkers({ markers, happyProcesses, trackedSessionsByKey: map,
+      const { adopted } = await adoptSessionsFromMarkers({ markers, happyProcesses, trackedSessionsByKey: map,
         processIdentityByPid: new Map(identity ? [[p.pid, identity]] : []) });
       expect(adopted).toBe(1);
       expect(map.get(legacyPidSessionTrackingKey(p.pid))?.reattachedFromDiskMarker).toBe(true);
@@ -227,7 +227,7 @@ describe.skipIf(!shouldRunDaemonReattachIntegration())(
       const happyProcesses = await findAllHappyProcesses();
       const map = new Map<SessionTrackingKey, TrackedSession>();
       const identity = await readProcessIdentityByPid(p.pid);
-      const { adopted } = adoptSessionsFromMarkers({ markers, happyProcesses, trackedSessionsByKey: map,
+      const { adopted } = await adoptSessionsFromMarkers({ markers, happyProcesses, trackedSessionsByKey: map,
         processIdentityByPid: new Map(identity ? [[p.pid, identity]] : []) });
       expect(adopted).toBe(0);
       expect(map.size).toBe(0);

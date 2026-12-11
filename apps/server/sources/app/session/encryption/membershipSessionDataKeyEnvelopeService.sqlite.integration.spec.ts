@@ -35,10 +35,6 @@ import { applySessionDataKeyEnvelopes, readSessionDataKeyEnvelopePage } from "./
 import { publishAccountEncryptionCurrentnessAfterTx } from "@/app/encryption/accountEncryptionCurrentness";
 import { sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 
-const writerSelection = vi.hoisted(() => ({ enabled: false }));
-vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({
-    get pqcWriterActivationEnabled() { return writerSelection.enabled; },
-}));
 
 /**
  * Membership-history Session-key preparation against a real database.
@@ -331,7 +327,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
         const { manager, target, team, subject } = await history();
         const direct = await grantedSession(team, manager);
         const historical = await grantedSession(team, manager);
-        writerSelection.enabled = true;
+
         try {
             const shareChanges = () => db.accountChange.findMany({
                 where: { accountId: manager.id, kind: "share", entityId: { in: [direct.sessionId, historical.sessionId] } },
@@ -403,7 +399,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
                     purpose: "session", recipient: rotated.currentRecipient, kem: await loadXWingDraft11() })).toEqual(dataKey);
             }
         } finally {
-            writerSelection.enabled = false;
+
         }
     });
 

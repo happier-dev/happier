@@ -6,19 +6,14 @@ import { router } from 'expo-router';
 import { discardMountedProfileDraft } from '@/components/settings/profiles/profileEditorActionRuntime';
 import { profileRoute } from '@/components/settings/profiles/profileCollectionRoutes';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
-import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
 import { confirmLegacyProfileMigration, confirmLegacyProfileMigrationConflict, previewLegacyProfileMigration,
     providerErrorFromRpcFailure } from '@/providers/rpc/client';
-import { createApiAuthoringMemoryTransport } from '@/sync/api/account/apiAuthoringMemory';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { createAuthoringMemorySyncInContext } from '@/sync/api/account/apiAuthoringMemory';
 import { DEFAULT_PROFILES } from '@/sync/domains/profiles/profileCatalog';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage } from '@/sync/domains/state/storageStore';
-import { createAuthoringMemorySync } from '@/sync/engine/authoringMemory/authoringMemorySync';
-import { resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
-import { createAuthoringMemoryCipher } from '@/sync/encryption/authoringMemoryEncryption';
 import { createUiProfileOperationsInContext } from '@/sync/ops/profiles/createUiProfileOperations';
 import type { LazyActionAccountContext } from './actionAccountContext';
 
@@ -35,27 +30,18 @@ export function createUiProfileActionExecuteV1(account: LazyActionAccountContext
         assertCurrent();
         let operations: Promise<ProfileOperations> | undefined;
         let selectionMemory: Readonly<{ lastUsedProfile: string | null }> | undefined;
-        let memoryOwner: Promise<ReturnType<typeof createAuthoringMemorySync>> | undefined;
-        const resolveMemory = () => memoryOwner ??= (async () => {
-            const { encryption } = await account.resolveAccountEncryption();
-            const storage = await resolveAccountStorageContext(account.credentials, { encryption, request: account.request, usage: 'fresh-authority' });
-            assertCurrent();
-            return createAuthoringMemorySync({
-                transport: createApiAuthoringMemoryTransport({ request: (path, init) => account.request(path,
-                    { ...init, signal: context.signal }, { retry: 'none' }) }),
-                cipher: createAuthoringMemoryCipher({ mode: storage.mode,
-                    material: storage.mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(account.credentials),
-                    randomBytes: getRandomBytes }),
-                isCurrent,
-                apply: delta => {
-                    if (delta.lastUsedProfile !== undefined) selectionMemory = { lastUsedProfile: delta.lastUsedProfile };
-                    // A background Home's acknowledgement never updates the focused Home's projection.
-                    if (areServerAccountScopesEqual(getActiveServerAccountScope(), account.accountLifetime.scope)) {
-                        getStorage().getState().applyAuthoringMemory(delta);
-                    }
-                },
-            });
-        })();
+        let memoryOwner: ReturnType<typeof createAuthoringMemorySyncInContext> | undefined;
+        const resolveMemory = () => memoryOwner ??= createAuthoringMemorySyncInContext(account, {
+            request: (path, init, options) => account.request(path, { ...init, signal: context.signal }, { ...options, retry: 'none' }),
+            isCurrent,
+            apply: delta => {
+                if (delta.lastUsedProfile !== undefined) selectionMemory = { lastUsedProfile: delta.lastUsedProfile };
+                // A background Home's acknowledgement never updates the focused Home's projection.
+                if (areServerAccountScopesEqual(getActiveServerAccountScope(), account.accountLifetime.scope)) {
+                    getStorage().getState().applyAuthoringMemory(delta);
+                }
+            },
+        });
         const resolveOperations = async () => {
             if (request.actionId === 'launch_profiles.search'
                 || (request.actionId === 'launch_profiles.select' && request.input.id !== null)) {

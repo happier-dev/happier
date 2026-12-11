@@ -22,13 +22,11 @@ import {
 } from '@/sync/domains/automations/automationTypes';
 import {
   readHealthCheckMonitorPlacementEditSeed,
-  readPluginEventAutomationPrivateDetail,
-  type PluginEventAutomationStoredContentAccess,
 } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
-import { openConfiguredCheckContentAccess } from './useConfiguredCheckDefinitions';
+import { configuredCheckDefinitionKey, openConfiguredCheckContentAccess, readConfiguredCheckPrivateDetails } from './useConfiguredCheckDefinitions';
 
 type SavedServiceCheck = Readonly<{
   automationId: string;
@@ -41,14 +39,14 @@ type SavedServiceCheck = Readonly<{
 
 function readSavedServiceChecks(
   automations: readonly AutomationDefinition[],
-  access: PluginEventAutomationStoredContentAccess | null,
+  privateDetails: Awaited<ReturnType<typeof readConfiguredCheckPrivateDetails>>,
 ): readonly SavedServiceCheck[] {
   return automations.flatMap(native =>
     native.triggers.flatMap((trigger): SavedServiceCheck[] => {
       if (!isPluginEventAutomationTrigger(trigger) || !isHealthCheckEventSourceV1(trigger)) return [];
       const home = isHomeMonitorEventSourceV1(trigger);
       const placement = home ? readHealthCheckMonitorPlacementEditSeed(native, trigger.id, { mode: 'plain' }) : null;
-      const detail = !home && access ? readPluginEventAutomationPrivateDetail(native, trigger.id, access) : null;
+      const detail = privateDetails[configuredCheckDefinitionKey(native.id, trigger.id)];
       const definitions = placement?.placement === 'home' ? [projectHomeServiceCheckDefinition(placement)]
         : detail ? readServiceCheckDefinitions(detail.storedDefinition) : null;
       if (definitions?.length === 0) return [];
@@ -106,10 +104,6 @@ export async function listSavedServiceCheckOptions(
   try {
     const { sync } = await import('@/sync/sync');
     const definitions = await sync.ensureCompleteFocusedAutomationDetails(lifetime, { signal: controller.signal });
-    const access = await openConfiguredCheckContentAccess(
-      lifetime,
-      controller.signal,
-    );
     controller.signal.throwIfAborted();
     if (!lifetime.isCurrent() || definitions === null)
       return {
@@ -117,7 +111,11 @@ export async function listSavedServiceCheckOptions(
         errorCode: 'server_scope_mismatch',
         error: 'server_scope_mismatch',
       };
-    const savedChecks = readSavedServiceChecks(definitions.map(createAutomationDefinitionFromDetail), access);
+    const automations = definitions.map(createAutomationDefinitionFromDetail);
+    const privateDetails = await readConfiguredCheckPrivateDetails(automations, () =>
+      openConfiguredCheckContentAccess(lifetime, controller.signal));
+    controller.signal.throwIfAborted();
+    const savedChecks = readSavedServiceChecks(automations, privateDetails);
     const checks = args.scope === SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1
       ? savedChecks.filter(({ definition }) => definition?.keyFlow)
       : savedChecks;

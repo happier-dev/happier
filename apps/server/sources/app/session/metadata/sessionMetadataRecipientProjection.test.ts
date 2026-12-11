@@ -14,7 +14,7 @@ import {
 } from "./sessionOwnerMetadataPersistence";
 import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { parseProjectedSessionRecord } from '@/app/api/routes/session/sessionRecordResponse';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { getAccountScopedBlobKindByte, readAccountScopedCiphertextKindByte } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 
 const OWNER_CIPHERTEXT =
@@ -228,7 +228,7 @@ describe("projectSessionMetadataForRecipient", () => {
 
     it("classifies retained private-draft ciphertext through its canonical kind and refuses owner disclosure", () => {
         const ciphertext = sealAccountScopedBlobCiphertext({
-            writeRule: 'predecessor',
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_session_draft_private_payload',
             material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
             payload: { text: 'draft' },

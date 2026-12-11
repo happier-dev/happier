@@ -29,7 +29,6 @@ import type { ResourceCurrentAccountRecipientV1 } from '@happier-dev/protocol/te
 import { projectVerifiedOtherResourceRecipientV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1, type MachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { MachineInstallationRecipientV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
@@ -325,14 +324,13 @@ export async function readCurrentAccountResourceRecipientsInTx(
 export type MachineInstallationRecipientReadiness =
     | Readonly<{ status: "available"; recipient: MachineInstallationRecipientV1;
         binding: MachineInstallationBindingV1; installationXWingPublicKey: Uint8Array }>
-    | Readonly<{ status: "unavailable"; reason: "machine_unavailable" | "installation_unbound" | "switch_off" }>;
+    | Readonly<{ status: "unavailable"; reason: "machine_unavailable" | "installation_unbound" }>;
 
 /** Machine arm of the recipient owner. Registration verifies the signed binding and replacement clears it. */
 export async function readMachineInstallationRecipientInTx(
     tx: Tx,
     input: Readonly<{ machineId: string }>,
 ): Promise<MachineInstallationRecipientReadiness> {
-    if (!pqcWriterActivationEnabled) return { status: "unavailable", reason: "switch_off" };
     return readBoundMachineInstallationRecipientInTx(tx, input.machineId);
 }
 

@@ -1,6 +1,5 @@
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import axios from '@/api/client/credentialAxios';
@@ -353,7 +352,7 @@ export function createDiscussionActionDeps(options: Readonly<{
       const path = (template: string) => template.replace(':discussionId', encodeURIComponent(discussion.id));
       await runResourceRecipientKeyPreparationV1({
         purpose: 'discussion',
-        homeId: pqcWriterActivationEnabled ? options.serverIdentityId ?? await resolveServerProfileHomeIdentityId(serverId) ?? undefined : undefined,
+        homeId: options.serverIdentityId ?? await resolveServerProfileHomeIdentityId(serverId) ?? undefined,
         dataKey: key?.dataKey ?? null, openedDataEncryptionKey: key?.dataEncryptionKey ?? null, randomBytes: getRandomBytes, signal,
         readCensus: async () => DiscussionAccessRecipientCensusResponseV1Schema.parse(await request({
           method: 'GET', path: path(DISCUSSION_HTTP_PATHS_V1.recipientCensus), body: undefined,
@@ -464,21 +463,7 @@ export function createDiscussionActionDeps(options: Readonly<{
         const existing = signedBinding?.discussionTask === undefined
           && (args.creationLocalId || context.approvedActionReplay) && (currentness?.mode === 'e2ee' || internalTask)
           ? await recoverCreation(creationLocalId) : null;
-        if (!pqcWriterActivationEnabled && currentness?.mode === 'e2ee' && !currentness.contentKeyFingerprint) throw new DiscussionRequestError('recipient_key_unavailable');
         let ownerContentPublicKeyFingerprint: string | undefined;
-        if (!pqcWriterActivationEnabled && currentness?.mode === 'e2ee') {
-          const encryption = options.credentials.encryption;
-          if (!encryption) throw new ResourceDataKeyUnavailableError();
-          let material;
-          try {
-            material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: encryption,
-              ...(encryption.type === 'dataKey' ? { dataKeyPublicKey: encryption.publicKey } : {}) });
-          } catch { throw new ResourceDataKeyUnavailableError(); }
-          // Account currentness encodes the same digest differently from resource recipient bindings.
-          if (convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint)
-            !== currentness.contentKeyFingerprint) throw new ResourceDataKeyUnavailableError();
-          ownerContentPublicKeyFingerprint = material.contentPublicKeyFingerprint;
-        }
         let taskKey: DiscussionCreateRequestV1['taskKey'] = existing?.taskKey ? { wrappedDiscussionKey: existing.taskKey.wrappedDiscussionKey } : undefined;
         let key: ResourceDataKey;
         if (existing) key = await openKey(existing);
@@ -496,7 +481,7 @@ export function createDiscussionActionDeps(options: Readonly<{
             : { mode: 'e2ee', dataKey: prepared.dataKey, dataEncryptionKey: prepared.taskKey.wrappedDiscussionKey };
         } else {
           let accountRecipient;
-          if (pqcWriterActivationEnabled && currentness!.mode === 'e2ee') {
+          if (currentness!.mode === 'e2ee') {
             const homeId = options.serverIdentityId ?? await resolveServerProfileHomeIdentityId(serverId);
             const accountId = signedBinding?.accountId ?? readAccountIdFromToken(options.credentials.token);
             if (!homeId || !accountId) throw new DiscussionRequestError('recipient_key_unavailable');

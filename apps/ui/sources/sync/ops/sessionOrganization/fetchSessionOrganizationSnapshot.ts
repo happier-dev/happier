@@ -92,6 +92,9 @@ async function readSnapshot(params: Parameters<typeof fetchAndApplySessionOrgani
     });
     const snapshot = await openSessionOrganizationSnapshotDisplayEnvelopes({
         credentials: params.credentials,
+        serverId: params.serverId,
+        serverUrl: params.serverUrl,
+        request: params.requestAtEndpoint,
         snapshot: response.snapshot,
     });
     return { snapshot, received: snapshotReceived };

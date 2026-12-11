@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { execFile } from 'node:child_process';
 import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -115,7 +116,7 @@ describe('accepted Session workspace registration', () => {
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0,
         recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
       const requesterRead = config?.headers?.Authorization === 'Bearer requester-token';
-      const fields = buildSessionMetadataEnvelopeFields({ credentials: { token: 'project-token', encryption: null },
+      const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token: 'project-token', encryption: null },
         accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata: currentSessionMetadata, agentState: null });
       const session = createSessionRecordFixture({ id: 'accepted-session', encryptionMode: 'plain',
         metadataVersion: currentSessionVersion, agentStateVersion: currentSessionVersion,

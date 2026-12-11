@@ -1,4 +1,5 @@
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 import { openAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import { AUTOMATION_TEMPLATE_CIPHERTEXT_MAX_CHARS, AUTOMATION_TEMPLATE_PLAIN_V1_KIND,
   normalizeAutomationTemplateEnvelopeStoredRead, type AutomationTemplateEnvelopeStoredRead } from './automationTemplateEnvelope.js';
@@ -36,13 +37,14 @@ export function automationTemplateStoredPayloadMatchesEnvelopeV1(stored: Automat
   return typeof payload.existingSessionId === 'string' && payload.existingSessionId.trim() === stored.legacyExistingSessionId;
 }
 
-function openStored(stored: AutomationTemplateEnvelopeStoredRead, material?: AccountScopedContentCryptoMaterial): AutomationTemplateStoredOpenResultV1 {
+function openStored(stored: AutomationTemplateEnvelopeStoredRead, material?: AccountScopedContentCryptoMaterial,
+  predecessorHistory?: RecoverySelectedResealHistory): AutomationTemplateStoredOpenResultV1 {
   if (stored.envelope.kind !== AUTOMATION_TEMPLATE_PLAIN_V1_KIND && !material) return { ok: false, code: 'encryption_material_unavailable' };
   try {
     const payload = stored.envelope.kind === AUTOMATION_TEMPLATE_PLAIN_V1_KIND ? stored.envelope.payload
       : openAccountScopedBlobCiphertext({
         kind: 'automation_template_payload', material: material!, ciphertext: stored.envelope.payloadCiphertext,
-        source: 'trusted_stored_field',
+        source: 'trusted_stored_field', predecessorHistory,
       })?.value;
     const template = readAutomationTemplateStoredPayloadV1(stored, payload);
     return template ? { ok: true, template } as const : { ok: false, code: 'invalid_template' } as const;
@@ -53,6 +55,7 @@ function openStored(stored: AutomationTemplateEnvelopeStoredRead, material?: Acc
 export function openAutomationTemplateStoredV1(params: Readonly<{
   templateCiphertext: string; accountMode: 'plain' | 'e2ee'; material?: AccountScopedContentCryptoMaterial;
   retainedSession?: AutomationTemplateRetainedSessionV1;
+  predecessorHistory?: RecoverySelectedResealHistory;
 }>): AutomationTemplateStoredOpenResultV1 {
   const stored = readAutomationTemplateStoredEnvelopeV1(params.templateCiphertext);
   if (!stored) return { ok: false, code: 'invalid_template' };
@@ -67,7 +70,7 @@ export function openAutomationTemplateStoredV1(params: Readonly<{
     return openStored(stored, session.material);
   }
   if (plain !== (params.accountMode === 'plain')) return { ok: false, code: 'encryption_mode_mismatch' };
-  return openStored(stored, params.material);
+  return openStored(stored, params.material, params.predecessorHistory);
 }
 
 /** Only the Account transition owner uses historical ciphertext as a source before rewriting by CAS. */

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
@@ -501,7 +502,7 @@ describe('createActionExecutor (review comments)', () => {
     const deliveries: string[] = [];
     const read = () => {
       const split = splitReviewCommentV1(comment);
-      return { v: 1 as const, structural: split.structural, sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ ...split, mode: 'e2ee', material, randomBytes: length => new Uint8Array(length).fill(92) }) };
+      return { v: 1 as const, structural: split.structural, sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ...split, mode: 'e2ee', material, randomBytes: length => new Uint8Array(length).fill(92) }) };
     };
     const executor = createActionExecutor(createDeps({
       // Account Artifact persistence and Home authorization are boundaries of the Protocol executor.
@@ -518,7 +519,7 @@ describe('createActionExecutor (review comments)', () => {
         // The actual Account transport must select the human actor after approval;
         // the original external-review author must remain immutable.
         return executeReviewCommentTransportV1({ actionId: commentAction, input: ReviewCommentActionInputSchemasV1[commentAction].parse(input),
-          context: { accountId: 'account', mode: 'e2ee', material },
+          context: { accountId: 'account', mode: 'e2ee', material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) },
           actor: reviewCommentPrincipal?.actor ?? { kind: 'user', userId: 'account' },
           randomBytes: length => new Uint8Array(length), request: async request => {
             if (request.path.endsWith('/prepare')) {

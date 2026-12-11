@@ -3,7 +3,6 @@ import { DiscussionAccountEncryptionInventoryV1Schema, AccountEncryptionMigrateD
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { openDiscussionTaskWrappedKeyV1, sealDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { openSessionStoredContent, sealSessionStoredContent } from '@happier-dev/sync-client';
@@ -65,7 +64,7 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
                 ? taskKeys.source && openDiscussionTaskWrappedKeyV1(new TextDecoder().decode(decodeBase64(value)), taskKeys.source, taskCrypto.open)
                 : input.sourceEncryption?.decryptEncryptionKey(value, { ...input.scope.scope, workClass: 'interactive', dataKeyPurpose: 'discussion' }) ?? null });
         const currentRecipient = input.targetAccountRecipient;
-        const useCurrentRecipient = pqcWriterActivationEnabled && input.toMode === 'e2ee' && !taskKeys;
+        const useCurrentRecipient = input.toMode === 'e2ee' && !taskKeys;
         if (useCurrentRecipient && currentRecipient?.recipientAccountId !== input.scope.scope.accountId) {
             throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
         }
@@ -141,8 +140,7 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
             dataEncryptionKey: targetKey.dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
             expectedTitleContent: row.titleContent, titleContent: await convert(row.titleContent), messages,
             recipientKeyEnvelopes: targetKey.mode === 'plain' || !recipients ? [] : await sealResourceRecipientKeyEnvelopesV1({
-                purpose: 'discussion', homeId: pqcWriterActivationEnabled
-                    ? resolvePortableServerIdentityForRoutingId(input.scope.scope.serverId) ?? undefined : undefined,
+                purpose: 'discussion', homeId: resolvePortableServerIdentityForRoutingId(input.scope.scope.serverId) ?? undefined,
                 dataKey: targetKey.dataKey, recipients: recipients.recipients.filter(recipient => recipient.recipientAccountId !== input.scope.scope.accountId),
                 randomBytes: getRandomBytes, replaceExisting: true,
             }) });

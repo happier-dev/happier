@@ -42,7 +42,6 @@ import { createSignedPluginInstallationPublisherHeader } from '@/testkit/pluginI
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { forwardManagedInstallationResponse } from './forwardManagedInstallationResponse';
 
-vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ pqcWriterActivationEnabled: true }));
 
 describe('Team Workflow controller arming key request', () => {
     const homeId = 'srv_team_controller_arming';

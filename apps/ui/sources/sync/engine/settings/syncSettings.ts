@@ -64,7 +64,7 @@ import {
     ACCOUNT_MACHINE_DRIVE_REACH_PATH_V1,
     SessionAgentSpawnPolicyV1Schema,
 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
-import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule, usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resealAccountSettingsSecrets } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import {
@@ -632,16 +632,16 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         }
         if (!writeMaterial.material) throw new AccountSettingsStoredContentUnavailableError(
             'account_settings_encryption_material_unavailable', 'Account settings encryption material is unavailable');
-        const sealMaterial = { ...writeMaterial.writePolicy, material: writeMaterial.material, randomBytes: getRandomBytes };
+        const sealMaterial = { material: writeMaterial.material, writePolicy: writeMaterial.writePolicy, randomBytes: getRandomBytes };
         let sealedRaw = raw;
-        if (usesAccountScopedV2Writes(sealMaterial)) {
+        if (writeMaterial.writePolicy.writeRule === 'current') {
             const sealed = resealAccountSettingsSecrets(raw, { ...sealMaterial, localReadKeys: settingsSecretsReadKeys });
             if (!sealed.complete) throw new AccountSettingsStoredContentUnavailableError(
                 'account_settings_content_unreadable', 'Account settings contain an unreadable sealed secret');
             sealedRaw = sealed.value;
         }
         const ciphertext = sealAccountScopedBlobCiphertext({
-            ...sealMaterial, writeRule: resolveAccountScopedWriteRule(sealMaterial), kind: 'account_settings', payload: sealedRaw,
+            ...sealMaterial, kind: 'account_settings', payload: sealedRaw,
         });
         return { content: { t: 'encrypted', c: ciphertext }, v1Settings: ciphertext, sealedRaw };
     }
@@ -776,7 +776,6 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                     credentials,
                     serverId: settingsScope.serverId,
                     requestAtEndpoint: request,
-                    accountMode,
                     request: plan.request,
                 });
             } else if (isHomeCredentialCurrent(settingsScope.serverId, credentials)) {

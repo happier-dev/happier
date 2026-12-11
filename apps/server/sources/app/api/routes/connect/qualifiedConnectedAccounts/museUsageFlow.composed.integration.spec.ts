@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import axios, { type AxiosRequestConfig } from 'axios';
+import tweetnacl from 'tweetnacl';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -7,10 +8,12 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { withAuthenticatedTestApp } from '../../../testkit/sqliteFastify';
+import { registerAccountEncryptionRoutes } from '../../account/registerAccountEncryptionRoutes';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from './registerQualifiedConnectedAccountCredentialRoutesV4';
 import { mutateQualifiedConnectedServiceCredential } from './credentialRepository';
 import { readExactQualifiedConnectedServiceUsageSource, writeQualifiedProviderAccountUsageRecord } from './usageRepository';
 import { readProviderAccountUsageHistory } from '../providerAccountUsage/recordStorage';
+import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openQualifiedConnectedAccountQuotaResponseV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { AgentSessionHostServices } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -94,8 +97,12 @@ describe('Muse qualified usage publication through Home', () => {
         allowance: Omit<typeof usage, 'observedAtMs'> & { observedAtMs?: number } = usage,
     ) {
         const receivedAtMs = usage.observedAtMs + 1000;
-        const account = await db.account.create({ data: encrypted
-            ? { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' }
+        const encryption = encrypted ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } : null;
+        const credentials = { token: 'synthetic-account-token', encryption };
+        const account = await db.account.create({ data: encryption
+            ? { ...createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(
+                resolveAccountContentSecretKey(encryption),
+            ).publicKey), encryptionMode: 'e2ee' }
             : { publicKey: null, encryptionMode: 'plain' } });
         const providerIdentity = flow === 'adoption'
             ? { accountId: 'muse-provider-subject', email: 'qa@example.invalid' }
@@ -109,8 +116,6 @@ describe('Muse qualified usage publication through Home', () => {
             revisionSemantics: 'revisioned', credentialRevision: created.credentialRevision,
             configurationRevision: null, configurationReady: false, kind: 'oauth', expiresAt: null,
             providerIdentity, displayName: 'Muse', scopes: [] };
-        const credentials = { token: 'synthetic-account-token', encryption: encrypted
-            ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } : null };
         const signal = new AbortController().signal;
         const source = { serviceId, profileId: ref.accountId, bindingKind: 'profile' as const };
         const target = { source: { ref, bindingKind: 'account' as const }, expectedCredentialRevision: created.credentialRevision,
@@ -118,7 +123,10 @@ describe('Muse qualified usage publication through Home', () => {
         const store = createProviderAccountUsageStore();
         const identity = buildProviderAccountUsageIdentityFromQualifiedAccount({ ref, providerIdentity: profile.providerIdentity,
             usageIdentity: museAccountDescriptor.usageIdentity });
-        await runWithServerHttpBaseUrl('http://home.test', () => withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+        await runWithServerHttpBaseUrl('http://home.test', () => withAuthenticatedTestApp(app => {
+            registerAccountEncryptionRoutes(app);
+            registerQualifiedConnectedAccountCredentialRoutesV4(app);
+        }, async app => {
             // HTTP is the replaced boundary: all request schemas, encryption, source ownership,
             // database writes and public quota reads remain the production implementations.
             const writes: Array<{ path: string; status: number; data: unknown }> = [];
@@ -139,7 +147,6 @@ describe('Muse qualified usage publication through Home', () => {
                     try { return await writeQualifiedProviderAccountUsageV4(input); }
                     catch (error) { writes.push({ path: 'writer-failure', status: 0, data: error instanceof Error ? { name: error.name, message: error.message } : String(error) }); throw error; }
                 },
-                api: { getAccountEncryptionMode: async () => encrypted ? 'e2ee' : 'plain' },
                 now: () => receivedAtMs, randomBytes: size => new Uint8Array(size).fill(3), fingerprintKey: new Uint8Array(32).fill(4) });
             try {
                 const publish = async (snapshot: Parameters<typeof normalizeAcquiredProviderAccountUsageSnapshot>[0]) => {

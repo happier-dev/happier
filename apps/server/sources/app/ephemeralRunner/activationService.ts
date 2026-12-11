@@ -6,7 +6,6 @@ import {
     type RunnerActivationBindingV1,
     type RunnerActivationCreateRequestV1,
 } from '@happier-dev/protocol/ephemeralRunner/activation';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { RunnerActivationProjectionV1Schema, type RunnerActivationProjectionV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '@happier-dev/protocol/auth/authToken';
 import { isStoredJsonContentEnvelopeModeCompatible } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
@@ -229,7 +228,7 @@ async function readCreatorActivation(creatorAccountId: string, identity: { id: s
         const current = await readRunnerCreatorCurrentnessInTx(tx, creatorAccountId);
         const reconciled = await reconcileRunnerActivationCurrentnessInTx(tx, row, current);
         const projection = projectRunnerActivation(reconciled, current);
-        if (!pqcWriterActivationEnabled || projection.state !== 'consented' || projection.readiness === null
+        if (projection.state !== 'consented' || projection.readiness === null
             || current.status !== 'ready' || current.endpointFactsRecipient.mode !== 'e2ee') return projection;
         const accountRecipient = current.endpointFactsRecipient.accountRecipient;
         if (accountRecipient?.signedXWingRecipient.binding.homeId !== projection.homeServerIdentityId

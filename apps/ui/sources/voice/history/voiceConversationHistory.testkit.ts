@@ -1,3 +1,4 @@
+import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -17,7 +18,7 @@ export async function createVoiceHistoryListRowFixture(session: Session, account
         ownerMetadata: owner.ownerMetadata,
     });
     if (!display.owner) throw new Error('History fixture needs owner display');
-    const crypto = createSessionDisplayCrypto({ sessionMode: 'plain', accountMode: account.mode ?? 'plain', credentials: account.credentials });
+    const crypto = createSessionDisplayCrypto({ accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture(account.mode ?? 'plain', account.credentials), sessionMode: 'plain', accountMode: account.mode ?? 'plain', credentials: account.credentials });
     return createCompactSessionListRowFixture({
         ...createPlainSessionCurrentProjectionRecordFixture({ id: session.id, metadata: session.metadata,
             archivedAt: session.archivedAt, createdAt: session.createdAt, updatedAt: session.updatedAt,

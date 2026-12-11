@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import type { AccountEnvelopeRepairCandidatesV1 } from '@happier-dev/protocol/account/profile';
 import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { loadAccountProfile } from '@/sync/domains/state/accountProfilePersistence';
@@ -133,7 +132,7 @@ import {
 } from '@/sync/runtime/connectivity/authErrors';
 import { bindSocketErrorToRealtimeStore } from '@/sync/runtime/connectivity/bindSocketErrorToRealtimeStore';
 import { isTransientConnectivityError, RetryableServerResponseError, shouldRetryError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
-import { isAccountModeDowngradeUnverifiedError, isSocketIoAckTimeoutError } from '@happier-dev/sync-client';
+import { isAccountModeDowngradeUnverifiedError, isSocketIoAckTimeoutError, projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { readServerFetchWriteTimeoutMs } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import {
     loadSyncTuning,
@@ -630,12 +629,11 @@ import { markAutomationDefinitionContentUnavailable } from './domains/automation
 import {
     createAutomationRunDetailPrivateContentCurrentnessUnavailable,
     inspectAutomationRunDetailPrivateContent,
-    resolveAutomationRunDetailAccountMaterial,
     type AutomationRunDetailRouteInspection,
 } from './domains/automations/automationRunDetailInspection';
 import {
+    createPluginEventAutomationPrivateDetailReader,
     readHealthCheckMonitorPlacementEditSeed,
-    readPluginEventAutomationEditSeed,
     type HealthCheckMonitorPlacementEditSeed,
     type PluginEventAutomationEditSeed,
     type PluginEventAutomationStoredContentAccess,
@@ -687,8 +685,8 @@ import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncrypt
 import { createApiSessionDraftsTransport } from '@/sync/api/account/apiSessionDrafts';
 import { createSessionDraftCipher, type SessionDraftContext } from '@/sync/encryption/sessionDraftEncryption';
 import { createAuthoringMemoryCipher } from '@/sync/encryption/authoringMemoryEncryption';
-import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
-import { createApiProjectAccountRowsTransport } from '@/sync/api/account/apiProjectAccountRows';
+import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
+import { createApiProjectAccountRowsTransport, createUiProjectAccountRowsCodec } from '@/sync/api/account/apiProjectAccountRows';
 import { createProjectAccountRowsSync } from '@/sync/engine/projects/projectAccountRowsSync';
 import type { WorkspaceRefAccountMutation } from '@/sync/domains/workspaces/workspaceRefs';
 import { createApiAuthoringMemoryTransport } from '@/sync/api/account/apiAuthoringMemory';
@@ -712,7 +710,6 @@ import { runWithSessionDraftRepositoryScopedRuntime } from '@/sync/ops/sessionDr
 import { migrateLegacySessionDrafts } from '@/sync/domains/input/drafts/sessionDraftLegacyMigration';
 import { removeRunnerCreatorCustodyForRemovedDraft } from '@/sync/domains/ephemeralRunner/runnerCreatorDraftRemoval';
 import { publishMountedDiscussionChanges } from '@/sync/domains/discussions/discussionChangeWatch';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { SESSION_USER_MESSAGE_DELIVERY_INTENT_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import { decideExternalSessionTranscriptRefreshApplicationV1, ExternalSessionRefreshCursorV1Schema, externalSessionTranscriptRefreshBindingsEqualV1, shouldResyncExternalSessionTranscriptReadAfterV1, type ExternalSessionTranscriptInvalidationV1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { ExternalSessionOperationSharedPresentationV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
@@ -3272,7 +3269,7 @@ class Sync {
         });
         fireAndForget(features, { tag: 'Sync.refreshAuthenticatedServerFeatures.restore' });
 
-        if (!pqcWriterActivationEnabled || !isLegacyAuthCredentials(credentials)
+        if (!isLegacyAuthCredentials(credentials)
             || credentials.custody === 'historical' || credentials.recoveryLocator) return;
         const identity = readScopedAccountEncryptionIdentity(serverId, credentials);
         if (identity?.mode !== 'e2ee' || identity.pqEnrollmentAvailable || identity.rotatedContentKeyFingerprint) return;
@@ -3472,6 +3469,8 @@ class Sync {
         if (configured && configured.credentials === credentials && configured.accountMode === accountMode
             && configured.syncEnabled === this.sessionDraftSyncEnabled && configured.isCurrent()) return;
         this.sessionDraftRepositoryConfiguration = { credentials, accountMode, syncEnabled: this.sessionDraftSyncEnabled, isCurrent: isDraftScopeCurrent };
+        const draftRequest = createServerRequestForServerAccountScope({ scope, activeRequest: this.requestViaConfiguredSocket });
+        const draftReadTransport = this.createAppliedReadTransport(appliedTarget);
         const readContext = (sessionId: string, resolvedMode?: 'plain' | 'e2ee', contextEncryption = draftEncryption): SessionDraftContext => {
             if (!isDraftScopeCurrent()) return null;
             const state = storage.getState();
@@ -3508,19 +3507,16 @@ class Sync {
                     draftFlushSync?.invalidate();
                 }
             },
-            transport: this.sessionDraftSyncEnabled
-                ? createApiSessionDraftsTransport({
-                    request: createServerRequestForServerAccountScope({
-                        scope,
-                        activeRequest: this.requestViaConfiguredSocket,
-                    }),
-                })
-                : undefined,
+            transport: this.sessionDraftSyncEnabled ? createApiSessionDraftsTransport({ request: draftRequest }) : undefined,
             cipher: createSessionDraftCipher({
-                accountMode,
-                accountCryptoMaterial: isTokenOnlyAuthCredentials(credentials)
-                    ? null
-                    : resolveAccountScopedCryptoMaterialFromCredentials(credentials),
+                accountStorage: async usage => {
+                    if (!isDraftScopeCurrent()) return null;
+                    const account = await resolveAccountScopedStorageContext(credentials, {
+                        usage, request: draftRequest, readTransport: draftReadTransport,
+                        serverId: scope.serverId, encryption: draftEncryption,
+                    });
+                    return isDraftScopeCurrent() ? account : null;
+                },
                 getSessionContext: async (sessionId) => {
                     const context = readContext(sessionId);
                     if (context && (context.mode === 'plain' || context.encryption)) return context;
@@ -6944,7 +6940,7 @@ class Sync {
     private async assertPendingResetStartAdmission(reset: PendingResetStartBindingV1, scope: ServerAccountScope,
         wireMode: PendingInputServerWireMode, isCurrent: () => boolean | Promise<boolean>, signal?: AbortSignal): Promise<void> {
         if (wireMode !== 'pending_input_v4' && wireMode !== 'pending_input_v5') throw Object.assign(new Error('Reset start requires a current Home'), { code: 'reset_start_unsupported' });
-        const [{ captureLazyActionAccountContext }, { getProviderAccountUsageQuota, getProviderAccountUsageHistoryWitness },
+        const [{ captureLazyActionAccountContext }, { getProviderAccountUsageQuota, getProviderAccountUsageHistoryWitness, resolveProviderAccountUsageActionStorage },
             { evaluatePendingResetStartAdmissionV1 }] = await Promise.all([
             import('@/sync/ops/actions/actionAccountContext'), import('@/sync/api/account/apiProviderAccountUsage'),
             import('@happier-dev/protocol/sessions/pending/pendingResetStartReadinessV1'),
@@ -6953,10 +6949,14 @@ class Sync {
         try {
             if (account.accountId !== scope.accountId || !await isCurrent()) throw new Error('Pending owner server-account scope changed');
             const assertCurrent = () => account.assertCurrent();
-            const options = { accountMode: await account.resolveAccountMode(), request: account.request, assertCurrent,
-                includePendingWork: false, ...(signal ? { signal } : {}) };
-            const read = await getProviderAccountUsageQuota(account.credentials, { source: reset.source }, options);
-            const witness = await getProviderAccountUsageHistoryWitness(account.credentials, { recordId: reset.recordId, witness: reset.witness }, options);
+            const accountStorage = resolveProviderAccountUsageActionStorage(account, 'identity', signal);
+            const storage = await accountStorage;
+            const options = { request: account.request, assertCurrent, includePendingWork: false, ...(signal ? { signal } : {}) };
+            const read = await getProviderAccountUsageQuota(account.credentials, { source: reset.source }, { ...options, accountStorage });
+            const witness = await getProviderAccountUsageHistoryWitness(account.credentials, { recordId: reset.recordId, witness: reset.witness }, {
+                ...options, accountMode: storage.mode, material: storage.material ?? undefined,
+                ...(storage.mode === 'e2ee' ? { readPredecessorHistory: storage.readPredecessorHistory } : {}),
+            });
             account.assertCurrent();
             const admission = evaluatePendingResetStartAdmissionV1({ reset, witness, current: read.current,
                 nowMs: Date.now(), authorityCurrent: await isCurrent() });
@@ -10382,7 +10382,7 @@ class Sync {
         signal?: AbortSignal,
     ): Promise<HealthCheckMonitorPlacementEditSeed | null> {
         const seeds = await this.readAutomationPluginEventSeeds(
-            [{ automationId, triggerId }], readHealthCheckMonitorPlacementEditSeed, signal,
+            [{ automationId, triggerId }], (definition, id, account) => readHealthCheckMonitorPlacementEditSeed(definition, id, account), signal,
         );
         return seeds?.[0] ?? null;
     }
@@ -10392,18 +10392,20 @@ class Sync {
         candidates: readonly Readonly<{ automationId: string; triggerId: string }>[],
         signal?: AbortSignal,
     ): Promise<readonly PluginEventAutomationEditSeed[] | null> {
-        return this.readAutomationPluginEventSeeds(candidates, readPluginEventAutomationEditSeed, signal);
+        return this.readAutomationPluginEventSeeds(candidates, (definition, id, _account, reader) => reader.readEditSeed(definition, id), signal);
     }
 
     private async readAutomationPluginEventSeeds<T>(
         candidates: readonly Readonly<{ automationId: string; triggerId: string }>[],
-        readSeed: (definition: AutomationDefinition, triggerId: string, access: PluginEventAutomationStoredContentAccess) => T | null,
+        readSeed: (definition: AutomationDefinition, triggerId: string, access: PluginEventAutomationStoredContentAccess,
+            reader: ReturnType<typeof createPluginEventAutomationPrivateDetailReader>) => T | null | Promise<T | null>,
         signal?: AbortSignal,
     ): Promise<readonly T[] | null> {
         if (candidates.length === 0) return [];
         const credentials = this.credentials;
         if (!credentials) throw new Error('Not authenticated');
         const { requestContext: appliedContext, shouldContinue } = this.prepareAppliedAutomationExecution();
+        const serverUrl = this.getAppliedTransportTarget()?.serverUrl;
         const assertCanDisclose = () => {
             throwIfAborted(signal);
             if (!shouldContinue()) throw new Error('Automation server-account scope changed');
@@ -10433,16 +10435,25 @@ class Sync {
             return null;
         }
         assertCanDisclose();
-        const material = resolveAutomationRunDetailAccountMaterial({ credentials, accountCurrentness });
-        const account: PluginEventAutomationStoredContentAccess = accountCurrentness.mode === 'plain' ? { mode: 'plain' }
-            : { mode: 'e2ee', ...(material.kind === 'available' && material.material ? { material: material.material } : {}) };
-        const seeds: T[] = [];
-        for (const { definition, triggerId } of reads) {
-            const seed = readSeed(definition, triggerId, account);
-            if (!seed) return null;
-            seeds.push(seed);
+        const opening = accountCurrentness.mode === 'e2ee' ? await resolveAccountScopedStorageContext(credentials, {
+            usage: 'identity', readIdentity: async () => projectAccountEncryptionIdentity(accountCurrentness),
+            serverId: requestContext.serverId, serverUrl, signal,
+        }).catch(() => null) : null;
+        assertCanDisclose();
+        const account: PluginEventAutomationStoredContentAccess = opening ?? { mode: accountCurrentness.mode };
+        const reader = createPluginEventAutomationPrivateDetailReader(account);
+        try {
+            const seeds: T[] = [];
+            for (const { definition, triggerId } of reads) {
+                const seed = await readSeed(definition, triggerId, account, reader);
+                assertCanDisclose();
+                if (!seed) return null;
+                seeds.push(seed);
+            }
+            return seeds;
+        } finally {
+            reader.dispose();
         }
-        return seeds;
     }
 
     private async readAndUpsertAutomationDefinition(
@@ -10538,40 +10549,41 @@ class Sync {
         const { credentials, requestContext, shouldContinue } = execution;
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const account = execution.account ?? await captureLazyActionAccountContext(requestContext.serverId).catch(() => null);
+        const scopedAccount = account?.credentials.token === credentials.token ? account : null;
+        const scope = options.accountLifetime ?? (execution.account ? execution.account.accountLifetime : execution.requestContext.accountLifetime);
+        const cancellation = new AbortController();
+        const retirement = scope?.onRetire(() => cancellation.abort());
+        const assertCurrent = () => {
+            if (cancellation.signal.aborted || !shouldContinue()) throw new Error('Automation server-account scope changed');
+        };
         try {
-            if (!shouldContinue()) throw new Error('Automation server-account scope changed');
-            const detail = await getAutomationRunDetail(credentials, automationId, runId, requestContext);
-            if (!shouldContinue()) {
-                throw new Error('Automation server-account scope changed');
-            }
+            assertCurrent();
+            const detail = await getAutomationRunDetail(credentials, automationId, runId, {
+                ...requestContext, invocationSignal: cancellation.signal,
+            });
+            assertCurrent();
 
             let accountCurrentness: Awaited<ReturnType<typeof fetchAccountEncryptionCurrentness>>;
             try {
                 accountCurrentness = execution.account
-                    ? await execution.account.readBorrowedAccountEncryptionCurrentness()
+                    ? await execution.account.readBorrowedAccountEncryptionCurrentness(cancellation.signal)
                     : await fetchBorrowedAccountEncryptionCurrentness(credentials, {
                         request: requestContext.request,
                         readTransport: execution.requestContext.readTransport,
+                        signal: cancellation.signal,
                     });
             } catch {
-                if (!shouldContinue()) {
-                    throw new Error('Automation server-account scope changed');
-                }
+                assertCurrent();
                 return {
                     detail,
                     privateContent: createAutomationRunDetailPrivateContentCurrentnessUnavailable(),
                 };
             }
-            if (!shouldContinue()) {
-                throw new Error('Automation server-account scope changed');
-            }
+            assertCurrent();
 
-            const material = resolveAutomationRunDetailAccountMaterial({
-                credentials,
-                accountCurrentness,
-            });
             let workflowResult: Parameters<typeof inspectAutomationRunDetailPrivateContent>[0]['workflowResult'];
-            if (detail.workflowRun && detail.resultEnvelope !== null && account && account.credentials.token === credentials.token) {
+            if (detail.workflowRun && detail.resultEnvelope !== null && scopedAccount) {
+                const account = scopedAccount;
                 account.assertCurrent();
                 const [{ createUiWorkflowAction }, { WorkflowRunGetResultV1Schema }] = await Promise.all([
                     import('@/sync/ops/actions/workflowActionDeps'),
@@ -10585,19 +10597,29 @@ class Sync {
                 const parsed = WorkflowRunGetResultV1Schema.safeParse(opened);
                 if (parsed.success) workflowResult = { accountId: account.accountId, detail: parsed.data };
             }
-            const privateContent = inspectAutomationRunDetailPrivateContent({
+            const needsAccountMaterial = detail.errorDetailEnvelope != null
+                || (!detail.workflowRun && (detail.executionInputEnvelope !== null || detail.resultEnvelope !== null));
+            const opening = accountCurrentness.mode === 'e2ee' && needsAccountMaterial
+                ? await resolveAccountScopedStorageContext(credentials, {
+                    usage: 'identity',
+                    readIdentity: async () => projectAccountEncryptionIdentity(accountCurrentness),
+                    serverId: requestContext.serverId,
+                    ...(scopedAccount ? { serverUrl: scopedAccount.endpointUrl } : { encryption: null }),
+                    signal: cancellation.signal,
+                }).catch(() => null)
+                : null;
+            assertCurrent();
+            const privateContent = await inspectAutomationRunDetailPrivateContent({
                 detail,
                 accountCurrentness,
-                ...(material.kind === 'available' && material.material
-                    ? { material: material.material }
-                    : {}),
+                material: opening?.material ?? undefined,
+                readPredecessorHistory: opening?.readPredecessorHistory,
                 ...(workflowResult ? { workflowResult } : {}),
             });
-            if (!shouldContinue()) {
-                throw new Error('Automation server-account scope changed');
-            }
+            assertCurrent();
             return { detail, privateContent };
         } finally {
+            retirement?.dispose();
             if (account !== execution.account) account?.dispose();
             execution.dispose();
         }
@@ -11488,14 +11510,15 @@ class Sync {
             bindAccountEncryptionObservation(request,
                 readAccountEncryptionObservationBinding(requestContext.request, credentials) ?? undefined);
             if (!isCurrent()) throw new Error('Authoring memory Account/Home retired');
-            const mode = await fetchAccountEncryptionMode(credentials, { request, usage: 'identity' });
-            if (!isCurrent()) throw new Error('Authoring memory Account/Home retired');
             const owner = createAuthoringMemorySync({
                 transport: createApiAuthoringMemoryTransport({ request }),
-                cipher: createAuthoringMemoryCipher({ mode: mode.mode,
-                    material: mode.mode === 'e2ee' && !isTokenOnlyAuthCredentials(credentials)
-                        ? resolveAccountScopedCryptoMaterialFromCredentials(credentials) : null,
-                    randomBytes: getRandomBytes }),
+                resolveCipher: async usage => {
+                    const storage = await resolveAccountScopedStorageContext(credentials, {
+                        encryption, request, serverId: scope.serverId, usage, allowPredecessorHome: true,
+                    });
+                    if (!isCurrent()) throw new Error('Authoring memory Account/Home retired');
+                    return createAuthoringMemoryCipher({ ...storage, randomBytes: getRandomBytes });
+                },
                 isCurrent,
                 onProjectLastOpenedChanged: () => {
                     const runtime = this.projectAccountRowsRuntime;
@@ -11608,8 +11631,10 @@ class Sync {
             bindAccountEncryptionObservation(request,
                 readAccountEncryptionObservationBinding(context.request, credentials) ?? undefined);
             if (!isCurrent()) throw new StaleServerGenerationError();
-            const mode = await fetchAccountEncryptionMode(credentials, { request, usage: 'identity' });
-            if (!isCurrent()) throw new StaleServerGenerationError();
+            const codec = createUiProjectAccountRowsCodec(credentials, { request, serverId: scope.serverId,
+                encryption: this.encryption, assertCurrent: () => { if (!isCurrent()) throw new StaleServerGenerationError(); },
+            });
+            const cipher = await codec.resolveReader();
             const readLegacyLabel = (key: string) => readSessionOrganizationWorkspaceLabel(
                 storage.getState().sessionOrganizationLabelsByLabelKey[buildSessionOrganizationLabelKey({
                     serverId: scope.serverId, labelKind: 'workspace', scopeKey: key,
@@ -11617,9 +11642,7 @@ class Sync {
             );
             const owner = createProjectAccountRowsSync({
                 scope, transport: createApiProjectAccountRowsTransport({ request }),
-                cipher: createProjectAccountRowCipherV1({ mode: mode.mode,
-                    material: mode.mode === 'e2ee' && !isTokenOnlyAuthCredentials(credentials)
-                        ? resolveAccountScopedCryptoMaterialFromCredentials(credentials) : null, randomBytes: getRandomBytes }),
+                cipher, resolveWriteCipher: codec.resolveWriteCipher,
                 isCurrent,
                 apply: (...args) => storage.getState().applyProjectAccountRowsForScope(scope, ...args),
                 onCensusRevalidated: () => storage.getState().confirmProjectAccountRowsCensusForScope(scope),
@@ -11903,7 +11926,6 @@ class Sync {
     private readonly accountReseals = new Map<string, Promise<void>>();
 
     private wakeSelectedAccountReseal(profile: ReturnType<typeof storage.getState>['profile']): void {
-        if (!pqcWriterActivationEnabled) return;
         const scope = this.pendingSettingsScope;
         const credentials = this.credentials;
         const target = this.getAppliedTransportTarget();

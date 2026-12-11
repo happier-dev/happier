@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '../../crypto/pqcWriterActivation.js';
 import { DiscussionErrorCodeV1Schema, type DiscussionErrorCodeV1 } from '../../discussions/errors.js';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, ArtifactDocumentV1Schema,
   ArtifactSignedInLinkCreateRequestV1Schema, ArtifactSignedInLinkEnsureResponseV1Schema, ArtifactSignedInLinkJoinReadV1Schema, ArtifactSignedInLinkJoinCommitInputV1Schema,
@@ -120,22 +119,13 @@ export function createArtifactSignedInLinkJoinActionV1(params: Readonly<{
       if (recipient.mode === 'plain') {
         throw Object.assign(new Error('recipient_key_unavailable'), { code: 'recipient_key_unavailable', reason: 'plain_account' });
       }
-      if (pqcWriterActivationEnabled) {
+      {
         if (!recipient.homeId) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
         const current = await requireOwnAccountSealRecipientV1({ signedXWingRecipient: read.signedXWingRecipient, homeId: recipient.homeId,
           own: recipient.xWingPublicKey ? { accountId: recipient.accountId, xWingPublicKey: recipient.xWingPublicKey } : null });
         args.signal?.throwIfAborted();
         keyEnvelope = await sealAccountRecipientDataKey({ recipient: current,
           purpose: 'artifact', dataKey, randomBytes: params.randomBytes });
-      } else {
-        if (read.recipientContentKey.status === 'unavailable') throw Object.assign(new Error('recipient_key_unavailable'), { code: 'recipient_key_unavailable', reason: read.recipientContentKey.reason });
-        if (!recipient.contentPublicKey || encodeBase64(recipient.contentPublicKey) !== read.recipientContentKey.contentPublicKey)
-          throw Object.assign(new Error('recipient_key_unavailable'), { code: 'recipient_key_unavailable' });
-        keyEnvelope = prepareResourceRecipientKeyEnvelopesV1({ purpose: 'artifact', dataKey, randomBytes: params.randomBytes, recipients: [{
-          recipientAccountId: read.recipientAccountId, contentKey: read.recipientContentKey,
-          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(decodeBase64(read.recipientContentKey.contentPublicKey)),
-          encryptedDataKey: null, recipientContentPublicKeyFingerprint: null,
-        }] })[0];
       }
       if (!keyEnvelope) throw Object.assign(new Error('recipient_key_unavailable'), { code: 'recipient_key_unavailable' });
     }
@@ -189,28 +179,18 @@ export function createArtifactPublicLinkActionsV1(params: Readonly<{
   /** Opens a guest's owner-only email box with the owner's content key; null when it cannot. */
   openOwnerBox?: (box: string, signal?: AbortSignal) => Promise<string | null>;
 }>) {
-  const hasReviewRecipient = pqcWriterActivationEnabled ? params.resolveOwnerSealRecipient !== undefined
-    : params.resolveOwnerContentPublicKey !== undefined;
+  const hasReviewRecipient = params.resolveOwnerSealRecipient !== undefined;
   const prepareReviewKeys = async (secret: string, signal?: AbortSignal) => {
     const dataKey = params.randomBytes(32);
     try {
       let owner: { encryptedDataKey: string; recipientContentPublicKeyFingerprint: string };
       let sealedDiscussionKey: string;
-      if (pqcWriterActivationEnabled) {
+      {
         const recipient = await params.resolveOwnerSealRecipient?.(signal);
         if (!recipient) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
         signal?.throwIfAborted();
         sealedDiscussionKey = sealPublicShareDataKeyV1({ dataKey, secret, randomBytes: params.randomBytes });
         owner = await sealAccountRecipientDataKey({ recipient, purpose: 'discussion', dataKey, randomBytes: params.randomBytes });
-      } else {
-        const recipientPublicKey = await params.resolveOwnerContentPublicKey?.(signal);
-        if (!recipientPublicKey) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
-        sealedDiscussionKey = sealPublicShareDataKeyV1({ dataKey, secret, randomBytes: params.randomBytes });
-        owner = {
-          encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey,
-            recipientPublicKey, randomBytes: params.randomBytes })),
-          recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey),
-        };
       }
       signal?.throwIfAborted();
       return { sealedDiscussionKey, dataEncryptionKey: owner.encryptedDataKey,

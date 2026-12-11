@@ -1,3 +1,4 @@
+import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { parseBuiltInLegacyProviderAccountUsageSnapshotV1 } from './legacyConnectedServiceCompatibility.js';
 import type { PluginConnectedAccountDescriptorContributionV2 } from './pluginConnectedAccountAuthenticationV2.js';
@@ -6,9 +7,11 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 
 import {
     createAccountScopedBlobOpener,
+    isAccountScopedBlobCiphertextForKind,
     openAccountScopedBlobCiphertext,
     sealAccountScopedBlobCiphertext,
-    type AccountScopedCryptoMaterial,
+    type AccountScopedContentCryptoMaterial,
+    type AdmittedAccountWritePolicy,
     type AccountScopedOpenResult,
 } from '../crypto/accountScopedCipher.js';
 import {
@@ -272,12 +275,13 @@ export function projectProviderAccountUsageSnapshotToConnectedServiceQuotaSnapsh
 }
 
 export function sealProviderAccountUsageSnapshotCiphertext(params: Readonly<{
-    material: AccountScopedCryptoMaterial;
+    material: AccountScopedContentCryptoMaterial;
+    writePolicy: AdmittedAccountWritePolicy;
     payload: unknown;
     randomBytes: (length: number) => Uint8Array;
 }>): string {
     return sealAccountScopedBlobCiphertext({
-        writeRule: 'predecessor',
+        writePolicy: params.writePolicy,
         kind: 'provider_account_usage_snapshot',
         material: params.material,
         payload: params.payload,
@@ -286,13 +290,15 @@ export function sealProviderAccountUsageSnapshotCiphertext(params: Readonly<{
 }
 
 export function openProviderAccountUsageSnapshotCiphertext(params: Readonly<{
-    material: AccountScopedCryptoMaterial;
+    material: AccountScopedContentCryptoMaterial;
+    predecessorHistory?: RecoverySelectedResealHistory | null;
     ciphertext: string;
 }>): AccountScopedOpenResult {
     return openAccountScopedBlobCiphertext({
         kind: 'provider_account_usage_snapshot',
         material: params.material,
         ciphertext: params.ciphertext,
+        predecessorHistory: params.predecessorHistory,
     });
 }
 
@@ -307,7 +313,8 @@ const ProviderAccountUsageRecoveryCreditDetailsFacetV1Schema = lazyZodSchema(() 
 }));
 
 export function sealProviderAccountUsageSnapshot(params: Readonly<{
-    material: AccountScopedCryptoMaterial;
+    material: AccountScopedContentCryptoMaterial;
+    writePolicy: AdmittedAccountWritePolicy;
     snapshot: ProviderAccountUsageSnapshotV1;
     randomBytes: (length: number) => Uint8Array;
 }>): SealedProviderAccountUsageSnapshotV1 {
@@ -337,26 +344,40 @@ export function sealProviderAccountUsageSnapshot(params: Readonly<{
 type ProviderAccountUsageEncryptedContentV4 = Readonly<{ t: 'encrypted'; c: string }>
     & Omit<SealedProviderAccountUsageSnapshotV1, 'format' | 'ciphertext'>;
 
+/** History is only requested for exact selected Usage ciphertexts, including its independent facets. */
+export function hasProviderAccountUsageEncryptedContentPurposeV4(content: ProviderAccountUsageEncryptedContentV4): boolean {
+    const kind = 'provider_account_usage_snapshot';
+    return isAccountScopedBlobCiphertextForKind({ kind, ciphertext: content.c })
+        && (!content.subscription || isAccountScopedBlobCiphertextForKind({ kind, ciphertext: content.subscription.ciphertext }))
+        && (!content.recoveryCreditDetails || isAccountScopedBlobCiphertextForKind({ kind, ciphertext: content.recoveryCreditDetails.ciphertext }));
+}
+
 /** @internal Share key setup within one finite reader with fixed Account material. */
-export function createProviderAccountUsageEncryptedContentOpenerV4(material: AccountScopedCryptoMaterial) {
-    const openCiphertext = createAccountScopedBlobOpener({ kind: 'provider_account_usage_snapshot', material });
+export function createProviderAccountUsageEncryptedContentOpenerV4(
+    material: AccountScopedContentCryptoMaterial,
+    predecessorHistory?: RecoverySelectedResealHistory | null,
+) {
+    const openCiphertext = createAccountScopedBlobOpener({ kind: 'provider_account_usage_snapshot', material, predecessorHistory });
     return (content: ProviderAccountUsageEncryptedContentV4): ProviderAccountUsageSnapshotV1 | null =>
         openSealedUsageSnapshot({ ...content, format: 'account_scoped_v1', ciphertext: content.c }, openCiphertext);
 }
 
 /** Open the V4 encrypted transport through the same supplemental-envelope owner. */
 export function openProviderAccountUsageEncryptedContentV4(params: Readonly<{
-    material: AccountScopedCryptoMaterial; content: ProviderAccountUsageEncryptedContentV4;
+    material: AccountScopedContentCryptoMaterial; content: ProviderAccountUsageEncryptedContentV4;
+    predecessorHistory?: RecoverySelectedResealHistory | null;
 }>): ProviderAccountUsageSnapshotV1 | null {
-    return createProviderAccountUsageEncryptedContentOpenerV4(params.material)(params.content);
+    return createProviderAccountUsageEncryptedContentOpenerV4(params.material, params.predecessorHistory)(params.content);
 }
 
 export function openSealedProviderAccountUsageSnapshot(params: Readonly<{
-    material: AccountScopedCryptoMaterial;
+    material: AccountScopedContentCryptoMaterial;
+    predecessorHistory?: RecoverySelectedResealHistory | null;
     sealed: SealedProviderAccountUsageSnapshotV1;
 }>): ProviderAccountUsageSnapshotV1 | null {
     return openSealedUsageSnapshot(params.sealed,
-        createAccountScopedBlobOpener({ kind: 'provider_account_usage_snapshot', material: params.material }));
+        createAccountScopedBlobOpener({ kind: 'provider_account_usage_snapshot',
+            material: params.material, predecessorHistory: params.predecessorHistory }));
 }
 
 function openSealedUsageSnapshot(input: SealedProviderAccountUsageSnapshotV1,

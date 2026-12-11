@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createJiti } from 'jiti';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1904,7 +1905,7 @@ describe('ApiSessionClient provider-input settlement', () => {
       },
     };
     const credentials = { token: 'tok', encryption: null };
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
       metadata, agentState: null, storedContentMode: 'plain' });
     const raw = createSessionRecordFixture({ id: 's1', encryptionMode: 'plain',
       metadataLayoutVersion: 1, metadataVersion: 0, metadata: fields.sharedMetadata.ciphertext,

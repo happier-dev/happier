@@ -6,6 +6,7 @@ import {
     AutomationTriggerIdSchema} from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import {
     sealAutomationTriggerDefinitionStoredEnvelopeV1} from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
     type PluginJsonValueV2,
 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
@@ -17,6 +18,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createAutomationDefinitionFromDetail } from '@/sync/domains/automations/automationDefinitionProjection';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import {
+    createPluginEventAutomationPrivateDetailReader,
     pluginEventAutomationEditSeedFromDraftInput,
     readHealthCheckMonitorPlacementEditSeed,
     readPluginEventAutomationEditSeed,
@@ -157,6 +159,44 @@ describe('pluginEventAutomationEditSeed', () => {
             v: 1, sourceInstanceId: 'repository:42', sourceConfig, displayLabel: 'acme/widgets', filter: null, maximumObservationAgeMs: null,
         });
         expect(readPluginEventAutomationEditSeed(definition, triggerId, { mode: 'plain' })?.source.sourceConfig).toEqual(sourceConfig);
+    });
+    it('reopens the retained private trigger for both saved observations and the editor after rotation', async () => {
+        const fixture = eventDefinition();
+        if (fixture.detail.kind !== 'available') throw new Error('Expected private detail fixture');
+        const [trigger] = fixture.detail.value.triggers;
+        const original = readPluginEventAutomationPrivateDetail(fixture, triggerId, { mode: 'plain' });
+        if (trigger.kind !== 'pluginEvent' || !original) throw new Error('Expected plugin trigger fixture');
+        const predecessorRoot = new Uint8Array(32).fill(17);
+        const triggerDefinitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
+            mode: 'e2ee', material: { type: 'contentRoot', contentRoot: predecessorRoot },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+            randomBytes: length => new Uint8Array(length).fill(31),
+            binding: { v: 1, automationId: fixture.id, triggerId, triggerRevision: trigger.revision,
+                triggerKind: 'pluginEvent', eventRef: trigger.eventRef,
+                sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(trigger.sourceSelectorId) },
+            definition: original.storedDefinition,
+        });
+        const definition = createAutomationDefinitionFromDetail({ ...fixture.detail.value, triggers: [
+            { ...trigger, triggerDefinitionEnvelope: JSON.stringify(triggerDefinitionEnvelope) },
+        ] });
+        const access = {
+            mode: 'e2ee' as const,
+            material: { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(18) },
+            predecessorHistory: { legacyContentKey: new Uint8Array(32), predecessorContentRoots: [predecessorRoot] },
+        };
+        expect(readPluginEventAutomationPrivateDetail(definition, triggerId, access)?.storedDefinition).toEqual(original.storedDefinition);
+        expect(readPluginEventAutomationEditSeed(definition, triggerId, access)?.source.sourceConfig).toEqual(original.storedDefinition.sourceConfig);
+        const selected = access.predecessorHistory;
+        const readPredecessorHistory = vi.fn(async () => selected);
+        const reader = createPluginEventAutomationPrivateDetailReader({ mode: access.mode, material: access.material, readPredecessorHistory });
+        try {
+            await expect(reader.readEditSeed(definition, triggerId)).resolves.toMatchObject({
+                source: { sourceConfig: original.storedDefinition.sourceConfig },
+            });
+            await expect(reader.read(definition, triggerId)).resolves.toMatchObject({ storedDefinition: original.storedDefinition });
+            expect(readPredecessorHistory).toHaveBeenCalledTimes(1);
+        } finally { reader.dispose(); }
+        expect(predecessorRoot).toEqual(new Uint8Array(32));
     });
     it.each(['available', 'unloaded'] as const)('opens a saved event through Sync currentness, acquiring private content only when needed (%s)', async detailKind => {
         const { sync } = await import('@/sync/sync');

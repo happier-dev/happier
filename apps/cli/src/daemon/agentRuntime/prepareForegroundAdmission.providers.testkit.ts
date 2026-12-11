@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
@@ -235,9 +236,10 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
       promptStack: [], secretBindings: { PROFILE_SECRET: options.settings?.profileSecretRef ?? 'profile-secret' },
     });
     let profileRow: Readonly<{ id: string; revision: number; content: ReturnType<typeof sealProfileRecordContentV1> }> | null = {
-      id: initialProfile.id, revision: 1, content: sealProfileRecordContentV1({ mode: 'e2ee', material, record: initialProfile }),
+      id: initialProfile.id, revision: 1, content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record: initialProfile }),
     };
     const transfer = () => profileRow ? { status: 'present' as const, revision: 1, content: sealProfileTransferContentV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       mode: 'e2ee', material, record: { v: 1, phase: 'active', sourceSettingsVersion: 1,
         migratedLogicalRevision: 1, inventory: [] },
     }) } : { status: 'absent' as const };
@@ -266,7 +268,7 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
       await mkdir(join(base.directory, '.happier'), { recursive: true });
       await writeFile(join(base.directory, '.happier', 'project.json'), JSON.stringify(options.projectManifest));
       const key = { kind: 'workspace-ref' as const, serverId: configuration.activeServerId, id: 'foreground-workspace' };
-      const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', material,
+      const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material,
         randomBytes: length => new Uint8Array(length).fill(7) });
       projectRows = [{ key,
         revision: 0, content: cipher.seal({ key, value: { id: key.id, serverId: key.serverId,
@@ -322,7 +324,7 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
         secretBindingsByConnectionId: options.agentId === 'claude' ? {} : { [connectionId]: { account: { apiKey: providerSecretReference } } },
       });
       providerRow = ProviderConnectionsRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
-        content: sealProviderConnectionsContentV1({ mode: 'e2ee', material, catalog: splitProviderSettingsV1(providerSettings).catalog }),
+        content: sealProviderConnectionsContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, catalog: splitProviderSettingsV1(providerSettings).catalog }),
       });
       const secretKey = deriveSettingsSecretsKeyForCredentials(credentials);
       let scopeKey = '';
@@ -335,7 +337,7 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
           secrets: [params.corruptProfileSecret ? { ...secret('profile-secret', 'unused'), encryptedValue: { _isSecretValue: true, encryptedValue: 'invalid' } }
               : secret('profile-secret', 'profile-plaintext')],
         });
-        settingsResponse = { version: params.version, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+        settingsResponse = { version: params.version, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
           material: { type: 'legacy', secret: accountSecret }, payload: settings, randomBytes: (length) => new Uint8Array(length).fill(9) }) } };
         const snapshot = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false,
           minSettingsVersion: params.version });
@@ -416,7 +418,7 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
       return await run({ ...base, connectionId, contributionKey, sharedReference, agentId, agentPluginId, agentTargetKey,
         get scopeKey() { return scopeKey; }, request, publishSettings,
         publishProfileRecord(record, revision) {
-          profileRow = { id: record.id, revision, content: sealProfileRecordContentV1({ mode: 'e2ee', material, record }) };
+          profileRow = { id: record.id, revision, content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record }) };
           if (profileTransfer.status === 'absent') profileTransfer = transfer();
         },
         prepare: (overrides = {}, dependencies = {}) => base.prepare(request(overrides), {

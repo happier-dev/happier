@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  admitAccountWritePolicy,
   AutomationEventActionHttpRequestSchemasV1,
   AutomationEventAdmitEncryptedHostEvidenceV1Schema,
   AutomationEventAdmitInputV1Schema,
@@ -877,7 +878,7 @@ describe('createAutomationEventActionExecutor', () => {
       },
       storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
         mode: 'e2ee',
-        writeRule: 'predecessor', material: snapshot.material,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: snapshot.material,
         randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index + 1),
         binding: {
           v: 1,
@@ -1068,7 +1069,7 @@ describe('createAutomationEventActionExecutor', () => {
       payload: { action: 'opened' },
     });
     const encryptedTriggerEvidence = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'automation_trigger_evidence',
       material: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
       payload: { v: 1 },
@@ -1196,7 +1197,7 @@ describe('createAutomationEventActionExecutor', () => {
       payload: input.payload,
     });
     const triggerEvidence = sealAccountScopedBlobCiphertext({
-      writeRule: 'predecessor',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'automation_trigger_evidence',
       material: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
       payload: { v: 1 },

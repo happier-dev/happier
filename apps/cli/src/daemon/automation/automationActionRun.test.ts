@@ -1,15 +1,27 @@
-import { describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1,
+  createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { openAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createPluginActionExecutor } from '@/session/actions/createDaemonPluginActionExecutor';
+import { getRandomBytes } from '@/api/encryption';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { executeClaimedRun } from './automationRunExecutor';
 import type { AutomationV3ClaimedRunPayload } from './automationTypes';
 
 const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
 const action = { pluginId: 'com.example.jobs', localId: 'refresh' };
+afterEach(() => vi.restoreAllMocks());
 function claim(): Extract<AutomationV3ClaimedRunPayload, { automation: { id: string } }> {
   return { protocol: 'v3', accountCurrentness: witness, automation: { id: 'automation-1', name: 'Refresh', enabled: true },
     run: { id: 'run-1', automationId: 'automation-1', attempt: 1, revision: 1, recipeKind: 'action-v1',
@@ -43,7 +55,7 @@ describe('claimed Automation Action execution', () => {
     const claimed = { ...base, accountCurrentness: encryptedWitness, run: { ...base.run,
       executionInputEnvelope: JSON.stringify({ v: 1, templateVersion: 1,
       assignmentMachineIds: ['machine-1'], triggerEvidence: null, target: { kind: 'contributedAction', action },
-      template: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload',
+      template: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'automation_template_payload',
         material: material.material, payload: { v: 1, prompt: '', actionInput: { kind: 'literal', value: { private: 'input' } } },
         randomBytes: length => new Uint8Array(length).fill(3) }) } }) } };
     const daemon = vi.fn(async () => ({ matched: true as const, result: { ok: true as const, result: null } }));
@@ -52,11 +64,68 @@ describe('claimed Automation Action execution', () => {
       actionExecutor: createPluginActionExecutor({ base: createActionExecutor({}), requestPluginActionExecution: daemon }),
       claimClient: { heartbeatRun: vi.fn(), startRun: async () => encryptedWitness, succeedRun, failRun: vi.fn() },
       resolveAutomationAccountEncryption: async () => ({ kind: 'available', witness: encryptedWitness, material,
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }) }) });
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }) });
     expect(daemon).toHaveBeenCalledWith(expect.objectContaining({ input: { action, input: { private: 'input' } } }),
       expect.anything(), expect.anything());
     expect(succeedRun).toHaveBeenCalledOnce();
     expect(claimed.run.executionInputEnvelope).not.toContain('private');
+  });
+  it('runs an Action with a retained template after re-pairing with only the rotated root', async () => {
+    const home = 'https://retained-automation.test';
+    const scope = { homeId: 'srv_retained_automation', accountId: 'owner', locator: new Uint8Array(32).fill(7) };
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: scope.accountId, sid: 'paired-machine' })).toString('base64url')}.sig`;
+    const recoverySecret = new Uint8Array(32).fill(8);
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    const predecessorRoot = new Uint8Array(32).fill(5);
+    const recipient = await deriveAccountXWingDraft11PublicKey(contentRoot);
+    const encoding = (value: Uint8Array) => encodeBase64(value, 'base64url');
+    const history = sealAccountRecoveryHistoryV1({ scope, recoverySecret, legacyContentKey: new Uint8Array(32).fill(6),
+      legacySecretboxKey: new Uint8Array(32).fill(4), predecessorContentRoots: [predecessorRoot], randomBytes: getRandomBytes });
+    const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
+    const binding = { v: 2 as const, homeId: scope.homeId, accountId: scope.accountId, ed25519Pk: encoding(scope.locator),
+      xWingDraft11Pk: encoding(recipient), mlDsa65Pk: encoding(await deriveAccountMlDsa65PublicKey(signingSeed)),
+      previousBindingDigest: encoding(new Uint8Array(32).fill(9)), historyDigest: computeAccountRecoveryHistoryDigestV1(history),
+      expectedPasswordRevision: null, passwordEnvelopeDigest: null };
+    const possessionSignature = encoding(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(binding),
+      signingSeed, getRandomBytes));
+    const accountCurrentness = { mode: 'e2ee' as const, version: 3, contentKeyFingerprint: 'original-key' };
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      expect(url).toBe(`${home}/v1/account/encryption/currentness`);
+      return { status: 200, data: { ...accountCurrentness, updatedAt: 1, accountScopedWriteV2At: 12,
+        rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient),
+        signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(scope.locator) } };
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+      expect(String(url)).toBe(`${home}/v1/features/authenticated`);
+      return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: scope.homeId } } });
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      expect(url).toBe(`${home}${ACCOUNT_RECOVERY_HISTORY_PATH_V1}`);
+      expect(body).toEqual({ homeId: scope.homeId, accountId: scope.accountId, locator: encoding(scope.locator) });
+      return { status: 200, data: { binding, possessionSignature, historyCapsule: encoding(history) } };
+    });
+    const base = claim();
+    const claimed = { ...base, accountCurrentness, run: { ...base.run,
+      executionInputEnvelope: JSON.stringify({ v: 1, templateVersion: 1, assignmentMachineIds: ['machine-1'],
+        triggerEvidence: null, target: { kind: 'contributedAction', action },
+        template: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload',
+          material: { type: 'contentRoot', contentRoot: predecessorRoot },
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+          payload: { v: 1, prompt: '', actionInput: { kind: 'literal', value: { private: 'retained input' } } },
+          randomBytes: getRandomBytes }) } }) } };
+    const daemon = vi.fn(async () => ({ matched: true as const, result: { ok: true as const, result: null } }));
+    const succeedRun = vi.fn(async () => {});
+    const failRun = vi.fn(async () => {});
+    await runWithServerHttpBaseUrl(home, async () => await executeClaimedRun({ machineId: 'machine-1', claimed,
+      heartbeatMs: 60_000, leaseDurationMs: 120_000,
+      actionExecutor: createPluginActionExecutor({ base: createActionExecutor({}), requestPluginActionExecution: daemon }),
+      claimClient: { heartbeatRun: vi.fn(), startRun: async () => accountCurrentness, succeedRun, failRun },
+      resolveAutomationAccountEncryption: signal => resolveAutomationWorkerAccountEncryption({ token, signal,
+        credentials: { token, encryption: { type: 'rotatedContent', contentRoot, recoveryLocator: scope.locator } } }) }));
+    expect(daemon).toHaveBeenCalledWith(expect.objectContaining({ input: { action, input: { private: 'retained input' } } }),
+      expect.anything(), expect.anything());
+    expect(succeedRun).toHaveBeenCalledOnce();
+    expect(failRun).not.toHaveBeenCalled();
   });
   it('propagates cancellation to the admitted Action and does not settle its late result', async () => {
     const controller = new AbortController();

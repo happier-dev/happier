@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as canonicalBase64 from '../../../../../packages/protocol/src/crypto/base64';
 
@@ -114,7 +115,7 @@ describe('updateSessionMetadataWithRetry', () => {
     const material = { type: 'contentRoot' as const, contentRoot };
     const accountEncryptionCurrentness = { ...plainCurrentness, mode: 'e2ee' as const,
       accountScopedWriteV2At: 12, recipientEnvelopeReadiness: { status: 'available' as const } };
-    const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({ material, accountScopedWriteV2At: 12,
+    const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({ material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 12 }),
       ownerMetadata: { v: 1, workspace: { path: '/private/repo' } }, randomBytes: length => new Uint8Array(length).fill(4) });
     const rawSession = { id: 'c123456789012345678901234', encryptionMode: 'plain', metadataLayoutVersion: 1,
       metadata: JSON.stringify({ v: 1, summary: { text: 'before', updatedAt: 1 } }), ownerMetadata,
@@ -134,7 +135,7 @@ describe('updateSessionMetadataWithRetry', () => {
 
   it('admits the owner envelope once while opening a real encrypted tuple snapshot', () => {
     const credentials = { token: 'tuple-scan-token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'e2ee',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'e2ee',
       storedContentMode: 'plain', metadata: { path: '/repo', host: 'host' }, agentState: null });
     if (fields.ownerMetadata.t !== 'encrypted') throw new Error('Expected encrypted owner fixture');
     const ciphertext = fields.ownerMetadata.c;
@@ -156,7 +157,7 @@ describe('updateSessionMetadataWithRetry', () => {
   ])('atomically produces display with independent Session $sessionMode and Account $accountMode crypto', async ({ sessionMode, accountMode }) => {
     const credentials = { token: 'display-token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
     const metadata = { path: '/private/repo', host: 'private-host', summary: { text: 'before', updatedAt: 1 } };
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: accountMode, metadata, agentState: null,
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: accountMode, metadata, agentState: null,
       ...(sessionMode === 'plain' ? { storedContentMode: 'plain' as const }
         : { storedContentMode: 'e2ee' as const, encryptionKey: credentials.encryption.secret, encryptionVariant: 'legacy' as const }),
     });
@@ -234,7 +235,7 @@ describe('updateSessionMetadataWithRetry', () => {
     const credentials = mode === 'plain' ? { token: 'project-token', encryption: null }
       : { token: 'project-token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(9) } };
     const currentness = credentials.encryption ? e2eeCurrentness({ encryption: credentials.encryption }) : plainCurrentness;
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: mode,
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode,
       storedContentMode: 'plain', metadata: { path: '/private/checkout', host: 'host', workspaceId: 'checkout', projectId: 'accepted-project' }, agentState: null });
     const rawSession = { id: 'project-session', encryptionMode: 'plain', metadataLayoutVersion: 1,
       metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
@@ -250,7 +251,7 @@ describe('updateSessionMetadataWithRetry', () => {
   });
   it('drops persisted extras recursively while applying a real Bot field mutation to an owner tuple', async () => {
     const credentials = { token: 'token-1', encryption: null };
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       metadata: { path: '/repo', host: 'host', summary: { text: 'Keep', updatedAt: 1 },
         work: { viewPreferences: { showToolCalls: false } } }, agentState: null });
     if (fields.ownerMetadata.t !== 'plain') throw new Error('Expected plain owner fixture');
@@ -295,10 +296,12 @@ describe('updateSessionMetadataWithRetry', () => {
   it('recomputes pending summaries from the refreshed Agent-state mutation after a tuple conflict', async () => {
     const credentials = { token: 'token-1', encryption: null };
     const initial = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
       credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       metadata: { path: '/repo', host: 'owner' }, agentState: { requests: {} },
     });
     const refreshed = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
       credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       metadata: { path: '/repo', host: 'owner' },
       agentState: { requests: { remote: { tool: 'Write', kind: 'permission', arguments: {}, createdAt: 750 } } },
@@ -399,6 +402,7 @@ describe('updateSessionMetadataWithRetry', () => {
     };
     const agentState = { requests: { pending: { createdAt: 1 } } };
     const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
       credentials,
       accountEncryptionMode: 'plain',
       metadata,
@@ -452,6 +456,7 @@ describe('updateSessionMetadataWithRetry', () => {
       encryption: null,
     };
     const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
       credentials,
       accountEncryptionMode: 'plain',
       metadata: {
@@ -544,6 +549,7 @@ describe('updateSessionMetadataWithRetry', () => {
       },
     };
     const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials,
       accountEncryptionMode: 'e2ee',
       metadata: {
@@ -857,7 +863,7 @@ describe('updateSessionMetadataWithRetry', () => {
       modelSelection, teamCredentialBindings: [includesTeam ? acceptedTeamCredentialBinding
         : { v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource-1', expectedResourceRevision: 7, deliveryMode: 'brokered' }],
     } }));
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
       metadata, agentState: null, storedContentMode: 'plain' });
     const rawSession = { metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext, metadataVersion: 3,
       ownerMetadata: fields.ownerMetadata, agentState: fields.agentState, agentStateVersion: 7,
@@ -894,7 +900,7 @@ describe('updateSessionMetadataWithRetry', () => {
     const metadata = createTestMetadata(buildCommittedLaunchMetadata({ directory: '/repo', options: {
       modelSelection, teamCredentialBindings: [launchBinding],
     } }));
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
       metadata, agentState: null, storedContentMode: 'plain' });
     const rawSession = { metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext, metadataVersion: 3,
       ownerMetadata: fields.ownerMetadata, agentState: fields.agentState, agentStateVersion: 7,
@@ -1219,6 +1225,7 @@ describe('updateSessionMetadataWithRetry', () => {
       summary: { text: 'Before', updatedAt: 1 },
     };
     const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials,
       accountEncryptionMode: 'e2ee',
       metadata: currentMetadata,
@@ -1228,6 +1235,7 @@ describe('updateSessionMetadataWithRetry', () => {
       encryptionVariant: 'legacy',
     });
     const encryptedOwnerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: {
         type: 'legacy',
         secret: credentials.encryption.secret,
@@ -1321,6 +1329,7 @@ describe('updateSessionMetadataWithRetry', () => {
       },
     };
     const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials: keyedCredentials,
       accountEncryptionMode: 'e2ee',
       metadata: {
@@ -1331,6 +1340,7 @@ describe('updateSessionMetadataWithRetry', () => {
       storedContentMode: 'plain',
     });
     const encryptedOwnerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       material: {
         type: 'legacy',
         secret: keyedCredentials.encryption.secret,
@@ -1377,6 +1387,7 @@ describe('updateSessionMetadataWithRetry', () => {
       },
     };
     const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials,
       accountEncryptionMode: 'e2ee',
       metadata: {
@@ -1446,7 +1457,7 @@ describe('updateSessionMetadataWithRetry', () => {
     const selection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'same-model' } as const;
     const acceptedTeamCredentialBinding = hasTeamIntent === 'native' ? null
       : sessionModelSelectionV2TeamBindingIntent(SessionModelSelectionV2Schema.parse(teamIntent));
-    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
       metadata: { flavor: 'codex', ...(hasTeamIntent ? { modelSelectionIntentV2: hasTeamIntent === 'native'
         ? SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 10,
             ref: { source: 'native', agentTargetKey: selection.agentTargetKey, modelId: selection.modelId } }) : teamIntent }
@@ -1510,7 +1521,7 @@ describe('updateSessionMetadataWithRetry', () => {
       const initialIntent = transition === 'team' ? { ...nextIntent, updatedAt: 10 } : previousIntent;
       const publishedIntent = transition === 'team' ? { ...previousIntent, updatedAt: 20 } : nextIntent;
       const acceptedTeamCredentialBinding = sessionModelSelectionV2TeamBindingIntent(initialIntent);
-      const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+      const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
         metadata: { flavor: 'codex', modelSelectionIntentV2: initialIntent }, agentState: null, storedContentMode: 'plain' });
       const rawSession = { metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext, metadataVersion: 3,
         ownerMetadata: fields.ownerMetadata, agentState: fields.agentState, agentStateVersion: 7,
@@ -1555,6 +1566,7 @@ describe('updateSessionMetadataWithRetry', () => {
       },
     };
     const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials,
       accountEncryptionMode: 'e2ee',
       metadata: { path: '/private/before', host: 'private-host' },
@@ -1618,6 +1630,7 @@ describe('updateSessionMetadataWithRetry', () => {
       },
     };
     const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials,
       accountEncryptionMode: 'e2ee',
       metadata: { path: '/private/before', host: 'private-host' },
@@ -1677,6 +1690,7 @@ describe('updateSessionMetadataWithRetry', () => {
       summary: { text: 'Same', updatedAt: 1 },
     };
     const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials,
       accountEncryptionMode: 'e2ee',
       metadata: currentMetadata,
@@ -1723,6 +1737,7 @@ describe('updateSessionMetadataWithRetry', () => {
       },
     };
     const initial = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials,
       accountEncryptionMode: 'e2ee',
       metadata: {
@@ -1734,6 +1749,7 @@ describe('updateSessionMetadataWithRetry', () => {
       storedContentMode: 'plain',
     });
     const authoritative = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials,
       accountEncryptionMode: 'e2ee',
       metadata: {
@@ -1843,6 +1859,7 @@ describe('updateSessionMetadataWithRetry', () => {
       encryption: null,
     };
     const initial = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
       credentials,
       accountEncryptionMode: 'plain',
       metadata: {
@@ -1854,6 +1871,7 @@ describe('updateSessionMetadataWithRetry', () => {
       storedContentMode: 'plain',
     });
     const authoritative = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
       credentials,
       accountEncryptionMode: 'plain',
       metadata: {
@@ -1970,6 +1988,7 @@ describe('updateSessionMetadataWithRetry', () => {
       },
     };
     const initial = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials,
       accountEncryptionMode: 'e2ee',
       metadata: { path: '/private/initial', host: 'initial-host' },
@@ -1977,6 +1996,7 @@ describe('updateSessionMetadataWithRetry', () => {
       storedContentMode: 'plain',
     });
     const firstAuthoritative = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials,
       accountEncryptionMode: 'e2ee',
       metadata: { path: '/private/first', host: 'first-host' },
@@ -1984,6 +2004,7 @@ describe('updateSessionMetadataWithRetry', () => {
       storedContentMode: 'plain',
     });
     const secondAuthoritative = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials,
       accountEncryptionMode: 'e2ee',
       metadata: { path: '/private/second', host: 'second-host' },
@@ -2112,6 +2133,7 @@ describe('updateSessionMetadataWithRetry', () => {
       },
     };
     const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials,
       accountEncryptionMode: 'e2ee',
       metadata: { path: '/private', host: 'private-host' },
@@ -2191,6 +2213,7 @@ describe('shared-editor Session metadata authority', () => {
     metadataVersion: number;
   }>) {
     const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
       credentials: { token: 'owner-token', encryption: null },
       accountEncryptionMode: 'plain',
       metadata: params.metadata,
