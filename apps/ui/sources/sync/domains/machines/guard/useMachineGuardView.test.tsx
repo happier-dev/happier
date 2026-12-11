@@ -173,7 +173,7 @@ it('keeps every other machine\'s Activity read and watch when one machine of the
         serverIdentityId: 'srv_activity_fleet', accountId: 'owner', currentAccount: true });
     home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
     // Home-owned presence: a legacy row stays online for its heartbeat grace whatever its active flag says.
-    const machine = (id: string) => createMachineFixture({ id, presenceProtocolVersion: 1, activeAt: Date.now(), presenceProtocolVersion: 1, storageMode: 'plain', isShared: false,
+    const machine = (id: string) => createMachineFixture({ id, presenceProtocolVersion: 1, activeAt: Date.now(), storageMode: 'plain', isShared: false,
         metadata: { host: id, platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/home/test/.happier', homeDir: '/home/test' },
         access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' } });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, ['a', 'b', 'c'].map(machine));

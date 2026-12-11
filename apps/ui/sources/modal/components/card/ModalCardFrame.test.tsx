@@ -419,7 +419,11 @@ describe('ModalCardFrame', () => {
         expect(hasShadow(clippedSurfaceStyle)).toBe(false);
         // The elevation is drawn outside the clip: on web by a plate beside the glass (so a leaving card fades it on
         // the compositor), never by the clipped surface or anything inside it.
-        const elevation = screen.findAllByType('View').filter(node => hasShadow(flattenStyle(node.props.style)));
+        // An inset highlight lives inside the glass by design; only a drop shadow is elevation.
+        const elevation = screen.findAllByType('View').filter(node => {
+            const style = flattenStyle(node.props.style);
+            return hasShadow(style) && !(typeof style.boxShadow === 'string' && style.boxShadow.startsWith('inset'));
+        });
         expect(elevation.length).toBeGreaterThan(0);
         for (const node of elevation) {
             expect(clippedSurface?.findAll(inner => inner === node)).toHaveLength(0);
