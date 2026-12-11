@@ -29,6 +29,7 @@ import { hrefForDestinationRef, resolveCompactAppDestinations, useActivateAppDes
 import { openInWorkspace } from './useWorkspaceOpenActions';
 import { SidebarMachinesPopoverContent } from '@/components/navigation/shell/sidebarFooter/SidebarMachinesPopoverContent';
 import { WorkflowsColumn } from '@/components/workflows/column/WorkflowsColumn';
+import { WorkflowRunsHome } from '@/components/workflows/library/WorkflowRunsHome';
 import { SettingsSessionsBehaviorSection } from '@/components/settings/SettingsSessionsBehaviorSection';
 import { useRouter } from './destinationRoute';
 
@@ -197,6 +198,8 @@ describe('workspace open-in-place through real entries', () => {
                     renderFooter={item => <View testID={item.id} />} />
                 {/* The shell's collection column lives outside a destination instance. */}
                 <WorkflowsColumn />
+                {/* Beside the Runs table the column navigates, so a Run's row is the table's own row. */}
+                <WorkflowRunsHome />
             </>;
         }
         const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => <Journey navigation={navigation} />}</WorkspaceProvider>, { wrapper: TestAuth });
@@ -213,8 +216,8 @@ describe('workspace open-in-place through real entries', () => {
             await screen.pressByTestIdAsync('app-rail:workflows');
         }
         await screen.pressByTestIdAsync('workflows-column:view:runs');
-        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-row:run-waiting')).not.toBeNull());
-        await screen.pressByTestIdAsync('workflow-run-row:run-waiting');
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-runs:row:run-waiting')).not.toBeNull());
+        await screen.pressByTestIdAsync('workflow-runs:row:run-waiting');
         expect(active().target).toMatchObject({ kind: 'workflowRun', params: { runId: 'run-waiting' } });
         expect(active().id).toBe(initial);
         expect(Object.keys(navigation().state.tabs)).toHaveLength(count);

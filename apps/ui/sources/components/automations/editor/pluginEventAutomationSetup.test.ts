@@ -19,12 +19,9 @@ import { publishDaemonMergedProjectionInputs } from '@/agents/backendCatalog/dae
 import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import type { PluginContributedActionDispatch } from '@/components/plugins/actions/pluginContributedActionController';
 import { createPluginDeclarativeModelFixture } from '@/dev/testkit/fixtures/pluginDeclarativeModelFixture';
-import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
-import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { upsertServerProfile, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
-import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { FreshPluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import { buildDeploymentPushEventSeed } from '@/components/workflows/triggers/deploymentPushSetup';
 
@@ -465,11 +462,13 @@ describe('Plugin Event Automation setup orchestration', () => {
         });
         setupSchemas.set(actionId, event.setupAction.inputSchema);
         const accountId = 'team-environment-manager';
-        const profile = await upsertServerProfile({ serverUrl: 'https://deploy-push-manager.test' });
-        const serverId = resolveServerProfileScopeIdForIdentifier(profile.id);
+        // The scoped Account read runs through the real Account context over the Home's own HTTP boundary.
+        const HOME_URL = 'https://deploy-push-manager.test';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({ name: 'Deploy push manager', serverUrl: HOME_URL, accountId, currentAccount: true });
         const lifetime = { ...ACCOUNT_LIFETIME, scope: { serverId, accountId } };
-        const token = createAccountTokenForTests(accountId);
-        const credentials = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const token = homes.findByServerUrl(HOME_URL)?.token;
         replacePluginAccountAvailabilityProjection({ scope: lifetime.scope,
             snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
         const requesterRef = { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accountId: 'manager-github' };
@@ -477,13 +476,10 @@ describe('Plugin Event Automation setup orchestration', () => {
             authenticationModeId: 'fine-grained-pat', revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
             configurationReady: true, configurationRevision: null, scopes: [] };
         const inventoryRequests: (string | null)[] = [];
-        setRuntimeFetch(async (url, init) => {
-            if (new URL(String(url)).pathname !== '/v4/connect/qualified/accounts') {
-                return Response.json({ error: 'unsupported' }, { status: 404 });
-            }
-            inventoryRequests.push(new Headers(init?.headers).get('Authorization'));
-            return Response.json({ service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accounts: connected ? [requesterProfile] : [] });
-        });
+        homes.answer(serverId, 'GET /v4/connect/qualified/accounts', { select: (_input, request) => {
+            inventoryRequests.push(new Headers(request.init?.headers).get('Authorization'));
+            return { body: { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accounts: connected ? [requesterProfile] : [] } };
+        } });
         try {
             const origin = executionOrigin(MATERIALIZATION_ID, pluginId);
             let presented: Readonly<{ input: unknown; accountField: unknown }> | undefined;
@@ -496,7 +492,7 @@ describe('Plugin Event Automation setup orchestration', () => {
                 accountLifetime: lifetime,
                 observationTransport: 'checkpointedPull',
                 resolveExecutionOrigin: () => ({ ...origin, machineTarget: { ...origin.machineTarget, serverId,
-                    profile: { ...origin.machineTarget.profile, id: profile.id, serverUrl: profile.serverUrl } } }),
+                    profile: { ...origin.machineTarget.profile, id: serverId, serverUrl: HOME_URL } } }),
                 resolveConnectedAccountOptions: undefined,
                 initialSetupSeed: buildDeploymentPushEventSeed({ environment: { serverId, projectSourceId: 'team-source', environmentId: 'team-env' },
                     targetLinkId: 'runtime-target', project: { machineId: MACHINE_ID, directory: '~' }, protection: 'nonProduction',
@@ -510,9 +506,8 @@ describe('Plugin Event Automation setup orchestration', () => {
             if (connected) expect(presented?.accountField).not.toHaveProperty('resolvedEmptyConnectedAccountOptions');
             expect(inventoryRequests).toEqual([`Bearer ${token}`]);
         } finally {
-            resetRuntimeFetch();
             clearPluginAccountAvailabilityProjection();
-            credentials.mockRestore();
+            await homes.reset();
         }
     });
     it('configures a complete prebound source through the Action form validator without asking for operands', async () => {

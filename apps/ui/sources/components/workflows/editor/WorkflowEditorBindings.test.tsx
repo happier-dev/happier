@@ -515,8 +515,10 @@ describe('workflow editor declared bindings', () => {
     });
 
     it('edits a plugin Action field on the selected machine without discarding unknown bindings', async () => {
-        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {}, actionsById: {
-            'example.tools/summarize': { id: 'example.tools/summarize', pluginId: 'example.tools', occurrenceId: 'occurrence-a',
+        // Daemon-shaped: the Action keeps its local id under its qualified key, beside its installed package.
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {},
+            installedPackagesById: childProjection().projection.installedPackagesById, actionsById: {
+            'example.tools/summarize': { id: 'summarize', pluginId: 'example.tools', occurrenceId: 'occurrence-a',
                 title: 'Summarize', scopes: ['global'], surfaces: ['agent'], execution: { target: 'daemon' }, dangerLevel: 'safe', available: true,
                 inputHints: { fields: [{ path: 'topic', title: 'Topic', widget: 'text', required: true }] } },
         } });
@@ -529,7 +531,8 @@ describe('workflow editor declared bindings', () => {
         const screen = await renderScreen(<harness.WorkflowActionBlockEditor block={block} draft={draft}
             composerScope={{ kind: 'machine', machineId: 'machine-a' }} ordinal={1} total={1} actions={[]}
             onSelect={() => {}} onChangeBlock={changed} testIDPrefix="editor" />);
-        expect(screen.findByTestId('editor-action-plugin-field-topic')).not.toBeNull();
+        // The selected machine's Action catalog is read on demand, so its declared field arrives after mount.
+        await vi.waitFor(() => expect(screen.findByTestId('editor-action-plugin-field-topic')).not.toBeNull());
         expect(screen.findByTestId('editor-action-plugin-field-oldField')).not.toBeNull();
         await screen.pressByTestIdAsync('editor-action-plugin-field-topic-set');
         expect(changed.mock.lastCall?.[0]).toEqual({ ...block, input: { ...block.input, topic: { kind: 'literal', value: '' } } });

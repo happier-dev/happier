@@ -2720,6 +2720,9 @@ describe('BrowserSurfaceHost', () => {
 
     it('opens browser panel plugin placements through the exact Browser surface pane scope', async () => {
         const { storage } = await import('@/sync/domains/state/storage');
+        // The placement host is demand-loaded (LazyPluginSurfaceHost); load its chunk first so the
+        // frame is judged on the mounted host, not on cold module transform time.
+        await import('@/components/plugins/surfaces/PluginSurfaceHost');
         // The preview and its plugin renderer are served by this addressed
         // Machine. Publish its real hydrated row rather than bypassing the
         // mounted host's daemon-reachability/offline boundary.

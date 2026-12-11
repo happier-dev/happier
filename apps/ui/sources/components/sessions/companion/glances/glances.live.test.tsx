@@ -14,7 +14,7 @@ import { createPlainSessionCurrentProjectionRecordFixture, createSessionOwnerVie
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 import { createDeferred, createRenderCommitCounter, createSessionFixture, flushHookEffects, renderHook, renderScreen, useRenderCommitCounter } from '@/dev/testkit';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { widgetProjectionEntry } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { storage } from '@/sync/domains/state/storage';
@@ -95,6 +95,10 @@ const runtime = installSessionPaneRuntimeTestHarness({
 
 let session: ReturnType<typeof createSessionFixture>;
 
+function plainMachine(machine: NonNullable<Parameters<typeof createHydratedPlainMachineFixture>[0]['machine']> = {}) {
+    return createHydratedPlainMachineFixture({ id: machine.id ?? 'machine-1', accountId: 'account-a', machine });
+}
+
 async function hydrateSelectedSession(selected = createSessionFixture({ id: 'session-b', serverId: runtime.serverId })) {
     const currentScope = captureActiveServerAccountScopeLifetime()?.scope;
     expect(currentScope && areServerProfileIdentifiersEquivalent(currentScope.serverId, selected.serverId)).toBe(true);
@@ -150,7 +154,7 @@ beforeEach(async () => {
     forgetPluginUiProjectionAdmissionSnapshots({ serverId: runtime.serverId, accountId: 'account-a' });
     resetLocalServiceInventoryStoreForTests();
     resetLocalServiceLauncherStoreForTests();
-    const machine = createMachineFixture({ activeAt: Date.now() });
+    const machine = plainMachine({ activeAt: Date.now() });
     session = createSessionFixture({ id: 'session-a', serverId: runtime.serverId });
     storage.getState().applySessions([session]);
     await publishMachineInventoryForTest(runtime.accountScope!, [machine]);
@@ -235,7 +239,7 @@ describe('Companion glance consumed owners', () => {
 
     it('keeps the services row as the count and the way into the pane, puts no services count in the header, and reads no feed', async () => {
         const { RunningGlance } = await import('./RunningGlance');
-        const machine = createMachineFixture({ id: 'machine-1', activeAt: Date.now(),
+        const machine = plainMachine({ id: 'machine-1', activeAt: Date.now(),
             daemonState: { localServices: { v: 1, state: 'ready', runningCount: 2 } } });
         await publishMachineInventoryForTest(runtime.accountScope!, [machine]);
         const onOpenPane = vi.fn();
@@ -265,8 +269,8 @@ describe('Companion glance consumed owners', () => {
 
     it('keeps Home Services quiet for unchanged watch replies and scan cursors, then renders only the changed feed reader', async () => {
         await publishMachineInventoryForTest(runtime.accountScope!, [
-            createMachineFixture({ id: 'machine-1', activeAt: Date.now() }),
-            createMachineFixture({ id: 'machine-2', activeAt: Date.now() }),
+            plainMachine({ id: 'machine-1', activeAt: Date.now() }),
+            plainMachine({ id: 'machine-2', activeAt: Date.now() }),
         ]);
         const watches = new Map<string, ReturnType<typeof createDeferred<DaemonLocalServiceInventoryWatchResponseV1>>>();
         let generation = 1234;
@@ -335,9 +339,9 @@ describe('Companion glance consumed owners', () => {
     });
 
     it.each([1, 2])('Home Services reads each of %i online Machines once, independent of checkouts, and reports offline Machines', async onlineCount => {
-        const online = Array.from({ length: onlineCount }, (_, index) => createMachineFixture({ id: `machine-${index + 1}`, activeAt: Date.now() }));
-        const offline = createMachineFixture({ id: 'machine-offline', active: false, activeAt: 1,
-            metadata: { ...createMachineFixture().metadata!, displayName: 'Studio' } });
+        const online = Array.from({ length: onlineCount }, (_, index) => plainMachine({ id: `machine-${index + 1}`, activeAt: Date.now() }));
+        const offline = plainMachine({ id: 'machine-offline', active: false, activeAt: 1,
+            metadata: { ...plainMachine().metadata!, displayName: 'Studio' } });
         await publishMachineInventoryForTest(runtime.accountScope!, [...online, offline]);
         // Each Session points at a different checkout. Home must not enumerate them for Services.
         storage.getState().applySessions(Array.from({ length: 16 }, (_, index) => createSessionFixture({ id: `checkout-session-${index}`,
@@ -350,10 +354,20 @@ describe('Companion glance consumed owners', () => {
                 confidence: 'high', state: 'unavailable', unavailableReason: 'launch_unavailable', actions: [] },
                 { ...serviceTarget, machineId, sessionId: undefined,
                     ...(changedTitle && machineId === 'machine-1' ? { title: changedTitle } : {}) }] });
-        boundary.rpc.mockImplementation(({ method, machineId }: { method: string; machineId: string }) => method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH
-            ? new Promise(() => {}) : Promise.resolve(method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT
+        // The launcher owns its own projected watch (`launcherProjection`); Machine observation stays parked.
+        const launcherWatches = new Map<string, ReturnType<typeof createDeferred<unknown>>>();
+        boundary.rpc.mockImplementation(({ method, machineId, payload }: { method: string; machineId: string;
+            payload?: { launcherProjection?: unknown } }) => {
+            if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) {
+                if (!payload?.launcherProjection) return new Promise(() => {});
+                const reply = createDeferred<unknown>();
+                launcherWatches.set(machineId, reply);
+                return reply.promise;
+            }
+            return Promise.resolve(method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT
                 ? { protocolVersion: 1, snapshot: declaration(machineId) }
-                : { protocolVersion: 1, snapshot: { v: 1, machineId, generatedAt, refreshState: 'idle', entries: [], diagnostics: [] } }));
+                : { protocolVersion: 1, snapshot: { v: 1, machineId, generatedAt, refreshState: 'idle', entries: [], diagnostics: [] } });
+        });
         const screen = await renderScreen(homeServicesFixture());
         await flushHookEffects({ cycles: 8 });
         const views = screen.findAllByType(LocalServicesGlanceView);
@@ -382,12 +396,12 @@ describe('Companion glance consumed owners', () => {
         expect(launcherReads()).toHaveLength(onlineCount * 2);
         generatedAt = 2345;
         changedTitle = 'Updated web';
-        await act(async () => { publishLocalServiceInventorySnapshot({ machineId: 'machine-1', serverId: resolveMachineDaemonReadServerId(runtime.serverId),
-            accountId: 'account-a', credentialKey: resolveAuthCredentialsScopeKey(runtime.credentials) },
-        { v: 1, machineId: 'machine-1', generatedAt, refreshState: 'idle', entries: [], diagnostics: [] }); });
+        // A material launcher change arrives through that Machine's own launcher watch, not a second launcher read.
+        await vi.waitFor(() => expect(launcherWatches.has('machine-1')).toBe(true));
+        await act(async () => { launcherWatches.get('machine-1')!.resolve({ protocolVersion: 1, changed: true, snapshot: declaration('machine-1') }); });
         await flushHookEffects({ cycles: 6 });
         expect(reopened.getTextContent()).toContain('Updated web');
-        expect(launcherReads()).toHaveLength(onlineCount * 2 + 1);
+        expect(launcherReads()).toHaveLength(onlineCount * 2);
     });
 
     it.each(['idle', 'error'] as const)('Home Services distinguishes a pending scan from settled %s and preserves its typed reason', async refreshState => {
@@ -428,7 +442,7 @@ describe('Companion glance consumed owners', () => {
         const serverUrl = 'https://local-services-alias.test';
         await upsertServerProfile({ serverUrl });
         await runtime.restoreRealm({ serverUrl, serverIdentityId: 'srv_local_services_alias', accountId: 'account-a' });
-        await publishMachineInventoryForTest(runtime.accountScope!, [createMachineFixture({ activeAt: Date.now() })]);
+        await publishMachineInventoryForTest(runtime.accountScope!, [plainMachine({ activeAt: Date.now() })]);
         const canonical = resolveMachineDaemonReadServerId(runtime.serverId);
         const profile = getServerProfileById(runtime.serverId)!;
         const alias = [profile.id, profile.serverIdentityId].find((id): id is string => Boolean(id) && id !== canonical);
@@ -539,6 +553,9 @@ describe('Companion glance consumed owners', () => {
         expect(screen.tree.root.findAllByType(HappierWidgetFrame)).toHaveLength(1);
     });
     it('reads a pinned native copy from B beside A and refuses a lost B read without starting another feed', async () => {
+        // The Session widget body is demand-loaded (BuiltinWidgetBody's retryableLazy); load its chunk
+        // first so the copy is judged on its feeds, not on cold module transform time.
+        await import('./BuiltinSessionWidgetBody');
         const selected = await hydrateSelectedSession();
         boundary.rpc.mockImplementation(({ method, payload }: { method: string; payload?: { sessionId?: string } }) =>
             method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH ? new Promise(() => {})

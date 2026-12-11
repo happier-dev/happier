@@ -43,7 +43,7 @@ describe('SessionFileDetailsView (preview too large)', () => {
         const { SessionFileDetailsView } = await import('./SessionFileDetailsView');
         const { FilePageHeader } = await import('@/components/workspaces/files/file/FilePageHeader');
         const screen = await fixture.render(<SessionFileDetailsView serverId={fixture.home.id} sessionId="s1" scopeId="session:s1" filePath={filePath} />);
-        expect(screen.tree.root.findAllByType(FilePageHeader)).toHaveLength(1);
+        expect(screen.findAllByType(FilePageHeader)).toHaveLength(1);
         // Too large to preview is a state of the file, not an error: no warning banner, and Download stays on the page's menu.
         await vi.waitFor(() => expect(fileMenu(screen)?.props.items.map((item: { id: string }) => item.id)).toContain('download'));
         expect(screen.findHostByTestId('file-preview-unavailable-banner')).toBeNull();
@@ -54,10 +54,10 @@ describe('SessionFileDetailsView (preview too large)', () => {
         const { FilePageHeader } = await import('@/components/workspaces/files/file/FilePageHeader');
         const { FileErrorState } = await import('@/components/workspaces/files/file/FileScreenState');
         const screen = await fixture.render(<SessionFileDetailsView serverId={fixture.home.id} sessionId="s1" scopeId="session:s1" filePath={filePath} />);
-        const toolbar = screen.tree.root.findAllByType(FilePageHeader);
-        expect(toolbar).toHaveLength(1);
+        // FilePageHeader is a memo component: the testkit query resolves it to the rendered type.
+        expect(screen.findAllByType(FilePageHeader)).toHaveLength(1);
         await vi.waitFor(() => expect(fileMenu(screen)?.props.items.map((item: { id: string }) => item.id)).toContain('download'));
-        expect(screen.tree.root.findAllByType(FileErrorState)).toHaveLength(0);
+        expect(screen.findAllByType(FileErrorState)).toHaveLength(0);
         expect(fixture.requests.some((request) => request.method === 'statFile')).toBe(true);
         await act(async () => { await fileMenu(screen)?.props.onSelect('download'); });
         expect(fixture.requests).toEqual(expect.arrayContaining([expect.objectContaining({

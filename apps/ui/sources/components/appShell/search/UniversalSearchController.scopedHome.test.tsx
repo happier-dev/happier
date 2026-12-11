@@ -19,7 +19,7 @@ import { QUIET_SESSION_PERSONAL_ATTENTION_V1 } from '@happier-dev/protocol/sessi
 import { createDeferred, createMachineFixture, createSessionFixture, createRootLayoutFeaturesResponse, flushHookEffects, renderScreen as renderScreenWithTestkit, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createAccountTokenForTests, createHomeGovernanceHarness, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
@@ -39,6 +39,9 @@ const harness = vi.hoisted(() => ({
     routerNavigate: vi.fn(), routerPush: vi.fn(), modalAlert: vi.fn(),
     pathname: '/', params: {} as Record<string, string>,
 }));
+// Packaged grammar asset acquisition is the platform boundary; the real Shiki core and grammars stay real.
+vi.mock('@/components/ui/code/highlighting/shiki/loadShikiLanguages', async () =>
+    (await import('@/dev/testkit/mocks/shikiPackagedGrammars')).createShikiPackagedGrammarsModuleMock());
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({ Platform: { OS: 'web' } });
@@ -169,8 +172,8 @@ async function prepareControllerFixture() {
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     if (fixture.singleHome) await removeServerProfile(profiles[0]!.id);
     const machine = fixture.memoryMachine || fixture.scopedPluginProjections.size
-        ? createMachineFixture({ ...fixture.memoryMachine?.machine, id: fixture.memoryMachine?.machine.id ?? 'machine-b',
-            activeAt: fixture.memoryMachine?.machine.activeAt ?? Date.now() }) : null;
+        ? createHydratedPlainMachineFixture({ id: fixture.memoryMachine?.machine.id ?? 'machine-b', accountId: 'account-1',
+            machine: { ...fixture.memoryMachine?.machine, activeAt: fixture.memoryMachine?.machine.activeAt ?? Date.now() } }) : null;
     const httpResponse: Parameters<typeof network.setHttpResponder>[0] = async (input, init) => {
         const url = new URL(String(input));
         const serverId = url.origin === homeUrl(HOME_A) ? HOME_A : HOME_B;
@@ -192,7 +195,7 @@ async function prepareControllerFixture() {
         if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
         if (url.pathname === '/v1/account/encryption/currentness') return Response.json({ mode: 'plain', version: 0, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 });
         if (url.pathname === '/v1/machines') return Response.json(machine ? [{ ...createPlainMachineRowFixture({
-            id: fixture.scopedPluginProjections.size && serverId === HOME_A ? 'machine-a' : machine.id,
+            id: serverId === HOME_A ? 'machine-a' : machine.id,
             accountId: serverId === HOME_A ? 'account-a' : 'account-1',
         }),
             active: machine.active, activeAt: machine.activeAt,
@@ -231,7 +234,10 @@ async function prepareControllerFixture() {
             throw error;
         }
     });
-    if (fixture.scopedPluginProjections.size) {
+    // A Home's Machine rows are trusted only while its Account runtime proves them: binding a
+    // Home without one withdraws its inventory (prepareSessionListAccountScope). So Machine
+    // fixtures come from the real runtimes reading the HTTP boundary, never a store write.
+    if (machine) {
         const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         controllerConnection = await restoreServerAccountForTest({ serverUrl: homeUrl(fixture.singleHome ? HOME_B : HOME_A),
             serverIdentityId: fixture.singleHome ? HOME_B : HOME_A, accountId: fixture.singleHome ? 'account-1' : 'account-a',
@@ -245,7 +251,7 @@ async function prepareControllerFixture() {
                 expect(storage.getState().profileScope).toEqual({ serverId: HOME_B, accountId: 'account-1' });
                 expect(storage.getState().isDataReady).toBe(true);
                 expect(storage.getState().endpointStatus).toBe('online');
-                expect(storage.getState().machines['machine-b']).toBeDefined();
+                expect(storage.getState().machines[machine.id]).toBeDefined();
             });
         } else {
             // Only foreign Homes have a secondary Account runtime; the active Home
@@ -256,7 +262,7 @@ async function prepareControllerFixture() {
             concurrentFixtureStarted = true;
             await waitForHomeGovernance(() => {
                 if (!isConcurrentSessionListQueryHomeOnline(HOME_B)) throw new Error('Home B Account runtime is not established');
-                expect(storage.getState().machineListByServerId[HOME_B]?.some(machine => machine.id === 'machine-b')).toBe(true);
+                expect(storage.getState().machineListByServerId[HOME_B]?.some(row => row.id === machine.id)).toBe(true);
             });
         }
     }
@@ -266,8 +272,8 @@ async function prepareControllerFixture() {
         settingsScope: { serverId: fixture.singleHome ? HOME_B : HOME_A, accountId: fixture.singleHome ? 'account-1' : 'account-a' }, settingsVersion: 1,
         settings: { ...storage.getState().settings, experiments: true, featureToggles: { 'memory.search': fixture.featureEnabled['memory.search'] },
             machineAdministrationTargetsLocalV1: machine ? { 'memory.settings': { serverIdentityId: HOME_B, machineId: machine.id } } : {} },
-        machines: fixture.scopedPluginProjections.size ? storage.getState().machines : {},
-        machineListByServerId: fixture.scopedPluginProjections.size ? storage.getState().machineListByServerId : machine ? { [HOME_B]: [machine] } : {},
+        machines: machine ? storage.getState().machines : {},
+        machineListByServerId: machine ? storage.getState().machineListByServerId : {},
         machineListStatusByServerId: { [HOME_A]: 'idle', [HOME_B]: 'idle' },
         sessionListRowsByServerId: {},
     });
@@ -1499,6 +1505,7 @@ describe('UniversalSearchController exact Home scope', () => {
 
     it('searches the Settings catalog once per changed query, never for unrelated result renders', async () => {
         // Pass-through observation of the real catalog's two Fuse pools; no domain logic is mocked.
+        // The catalog consults them only to recover a typo when no literal match exists, so the queries are near-miss titles.
         const searches = vi.spyOn(Fuse.prototype, 'search');
         const { UniversalSearchController } = await import('./UniversalSearchController');
         try {
@@ -1509,10 +1516,10 @@ describe('UniversalSearchController exact Home scope', () => {
             const count = (query: string) => searches.mock.calls.filter(([value]) => value === query).length;
             searches.mockClear();
             await act(async () => {
-                selectionListProps()?.onChangeInputValue?.('theme');
+                selectionListProps()?.onChangeInputValue?.('appearence');
                 await flushHookEffects({ cycles: 4, turns: 2 });
             });
-            expect(count('theme')).toBe(2);
+            expect(count('appearence')).toBe(2);
             for (let batch = 0; batch < 3; batch += 1) {
                 await act(async () => {
                     storage.setState({ machineListStatusByServerId: {
@@ -1522,12 +1529,12 @@ describe('UniversalSearchController exact Home scope', () => {
                     await flushHookEffects({ cycles: 2, turns: 2 });
                 });
             }
-            expect(count('theme')).toBe(2);
+            expect(count('appearence')).toBe(2);
             await act(async () => {
-                selectionListProps()?.onChangeInputValue?.('security');
+                selectionListProps()?.onChangeInputValue?.('securty');
                 await flushHookEffects({ cycles: 4, turns: 2 });
             });
-            expect(count('security')).toBe(2);
+            expect(count('securty')).toBe(2);
             expect(mountedSearch?.getTextContent()).toContain('Sign-in & security');
         } finally { searches.mockRestore(); }
     });
@@ -1802,10 +1809,6 @@ describe('UniversalSearchController exact Home scope', () => {
         await renderScreen(<UniversalSearchController commands={[]} initialQuery="highWater" initialSource="fileContent"
             initialScope={{ accountId: 'account-1', serverId: HOME_B, sessionId: null, machineId: null, rootPath: null }}
             activeSessionId={null} presentation="modal" onRequestClose={vi.fn()} />);
-        const machine = createMachineFixture({ id: 'machine-b', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
-        const { publishMachineActivity } = await import('@/sync/domains/machines/machineActivity');
-        publishMachineActivity(machine, { active: machine.active, activeAt: machine.activeAt }, []);
-        await act(async () => { storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [HOME_B]: [machine] } }); });
         const textSection = () => {
             const section = selectionListProps()?.rootStep.sections.find(item => item.id === 'fileContent');
             if (!section) throw new Error('Missing Text in files section');
@@ -1892,9 +1895,6 @@ describe('UniversalSearchController exact Home scope', () => {
         const screen = await renderScreen(<UniversalSearchController commands={[]} initialQuery="routeKey" initialSource="fileContent"
             initialScope={{ accountId: 'account-1', serverId: HOME_B, sessionId: null, machineId: 'machine-b', rootPath: '/repo' }}
             presentation="modal" onRequestClose={vi.fn()} />);
-        await act(async () => { storage.setState({ machines: {
-            'machine-b': createMachineFixture({ id: 'machine-b', active: true, activeAt: Date.now() }),
-        } }); });
         const previews = () => fixture.daemonRpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_PREVIEW);
         expect(previews()).toHaveLength(0);
         await screen.pressByTestIdAsync('universal-search:replace-toggle');
@@ -1915,10 +1915,6 @@ describe('UniversalSearchController exact Home scope', () => {
         await renderScreen(<UniversalSearchController commands={[]} initialQuery="routeKey" initialSource="fileContent" initialReplace
             initialScope={{ accountId: 'account-1', serverId: HOME_B, sessionId: null, machineId: 'machine-b', rootPath: '/repo' }}
             presentation="modal" onRequestClose={vi.fn()} />);
-        const presence = async (active: boolean) => act(async () => { storage.setState({ machines: {
-            'machine-b': createMachineFixture({ id: 'machine-b', active, activeAt: Date.now() }),
-        } }); });
-        await presence(true);
         const previews = () => fixture.daemonRpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_PREVIEW);
         await vi.waitFor(() => expect(previews()).toHaveLength(1));
         const firstPreview = previews()[0];
@@ -1948,9 +1944,6 @@ describe('UniversalSearchController exact Home scope', () => {
             initialScope={{ accountId: 'account-1', serverId: HOME_B, sessionId: null, machineId: 'machine-b', rootPath: '/repo' }}
             presentation="modal" onRequestClose={vi.fn()} />,
         <DirtyReplaceEditor observe={(current, dirty) => { editor = current; unsaved = dirty; }} />);
-        await act(async () => { storage.setState({ machines: {
-            'machine-b': createMachineFixture({ id: 'machine-b', active: true, activeAt: Date.now() }),
-        } }); });
         if (when === 'after') await vi.waitFor(() => expect(screen.findByTestId('replace-apply')?.props.disabled).toBe(false));
         await act(async () => { editor!.startEditingFile(); editor!.onEditorChange('routeKey()\nunsaved draft'); });
         await vi.waitFor(() => expect(unsaved).toBe(true));
@@ -1983,9 +1976,6 @@ describe('UniversalSearchController exact Home scope', () => {
         const screen = await renderScreen(<UniversalSearchController commands={[]} initialQuery="routeKey" initialSource="fileContent" initialReplace
             initialScope={{ accountId: 'account-1', serverId: HOME_B, sessionId: null, machineId: 'machine-b', rootPath: '/repo' }}
             presentation="modal" onRequestClose={vi.fn()} />);
-        await act(async () => { storage.setState({ machines: {
-            'machine-b': createMachineFixture({ id: 'machine-b', active: true, activeAt: Date.now() }),
-        } }); });
         await act(async () => { screen.changeTextByTestId('universal-search:replace-input', 'nextKey'); });
         await screen.pressByTestIdAsync('universal-search:regex');
         await vi.waitFor(() => expect(screen.findByTestId('replace-apply')?.props.disabled, screen.getTextContent()).toBe(false));
@@ -2195,9 +2185,6 @@ describe('UniversalSearchController exact Home scope', () => {
         const { UniversalSearchController } = await import('./UniversalSearchController');
         await renderScreen(<UniversalSearchController commands={[]} initialQuery={query} initialSource="files"
             initialScope={scope} activeSessionId={null} presentation="modal" onRequestClose={vi.fn()} />);
-        await act(async () => { storage.setState({ machines: {
-            'machine-b': createMachineFixture({ id: 'machine-b', active: true, activeAt: Date.now() }),
-        } }); });
         const files = selectionListProps()?.rootStep.sections.find(section => section.id === 'files');
         if (!files || files.kind !== 'dynamic') throw new Error('Missing Files source');
         const requestsBefore = fixture.daemonRpc.mock.calls.length;
@@ -2217,9 +2204,6 @@ describe('UniversalSearchController exact Home scope', () => {
         await renderScreen(<UniversalSearchController commands={[]} initialQuery="needle"
             initialScope={{ accountId: 'account-1', serverId: HOME_B, sessionId: null, machineId: 'machine-b', rootPath: '/missing' }}
             activeSessionId={null} presentation="modal" onRequestClose={vi.fn()} />);
-        await act(async () => { storage.setState({ machines: {
-            'machine-b': createMachineFixture({ id: 'machine-b', active: true, activeAt: Date.now() }),
-        } }); });
         const causes = new Set<string | undefined>();
         for (const id of ['files', 'fileContent']) {
             const section = selectionListProps()?.rootStep.sections.find(item => item.id === id);
@@ -2247,9 +2231,6 @@ describe('UniversalSearchController exact Home scope', () => {
         await renderScreen(<UniversalSearchController commands={[]} initialQuery="needle"
             initialScope={{ accountId: 'account-1', serverId: HOME_B, sessionId: null, machineId: 'machine-b', rootPath: '/big' }}
             activeSessionId={null} presentation="modal" onRequestClose={vi.fn()} />);
-        await act(async () => { storage.setState({ machines: {
-            'machine-b': createMachineFixture({ id: 'machine-b', active: true, activeAt: Date.now() }),
-        } }); });
         const section = selectionListProps()?.rootStep.sections.find(item => item.id === 'files');
         if (!section || section.kind !== 'dynamic') throw new Error('Missing Files section');
         const reply = await section.resolve('needle', new AbortController().signal);
@@ -2269,9 +2250,6 @@ describe('UniversalSearchController exact Home scope', () => {
         await renderScreen(<UniversalSearchController commands={[]} initialQuery="highWater" initialSource="fileContent"
             initialScope={{ accountId: 'account-1', serverId: HOME_B, sessionId: null, machineId: 'machine-b', rootPath: '/home/leeroy/tidepool' }}
             activeSessionId={null} presentation="modal" onRequestClose={vi.fn()} />);
-        await act(async () => { storage.setState({ machines: {
-            'machine-b': createMachineFixture({ id: 'machine-b', active: true, activeAt: Date.now() }),
-        } }); });
         const section = selectionListProps()?.rootStep.sections.find(item => item.id === 'fileContent');
         if (!section || section.kind !== 'dynamic') throw new Error('Missing Text in files section');
         const reply = await section.resolve('highWater', new AbortController().signal);
