@@ -22,6 +22,7 @@ import { createNativeUsageCaptureStore } from './nativeUsageCaptureState';
 import { deriveNativeUsageAccountingIdentity } from './nativeUsageAccountingIdentity';
 import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createAccountPluginSettingsRecordStorage } from '@/plugins/runtime/context/accountPluginSettingsRecordStorage';
@@ -368,7 +369,15 @@ describe('native usage daemon lifetime', () => {
         const projectRows: unknown[] = [];
         const projectHttp = createProjectAccountRowsHttpBoundary(projectRows);
         const bearers: string[] = [];
-        const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'e2ee', updatedAt: 0 } });
+        const credentials = { token: tokenFor(capturedAccount, 2),
+            encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) } };
+        const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
+        const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/account/encryption/currentness') return await readCurrentness();
+            expect(path).toBe('/v1/account/encryption');
+            return { status: 200, data: { mode: 'e2ee', updatedAt: 0 } };
+        });
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
             bearers.push(String(config?.headers?.Authorization));
             if (new URL(String(url)).pathname === '/v2/usage-events') return { status: 200, data: { ok: true } };
@@ -377,8 +386,7 @@ describe('native usage daemon lifetime', () => {
         const features = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(FeaturesResponseSchema.parse({ features: {},
             capabilities: { server: { usageAnalytics: { version: 1, eventsIngest: { path: '/v2/usage-events' },
                 query: { path: '/v2/usage/query' }, legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' } } } } })));
-        const readCredentials = vi.fn(async () => ({ token: tokenFor(capturedAccount, 2),
-            encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) } }));
+        const readCredentials = vi.fn(async () => credentials);
         const runtime = createNativeUsageDaemonRuntime({ authority, installationId: 'installation', activeServerDir: directory,
             serverHttpBaseUrl: 'https://native-project.test', token, storage, observation, readCredentials,
             budgetRegistry: new ExecutionBudgetRegistry() });
