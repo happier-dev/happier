@@ -26,6 +26,7 @@ import type { WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workfl
 import { prepareActionCompletionV1, resumeActionCompletionV1, type ActionCompletionResult, type ActionCompletionWorkflow } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { matchesSessionAttentionTriggerTarget } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { withWorkflowStepAdmissionWitness } from './workflowActionAdmission';
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1, ExecutionRunTerminalObservation } from '@happier-dev/protocol/actions';
@@ -3469,6 +3470,9 @@ async function executeActionBlock(
   // The Action owner's definitive refusal is data to its other callers; here it settles the step.
   const refusal = validated.ok ? readWorkflowActionOutputRefusalV1(actionId, validated.value) : null;
   if (refusal && validated.ok) return await fail(refusal.code, 'failed', true, validated.value, refusal.failureCause);
+  if (validated.ok) {
+    await settleSessionAttentionStatus({ actionId, row, result: validated.value, context });
+  }
   const reviewRequired = classifyWorkflowReviewEntryV1({ mayEnterReview: true, pauseForReview: leaf.pauseForReview === true,
     isGeneration: false, inputCompleted: true, observation: { kind: validated.ok ? 'completed' : 'failed' } }) === 'waiting_for_review';
   if (!validated.ok && !reviewRequired) return await fail('schema_mismatch');
@@ -3487,22 +3491,15 @@ async function executeActionBlock(
     row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'completed', result: validated.value, ...capturedExecution,
       ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}) });
   }
-  const result = row.result ?? (validated.ok ? validated.value : null);
-  trySettleStaleSessionAttentionPrecheck({
-    actionId,
-    input: row.execution?.kind === 'action' ? row.execution.input : undefined,
-    result,
-    context,
-  });
-  return result;
+  return row.result ?? (validated.ok ? validated.value : null);
 }
 
-function trySettleStaleSessionAttentionPrecheck(params: Readonly<{
+async function settleSessionAttentionStatus(params: Readonly<{
   actionId: string;
-  input: unknown;
+  row: Pick<WorkflowCoordinatorInvocation, 'key' | 'execution'>;
   result: unknown;
   context: ExecutionContext;
-}>): void {
+}>): Promise<void> {
   if (
     params.actionId !== 'session.status.get'
     || params.context.automationCause?.kind !== 'trigger'
@@ -3512,8 +3509,9 @@ function trySettleStaleSessionAttentionPrecheck(params: Readonly<{
     return;
   }
   const evidence = params.context.automationCause.evidence;
-  const inputRecord = params.input && typeof params.input === 'object' && !Array.isArray(params.input)
-    ? params.input as Record<string, unknown>
+  const input = params.row.execution?.kind === 'action' ? params.row.execution.input : undefined;
+  const inputRecord = input && typeof input === 'object' && !Array.isArray(input)
+    ? input as Record<string, unknown>
     : null;
   if (inputRecord?.sessionId !== evidence.sourceSessionId) {
     return;
@@ -3533,14 +3531,10 @@ function trySettleStaleSessionAttentionPrecheck(params: Readonly<{
     pendingRequests,
   });
   if (!currentness.current) {
-    throw new WorkflowFinishNoWorkTermination(
-      currentness.settlement.reason,
-      currentness.settlement.detail ?? (
-        currentness.settlement.reason === 'source_unavailable'
-          ? 'Session pending requests are unavailable'
-          : 'Session attention request already resolved or superseded'
-      ),
-    );
+    const reason = currentness.settlement.reason;
+    const summary = currentness.settlement.detail ?? 'Session attention request already resolved or superseded';
+    await params.context.deps.store.commitFact({ key: params.row.key, lifecycle: 'skipped', reason, reasonMessage: summary });
+    throw new WorkflowFinishNoWorkTermination(reason, summary);
   }
 }
 
@@ -3557,16 +3551,20 @@ function canAdvanceCompletedFrontier(
 async function trySettleStaleSessionAttentionFailure(params: Readonly<{
   actionId: string;
   context: ExecutionContext;
-  row: Readonly<{ key: string }>;
+  row: Pick<WorkflowCoordinatorInvocation, 'key' | 'execution'>;
   errorCode?: string;
   errorMessage?: string;
   resultValue?: unknown;
 }>): Promise<void> {
+  const cause = params.context.automationCause;
   if (
     (params.actionId !== 'session.permission.respond' && params.actionId !== 'session.user_action.answer')
-    || params.context.automationCause?.kind !== 'trigger'
-    || params.context.automationCause.triggerKind !== 'sessionLifecycle'
-    || params.context.automationCause.evidence.event !== 'userActionRequired'
+    || cause?.kind !== 'trigger'
+    || cause.triggerKind !== 'sessionLifecycle'
+    || cause.evidence.event !== 'userActionRequired'
+    || cause.evidence.requestId === undefined
+    || params.row.execution?.kind !== 'action'
+    || !matchesSessionAttentionTriggerTarget(cause.evidence, params.row.execution.input, {})
   ) {
     return;
   }
@@ -3578,16 +3576,15 @@ async function trySettleStaleSessionAttentionFailure(params: Readonly<{
   if (attentionSettlement.state !== 'skipped') {
     return;
   }
+  const summary = attentionSettlement.detail ?? 'Session attention request already resolved before automation ran';
   await params.context.deps.store.commitFact({
     key: params.row.key,
     lifecycle: 'skipped',
     reason: attentionSettlement.reason,
+    reasonMessage: summary,
     ...(params.resultValue !== undefined ? { result: params.resultValue } : {}),
   });
-  throw new WorkflowFinishNoWorkTermination(
-    attentionSettlement.reason,
-    attentionSettlement.detail ?? 'Session attention request already resolved before automation ran',
-  );
+  throw new WorkflowFinishNoWorkTermination(attentionSettlement.reason, summary);
 }
 
 async function executeWorkflowBlock(

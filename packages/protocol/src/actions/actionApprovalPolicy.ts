@@ -426,7 +426,7 @@ function readSessionAttentionTriggerCause(
   return undefined;
 }
 
-function matchesSessionAttentionTriggerTarget(
+export function matchesSessionAttentionTriggerTarget(
   evidence: SessionAttentionTriggerTarget,
   actionInput: unknown,
   context: Pick<ActionExecutorContext, 'defaultSessionId'>,

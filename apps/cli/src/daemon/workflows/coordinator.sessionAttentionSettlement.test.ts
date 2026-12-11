@@ -11,25 +11,26 @@ import { buildWorkflowActionContext } from './workflowActionContext';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
 
+const attentionCause = AutomationRunCauseSchema.parse({
+  kind: 'trigger',
+  triggerId: 'trig-att-1',
+  triggerRevision: 1,
+  triggerKind: 'sessionLifecycle',
+  occurrenceKey: 'A'.repeat(43),
+  occurredAt: 1000,
+  evidence: {
+    event: 'userActionRequired',
+    sourceSessionId: 'sess-1',
+    sourceTurnId: 'turn-1',
+    requestId: 'req-1',
+    requestKind: 'user_action',
+    attentionKind: 'decision',
+    policy: { kind: 'everyMatch' },
+  },
+});
+
 describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
-  it('settles human-first stale response (permission_request_not_found) as skipped/stale and finish(abstain) as skipped/abstain', async () => {
-    const attentionCause = AutomationRunCauseSchema.parse({
-      kind: 'trigger',
-      triggerId: 'trig-att-1',
-      triggerRevision: 1,
-      triggerKind: 'sessionLifecycle',
-      occurrenceKey: 'A'.repeat(43),
-      occurredAt: 1000,
-      evidence: {
-        event: 'userActionRequired',
-        sourceSessionId: 'sess-1',
-        sourceTurnId: 'turn-1',
-        requestId: 'req-1',
-        requestKind: 'user_action',
-        attentionKind: 'decision',
-        policy: { kind: 'everyMatch' },
-      },
-    });
+  it.each(['req-1', 'unrelated-request'])('FD3-1: settles a human-first response only for the triggering question (%s)', async (requestId) => {
     const capturedInputs: unknown[] = [];
     const staleStore = createInMemoryWorkflowCoordinatorStore();
     const staleCoordinator = createTestWorkflowCoordinator({
@@ -67,7 +68,7 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
 
     const staleOutcome = await staleCoordinator.run({
       runId: 'd3-r003-stale-run',
-      inputs: { sourceSessionId: 'sess-1', requestId: 'req-1', sourceTurnId: 'turn-1' },
+      inputs: { sourceSessionId: 'sess-1', requestId, sourceTurnId: 'turn-1' },
       automationCause: attentionCause,
       definition: {
         version: 1,
@@ -99,17 +100,17 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
       actionId: 'session.user_action.answer',
       input: {
         sessionId: 'sess-1',
-        requestId: 'req-1',
+        requestId,
         turnId: 'turn-1',
         answers: [{ question: 'Continue?', values: ['Yes'] }],
       },
     }]);
-    expect(staleOutcome).toMatchObject({
-      state: 'skipped',
-      reason: 'stale',
-      skippedReason: 'stale',
-    });
+    expect(staleOutcome).toMatchObject(requestId === 'req-1'
+      ? { state: 'skipped', reason: 'stale', skippedReason: 'stale' }
+      : { state: 'interrupted', reason: 'permission_request_not_found' });
+  });
 
+  it('FD3-2: settles a classifier abstention without answering', async () => {
     const abstainStore = createInMemoryWorkflowCoordinatorStore();
     const abstainCoordinator = createTestWorkflowCoordinator({
       store: abstainStore,
@@ -247,14 +248,19 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
             : block,
         ),
       };
-      const outcome = await coordinator.run({
+      const runInput = {
         runId: `w4-precheck-${scenario.name}`,
         inputs: { sourceSessionId: 'sess-1', requestId: 'req-1', sourceTurnId: 'turn-1' },
         automationCause: attentionCause,
         definition: triageDefinition,
-        executionTarget: { kind: 'session' },
-        authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+        executionTarget: { kind: 'session' as const },
+        authorization: { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } },
+      };
+      const outcome = await coordinator.run(runInput);
+      expect(store.readCurrent({ runId: runInput.runId, blockId: 'status', scope: [], memberOrdinal: '0' })).toMatchObject({
+        lifecycle: 'skipped', reason: 'stale',
       });
+      expect(await coordinator.run(runInput)).toEqual(outcome);
 
       expect(classifierCalls, scenario.name).toBe(0);
       expect(outcome, `${scenario.name}: ${JSON.stringify(outcome)}`).toMatchObject({
