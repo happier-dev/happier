@@ -156,6 +156,8 @@ export const ProjectShellHeader = React.memo(function ProjectShellHeader(
      */
     pageActionsKey?: string;
     look?: React.ReactNode;
+    /** Opens the Project's Look panel when Look folds into the overflow menu in twoRows (N1). */
+    onOpenLook?: (() => void) | null;
     testID?: string;
   }>,
 ) {
@@ -214,12 +216,17 @@ export const ProjectShellHeader = React.memo(function ProjectShellHeader(
   const pageOwnsPrimary = pagePrimary !== null;
   const [pagePrimaryMenuOpen, setPagePrimaryMenuOpen] = React.useState(false);
   const onNewSession = props.onNewSession;
+  const onOpenLook = props.onOpenLook ?? null;
+  // Identity comes first: in twoRows, tier-3 Look folds into ⋯ before Publish collapses and before the name truncates.
+  const foldLookIntoMenu = twoRows && onOpenLook !== null;
   const menuActions = React.useMemo((): readonly PageHeaderMenuAction[] => {
     const newSession: readonly PageHeaderMenuAction[] = pageOwnsPrimary && onNewSession
       ? [{ id: 'newSession', title: t('projects.open.newSession'), testID: `${testID}.menu.newSession`, onSelect: onNewSession }] : [];
-    return pageMenuRows === null && newSession.length === 0 ? props.menuActions
-      : [...(pageMenuRows ?? []), ...newSession, ...props.menuActions];
-  }, [onNewSession, pageMenuRows, pageOwnsPrimary, props.menuActions, testID]);
+    const lookAction: readonly PageHeaderMenuAction[] = foldLookIntoMenu && onOpenLook
+      ? [{ id: 'look', title: t('settingsAppearance.glassControls.look'), testID: `${testID}.menu.look`, onSelect: onOpenLook }] : [];
+    return pageMenuRows === null && newSession.length === 0 && lookAction.length === 0 ? props.menuActions
+      : [...(pageMenuRows ?? []), ...newSession, ...lookAction, ...props.menuActions];
+  }, [foldLookIntoMenu, onNewSession, onOpenLook, pageMenuRows, pageOwnsPrimary, props.menuActions, testID]);
   const binding = React.useMemo(() => {
     const placement = props.placement;
     if (!placement) return null;
@@ -376,7 +383,7 @@ export const ProjectShellHeader = React.memo(function ProjectShellHeader(
   // cancelled by its margin, so nothing moves when the art arrives.
   const actionsNode = (
     <GlassSurface surfaceGroup="floating" noCoat={!overArt} style={[styles.actions, styles.actionsTrack]}>
-      {props.look}
+      {foldLookIntoMenu ? null : props.look}
       {renderPublish()}
       {pagePrimary?.menu !== undefined ? (
         <DropdownMenu

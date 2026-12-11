@@ -37,7 +37,6 @@ import {
   type NewAppSessionDraftDoor as Door,
 } from './newAppDraftSession';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Text } from '@/components/ui/text/Text';
@@ -1011,7 +1010,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               action={<TextLinkButton testID="newApp.fromCatalog" size="meta" label={t('newApp.browseCatalog')} onPress={browseCatalog} />}
             >
               <NewAppCatalogReadFailure read={appCatalog} hasVisibleItems={catalogOptions.length > 0} testID="newApp.appCatalogFailure" />
-              {catalogOptions.length > 0 ? (
+              {catalogOptions.length > 0 || catalogLoading ? (
                 <View ref={catalogTilesRef} collapsable={false}>
                   <HappierRadioChoiceList<Door>
                     presentation="rows"
@@ -1023,10 +1022,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
                       chooseDoor(next);
                     }}
                     options={catalogOptions}
+                    loadingRows={catalogLoading ? { count: CATALOG_TILES, leading: true, testID: 'newApp.catalog.loading' } : undefined}
                   />
                 </View>
-              ) : catalogLoading ? (
-                <SkeletonRows testID="newApp.catalog.loading" rows={CATALOG_TILES} accessibilityLabel={t('common.loading')} />
               ) : null}
             </ItemGroup>
           );
@@ -1404,6 +1402,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         ? {
             kind: 'card' as const,
             header: 'question' as const,
+            contentReady: true,
             screenKey,
             scrollHost: fitsContent ? 'bounded' as const : 'body' as const,
             ...(showBack ? {

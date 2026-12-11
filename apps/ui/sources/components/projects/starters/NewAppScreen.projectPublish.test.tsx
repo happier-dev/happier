@@ -56,8 +56,11 @@ const { createPlainPromptLibraryCatalogHomeFixture } =
 const { waitForHomeGovernance } =
   await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { t } = await import('@/text');
+const { storage } = await import('@/sync/domains/state/storage');
 const { NewAppScreen } = await import('./NewAppScreen');
 const { newAppDialogPresentation } = await import('./newAppPresentation');
+// Warm the lazy deploy-steps graph before test timers start.
+const { DeploymentEnvironmentDraft } = await import('@/components/projects/deployments/DeploymentEnvironmentDraft');
 
 describe('NewAppScreen & NewAppDialog P60-R7 design-review fixes (D2, D3, D4)', () => {
   it('pre-selects a Source-less Project checkout in Your code and carries it into folder deploy (D2)', async () => {
@@ -73,6 +76,24 @@ describe('NewAppScreen & NewAppDialog P60-R7 design-review fixes (D2, D3, D4)', 
       },
     );
     try {
+      storage.setState((state) => ({
+        ...state,
+        machines: {
+          ...state.machines,
+          'machine-1': {
+            id: 'machine-1',
+            seq: 1,
+            createdAt: 1,
+            updatedAt: 1,
+            active: true,
+            activeAt: Date.now(),
+            metadata: { host: 'macbook', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/Users/alice/.happier', homeDir: '/Users/alice' },
+            metadataVersion: 1,
+            daemonState: null,
+            daemonStateVersion: 0,
+          },
+        },
+      }));
       const screen = await renderScreen(
         <NewAppScreen
           onClose={() => {}}
@@ -80,7 +101,7 @@ describe('NewAppScreen & NewAppDialog P60-R7 design-review fixes (D2, D3, D4)', 
           projectCheckout={{
             serverId: fixture.home.id,
             machineId: 'machine-1',
-            path: '/srv/rye-orders',
+            path: '/Users/alice/code/rye-orders',
             projectName: 'rye-orders',
           }}
         />,
@@ -89,17 +110,19 @@ describe('NewAppScreen & NewAppDialog P60-R7 design-review fixes (D2, D3, D4)', 
       await waitForHomeGovernance(() =>
         expect(screen.findByTestId('newApp.code.checkout')).toBeTruthy(),
       );
+      // N2: path is formatted relative to the Machine's home directory, never raw absolute.
+      expect(screen.getTextContent()).toContain('~/code/rye-orders');
+      expect(screen.getTextContent()).not.toContain('/Users/alice/code/rye-orders');
       expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false);
 
       await screen.pressByTestIdAsync('newApp.continue');
       await waitForHomeGovernance(() =>
         expect(screen.findByTestId('newApp.deploy')).toBeTruthy(),
       );
-      const { DeploymentEnvironmentDraft } = await import('@/components/projects/deployments/DeploymentEnvironmentDraft');
       await waitForHomeGovernance(() => {
         const draft = screen.findAllByType(DeploymentEnvironmentDraft)[0];
         expect(draft?.props.initialMachineId).toBe('machine-1');
-        expect(draft?.props.initialFolder).toEqual({ machineId: 'machine-1', path: '/srv/rye-orders' });
+        expect(draft?.props.initialFolder).toEqual({ machineId: 'machine-1', path: '/Users/alice/code/rye-orders' });
       });
       await screen.unmount();
     } finally {
@@ -131,7 +154,11 @@ describe('NewAppScreen & NewAppDialog P60-R7 design-review fixes (D2, D3, D4)', 
       await waitForHomeGovernance(() =>
         expect(screen.findByTestId('newApp.catalog')).toBeTruthy(),
       );
-      expect(screen.findByTestId('newApp.catalog.loading')).toBeTruthy();
+      const catalogLoading = screen.findByTestId('newApp.catalog.loading');
+      expect(catalogLoading).toBeTruthy();
+      // D3: placeholder uses HappierRadioChoiceList's own bordered choice-row sheet shape (2 rows inside radiogroup sheet).
+      expect(screen.findByTestId('newApp.catalog.loading:row:0')).toBeTruthy();
+      expect(screen.findByTestId('newApp.catalog.loading:row:1')).toBeTruthy();
 
       // Settled empty state: omits the entire From the catalog group.
       appListState.current = {
@@ -155,13 +182,29 @@ describe('NewAppScreen & NewAppDialog P60-R7 design-review fixes (D2, D3, D4)', 
     }
   });
 
-  it('holds the start step question head and step dots in newAppDialogPresentation from first paint (D4)', () => {
+  it('holds the start step question head with contentReady:false until NewAppScreen publishes contentReady:true (D4)', async () => {
     const presentation = newAppDialogPresentation();
     expect(presentation.chrome.header).toBe('question');
     expect(presentation.chrome.title).toBe(t('newApp.startTitle'));
     expect(presentation.chrome.subtitle).toBe(t('newApp.startDescription'));
+    expect(presentation.chrome.contentReady).toBe(false);
     const headerTop = (presentation.chrome as { headerTop?: React.ReactElement<{ kind?: string; stepCount?: number }> }).headerTop;
     expect(headerTop?.props.kind).toBe('flow');
     expect(headerTop?.props.stepCount).toBe(3);
+
+    const chromes: Array<Record<string, unknown>> = [];
+    const screen = await renderScreen(
+      <NewAppScreen
+        onClose={() => {}}
+        setChrome={(chrome) => {
+          if (chrome && typeof chrome === 'object') chromes.push(chrome as Record<string, unknown>);
+        }}
+      />,
+    );
+    try {
+      expect(chromes.at(-1)?.contentReady).toBe(true);
+    } finally {
+      await screen.unmount();
+    }
   });
 });

@@ -6,6 +6,7 @@ import { HAPPIER_RADIUS_V1 } from '../../environment/radius.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import type { HappierUiTheme } from '../../environment/types.js';
 import { HappierPressable } from '../interaction/Pressable.js';
+import { HappierSkeletonBlock } from '../feedback/Skeleton.js';
 import { HAPPIER_PAGE_TEXT, resolveHappierPageTextStyle } from '../layout/pageText.js';
 import { HappierText } from '../text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
@@ -88,6 +89,11 @@ export type HappierRadioChoiceListProps<T extends string> = Readonly<{
      * chosen row is filled edge to edge with the lightest selection and opens its `detail` inside it.
      */
     presentation?: 'compact' | 'rows';
+    /**
+     * Rows presentation only: reserves `count` placeholder rows inside the same bordered sheet and row geometry
+     * while `options` is still loading, so arriving rows replace them without shifting content below.
+     */
+    loadingRows?: Readonly<{ count: number; leading?: boolean; testID?: string }>;
   }>;
 
 /**
@@ -226,6 +232,65 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
   const singleLine = props.options.every((option) => option.description === undefined || option.description.length === 0);
   const chosenFill = palette.choiceSelected ?? palette.navigationHover;
   const markOffset = Math.max(0, (HAPPIER_PAGE_TEXT.rowTitle.lineHeight - HAPPIER_RADIO_MARK_METRICS.size) / 2);
+  if (props.options.length === 0 && props.loadingRows && props.loadingRows.count > 0) {
+    const skeletonColor = palette.skeleton ?? props.theme.colors.control;
+    const dividerColor = palette.listRowRule ?? palette.rowDivider;
+    const loadingTestID = props.loadingRows.testID;
+    const withLeading = props.loadingRows.leading === true;
+    return (
+      <View
+        testID={loadingTestID}
+        accessibilityRole="progressbar"
+        accessibilityLabel={props.accessibilityLabel}
+        aria-busy
+        style={[choiceRowStyles.list, { borderColor: palette.sheetBorder, borderRadius: HAPPIER_CHOICE_ROW_METRICS.radiusPx }]}
+      >
+        {Array.from({ length: props.loadingRows.count }, (_, index) => (
+          <View
+            key={index}
+            testID={loadingTestID === undefined ? undefined : `${loadingTestID}:row:${index}`}
+            style={index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: dividerColor } : null}
+          >
+            <View style={choiceRowStyles.option}>
+              <HappierSkeletonBlock
+                color={skeletonColor}
+                width={HAPPIER_RADIO_MARK_METRICS.size}
+                height={HAPPIER_RADIO_MARK_METRICS.size}
+                radius={HAPPIER_RADIO_MARK_METRICS.size / 2}
+                style={{ marginTop: markOffset }}
+              />
+              <View style={choiceRowStyles.text}>
+                <View style={[choiceRowStyles.titleLine, { height: HAPPIER_PAGE_TEXT.rowTitle.lineHeight }]}>
+                  {withLeading ? (
+                    <View style={choiceRowStyles.leading} aria-hidden importantForAccessibility="no-hide-descendants">
+                      <HappierSkeletonBlock
+                        color={skeletonColor}
+                        width={HAPPIER_CHOICE_ROW_METRICS.leadingMarkPx}
+                        height={HAPPIER_CHOICE_ROW_METRICS.leadingMarkPx}
+                        radius={4}
+                      />
+                    </View>
+                  ) : null}
+                  <View style={{ flex: 1, minWidth: 0, justifyContent: 'center' }}>
+                    <HappierSkeletonBlock color={skeletonColor} width={index % 2 === 0 ? '42%' : '54%'} height={8} radius={4} />
+                  </View>
+                </View>
+                <View
+                  style={{
+                    height: HAPPIER_PAGE_TEXT.rowDescription.lineHeight,
+                    marginTop: HAPPIER_CHOICE_ROW_METRICS.descriptionGapPx,
+                    justifyContent: 'center',
+                  }}
+                >
+                  <HappierSkeletonBlock color={skeletonColor} width={index % 2 === 0 ? '72%' : '64%'} height={8} radius={4} />
+                </View>
+              </View>
+            </View>
+          </View>
+        ))}
+      </View>
+    );
+  }
   const chosenIndex = props.options.findIndex((option) => option.id === props.value);
   return (
     <View

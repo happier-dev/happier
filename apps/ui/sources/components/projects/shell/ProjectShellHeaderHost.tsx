@@ -59,7 +59,7 @@ import { deploymentEnvironmentRoute } from '../deployments/deploymentNavigation'
 import { useDeploymentPresentationDemand } from '../deployments/useDeploymentPresentationDemand';
 import { useDeploymentProjectRoute } from '../deployments/useDeploymentProject';
 import { useDeploymentCollection } from '../deployments/useDeploymentReads';
-import { useOpenNewApp, type NewAppProjectCheckoutContext } from '../starters/newAppPresentation';
+import { prefetchNewAppScreen, useOpenNewApp, type NewAppProjectCheckoutContext } from '../starters/newAppPresentation';
 import {
   ProjectCheckoutChip,
   ProjectShellHeader,
@@ -123,6 +123,9 @@ function useProjectHeaderPublish(
   const { controller, scope } = useDeploymentProjectRoute(serverId, projectSourceId, demand);
   const collection = useDeploymentCollection(controller, demand);
   const openNewApp = useOpenNewApp();
+  React.useEffect(() => {
+    if (presented) prefetchNewAppScreen();
+  }, [presented]);
   const router = useRouter();
   const items = collection.snapshot.value?.items;
   const previousFact = React.useRef<ProjectHeaderProductionLiveAddressFact | null>(null);
@@ -483,9 +486,17 @@ function ProjectShellHeaderContent(props: ProjectShellHeaderHostProps) {
       onSelect: customize,
     }), [props.menuActions, customize]);
     const orderedPageIds = React.useMemo(() => placements.ordered.map(page => page.id), [placements.ordered]);
+    const lookAnchorRef = React.useRef<View | null>(null);
+    const [lookOpen, setLookOpen] = React.useState(false);
+    const openLook = React.useCallback(() => setLookOpen(true), []);
+    const closeLook = React.useCallback(() => setLookOpen(false), []);
+    const project = React.useMemo(
+      () => ({ serverId: props.workspaceRef.serverId, projectKey: props.workspaceRef.projectKey ?? props.workspaceRef.id }),
+      [props.workspaceRef.id, props.workspaceRef.projectKey, props.workspaceRef.serverId],
+    );
 
     return (
-      <>
+      <View ref={lookAnchorRef} collapsable={false}>
         <ProjectPageChromeCounts pages={pages} context={catalog.context} projection={catalog.projection}
           authority={catalog.authority} preferences={preferences}>{countedPages => {
           const countedPlacements = resolveNavigationPlacements(countedPages, preferences);
@@ -505,9 +516,11 @@ function ProjectShellHeaderContent(props: ProjectShellHeaderHostProps) {
           menuActions={menuActions}
           {...(props.pageActionsKey === undefined ? {} : { pageActionsKey: props.pageActionsKey })}
           look={<ProjectAtmosphereLookChip />}
+          onOpenLook={openLook}
         />;
         }}</ProjectPageChromeCounts>
-      </>
+        {lookOpen ? <ProjectLookPopover project={project} anchorRef={lookAnchorRef} onRequestClose={closeLook} /> : null}
+      </View>
     );
 }
 

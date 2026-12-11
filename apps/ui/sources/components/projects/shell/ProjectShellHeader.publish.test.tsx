@@ -471,4 +471,46 @@ describe('ProjectShellHeader Publish / live-address control (Plan 60 P60-R7)', (
     const publishRow = menu.props.items.find((item: { id: string }) => item.id === 'publish');
     expect(publishRow?.title).toBe(t('newApp.publish'));
   });
+
+  it('folds Look into the overflow menu in twoRows so the Project name keeps its room (N1)', async () => {
+    const onOpenLook = vi.fn();
+    const screen = await renderScreen(
+      <ProjectShellHeader
+        projectName="Project header QA"
+        checkout={null}
+        pages={[]}
+        activePage="overview"
+        onSelectPage={() => {}}
+        onNewSession={() => {}}
+        publish={{ onPublish: () => {}, liveAddress: null }}
+        look={<React.Fragment>{React.createElement('View', { testID: 'project-look' })}</React.Fragment>}
+        onOpenLook={onOpenLook}
+        menuActions={[{ id: 'customize', title: 'Customize', onSelect: () => {} }]}
+      />,
+    );
+    const band = screen.findHostByTestId('project-shell-header')!;
+
+    // Compact band (840px): Look stays inline in the header actions, not duplicated in the menu.
+    await React.act(async () => {
+      band.props.onLayout({ nativeEvent: { layout: { width: 840, height: 56 } } });
+    });
+    expect(screen.findHostByTestId('project-look')).toBeTruthy();
+    const findOverflowMenu = () =>
+      screen.root
+        .findAllByType(DropdownMenu)
+        .find((node) => node.props.items?.some((item: { id: string }) => item.id === 'customize'));
+    expect(findOverflowMenu()?.props.items.some((item: { id: string }) => item.id === 'look')).toBe(false);
+
+    // Narrow twoRows band (640px): Look folds out of row 1 into the ⋯ menu.
+    await React.act(async () => {
+      band.props.onLayout({ nativeEvent: { layout: { width: 640, height: 56 } } });
+    });
+    expect(screen.findHostByTestId('project-look')).toBeNull();
+    const twoRowsMenu = findOverflowMenu();
+    expect(twoRowsMenu?.props.items.some((item: { id: string }) => item.id === 'look')).toBe(true);
+    await React.act(async () => {
+      twoRowsMenu!.props.onSelect('look');
+    });
+    expect(onOpenLook).toHaveBeenCalledTimes(1);
+  });
 });

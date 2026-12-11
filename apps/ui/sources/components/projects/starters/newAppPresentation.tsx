@@ -1,8 +1,6 @@
 import * as React from 'react';
-import { View } from 'react-native';
 
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
-import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { Modal } from '@/modal';
 import { COMMAND_SURFACE_WEB_PLACEMENT } from '@/modal/components/card/commandSurfaceCard';
@@ -12,10 +10,16 @@ import type { QualifiedMachineV1 } from '@happier-dev/protocol/sessions/listFilt
 import type { DeploySuggestionCatalogV1, DeploySuggestionRecommendationV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
 import type { DeploymentRailpackPreparation } from '../deployments/DeploymentRailpackFields';
 
+const loadNewAppScreen = () => import('./NewAppScreen');
 const LazyNewAppScreen = retryableLazy(async () => {
-  const module = await import('./NewAppScreen');
+  const module = await loadNewAppScreen();
   return { default: module.NewAppScreen };
 });
+
+/** Warms the lazy New app screen chunk where a Publish/New app entrance is presented. */
+export function prefetchNewAppScreen(): void {
+  void loadNewAppScreen();
+}
 
 /** A Project checkout without a saved Source: carried into Deploy an app so the flow opens on this Project. */
 export type NewAppProjectCheckoutContext = Readonly<{
@@ -38,20 +42,10 @@ export type NewAppContext = Readonly<{
   prepareRailpack?: DeploymentRailpackPreparation | null;
 }>;
 
-const DIALOG_LOADING_FALLBACK_STYLE = { paddingHorizontal: 20, paddingVertical: 12 } as const;
-
-function NewAppDialogFallback() {
-  return (
-    <View testID="newApp.dialog.loading" style={DIALOG_LOADING_FALLBACK_STYLE}>
-      <SkeletonRows rows={6} accessibilityLabel={t('common.loading')} />
-    </View>
-  );
-}
-
 function NewAppDialog(props: CustomModalInjectedProps & NewAppContext & Readonly<{ onClone?: (() => void) | null;
   starterId?: string | null; machine?: QualifiedMachineV1 | null }>) {
   return (
-    <React.Suspense fallback={<NewAppDialogFallback />}>
+    <React.Suspense fallback={null}>
       <LazyNewAppScreen onClose={props.onClose} setChrome={props.setChrome} onClone={props.onClone} starterId={props.starterId} machine={props.machine}
         projectSourceId={props.projectSourceId} projectSourceServerId={props.projectSourceServerId}
         projectCheckout={props.projectCheckout}
@@ -124,6 +118,8 @@ export function newAppDialogPresentation(
       title: head.title,
       subtitle: head.subtitle,
       headerTop: <WizardStepDots kind="flow" currentStepIndex={head.stepIndex} stepCount={3} />,
+      // Hold reveal until NewAppScreen mounts and publishes contentReady: true so the card enters once at its settled height.
+      contentReady: false,
       testID: 'newApp.dialog',
       scrollHost: 'bounded' as const,
       phonePresentation: 'sheet' as const,

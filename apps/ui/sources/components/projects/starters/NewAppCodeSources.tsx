@@ -33,7 +33,8 @@ import type { SelectionListFilter } from '@/components/ui/selectionList/_types';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { useServerScopedMachine, useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { formatPathRelativeToHome, readSessionPathName } from '@/utils/sessions/formatPathRelativeToHome';
 import { t } from '@/text';
 
 /** The repository Projects shown at rest before expanding; a search or "Show more" reveals the rest (f-b1–f-b3). */
@@ -44,9 +45,12 @@ const PROJECT_CHECKOUT = 'checkout';
 const NO_ROWS: readonly ProjectSourceV1[] = Object.freeze([]);
 const NO_FILTERS: readonly SelectionListFilter[] = Object.freeze([]);
 
-function lastCheckoutPathSegment(path: string): string {
-  return path.split(/[\\/]/u).filter(Boolean).pop() ?? path;
-}
+const selectMachineHomeDir = (
+  machine: Readonly<{ metadata?: { homeDir?: unknown } | null }> | null,
+): string | null => {
+  const homeDir = machine?.metadata?.homeDir;
+  return typeof homeDir === 'string' && homeDir.length > 0 ? homeDir : null;
+};
 
 const identityOf = (selector: ProjectSourceRepositorySelectorV1) =>
   readScmHostingRepositoryIdentity({ ...selector.provider, nameWithOwner: selector.repository.nameWithOwner });
@@ -130,6 +134,11 @@ export function NewAppCodeSources(
     ? address.resolution.machineId ?? null : null;
   const askedMachine = useServerScopedMachineLabel(props.scope.serverId, askedMachineId);
   const checkoutMachine = useServerScopedMachineLabel(props.scope.serverId, props.projectCheckout?.machineId ?? null);
+  const checkoutMachineHomeDir = useServerScopedMachine(
+    props.scope.serverId,
+    props.projectCheckout?.machineId ?? null,
+    selectMachineHomeDir,
+  );
   const devicePhone = useDeviceType() === 'phone';
   // A submitted search that is not an address is only a search: it never reads as a refused link.
   const refusal = address.refusal && address.refusal !== 'projects.sources.loading'
@@ -158,12 +167,14 @@ export function NewAppCodeSources(
   }, [filteredMatching, props.value, sourceFilter, visibleLimit, withCode]);
   const pasted = props.chosenRepository;
   const checkout = props.projectCheckout ?? null;
-  const checkoutTitle = checkout ? (checkout.projectName?.trim() || lastCheckoutPathSegment(checkout.path)) : null;
-  const checkoutDescription = checkout ? [checkoutMachine, checkout.path].filter(Boolean).join(' · ') : null;
+  const checkoutTitle = checkout ? (checkout.projectName?.trim() || readSessionPathName(checkout.path) || checkout.path) : null;
+  const formattedCheckoutPath = checkout ? formatPathRelativeToHome(checkout.path, checkoutMachineHomeDir) : null;
+  const checkoutDescription = checkout ? [checkoutMachine, formattedCheckoutPath].filter(Boolean).join(' · ') : null;
   const checkoutMatchesNeedle = Boolean(
     checkout && (
       !needle
       || (checkoutTitle?.toLowerCase().includes(needle) ?? false)
+      || (formattedCheckoutPath?.toLowerCase().includes(needle) ?? false)
       || checkout.path.toLowerCase().includes(needle)
       || (checkoutMachine?.toLowerCase().includes(needle) ?? false)
     ),
