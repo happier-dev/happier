@@ -1,6 +1,5 @@
-import { createRequire } from 'node:module';
 import { defineDeferredDeclarationField } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
-import type { normalizePluginWorkflowContributionV1 as NormalizePluginWorkflowContributionV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceV1';
+import * as workflowNormalizer from './loadWorkflowNormalizer.cjs';
 import { projectPluginContributionRegistry, type PluginContributionRegistry } from './registry';
 export type {
   PluginOwnedContribution, PluginOwnedSemanticContribution, PluginOwnedLocaleContribution,
@@ -11,15 +10,10 @@ export type {
   PluginOwnedComposerControlContribution, PluginOwnedComposerRegionContribution, PluginContributionRegistry,
 } from './registry';
 
-let cachedNormalizeWorkflow: typeof NormalizePluginWorkflowContributionV1 | undefined;
+let cachedNormalizeWorkflow: ReturnType<typeof workflowNormalizer.load> | undefined;
 
-function loadNormalizePluginWorkflowContributionV1(): typeof NormalizePluginWorkflowContributionV1 {
-  if (!cachedNormalizeWorkflow) {
-    const requireFromHere = createRequire(import.meta.url);
-    const mod = requireFromHere('@happier-dev/protocol/workflows/workflowPluginSourceV1') as typeof import('@happier-dev/protocol/workflows/workflowPluginSourceV1');
-    cachedNormalizeWorkflow = mod.normalizePluginWorkflowContributionV1;
-  }
-  return cachedNormalizeWorkflow;
+function loadNormalizePluginWorkflowContributionV1(): ReturnType<typeof workflowNormalizer.load> {
+  return cachedNormalizeWorkflow ??= workflowNormalizer.load();
 }
 
 function deferBundledWorkflowNormalization(value: unknown, pluginId: string): unknown {
