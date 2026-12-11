@@ -23,20 +23,39 @@ export type TestAuthMtls = {
 };
 
 /** Obtain a real terminal credential for the same Account; never relabel an Account bearer. */
-export async function createTestTerminalAuth(baseUrl: string, auth: TestAuth): Promise<TestAuth> {
+export async function createTestTerminalAuth<T extends TestSigningAuth>(baseUrl: string, auth: T): Promise<T> {
+  return signInTestRecoveryKey(baseUrl, auth, 'terminal');
+}
+
+/** Obtain an unbound, present-user credential for an existing test Account. */
+export async function createTestAccountRecoveryAuth<T extends TestSigningAuth>(baseUrl: string, auth: T): Promise<T> {
+  return signInTestRecoveryKey(baseUrl, auth, 'account');
+}
+
+async function signInTestRecoveryKey<T extends TestSigningAuth>(
+  baseUrl: string, auth: T, credentialKind: 'account' | 'terminal',
+): Promise<T> {
+  const label = credentialKind === 'terminal' ? 'Terminal' : 'Account';
   const issue = await fetchJson<unknown>(`${baseUrl}/v1/auth/challenge`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
   });
-  if (issue.status !== 200) throw new Error(`Terminal challenge failed (${issue.status})`);
+  if (issue.status !== 200) throw new Error(`${label} challenge failed (${issue.status})`);
   const challenge = KeyChallengeV2IssueResponseSchema.parse(issue.data);
   const signing = tweetnacl.sign.keyPair.fromSeed(auth.accountSigningSeed);
-  const signature = tweetnacl.sign.detached(createKeyChallengeProofSigningInputV3({ proofSuite: "ed25519", purpose: "account", credentialKind: "terminal", locator: signing.publicKey, challenge }), signing.secretKey);
+  let signature: Uint8Array<ArrayBuffer>;
+  try {
+    signature = Uint8Array.from(tweetnacl.sign.detached(createKeyChallengeProofSigningInputV3({
+      proofSuite: 'ed25519', purpose: 'account', credentialKind, locator: signing.publicKey, challenge,
+    }), signing.secretKey));
+  } finally {
+    signing.secretKey.fill(0);
+  }
   const response = await fetchJson<{ token?: string }>(`${baseUrl}/v1/auth`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ proofSuite: 'ed25519', challengeId: challenge.challengeId, publicKey: auth.publicKeyBase64,
-      signature: privacyKit.encodeBase64(Uint8Array.from(signature)), credentialKind: 'terminal' }),
+      signature: privacyKit.encodeBase64(signature), ...(credentialKind === 'terminal' ? { credentialKind } : {}) }),
   });
-  if (response.status !== 200 || !response.data?.token) throw new Error(`Terminal login failed (${response.status})`);
+  if (response.status !== 200 || !response.data?.token) throw new Error(`${label} login failed (${response.status})`);
   return { ...auth, token: response.data.token };
 }
 

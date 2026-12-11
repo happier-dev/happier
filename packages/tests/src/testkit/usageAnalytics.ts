@@ -2,7 +2,6 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import {
-  AccountEncryptionModeResponseSchema,
   buildAccountStoredContentCompatibilityHttpHeadersV1,
   createPlainSessionOwnerMetadataEnvelopeV1,
   createSessionOwnerMetadataV1,
@@ -17,7 +16,17 @@ import {
   UsageEventIngestRequestSchema,
   type UsageEventIngestRequest,
 } from '@happier-dev/protocol';
+import {
+  ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
+  AccountEncryptionCurrentnessResponseSchema,
+  AccountEncryptionModeResponseSchema,
+} from '@happier-dev/protocol/account/encryptionMode';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import {
+  AccountPqEnrollmentMutationResponseV1Schema,
+  enrollAccountFromRecoverySecretV1,
+} from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import {
   PROJECT_ACCOUNT_ROWS_ROUTE_V1,
   ProjectAccountRowMutationRequestV1Schema,
@@ -26,7 +35,7 @@ import {
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import tweetnacl from 'tweetnacl';
 
-import { createTestAuth } from './auth';
+import { createTestAccountRecoveryAuth, createTestAuth } from './auth';
 import { fetchJson } from './http';
 import { createMachineInstallationIdentityFixture, registerMachineIdentity } from './machineIdentity';
 import { encryptDataKeyBase64 } from './rpcCrypto';
@@ -66,7 +75,7 @@ export async function seedUsageQaAccount(input: Readonly<{
   const { baseUrl } = input;
   const preset = USAGE_QA_PRESETS[input.preset];
   const nowMs = input.nowMs ?? Date.now();
-  const auth = await createTestAuth(baseUrl, { allowPlain: true });
+  let auth = await createTestAuth(baseUrl, { allowPlain: true });
   const recoveryKey = formatRecoveryKey(auth.accountSigningSeed);
   await input.saveRecoveryKey?.(recoveryKey);
   const headers = {
@@ -88,10 +97,39 @@ export async function seedUsageQaAccount(input: Readonly<{
   }
 
   const account = AccountEncryptionModeResponseSchema.parse(await request<unknown>('/v1/account/encryption'));
+  const features = FeaturesResponseSchema.parse(await request<unknown>('/v1/features'));
+  const serverId = features.capabilities.serverIdentity.serverIdentityId;
+  if (!serverId) throw new Error('Usage QA Home did not return its identity');
   const material = account.mode === 'e2ee' && 'accountMachineKey' in auth
-    ? { type: 'dataKey' as const, machineKey: auth.accountMachineKey }
+    ? { type: 'dataKey' as const, machineKey: auth.accountMachineKey, contentRoot: deriveAccountContentRootV2(auth.accountSigningSeed) }
     : null;
   if (account.mode === 'e2ee' && !material) throw new Error('Usage QA missing Account content key');
+  if (account.mode === 'e2ee') {
+    auth = await createTestAccountRecoveryAuth(baseUrl, auth);
+    headers.Authorization = `Bearer ${auth.token}`;
+    const profile = await request<{ id: string }>('/v1/account/profile');
+    await enrollAccountFromRecoverySecretV1({
+      homeId: serverId,
+      accountId: profile.id,
+      recoverySecret: auth.accountSigningSeed,
+      randomBytes,
+      credentialIsCurrent: async () => true,
+      mutate: async body => {
+        const response = await fetchJson<{ error?: string }>(baseUrl + '/v1/account/encryption', {
+          method: 'PATCH', headers, redirect: 'error', body: JSON.stringify(body),
+        });
+        if (response.status === 409 && response.data?.error === 'account_pq_enrollment_conflict') return null;
+        if (response.status !== 200) throw new Error(`Usage QA Account proof enrollment failed (status=${response.status})`);
+        return AccountPqEnrollmentMutationResponseV1Schema.parse(response.data);
+      },
+    });
+  }
+  const currentness = AccountEncryptionCurrentnessResponseSchema.parse(await request<unknown>(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1));
+  if (currentness.mode !== account.mode) throw new Error('Usage QA Account mode changed during provisioning');
+  if (currentness.mode === 'e2ee' && currentness.accountScopedWriteV2At === undefined) {
+    throw new Error('Usage QA Home did not return the Account write policy');
+  }
+  const writePolicy = admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null });
   const recipientPublicKey = material ? tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey : null;
   function encryptedContent(value: unknown, purpose: 'machine' | 'session', publicKey: Uint8Array) {
     const key = randomBytes(32);
@@ -114,9 +152,6 @@ export async function seedUsageQaAccount(input: Readonly<{
   });
   if (machine.status !== 200 || machine.machine?.id !== machine.machineId) throw new Error(`Usage QA Machine registration failed (status=${machine.status})`);
   const { machineId } = machine;
-  const features = FeaturesResponseSchema.parse(await request<unknown>('/v1/features'));
-  const serverId = features.capabilities.serverIdentity.serverIdentityId;
-  if (!serverId) throw new Error('Usage QA Home did not return its identity');
   const workspaces = PROJECTS.map(label => {
     const rootPath = `${homeDir}/code/${label.toLowerCase().replaceAll(' ', '-')}`;
     return {
@@ -124,7 +159,7 @@ export async function seedUsageQaAccount(input: Readonly<{
       projectKey: createHash('sha256').update(rootPath).digest('hex'),
     };
   });
-  const cipher = createProjectAccountRowCipherV1({ mode: account.mode, writePolicy: admitAccountWritePolicy({ mode: account.mode, accountScopedWriteV2At: null }), material, randomBytes });
+  const cipher = createProjectAccountRowCipherV1({ mode: account.mode, writePolicy, material, randomBytes });
   const workspaceRows = workspaces.map(value => ({
     key: { kind: 'workspace-ref' as const, serverId, id: value.id },
     value,
@@ -229,7 +264,7 @@ export async function seedUsageQaAccount(input: Readonly<{
   );
   const sampleSession = events.find(event => event.sessionId);
   if (!sampleSession?.sessionId) throw new Error('Usage QA sample Session missing');
-  const quota = await seedUsageQaQuota({ request, material, nowMs });
+  const quota = await seedUsageQaQuota({ request, material, nowMs, writePolicy });
   return {
     auth, accountMode: account.mode, recoveryKey, quota, sampleSessionId: sampleSession.sessionId, sampleWorkDurationMs: sampleSession.duration,
     counts: { days: preset.days, sessions: preset.sessions, outsideSessions: preset.outsideSessions, events: events.length, tokens: events.reduce((sum, event) => sum + event.total, 0) },

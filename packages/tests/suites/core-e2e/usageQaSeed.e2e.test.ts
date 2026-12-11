@@ -3,6 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import {
+  ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
+  AccountEncryptionCurrentnessResponseSchema,
+} from '@happier-dev/protocol/account/encryptionMode';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { UsageNativeImportCoverageResultSchema } from '@happier-dev/protocol/usage/usageNativeImportCoverage';
@@ -107,6 +112,11 @@ it('seeds a fresh Account with coherent signed Usage views', async () => {
       expect(result.status, path.split('?')[0]).toBe(200);
       return result.data;
     };
+    const currentness = AccountEncryptionCurrentnessResponseSchema.parse(
+      await signed(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1),
+    );
+    expect(currentness.mode).toBe('e2ee');
+    expect(currentness.signedXWingRecipient).toBeDefined();
     const imports = UsageNativeImportCoverageResultSchema.parse(await signed(
       getActionSpec(USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1).serverTransport!.path,
       { agents: [], machines: [], sources: [] },
@@ -132,7 +142,11 @@ it('seeds a fresh Account with coherent signed Usage views', async () => {
     const turn = row.turns.body.turns[0];
     expect((turn.terminalAt ?? 0) - turn.startedAt).toBe(fixture.sampleWorkDurationMs);
 
-    const material = 'accountMachineKey' in fixture.auth ? { type: 'dataKey' as const, machineKey: fixture.auth.accountMachineKey } : undefined;
+    const material = 'accountMachineKey' in fixture.auth ? {
+      type: 'dataKey' as const,
+      machineKey: fixture.auth.accountMachineKey,
+      contentRoot: deriveAccountContentRootV2(fixture.auth.accountSigningSeed),
+    } : undefined;
     const { accountMode } = fixture;
     for (const { recordId, dayStartAtMs, expectedUsed } of fixture.quota) {
       const current = openProviderAccountUsageRecordV4({ recordId, accountMode, material, record: await signed(
