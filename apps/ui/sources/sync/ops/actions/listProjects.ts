@@ -1,5 +1,7 @@
 import { readProjectRepositoryIdentityV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { projectProjectListV1 } from '@happier-dev/protocol/workspaces';
+import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import type { ProjectsListOutputV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -27,10 +29,8 @@ import { isWorkspaceScopeReachableFromState } from '@/sync/domains/workspaces/wo
  * a repository it has not already reported would turn a registry read into a
  * discovery crawl across every machine the reader owns.
  *
- * Nothing here MATCHES either. It filters by machine and returns what the
- * registry holds; deciding which project a given repository corresponds to
- * belongs to the one caller-side owner of that rule, and repeating it here
- * would be a second matcher to keep in step.
+ * The placement page can filter by canonical repository identity. Callers
+ * making automatic launch decisions still own placement and exactness.
  *
  * It also states whether what it returned is the WHOLE registry. A caller that
  * decides exactness — "exactly one reachable checkout, so launch there" —
@@ -62,6 +62,22 @@ export async function listProjectsForActions(params: Readonly<{
     includeHidden?: boolean;
     includeUnlisted?: boolean;
 }>, openedRows?: ProjectAccountRowsSnapshot): Promise<ProjectsListResult> {
+    return readProjects(params, openedRows);
+}
+
+/** Page only the machine-backed checkouts the New Session picker can present. */
+export function listProjectPlacementPage(params: Readonly<{
+    serverId: string;
+    offset: number;
+    limit: number;
+    search: string;
+    repository?: ScmHostingRepositoryIdentityV1;
+}>, openedRows: ProjectAccountRowsSnapshot) {
+    return readProjects({ serverId: params.serverId, includeUnlisted: true }, openedRows, params);
+}
+
+function readProjects(params: Parameters<typeof listProjectsForActions>[0], openedRows?: ProjectAccountRowsSnapshot,
+    placementPage?: Parameters<typeof listProjectPlacementPage>[0]): ProjectsListResult & { nextOffset?: number } {
     const state = storage.getState();
     const readSnapshot = typeof state.getWorkspaceScmSnapshot === 'function'
         ? state.getWorkspaceScmSnapshot.bind(state)
@@ -84,12 +100,25 @@ export async function listProjectsForActions(params: Readonly<{
         listing: params.includeUnlisted === true ? 'all' : 'listed',
         workspaceRefs: rows?.workspaceRefs ?? [], organizations: rows?.organizations,
         coverage: rows?.status === 'ready' ? rows.coverage : 'unknown', normalizeServerId: resolveServerProfileScopeIdForIdentifier });
+    const search = placementPage?.search.trim().toLowerCase();
+    let remainingOffset = placementPage?.offset ?? 0;
+    let scanned = 0;
+    let nextOffset: number | undefined;
     for (const { ref, ...item } of projected.items) {
+        if (placementPage) {
+            if (item.machineId === undefined
+                || (search && !item.label?.toLowerCase().includes(search) && !item.rootPath.toLowerCase().includes(search))) continue;
+            if (remainingOffset > 0) { remainingOffset--; continue; }
+            // Count the backing rows, so even sparse repository matches read only one page.
+            if (scanned === placementPage.limit) { nextOffset = placementPage.offset + scanned; break; }
+            scanned++;
+        }
         const scope = item.machineId === undefined
             ? null
             : { serverId: item.serverId, machineId: item.machineId, rootPath: item.rootPath };
         const snapshot = scope && readSnapshot ? readSnapshot(scope) : null;
         const forge = readProjectRepositoryIdentityV1({ checkout: ref, snapshot });
+        if (placementPage?.repository !== undefined && !sameScmHostingRepositoryIdentity(placementPage.repository, forge)) continue;
         items.push({
             ...item,
             reachable: scope ? isWorkspaceScopeReachableFromState(state, scope, activeServerId, rows?.scope ?? null) : null,
@@ -97,5 +126,6 @@ export async function listProjectsForActions(params: Readonly<{
             worktrees: worktreesOf(snapshot),
         });
     }
-    return { items, truncated: projected.truncated, coverage: projected.coverage };
+    return { items, truncated: projected.truncated, coverage: projected.coverage,
+        ...(nextOffset === undefined ? {} : { nextOffset }) };
 }
