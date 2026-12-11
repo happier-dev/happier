@@ -103,7 +103,8 @@ export async function installSessionOpsNetworkBoundary() {
     const { installSocketIoClientFactoryBoundary } = await import('./serverAccountConnectionHarness');
     // The stub is this fixture's whole external transport; the SDK's Socket type is not reconstructed.
     const socketFactoryBoundary = installSocketIoClientFactoryBoundary((uri, options) =>
-        createSocket(String(uri), (options ?? {}) as SessionOpsSocketOptions) as unknown as import('socket.io-client').Socket);
+        // The SDK dials the endpoint root with a trailing slash; the Home is recorded as configured.
+        createSocket(String(uri).replace(/\/+$/, ''), (options ?? {}) as SessionOpsSocketOptions) as unknown as import('socket.io-client').Socket);
 
     // This harness serves scoped saved Homes. It does not fabricate a focused Sync Account.
     const { upsertServerProfile, adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
