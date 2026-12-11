@@ -189,7 +189,7 @@ export function readSessionPreparationFailureCode(value: unknown): SessionPrepar
 export function readSessionStartupFailurePreview(
   value: unknown,
   agentTitle?: string | null,
-  failureCause?: Pick<z.infer<typeof SessionRuntimeFailureCauseV1Schema>, 'failureReason' | 'actionCause'>,
+  failureCause?: Pick<z.infer<typeof SessionRuntimeFailureCauseV1Schema>, 'code' | 'failureReason' | 'actionCause'>,
 ): string | null {
   if (value === REASONING_EFFORT_NOT_ALLOWED) {
     const cause = failureCause?.actionCause;
@@ -200,6 +200,9 @@ export function readSessionStartupFailurePreview(
   if (value === 'agent_startup_model_reconciliation_failed'
     && failureCause?.failureReason === 'model_selection_required') {
     return 'Choose an explicit model before starting this session. The connected account has no verified default model.';
+  }
+  if (value === 'preparation_pending' && failureCause?.code === 'encryption-material-unavailable') {
+    return 'This Machine needs Account encryption access to open the Prompt Library before starting this Session.';
   }
   // Titles come from the installed Agent catalog, never from the thrown error.
   if (value === 'agent_cli_not_runnable' && agentTitle) {

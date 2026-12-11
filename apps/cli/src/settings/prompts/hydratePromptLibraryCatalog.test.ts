@@ -20,6 +20,12 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import * as persistence from '@/persistence';
 import { refreshDemandedActivePromptLibraryCatalog } from './hydratePromptLibraryCatalog';
+import { prepareSessionPromptStackInputs } from '@/agent/prompting/coding/sessionPromptStack';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { createSessionStartupProjectSpawn } from '@/session/actions/lifecycle/sessionStartupProjectOperation';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
 
@@ -100,6 +106,39 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
     expect(logs).toHaveBeenCalledWith('[Session] Prompt preparation failed', expect.objectContaining({
       step: 'prompt-library.read', reason: 'encryption-material-unavailable',
     }));
+    const startup = prepareSessionPromptStackInputs({ credentials, metadata: null, machineId: 'prompt-root-machine',
+      projectEntries: [] });
+    await expect(startup).rejects.toMatchObject({ status: 'preparation_pending', contextSource: 'account_prompt_inventory' });
+    const failure: unknown = await startup.catch((error: unknown) => error);
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: failure, startupPhase: 'client_start' });
+    expect(issue).toMatchObject({ code: 'preparation_pending', source: 'dependency_failure', failureCause: {
+      phase: 'client_start', code: 'encryption-material-unavailable', failureReason: 'session_configuration_invalid', retryable: false,
+    } });
+    const sessionId = 'c1234567890123456789012345';
+    const directory = process.cwd();
+    const operations = createHostActionOperationRuntime({ machineId: 'prompt-root-machine',
+      resolveAccountId: async () => 'prompt-root-required', generateOperationId: () => 'prompt-root-startup' });
+    const input = { directory, creationKey: 'prompt-root-creation' };
+    const result = await operations.observeExecution({ actionId: 'session.spawn_new', input, execute: async operation => {
+      const spawn = createSessionStartupProjectSpawn({
+        context: { signal: operation.signal, localActionContext: operation },
+        spawnSession: async () => ({ type: 'success', sessionId }), stopSession: async () => true,
+        // The runner attestation crosses the OS boundary; preparation, the
+        // lifecycle operation, and its launch-failure projection are real.
+        awaitAgentSessionOpen: async () => ({ status: 'construction_failed',
+          request: { kind: 'create', sessionId, cwd: directory },
+          expectedTrackedRunner: { tracked: { startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(4321),
+            pid: 4321, happySessionId: sessionId } },
+          failure: { phase: 'agent_runtime_open', code: issue.code, failureCause: issue.failureCause },
+        }),
+      });
+      const spawned = await spawn({ directory });
+      if (spawned.type !== 'error') throw new Error('Expected the unreadable Account inventory to refuse startup');
+      return { ok: true, result: projectSessionSpawnFailure(spawned) };
+    } });
+    expect(result).toMatchObject({ result: { type: 'error', retryable: false, launchError: {
+      code: 'preparation_pending', message: expect.stringMatching(/account encryption access.*prompt library/iu), failureCause: issue.failureCause,
+    } } });
   });
   it('retains confirmed database rollback through prompt catalog hydration', async () => {
     const credentials = seedAccount('prompt-read-rollback');

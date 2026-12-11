@@ -5,6 +5,7 @@ import { assertPromptStackArtifactHeaderV1, PromptStackPreparationError, type Pr
 import { migrateRetainedSessionWorkContextV1, readSessionMemoryEnabledV1, SessionDisabledInheritedEntryIdsV1Schema,
   SessionPromptStackV1Schema } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { Metadata } from '@/api/types';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
@@ -135,8 +136,13 @@ export async function prepareSessionPromptStackInputs(input: SessionPromptStackI
       promptLibraryStatus: snapshot?.promptLibraryCatalog?.status ?? 'unobserved',
       profileCatalogStatus: snapshot?.profileCatalog?.status ?? 'unobserved',
     });
+    const failureCause: SessionRuntimeIssueV1['failureCause'] = contextSource === 'account_prompt_inventory'
+      && reason === 'encryption-material-unavailable'
+      ? { phase: 'client_start', code: reason, failureReason: 'session_configuration_invalid', retryable: false }
+      : undefined;
     throw Object.assign(new Error('context_source_unavailable'), {
       code: 'context_source_unavailable', status: 'preparation_pending', contextSource, ...(reason ? { reason } : {}),
+      ...(failureCause ? { failureCause } : {}),
     });
   };
   const readCurrentAccount = (): ActiveAccountSettingsSnapshot | null => {

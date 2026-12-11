@@ -133,7 +133,7 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
                 // A definite failure closes this birth. Replaying its key reads
                 // the settled result; opening the retained Session is a new intent.
                 return { ...failure, errorDetail: { ...failure.errorDetail,
-                    failureCause: { phase: 'client_start', failureReason: 'unknown', ...failureCause, retryable: false } } };
+                    failureCause: { ...(failureCause ?? { phase: 'client_start', failureReason: 'unknown' }), retryable: false } } };
             }
             return failure;
         }
