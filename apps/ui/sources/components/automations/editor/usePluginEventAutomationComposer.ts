@@ -800,6 +800,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
             initialEditSeed.filter,
             initialEditSeed.maximumObservationAgeMs,
             selectedMoveOrigin,
+            ...(initialEditSeed.defaultApprovalProfileId === undefined ? [] : [initialEditSeed.defaultApprovalProfileId]),
         ])
         : null;
     // Keyed on the exact persisted identities rather than the seed object, so
@@ -896,6 +897,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                     : { kind: seedObservation.kind },
                 filter: initialEditSeed.filter,
                 maximumObservationAgeMs: initialEditSeed.maximumObservationAgeMs,
+                defaultApprovalProfileId: initialEditSeed.defaultApprovalProfileId,
             })
             : null;
 
@@ -1039,6 +1041,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                     observationTransport: effectiveObservationTransport,
                     filter: filter.value,
                     maximumObservationAgeMs: maximumObservationAgeMs.value,
+                    defaultApprovalProfileId: initialEditSeed?.defaultApprovalProfileId,
                     accountLifetime,
                     ensureWebhookEndpoint: input => ensurePluginEventAutomationWebhookEndpoint({ ...input, executeAction: executeWebhookAction }),
                     signal: setupScope.signal,
@@ -1202,6 +1205,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
             observation: configuredSetup.draft.observation,
             filter: filter.value,
             maximumObservationAgeMs: maximumObservationAgeMs.value,
+            defaultApprovalProfileId: configuredSetup.draft.defaultApprovalProfileId,
         });
         if (!draft) return null;
         return Object.freeze({

@@ -284,6 +284,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
     observationTransport: PluginEventAutomationObservationDraft['kind'];
     filter: AutomationEventFilterV1 | null;
     maximumObservationAgeMs: number | null;
+    defaultApprovalProfileId?: string | null;
     accountLifetime: ActiveServerAccountScopeLifetime;
     ensureWebhookEndpoint?: PluginEventAutomationWebhookEndpointEnsurer;
     signal?: AbortSignal;
@@ -620,6 +621,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
                     : { kind: 'checkpointedPull' },
             filter: params.filter,
             maximumObservationAgeMs: params.maximumObservationAgeMs,
+            defaultApprovalProfileId: params.defaultApprovalProfileId,
         });
         if (!draft) return { kind: 'unavailable' };
         const trigger = buildPluginEventAutomationTriggerInput({

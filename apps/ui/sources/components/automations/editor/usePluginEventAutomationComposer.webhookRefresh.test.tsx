@@ -496,7 +496,7 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
         harness.answer(serverId, endpointReadPath, { body: endpointReadResult() });
         const event = eligibleEvent();
-        const seed = { ...editSeed(event), maximumObservationAgeMs: 120_000 };
+        const seed = { ...editSeed(event), maximumObservationAgeMs: 120_000, defaultApprovalProfileId: 'repository-profile' };
         const loaded: AutomationTriggerDefinitionInput[] = [];
         const screen = await renderScreen(<TriggerPopover testID="loaded-private-event" anchorRef={React.createRef()}
             onRequestClose={() => {}} whenKinds={['pluginEvent']} sessionId={null} showThen={false}
@@ -509,9 +509,14 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         const model = () => screen.findByType(InlinePluginEventEditor).props.model as ReturnType<typeof usePluginEventAutomationComposer>;
         await waitForHomeGovernance(() => expect(model().sourceStatus).toBe('configured'));
         expect(loaded).toMatchObject([{ kind: 'pluginEvent', sourceConfig: seed.source.sourceConfig,
-            maximumObservationAgeMs: 120_000, observationTransport: { kind: 'durablePush', webhookEndpointId: WEBHOOK_ENDPOINT_ID } }]);
+            maximumObservationAgeMs: 120_000, defaultApprovalProfileId: 'repository-profile',
+            observationTransport: { kind: 'durablePush', webhookEndpointId: WEBHOOK_ENDPOINT_ID } }]);
         await act(async () => model().setMaximumObservationAgeMsText('120001'));
-        expect(model().createDraft?.draft.maximumObservationAgeMs).toBe(120_001);
+        const { completePluginEventAutomationEditor } = await import('./PluginEventAutomationEditor');
+        const submitted = vi.fn();
+        await act(async () => completePluginEventAutomationEditor(model(), submitted));
+        expect(submitted).toHaveBeenCalledWith(expect.objectContaining({ maximumObservationAgeMs: 120_001,
+            defaultApprovalProfileId: 'repository-profile' }), expect.anything());
         expect(loaded).toMatchObject([{ maximumObservationAgeMs: 120_000 }]);
         expect(endpointReads()).toHaveLength(1);
     });
