@@ -11,7 +11,7 @@ type PolarPlanRefusal = Readonly<{ status: 'none' }>
     | Readonly<{ status: 'ambiguous' }>
     | Readonly<{ status: 'unrecognized' }>;
 
-/** Billing's one match for a person's live monthly Polar plan contract. */
+/** Match a person's live Polar plan obligation, regardless of its billing period. */
 export async function readPolarAccountPlanSubscription(
     polar: Pick<PolarClient, 'listSubscriptionsForRef'>,
     accountId: string,
@@ -44,7 +44,7 @@ export function selectPolarAccountPlanSubscription(
         const productId = subscription.product_id;
         if (!productId) return { status: 'unrecognized' };
         if (planProducts.has(productId)) {
-            if (isMonthlySubscription(subscription)) matches.push(subscription);
+            matches.push(subscription);
         } else if (!otherProducts.has(productId)) {
             return { status: 'unrecognized' };
         }
@@ -67,6 +67,7 @@ export async function estimatePolarAccountPlanSwitch(
     if (found.status === 'unrecognized') return { error: 'polar_subscription_active' };
     if (found.status !== 'single') return { estimate: null };
     const subscription = found.subscription;
+    if (!isMonthlySubscription(subscription)) return { error: 'polar_subscription_active' };
     const currency = subscription.currency?.toLowerCase();
     const currentAmount = subscription.amount;
     if (subscription.status !== 'active' || subscription.recurring_interval_count !== 1
@@ -96,6 +97,7 @@ export async function changePolarAccountPlanSubscription(
     | Readonly<{ status: 'changed'; subscriptionId: string }> | Readonly<{ status: 'unchanged'; subscriptionId: string }>> {
     const found = await readPolarAccountPlanSubscription(polar, accountId, config, env);
     if (found.status === 'ambiguous' || found.status === 'unrecognized') return found;
+    if (found.status === 'single' && !isMonthlySubscription(found.subscription)) return { status: 'unrecognized' };
     if (found.status === 'single' && found.subscription.product_id === productId) {
         return { status: 'unchanged', subscriptionId: found.subscription.id };
     }

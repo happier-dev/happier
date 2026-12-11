@@ -12,7 +12,7 @@ import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { billingRoutes } from "./registerBillingRoutes";
 import { createPolarClient } from "./polarClient";
-import { confirmPendingTeamSeatRequest } from "./reconcileTeamBilling";
+import { confirmPendingTeamSeatRequest, reconcileTeamBilling } from "./reconcileTeamBilling";
 import { drainTeamBillingCancellationOutbox } from "./teamBillingCancellation";
 import { countActiveTeamSeats } from "./teamSeats";
 
@@ -214,6 +214,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
         const result = await confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env, polar: {
             listSubscriptionsForTeam: async () => [{
                 id: "removed-guest-subscription", product_id: productId, status: "active", units: 1,
+                recurring_interval: "month",
                 current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
                 product: { metadata: { happier_kind: "team" } },
             }],
@@ -255,6 +256,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
         const polar = {
             listSubscriptionsForTeam: vi.fn(async () => [{
                 id: "pending-seat-subscription", product_id: productId, status: "active", units: providerUnits,
+                recurring_interval: "month",
                 current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
                 product: { metadata: { happier_kind: "team" } },
             }]),
@@ -408,6 +410,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
             }
             return Response.json({
                 items: [{ id: "team-subscription", product_id: productId, status: "active", units: 4,
+                    recurring_interval: "month",
                     current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
                     product: { metadata: { happier_kind: "team" } } }],
                 pagination: { total_count: 1, max_page: 1 },
@@ -484,6 +487,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
             if (url.pathname === "/v1/subscriptions/" && url.searchParams.get("metadata[team_id]") === team.id) {
                 const items = units === 0 ? [] : [{
                     id: "team-subscription", product_id: productId, status: "active", units,
+                    recurring_interval: "month",
                     current_period_end: periodEnd.toISOString(),
                     product: { metadata: { happier_kind: "team" } },
                     metadata: { team_id: team.id },
@@ -590,6 +594,37 @@ describe("Team seats and checkout (SQLite integration)", () => {
         }
     });
 
+    it.each([3, 12])("keeps %i-month Polar subscriptions from granting Team seats", async recurringIntervalCount => {
+        const team = await db.team.create({ data: { name: "Team with a non-monthly subscription" } });
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const env = {
+            POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 0, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
+                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId,
+                    seatPrices: [{ interval: "month", amountMinor: 2400, currency: "usd" }] },
+            }),
+        };
+        let count = recurringIntervalCount;
+        const polar = createPolarClient({ accessToken: "fixture", baseUrl: "https://api.polar.sh", webhookSecret: null }, async input => {
+            if (new URL(String(input)).pathname === "/v1/orders/") {
+                return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
+            }
+            return Response.json({
+                items: [{ id: "team-multi-month", product_id: productId, status: "active", units: 1,
+                    recurring_interval: "month", recurring_interval_count: count, metadata: { team_id: team.id },
+                    product: { metadata: { happier_kind: "team" } } }],
+                pagination: { max_page: 1, total_count: 1 },
+            });
+        });
+        await reconcileTeamBilling(team.id, { env, polar });
+        await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 0 });
+        count = 1;
+        await reconcileTeamBilling(team.id, { env, polar });
+        await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 1 });
+    });
+
     it("records periodEnd on a past_due Team subscription so it expires after grace instead of staying paid forever", async () => {
         const pastEnd = new Date(Date.now() - 2 * 86_400_000);
         const team = await db.team.create({ data: { name: "Past due team", paidSeats: 2, planEndsAt: null } });
@@ -607,6 +642,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
         const polar = {
             listSubscriptionsForTeam: vi.fn(async () => [{
                 id: "sub-past-due", product_id: productId, status, units: 1,
+                recurring_interval: "month",
                 current_period_end: pastEnd.toISOString(), cancel_at_period_end: false,
                 metadata: { team_id: team.id }, product: { metadata: { happier_kind: "team" } },
             }]),

@@ -97,6 +97,7 @@ it("recovers first Team payments with lost webhooks and revokes late payments to
     let paid = false;
     const subscription = (teamId: string) => ({
         id: `sub-${teamId}`, product_id: productId, status: "active", units: checkouts.get(teamId),
+        recurring_interval: "month",
         current_period_end: periodEnd, metadata: { team_id: teamId }, product: { metadata: { happier_kind: "team" } },
     });
     const page = (items: unknown[], maxPage = 1, totalCount = items.length) => Response.json({

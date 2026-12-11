@@ -152,6 +152,7 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
         if (ref === failing.id && fail) return new Response(null, { status: 503 });
         const items = url.pathname !== "/v1/subscriptions/" ? [] : ref === team.id ? [{
             id: "team-subscription", status: "active", product_id: teamProductId, units: teamUnits,
+            recurring_interval: "month",
             current_period_end: renewed.toISOString(), metadata: { team_id: team.id },
             product: { metadata: { happier_kind: "team" } },
             pending_update: pendingUnits === null ? null : { units: pendingUnits },

@@ -4,6 +4,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { billingRoutes } from "./registerBillingRoutes";
+import { cancelPolarAccountPlanSubscription } from "./accountPlanSubscription";
+import { createPolarClient } from "./polarClient";
+import { readPlansConfig } from "@/app/plans/plansConfig";
 
 const accountId = "authenticated-account";
 const headers = { "x-test-user-id": accountId };
@@ -202,6 +205,35 @@ describe("authenticated billing sessions", () => {
                 product_id: productId, proration_behavior: "prorate",
             }]);
             expect(calls.some(([path]) => path === "/v1/checkouts/")).toBe(false);
+        });
+    });
+
+    it.each([3, 12])("keeps a live %i-month Polar obligation visible to checkout and cancellation", async recurringIntervalCount => {
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === "/v1/subscriptions/") return Response.json({
+                items: [{ id: "multi-month", status: "active", product_id: productId,
+                    recurring_interval: "month", recurring_interval_count: recurringIntervalCount,
+                    metadata: { reference_id: accountId } }],
+                pagination: { total_count: 1, max_page: 1 },
+            });
+            if (path === "/v1/checkouts/") return Response.json({ url: checkoutUrl });
+            if (path === "/v1/subscriptions/multi-month" && init?.method === "DELETE") return new Response(null, { status: 204 });
+            return new Response(null, { status: 404 });
+        });
+        await withAuthenticatedTestApp((app) => billingRoutes(app, { env, fetchImpl }), async (app) => {
+            const checkout = await app.inject({ method: "POST", url: "/v1/billing/checkout", headers,
+                payload: { product: "plan:plus:month", returnUrl: "https://app.happier.dev/settings/plan" } });
+            expect.soft(checkout.statusCode, checkout.body).toBe(409);
+            expect.soft(checkout.json()).toEqual({ error: "polar_subscription_active" });
+            const config = readPlansConfig(env);
+            if (!config.ok || !config.config) throw new Error("Missing test plans configuration");
+            const polar = createPolarClient({ accessToken: "test-token", baseUrl: "https://api.polar.sh", webhookSecret: null }, fetchImpl);
+            await expect(cancelPolarAccountPlanSubscription(polar, accountId, config.config, "now", env))
+                .resolves.toEqual({ status: "revoked", subscriptionId: "multi-month" });
+            expect(fetchImpl.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, init?.method])).toContainEqual(
+                ["/v1/subscriptions/multi-month", "DELETE"],
+            );
         });
     });
 

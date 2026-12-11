@@ -13,6 +13,7 @@ import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { isPolarSubscriptionPastDue } from "./billingFacts";
 import { isOccupyingPolarSubscription, TEAM_SUBSCRIBER_OFFER_ID, writeSubscriberTermsInTx } from "./subscriberIntake";
 import { PolarRequestError, type PolarClient, type PolarReferralDiscountClient, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
+import { isMonthlySubscription } from "./polarProductFacts";
 import { schedulePlayReferralCredits, schedulePolarReferralCreditsForRenewal } from './customerReferralRewards';
 import type { RevenueCatClient } from './revenueCatClient';
 import { syncPolarSubscriptionUnits } from "./polarSubscriptionQuantity";
@@ -23,11 +24,9 @@ import {
     processTeamBillingCancellation, readPendingTeamBillingCancellation,
 } from "./teamBillingCancellation";
 
-function findTeamSubscription(
-    subscriptions: readonly PolarUnitSubscription[], teamId: string, productId: string,
-): PolarUnitSubscription | undefined {
-    return subscriptions.find(candidate =>
-        candidate.product_id === productId && isLivePolarTeamSubscription(candidate, teamId));
+function isMonthlyTeamPlanSubscription(subscription: PolarUnitSubscription, teamId: string, productId: string): boolean {
+    return subscription.product_id === productId && isLivePolarTeamSubscription(subscription, teamId)
+        && isMonthlySubscription(subscription);
 }
 
 const TEAM_BILLING_LIFECYCLE_SELECT = {
@@ -82,7 +81,7 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     } catch {
         return { ok: false, reason: "provider_unavailable" };
     }
-    const subscription = findTeamSubscription(subscriptions, input.teamId, offer.polarProductId);
+    const subscription = subscriptions.find(candidate => isMonthlyTeamPlanSubscription(candidate, input.teamId, offer.polarProductId));
     if (!subscription || !["active", "trialing"].includes(subscription.status) || !subscription.units) {
         return { ok: false, reason: "billing_unavailable" };
     }
@@ -193,7 +192,8 @@ export async function reconcileTeamBilling(
             }
         }
     }
-    const subscription = findTeamSubscription(subscriptions, teamId, offer.polarProductId);
+    const monthlySubscriptions = subscriptions.filter(candidate => isMonthlyTeamPlanSubscription(candidate, teamId, offer.polarProductId));
+    const [subscription] = monthlySubscriptions;
     if (!subscription) {
         if (team.paidSeats === 0) return;
         // Keep the last purchased quantity for Team history and storage grace.
@@ -231,9 +231,8 @@ export async function reconcileTeamBilling(
     // An active Team that schedules cancellation keeps its paid Voice until that period ends.
     const pastDue = isPolarSubscriptionPastDue(subscription);
     const planEndsAt = periodEnd ?? (pastDue ? new Date() : null);
-    const subscriberTerms = subscriptions.flatMap(candidate => {
-        if (candidate.product_id !== offer.polarProductId || !isLivePolarTeamSubscription(candidate, teamId)
-            || !isOccupyingPolarSubscription(candidate.status)) return [];
+    const subscriberTerms = monthlySubscriptions.flatMap(candidate => {
+        if (!isOccupyingPolarSubscription(candidate.status)) return [];
         const endsAt = candidate.current_period_end ? new Date(candidate.current_period_end) : null;
         return endsAt && !Number.isFinite(endsAt.getTime()) ? [] : [{ planId: TEAM_SUBSCRIBER_OFFER_ID, endsAt }];
     });

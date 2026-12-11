@@ -47,6 +47,7 @@ it.each(["page failure", "process loss"] as const)("recovers from %s before the 
         const ref = url.searchParams.get("metadata[reference_id]") ?? url.searchParams.get("metadata[team_id]");
         const items = url.pathname !== "/v1/subscriptions/" ? [] : ref === team.id ? [{
             id: "team-recovery-subscription", status: "active", product_id: teamProductId, units: 1,
+            recurring_interval: "month",
             current_period_end: renewed.toISOString(), metadata: { team_id: team.id },
             product: { metadata: { happier_kind: "team" } },
         }] : ref === account.id ? [{

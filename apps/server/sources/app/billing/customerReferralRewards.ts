@@ -9,6 +9,7 @@ import { log } from '@/utils/logging/log';
 import { selectPolarAccountPlanSubscription } from './accountPlanSubscription';
 import { deriveRevenueCatFacts } from './billingFacts';
 import { PolarRequestError, type PolarClient, type PolarOrder, type PolarReferralDiscountClient, type PolarSubscription } from './polarClient';
+import { isMonthlySubscription } from './polarProductFacts';
 import { RevenueCatRequestError, type RevenueCatClient, type RevenueCatSubscriber } from './revenueCatClient';
 
 const REWARD_CAP_USD_CENTS = 1_900;
@@ -434,7 +435,7 @@ async function preparePolarReferralCreditForRenewal(
     if (match.status !== 'single') return;
     const subscription = match.subscription;
     const productId = subscription.product_id;
-    if (subscription.status !== 'active' || subscription.cancel_at_period_end !== false
+    if (!isMonthlySubscription(subscription) || subscription.status !== 'active' || subscription.cancel_at_period_end !== false
         || subscription.discount_id !== null || !productId || subscription.currency?.toLowerCase() !== 'usd') return;
     const discountId = await preparePolarCustomerReferralCredit(polar, accountId, productId, config);
     if (discountId) await polar.setReferralDiscount(subscription.id, discountId);
