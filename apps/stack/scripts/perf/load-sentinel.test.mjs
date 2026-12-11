@@ -368,6 +368,7 @@ test('source changes renew the confirmation quiet window and a transient watcher
   let passedAfterQuiet;
   let probes = 0;
   await watchLoadSentinel({ repoDir: fixture.root, graphs: [graph], signal: controller.signal,
+    watchAdmissions: async () => {},
     onResult: result => {
       probes++;
       if (probes === 1) edit = (async () => {
@@ -437,6 +438,7 @@ test('foreground watcher detects a nested fixture edit and stops without leaving
   const posts = [];
   let edit;
   await watchLoadSentinel({ repoDir: fixture.root, graphs: [graph], signal: controller.signal,
+    watchAdmissions: async () => {},
     onResult: result => {
       if (result.status === 'passed' && !edit) edit = writeFile(entry, 'throw new ReferenceError("watcherBinding is not defined");');
     },

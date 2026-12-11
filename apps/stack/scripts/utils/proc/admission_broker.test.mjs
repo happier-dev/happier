@@ -3874,6 +3874,74 @@ test('host admission preserves room for swapped-out pages and publishes Shmem fr
   await waiter.admit();
 });
 
+test('the idle broker watch raises and clears a RAM-disk advisory through the Board writer', linux, async t => {
+  const clock = captureRecoveryClock(t);
+  const gib = 1024 ** 3;
+  const capacityKiB = 100 * gib / 1024;
+  let free = 40 * gib / 4096;
+  let mountReads = 0;
+  let memoryReads = 0;
+  const statfs = fs.statfsSync;
+  t.mock.method(fs, 'statfsSync', (path, ...args) => {
+    if (path !== '/dev/shm') return statfs(path, ...args);
+    mountReads += 1;
+    return { type: 0x01021994, bsize: 4096, blocks: 100 * gib / 4096, bfree: free };
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const { root, broker } = await fixture(t, { readMemory: () => {
+    memoryReads += 1;
+    return { availableMemoryKiB: 100, totalMemoryKiB: 100 };
+  } });
+  const board = join(root, 'BOARD.md');
+  const notice = join(root, 'notice.md');
+  await writeFile(board, '# Fixture board\n');
+  const startSentinel = () => createLoadSentinel({ repoDir: root, graphs: [], signal: t.signal,
+    post: async entry => {
+      await writeFile(notice, entry);
+      await postBoardEntry(board, notice);
+    } });
+  let sentinel = startSentinel();
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const watch = watchAdmissionSamples(root, { signal: controller.signal });
+  const next = async () => ({ ...(await watch.next()).value, target: '@local' });
+  const initial = await next();
+  assert.deepEqual(initial.ramDisk, {
+    capacityKiB, usedKiB: 60 * gib / 1024, overWarningThreshold: false,
+  });
+  await sentinel.sampleAdmissions(initial);
+  assert.equal(clock.active.size, 1, 'a watcher reuses one existing resource catch-up');
+  const before = { mountReads, memoryReads };
+  free -= 1;
+  await clock.tick();
+  assert.equal(mountReads - before.mountReads, 1);
+  assert.equal(memoryReads, before.memoryReads, 'idle advisory checks leave the admission sample alone');
+  const raised = await next();
+  assert.equal(raised.ramDisk.overWarningThreshold, true);
+  await sentinel.sampleAdmissions(raised);
+
+  const slot = await (await acquire(root, 1, t)).admit();
+  assert.equal(broker.status().activeCount, 1, 'the advisory leaves admission capacity available');
+  const samePressure = await next();
+  await sentinel.sampleAdmissions(samePressure);
+  sentinel = startSentinel();
+  await sentinel.sampleAdmissions(samePressure);
+  free += 1;
+  await clock.tick();
+  const cleared = await next();
+  assert.equal(cleared.ramDisk.overWarningThreshold, false);
+  await sentinel.sampleAdmissions(cleared);
+  await sentinel.sampleAdmissions({ ...cleared });
+  const headings = (await readFile(board, 'utf8')).split('\n').filter(line => line.startsWith('### '));
+  assert.equal(headings.length, 2);
+  assert.match(headings[0], /RAM disk advisory cleared/);
+  assert.match(headings[1], /RAM disk advisory raised/);
+  await slot.release();
+  controller.abort();
+  await watch.return();
+});
+
 test('external memory recovery admits existing waiters once per recovery tick without new admission events', linux, async t => {
   const clock = captureRecoveryClock(t);
   let availableMemoryKiB = 10;

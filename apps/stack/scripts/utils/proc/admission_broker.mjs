@@ -12,8 +12,8 @@ import { admitWorkerDiskBudget, inspectWorkerDiskBudget } from '../dev_targets/w
 import { readLinuxWorkerProcesses } from './service_memory.mjs';
 import { createWorkspaceBuildResourceObservation } from './workspace_build_admission.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
-import { brokerAddress, readSlotAddress, slotAddress } from './admission_socket.mjs';
-import { isInAdmissionJobsSlice, readAdmittedRunnableThreads, readLinuxAdmissionMemory, readLinuxHostAvailableMemoryKiB, readProcessJobScopeCpuUsageUsec, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
+import { brokerAddress, HOST_ADMISSION_ROOT, readSlotAddress, slotAddress } from './admission_socket.mjs';
+import { isInAdmissionJobsSlice, readAdmittedRunnableThreads, readLinuxAdmissionMemory, readLinuxHostAvailableMemoryKiB, readLinuxRamDiskUsage, readProcessJobScopeCpuUsageUsec, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
 import { STALL_CPU_SAMPLE_MS, STALL_CPU_USEC_PER_MS, STALL_CPU_WINDOW_MS } from './admission_stall_policy.mjs';
 export { brokerAddress } from './admission_socket.mjs';
 
@@ -299,7 +299,6 @@ export async function readAdmissionMemorySample({ slots = [], waiters = [], read
 // any other root (tests, scratch) keeps its own under that root, so it can never
 // block the host broker's succession (2026-11-17 20:47Z: a leaked test broker held
 // it and the controller's successor waited 8 min).
-const HOST_ADMISSION_ROOT = `/tmp/happier-heavyweight-admission-v3-${process.getuid?.()}`;
 const HOST_LEGACY_LOCK_PATH = '/tmp/happier-heavyweight-admission-v3/lock';
 export function createAdmissionBroker({ root,
   oldLockPath = root === HOST_ADMISSION_ROOT ? HOST_LEGACY_LOCK_PATH : join(root, 'old-admission.lock'),
@@ -327,6 +326,7 @@ export function createAdmissionBroker({ root,
   let backfillCount = 0;
   let sample = { availableMemoryKiB: 0, totalMemoryKiB: 0, reservedMemoryKiB: 0,
     residentMemoryKiB: 0, unreservedMemoryKiB: 0, achievableMemoryKiB: 0 };
+  let ramDisk = null;
   let totalCpuCores;
   let cpu = { pressure: 0, slotCharges: new Map() };
   let sampleCount = 0;
@@ -727,7 +727,7 @@ export function createAdmissionBroker({ root,
     }
     // Publish the same head reservation used by drain and read-only checks.
     // Publication-blocked demand has no memory reservation.
-    return { ...sample, ...budget, overruns, nextOverrunAt, durationHistoryUnavailableCount, backfillCount,
+    return { ...sample, ...budget, ramDisk, overruns, nextOverrunAt, durationHistoryUnavailableCount, backfillCount,
       head: head ? { className: symbolicClass(head), minimumFloorKiB: minimumFloor(head),
         ageMs: Math.max(0, Date.now() - head.arrivedAt), reservationKiB: reservation.memoryKiB,
         reservationActive: reservation.active, reservationDelayMs: HEAD_RESERVATION_DELAY_MS, headPriority: head.headPriority,
@@ -867,6 +867,7 @@ export function createAdmissionBroker({ root,
     if (closing || subscribers.size === 0) return;
     const snapshot = observedStatus();
     const identity = JSON.stringify({ activeCount: snapshot.activeCount,
+      ramDiskOverWarningThreshold: snapshot.ramDisk?.overWarningThreshold,
       durationHistoryUnavailableCount: snapshot.durationHistoryUnavailableCount,
       nextOverrunAt: snapshot.nextOverrunAt, overruns: snapshot.overruns.map(({ ageMs, ...slot }) => slot),
       waitingCount: snapshot.overruns.length ? snapshot.waitingCount : 0,
@@ -918,6 +919,7 @@ export function createAdmissionBroker({ root,
     });
     const { slotRssKiB, ...resources } = await sampleResources({
       slots: memorySlots, waiters: waiting.filter(item => !item.slot).map(({ pid }) => ({ pid })) });
+    ramDisk = readLinuxRamDiskUsage();
     sample = { ...(sample.lastFailure ? { lastFailure: sample.lastFailure } : {}),
       ...resources };
     for (const slot of slots.values()) {
@@ -959,36 +961,47 @@ export function createAdmissionBroker({ root,
         canRepriceCpu(slot) && (slot.cpuCores > 1 || cpu.slotCharges.get(slot) > 1)));
   }
   const coherenceRunning = () => [...slots.values()].some(slot => slot.admitted && isCoherence(slot));
-  function refreshWatchers() {
-    const blocked = waiting.filter(item => item.blocked);
-    const memoryWaiting = waiting.some(item => !item.slot && !item.blocked && item.waitingForMemory !== false);
-    const cpuWaiting = hasCpuWait();
-    const sampleCoherence = coherenceRunning();
+  const memoryWaiting = () => waiting.some(item => !item.slot && !item.blocked && item.waitingForMemory !== false);
+  const needsResourceCatchUp = () => waiting.some(item => item.blocked) || memoryWaiting() || hasCpuWait() || coherenceRunning();
+  function refreshResourceCatchUp() {
     // External RAM or CPU recovery, process death and expired leases need not emit
     // filesystem events. Share the lock owner's existing catch-up cadence.
     // Coherence also records its peak on quiet hosts, where a short run
     // can finish before any other resource event triggers a sample.
-    if ((blocked.length || memoryWaiting || cpuWaiting || sampleCoherence) && !resourceCatchUp) {
+    const needed = !closing && (subscribers.size > 0 || needsResourceCatchUp());
+    if (needed && !resourceCatchUp) {
       // Retain this handle while queued/running. Rearm only after recovery
       // drains, so slow OS observations cannot accumulate ticks or run back-to-back.
-      const timer = setTimeout(() => enqueue(async () => {
-        try {
-          await resourcesChanged(waiting.filter(item => item.blocked),
-            coherenceRunning() || waiting.some(item => !item.slot && !item.blocked && item.waitingForMemory !== false),
-            hasCpuWait());
-        } finally {
-          if (resourceCatchUp === timer) {
-            resourceCatchUp = undefined;
-            refreshWatchers();
-          }
+      const finish = (refresh = refreshResourceCatchUp) => {
+        if (resourceCatchUp === timer) {
+          resourceCatchUp = undefined;
+          refresh();
         }
-      }), DEFAULT_FILE_CHANGE_CATCH_UP_MS);
+      };
+      const timer = setTimeout(() => {
+        if (needsResourceCatchUp()) return enqueue(async () => {
+          try {
+            const before = sampleCount;
+            await resourcesChanged(waiting.filter(item => item.blocked), coherenceRunning() || memoryWaiting(), hasCpuWait());
+            if (subscribers.size && sampleCount === before) ramDisk = readLinuxRamDiskUsage();
+          } finally { finish(refreshWatchers); }
+        });
+        // An idle watch needs just statfs, with publication on a state change.
+        const previous = ramDisk?.overWarningThreshold;
+        if (subscribers.size) ramDisk = readLinuxRamDiskUsage();
+        finish();
+        if (previous !== ramDisk?.overWarningThreshold) publishAdmissionStatus();
+      }, DEFAULT_FILE_CHANGE_CATCH_UP_MS);
       resourceCatchUp = timer;
       timer.unref();
-    } else if (!blocked.length && !memoryWaiting && !cpuWaiting && !sampleCoherence && resourceCatchUp) {
+    } else if (!needed && resourceCatchUp) {
       clearTimeout(resourceCatchUp);
       resourceCatchUp = undefined;
     }
+  }
+  function refreshWatchers() {
+    refreshResourceCatchUp();
+    const blocked = waiting.filter(item => item.blocked);
     const directories = new Set(blocked.flatMap(item => item.observation.directories));
     for (const [directory, watcher] of watchers) if (!directories.has(directory)) { watcher.close(); watchers.delete(directory); }
     for (const directory of directories) {
@@ -1509,7 +1522,12 @@ export function createAdmissionBroker({ root,
     lines.on('line', line => enqueue(async () => {
       let request;
       try { request = JSON.parse(line); } catch { socket.destroy(); return; }
-      if (request.kind === 'watch') { subscribers.set(socket, null); return; }
+      if (request.kind === 'watch') {
+        if (subscribers.size === 0) ramDisk = readLinuxRamDiskUsage();
+        subscribers.set(socket, null);
+        refreshResourceCatchUp();
+        return;
+      }
       if (request.kind === 'sample') {
         // Placement names the routed command's identity and gets the floor this broker
         // would reserve for it (the same owner as acquire), never the class floor.
@@ -1695,7 +1713,10 @@ export function createAdmissionBroker({ root,
     socket.on('error', () => {});
     socket.once('close', () => {
       controls.delete(socket);
-      if (subscribers.delete(socket)) publishAdmissionStatus();
+      if (subscribers.delete(socket)) {
+        refreshResourceCatchUp();
+        publishAdmissionStatus();
+      }
       if (!item || item.settled) return;
       enqueue(async () => {
         if (item.slot) { removeWaiting(item); await release(item.slot); }

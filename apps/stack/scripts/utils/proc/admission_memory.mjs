@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statfsSync } from 'node:fs';
 import { basename } from 'node:path';
 
 /** Match native_process_priority.sh's user-systemd payload placement, even
@@ -123,6 +123,18 @@ export function readProcessJobScopeOomCount(pid, read = readFileSync) {
 
 export function readLinuxHostAvailableMemoryKiB(memory = readFileSync('/proc/meminfo', 'utf8')) {
   return Number(/^MemAvailable:\s+(\d+)/m.exec(memory)?.[1]);
+}
+
+export function readLinuxRamDiskUsage() {
+  try {
+    const { type, bsize, blocks, bfree } = statfsSync('/dev/shm');
+    // TMPFS_MAGIC. An unmounted path can still exist on the root filesystem.
+    if (type !== 0x01021994 || blocks <= 0) return null;
+    const usedBlocks = blocks - bfree;
+    return { capacityKiB: Math.floor(blocks * bsize / 1024),
+      usedKiB: Math.floor(usedBlocks * bsize / 1024),
+      overWarningThreshold: usedBlocks > 0.6 * blocks };
+  } catch { return null; }
 }
 
 export function readLinuxAdmissionMemory({ waitingResidentMemoryKiB = 0, waitingSliceResidentMemoryKiB = 0 } = {}) {

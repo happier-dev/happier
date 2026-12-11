@@ -1,5 +1,7 @@
 import { join } from 'node:path';
 
+export const HOST_ADMISSION_ROOT = `/tmp/happier-heavyweight-admission-v3-${process.getuid?.()}`;
+
 export function brokerAddress(root) {
   return join(root, 'broker.sock');
 }

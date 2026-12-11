@@ -13,11 +13,16 @@ import { isPublicRuntimeImportDiagnostic } from '../utils/proc/runtimeImportProb
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../packages/cli-common/fileChangeObserver.mjs';
 import { loadDevTargetsConfig } from '../utils/dev_targets/config.mjs';
 import { watchDevTargetAdmission } from '../utils/dev_targets/executor.mjs';
+import { watchAdmissionSamples } from '../utils/proc/admission_client.mjs';
+import { HOST_ADMISSION_ROOT } from '../utils/proc/admission_socket.mjs';
 import { resolveRepoStackIdentity, resolveStacksStorageRoot } from '../utils/stack/repo_stack_identity.mjs';
 import { readJsonIfExists, writeJsonAtomic } from '../utils/fs/json.mjs';
 
 // The sentinel's own status directory: pass history and the overrun ledger.
 const STATUS_DIR = '.project/tmp/load-sentinel';
+// Configured dev target names cannot start with @.
+const CONTROLLER_ADMISSION_TARGET = '@local';
+const validAdmissionTarget = target => target === CONTROLLER_ADMISSION_TARGET || /^[a-z0-9][a-z0-9._-]*$/.test(target ?? '');
 
 export function sentinelGraphs() {
   // The incident corridor; entry paths, loaders and execution stay with the owner.
@@ -117,6 +122,9 @@ export function createLoadSentinel({ repoDir, graphs = sentinelGraphs(), signal,
   let escalatedOverruns;
   const activeOverruns = new Map();
   const evaluatedSamples = new Map();
+  const observedRamDisks = new Map();
+  const pendingRamDiskTransitions = [];
+  let warnedRamDisks;
   let writtenOverrunState = '';
   let admissionPending = false;
   let admissionRunning;
@@ -125,12 +133,13 @@ export function createLoadSentinel({ repoDir, graphs = sentinelGraphs(), signal,
     const status = await readJsonIfExists(overrunStatusPath);
     // `announced` is the pre-ledger name for slots already posted.
     escalatedOverruns = new Map(Object.entries({ ...status?.announced, ...status?.escalated }));
+    warnedRamDisks = new Set(status?.ramDiskWarnings ?? []);
     for (const row of status?.active ?? []) if (row?.target && row?.slotId && row.firstSeenAt) {
       activeOverruns.set(`${row.target}/${row.slotId}`, row);
     }
   }
   async function evaluateSample(sample, fresh) {
-    if (!/^[a-z0-9][a-z0-9._-]*$/.test(sample.target ?? '') || !Array.isArray(sample.overruns)) return;
+    if (!validAdmissionTarget(sample.target) || !Array.isArray(sample.overruns)) return;
     const observedAt = Number.isFinite(sample.observedAt) ? sample.observedAt : Date.now();
     // A successor can report an empty snapshot before retained client
     // metadata arrives, so absence never forgets an escalated slot.
@@ -161,17 +170,28 @@ export function createLoadSentinel({ repoDir, graphs = sentinelGraphs(), signal,
     }
   }
   async function writeOverrunLedger() {
-    const state = JSON.stringify({ active: [...activeOverruns.values()].map(({ ageMs, waitingCount, ...row }) => row),
-      escalated: Object.fromEntries(escalatedOverruns) });
+    const active = [...activeOverruns.values()];
+    const escalated = Object.fromEntries(escalatedOverruns);
+    const ramDiskWarnings = [...warnedRamDisks];
+    const state = JSON.stringify({ active: active.map(({ ageMs, waitingCount, ...row }) => row), escalated, ramDiskWarnings });
     if (state === writtenOverrunState) return;
     await writeJsonAtomic(overrunStatusPath, { updatedAt: new Date().toISOString(),
-      active: [...activeOverruns.values()], escalated: Object.fromEntries(escalatedOverruns) });
+      active, escalated, ramDiskWarnings });
     writtenOverrunState = state;
   }
   async function sampleAdmissions() {
     await loadOverrunLedger();
     do {
       admissionPending = false;
+      for (const { target, ramDisk } of pendingRamDiskTransitions.splice(0)) {
+        const { overWarningThreshold, usedKiB, capacityKiB } = ramDisk;
+        if (warnedRamDisks.has(target) === overWarningThreshold) continue;
+        const state = overWarningThreshold ? 'ram-disk-raised' : 'ram-disk-cleared';
+        if (await announce('admission', state, `target=${target} usedKiB=${usedKiB} capacityKiB=${capacityKiB}`)) {
+          if (overWarningThreshold) warnedRamDisks.add(target);
+          else warnedRamDisks.delete(target);
+        }
+      }
       for (const sample of await readAdmissionSamples()) {
         // A pushed sample is fresh once; source cycles re-read the same object.
         const fresh = evaluatedSamples.get(sample.target) !== sample;
@@ -181,7 +201,16 @@ export function createLoadSentinel({ repoDir, graphs = sentinelGraphs(), signal,
       await writeOverrunLedger();
     } while (admissionPending && !signal?.aborted);
   }
-  function requestAdmissionSample() {
+  function requestAdmissionSample(sample) {
+    const ramDisk = sample?.ramDisk;
+    const overWarningThreshold = ramDisk?.overWarningThreshold;
+    if (validAdmissionTarget(sample?.target) && typeof overWarningThreshold === 'boolean'
+      && Number.isSafeInteger(ramDisk.usedKiB) && Number.isSafeInteger(ramDisk.capacityKiB)
+      && observedRamDisks.get(sample.target) !== overWarningThreshold) {
+      observedRamDisks.set(sample.target, overWarningThreshold);
+      // Preserve both edges even while another Board write is in flight.
+      pendingRamDiskTransitions.push({ target: sample.target, ramDisk });
+    }
     admissionPending = true;
     if (!admissionRunning) admissionRunning = sampleAdmissions().finally(() => { admissionRunning = undefined; });
     return admissionRunning;
@@ -256,18 +285,23 @@ export function createLoadSentinel({ repoDir, graphs = sentinelGraphs(), signal,
   let pending = false;
   let running;
   let notice = 0;
-  async function announce(graph, state, details, recipient) {
-    try {
-      await post(formatPost(graph, state, details, ++notice, recipient));
-      return true;
-    } catch (error) {
-      // Publication is best effort; only successful posts advance announced state.
-      // Never print writer messages, which can contain private paths or entry bytes.
-      const code = error?.code ?? error?.name;
-      console.error(JSON.stringify({ event: 'load-sentinel-board-write-failed', graph, state,
-        code: isPublicRuntimeImportDiagnostic(code) && /^[\w-]+$/.test(code) ? code : 'redacted' }));
-      return false;
-    }
+  let publishing = Promise.resolve();
+  function announce(graph, state, details, recipient) {
+    // The existing Board callback writes through one temporary entry file.
+    publishing = publishing.then(async () => {
+      try {
+        await post(formatPost(graph, state, details, ++notice, recipient));
+        return true;
+      } catch (error) {
+        // Publication is best effort; only successful posts advance announced state.
+        // Never print writer messages, which can contain private paths or entry bytes.
+        const code = error?.code ?? error?.name;
+        console.error(JSON.stringify({ event: 'load-sentinel-board-write-failed', graph, state,
+          code: isPublicRuntimeImportDiagnostic(code) && /^[\w-]+$/.test(code) ? code : 'redacted' }));
+        return false;
+      }
+    });
+    return publishing;
   }
   async function checkHead(graph) {
     while (headPending && !signal?.aborted) {
@@ -338,6 +372,13 @@ export function createLoadSentinel({ repoDir, graphs = sentinelGraphs(), signal,
 
 function formatPost(graph, state, details, notice, recipient) {
   const timestamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  if (state === 'ram-disk-raised' || state === 'ram-disk-cleared') {
+    const raised = state === 'ram-disk-raised';
+    const action = raised ? 'raised' : 'cleared';
+    const usage = raised ? 'exceeds 60% of mount capacity' : 'is at or below 60% of mount capacity';
+    return `### ${timestamp} UTC — LOAD-SENTINEL-1110 → Systemic (info) — CLAIM — RAM disk advisory ${action} [${process.pid}:${notice}]\n`
+      + `- /dev/shm usage ${usage}. ${details}\n`;
+  }
   // Only the broker owner can map a slot to its caller, so an overrun is its flag, not a fleet alarm.
   if (state === 'overrun') return `### ${timestamp} UTC — LOAD-SENTINEL-1110 → Systemic (overruns) — ASK — admission overrun blocking waiters [${process.pid}:${notice}]\n`
     + '- Systemic: this slot runs past 4× its recorded p99 while others wait; route it to its caller. The broker leaves it running.\n'
@@ -360,17 +401,22 @@ async function configuredTargets({ repoDir, env }) {
 
 async function watchConfiguredAdmissions({ repoDir, env, signal, onSample }) {
   const { stackBaseDir, targets } = await configuredTargets({ repoDir, env });
-  await Promise.all(targets.map(async target => {
+  const watch = async (target, observe) => {
     try {
-      await watchDevTargetAdmission({ target, stackBaseDir, env, signal,
-        onSample: sample => onSample({ ...sample, target: target.name }) });
+      await observe(sample => onSample({ ...sample, target }));
     } catch (error) {
       if (signal.aborted) return;
       const code = error?.code ?? error?.name;
-      console.error(JSON.stringify({ event: 'load-sentinel-admission-watch-unavailable', target: target.name,
+      console.error(JSON.stringify({ event: 'load-sentinel-admission-watch-unavailable', target,
         code: isPublicRuntimeImportDiagnostic(code) && /^[\w-]+$/.test(code) ? code : 'redacted' }));
     }
-  }));
+  };
+  await Promise.all([
+    ...targets.map(target => watch(target.name, onSample => watchDevTargetAdmission({ target, stackBaseDir, env, signal, onSample }))),
+    ...(process.platform === 'linux' ? [watch(CONTROLLER_ADMISSION_TARGET, async onSample => {
+      for await (const sample of watchAdmissionSamples(HOST_ADMISSION_ROOT, { signal })) onSample(sample);
+    })] : []),
+  ]);
 }
 
 export async function watchLoadSentinel({ repoDir, signal, post, onResult, graphs, env = process.env,
@@ -418,8 +464,9 @@ export async function watchLoadSentinel({ repoDir, signal, post, onResult, graph
   // A broker stream is independent of graph checks: launches and clock-only
   // overruns never start expensive source loads or process/memory walks.
   const admissionWatch = watchAdmissions({ repoDir, env, signal: admissionController.signal, onSample: sample => {
-    admissionSamples.set(sample.target, { ...sample, observedAt: Date.now() });
-    sentinel.sampleAdmissions().catch(error => { failure = error; stopped.resolve(); });
+    const observed = { ...sample, observedAt: Date.now() };
+    admissionSamples.set(sample.target, observed);
+    sentinel.sampleAdmissions(observed).catch(error => { failure = error; stopped.resolve(); });
   } }).catch(error => {
     if (signal.aborted) return;
     const code = error?.code ?? error?.name;

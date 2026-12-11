@@ -1577,6 +1577,15 @@ swap minus its resident cache. The jobs cgroup's headroom remains an independent
 ceiling. Retained brokers adopt these changes when they next start with current
 source.
 
+On Linux, broker status also reports the capacity and used blocks of the
+`/dev/shm` tmpfs mount. The broker marks usage above 60% as advisory and clears
+it at or below 60%. This state leaves job admission capacity unchanged. The load
+sentinel watches the local broker and configured Linux workers and posts once
+when the advisory rises and once when it clears. Its existing admission
+status file preserves raised advisories across sentinel restarts. On idle
+hosts with a watcher, the broker's existing catch-up samples the mount without
+a process or memory walk.
+
 The queued command's wait line reports its one-based position and the count ahead
 among pending requests without an offered reservation, including workspace-blocked
 requests. The broker publishes changes during its existing serialized passes;
