@@ -468,8 +468,14 @@ export function createSavedHealthChecksHost(input: Readonly<{
                         ?? seed.approvalContext?.externalActionExecutionAuthorization;
                     const readSubjectServiceDetail = async () => {
                         if (!externalAuthorization || observer.machineId === subject.machineId) {
+                            // Cross-Machine reads must address the portable Home identity so a second
+                            // installation with its own local profile ID does not fail with server_target_mismatch.
+                            const targetServerId = observer.machineId === subject.machineId
+                                ? (input.homeServerIdentityId ?? input.serverId)
+                                : input.homeServerIdentityId;
+                            if (!targetServerId) return unavailable('server_scope_mismatch');
                             return services.actions.execute('machines.services.detail', {
-                                serverId: input.serverId, machineId: subject.machineId, serviceId: subject.serviceId,
+                                serverId: targetServerId, machineId: subject.machineId, serviceId: subject.serviceId,
                             }, { signal });
                         }
                         // Cross-Machine subject reads reuse the admitted requester's own Home Action

@@ -817,4 +817,103 @@ describe('saved health-check observer -> subject machines.services.detail reques
             await admitted?.dispose();
         }
     });
+
+    it('uses portable homeServerIdentityId for background cross-Machine subject reads across distinct local profile IDs and still refuses foreign Homes with server_target_mismatch', async () => {
+        const probeRequests: string[] = [];
+        const http = createPluginHttpFixture({
+            requestStream: async ({ url }) => {
+                probeRequests.push(url);
+                return { status: 200, finalUrl: url, headers: {}, chunks: (async function* () {})(), dispose: async () => {} };
+            },
+            request: async () => { throw new Error('Unexpected buffered probe'); },
+        });
+        const observedInputs: unknown[] = [];
+        // Real protocol ActionExecutor on the subject Machine (nl1) with its own local profile ID
+        // and the shared signed Home identity (controls.ts:92 enforces isSameHome -> server_target_mismatch).
+        const subjectExecutor = createActionExecutor({
+            ...createUnavailableActionTransportDeps(),
+            machineServiceAction: async ({ input }) => {
+                observedInputs.push(input);
+                return makeServiceDetail(serviceId);
+            },
+        });
+        const subjectContext = {
+            surface: 'rpc' as const,
+            authority: 'account_automation' as const,
+            serverId: 'nl1-canonical-profile',
+            serverIdentityId: 'srv_shared_home',
+        };
+        const f = await createAdoptedSource({
+            v: 1,
+            subject: { kind: 'machineService', machineId: subjectMachineId, serviceId },
+            checks: [check],
+        }, observerMachineId);
+        const backgroundSeed: PluginInvocationServicesSeed = {
+            ...f.seed,
+            contribution: { id: 'health-observer', qualifiedId: 'happier.machine.services/backgroundServices/health-observer' },
+            surface: 'background',
+        };
+        const forwardToSubjectActions = createPluginInvocationActionsService({
+            seed: backgroundSeed,
+            actionExecutor: createActionExecutor({
+                ...createUnavailableActionTransportDeps(),
+                machineServiceAction: async ({ actionId, input }) => {
+                    const res = await subjectExecutor.execute(actionId, input, subjectContext);
+                    return res.ok ? res.result : res;
+                },
+            }),
+            invokeContributedAction: async () => { throw new Error('Unexpected contributed child'); },
+        });
+
+        // 1. Same signed Home ('srv_shared_home'), distinct local profile IDs ('nl3-private-transport-profile' vs 'nl1-canonical-profile')
+        const sameHomeHost = createSavedHealthChecksHost({
+            serverId: 'nl3-private-transport-profile',
+            homeServerIdentityId: 'srv_shared_home',
+            sourceAccountId: 'installed-observer-owner',
+            resolveAdoptedDefinitionSet: () => f.owner,
+            readObserver: () => f.observer,
+            openDomainArtifact: async () => null,
+        });
+        const sameHomeService = sameHomeHost.bind(backgroundSeed, { actions: forwardToSubjectActions, http })!;
+        const results = await sameHomeService.read({ sourceInstanceId: 'health:subject', checkIds: ['http'] });
+        expect(results).toHaveLength(1);
+        expect(results[0]!.result.status).toBe('up');
+        expect(results[0]!.result.cause?.vantage).toBe('outside');
+        expect(observedInputs).toEqual([{ serverId: 'srv_shared_home', machineId: subjectMachineId, serviceId }]);
+        expect(probeRequests).toEqual(['https://service.example.test/health']);
+
+        // 2. Genuinely different Home ('srv_foreign_home' vs 'srv_shared_home') MUST still refuse with server_target_mismatch
+        probeRequests.length = 0;
+        const foreignHomeHost = createSavedHealthChecksHost({
+            serverId: 'nl3-foreign-profile',
+            homeServerIdentityId: 'srv_foreign_home',
+            sourceAccountId: 'installed-observer-owner',
+            resolveAdoptedDefinitionSet: () => f.owner,
+            readObserver: () => f.observer,
+            openDomainArtifact: async () => null,
+        });
+        const foreignHomeService = foreignHomeHost.bind(backgroundSeed, { actions: forwardToSubjectActions, http })!;
+        await expect(foreignHomeService.read({ sourceInstanceId: 'health:subject', checkIds: ['http'] }))
+            .rejects.toMatchObject({ code: 'server_target_mismatch' });
+        expect(probeRequests).toEqual([]);
+
+        // 3. Cross-Machine background observer without a verified portable Home identity fails closed with server_scope_mismatch
+        const executeSpy = vi.fn();
+        const unverifiedHost = createSavedHealthChecksHost({
+            serverId: 'nl3-unverified-profile',
+            homeServerIdentityId: null,
+            sourceAccountId: 'installed-observer-owner',
+            resolveAdoptedDefinitionSet: () => f.owner,
+            readObserver: () => f.observer,
+            openDomainArtifact: async () => null,
+        });
+        const unverifiedService = unverifiedHost.bind(backgroundSeed, {
+            actions: { execute: executeSpy } as unknown as Parameters<typeof unverifiedHost.bind>[1]['actions'],
+            http,
+        })!;
+        await expect(unverifiedService.read({ sourceInstanceId: 'health:subject', checkIds: ['http'] }))
+            .rejects.toMatchObject({ code: 'server_scope_mismatch' });
+        expect(executeSpy).not.toHaveBeenCalled();
+        expect(probeRequests).toEqual([]);
+    });
 });

@@ -4151,7 +4151,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         resolveRetirementSignal: pluginId => resolveRuntimeConsumerLifecycle(pluginId).retirementSignal,
         ...(!params?.accountExecution ? { healthChecks: createSavedHealthChecksHost({
             serverId: sessionCredentialsServerId,
-            homeServerIdentityId: await resolveServerProfileHomeIdentityId(sessionCredentialsServerId),
+            homeServerIdentityId: sessionCredentialsHomeServerIdentityId ?? await resolveServerProfileHomeIdentityId(sessionCredentialsServerId),
             sourceAccountId: notificationAccountId,
             resolveAdoptedDefinitionSet: resolveAutomationEventAdoptedDefinitionSet,
             readKinds: () => (authoritativeContributes.healthCheckKinds ?? []).map(entry => ({
