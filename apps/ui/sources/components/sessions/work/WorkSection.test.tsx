@@ -40,6 +40,11 @@ function rendersThrough(node: ReactTestInstance, component: unknown): boolean {
     return node.type === component || node.type === (component as { type?: unknown }).type;
 }
 
+/** Item draws its row through an inner composite; it lays the row's own press target and trailing operations out side by side. */
+function isItemRowComposite(node: ReactTestInstance): boolean {
+    return typeof node.type === 'function' && node.type.name === 'ItemRow';
+}
+
 function separators(screen: Awaited<ReturnType<typeof renderScreen>>) {
     return screen.findAll((node) => typeof node.type === 'string' && node.props.role === 'separator');
 }
@@ -78,7 +83,7 @@ describe('WorkSection', () => {
         // No press target encloses the operation (the row composite itself only lays it out beside its own).
         let ancestor: ReactTestInstance | null = add.parent;
         while (ancestor) {
-            if (!rendersThrough(ancestor, Item)) expect(typeof ancestor.props.onPress).not.toBe('function');
+            if (!rendersThrough(ancestor, Item) && !isItemRowComposite(ancestor)) expect(typeof ancestor.props.onPress).not.toBe('function');
             ancestor = ancestor.parent;
         }
     });
