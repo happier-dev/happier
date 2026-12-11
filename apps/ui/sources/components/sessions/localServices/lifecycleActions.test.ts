@@ -73,6 +73,37 @@ describe('local service lifecycle action helpers', () => {
             target: { kind: 'inventory_entry', inventoryEntryId: 'bg:session-a:term-a:7711', machineId: 'machine-a', sessionId: 'session-a' } });
     });
 
+    it('uses the Session program Stop click as confirmation while leaving the Account approval preference in force', async () => {
+        const serverId = await home.addHome({ name: 'Services', serverUrl: 'https://services-stop.test', accountId: 'owner',
+            serverIdentityId: 'srv_services_stop', currentAccount: true });
+        const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' };
+        storage.setState({ profileScope: scope, settingsScope: scope });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const stopped: string[] = [];
+        await answerExternalActionAccountForHome(home, serverId, { machineId: 'machine-a', installationId: 'installation-a',
+            actionId: 'localServices.actions.terminateDetected', tokenEpoch: 0, requesterInvocation: 'optional', execute: input => {
+                const request = LocalServiceActionRequestV1Schema.parse(input);
+                if (request.target.kind !== 'inventory_entry' || !isLocalServiceActionConfirmationNonceV1(request)) {
+                    throw new Error('Expected the exact Session program termination target');
+                }
+                stopped.push(request.target.inventoryEntryId);
+                return { v: 1, requestId: request.requestId, action: request.action, status: 'succeeded', auditEvents: [] };
+            } });
+        const runtimeActionExecute = createFrontDoorRuntimeActionExecutor();
+        const hook = await renderHook(() => useDetectedLocalServiceTerminateAction({ runtimeActionExecute, machineId: 'machine-a',
+            serverId, sessionId: 'session-a', expectedAccountId: 'owner' }));
+        const program = { kind: 'background_program', id: 'bg:session-a:term-a:7711', sessionId: 'session-a' } as const;
+        vi.mocked(Modal.confirm).mockClear().mockResolvedValue(false);
+        const result = await hook.getCurrent()!(program);
+        expect(stopped, JSON.stringify(result)).toEqual([program.id]);
+        expect(Modal.confirm).not.toHaveBeenCalled();
+
+        await home.requireUiApproval(serverId, 'localServices.actions.terminateDetected');
+        await hook.getCurrent()!(program);
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        expect(stopped).toEqual([program.id]);
+    });
+
     it('controls an Environment occurrence through the canonical service Action without Workspace review', async () => {
         const target: LocalServiceLaunchTarget = { id: 'instance/web', source: 'managed_service',
             sourceClass: { kind: 'managed_service', managedServiceId: 'native-generation' }, machineId: 'machine-a',

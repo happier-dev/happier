@@ -274,8 +274,9 @@ export function useDetectedLocalServiceTerminateAction(
             if (!inventoryEntryId) {
                 return undefined;
             }
+            const actionId = 'localServices.actions.terminateDetected';
             return await runtimeActionExecute({
-                actionId: 'localServices.actions.terminateDetected',
+                actionId,
                 input: buildDetectedLocalServiceTerminateRequest({
                     inventoryEntryId,
                     machineId,
@@ -285,6 +286,8 @@ export function useDetectedLocalServiceTerminateAction(
                 context: {
                     ...(sessionId ? { defaultSessionId: sessionId } : {}),
                     ...(serverId ? { serverId } : {}),
+                    // The Session row's Stop press confirms this exact program. Explicit Account Ask still applies.
+                    ...(background ? { presentUserConfirmation: { actionId } } : {}),
                     surface: 'ui',
                 },
             }, options);
