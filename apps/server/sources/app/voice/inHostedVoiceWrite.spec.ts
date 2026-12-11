@@ -79,3 +79,31 @@ it("admits an Account's lease writes while its capped mint waits for another Acc
     await expect(second).resolves.toBe("second mint");
     expect(transaction).toHaveBeenCalledTimes(3);
 });
+
+it("admits another Account's capped mint while a lease write holds the first Account", async () => {
+    applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres" });
+    const accountA = { accountId: "account-a", globalMintCap: true };
+    const accountB = { accountId: "account-b", globalMintCap: true };
+    const firstStarted = deferred();
+    const releaseFirst = deferred();
+    const lease = inHostedVoiceWrite(async () => {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+        return "settlement";
+    }, { accountId: accountA.accountId, leaseId: "lease-a" });
+    await firstStarted.promise;
+    transaction.mockClear();
+    const sameAccount = inHostedVoiceWrite(async () => "same mint", accountA);
+    const otherAccount = inHostedVoiceWrite(async () => "other mint", accountB);
+    try {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(transaction, "capped mints admitted while the first Account is held").toHaveBeenCalledTimes(1);
+        await expect(otherAccount).resolves.toBe("other mint");
+        expect(transaction).toHaveBeenCalledTimes(1);
+    } finally {
+        releaseFirst.resolve();
+        await Promise.all([lease, sameAccount, otherAccount]);
+    }
+    await expect(sameAccount).resolves.toBe("same mint");
+    expect(transaction).toHaveBeenCalledTimes(2);
+});

@@ -28,22 +28,27 @@ export async function inHostedVoiceWrite<T>(
         : inTx(write, { isolationLevel: "Serializable" });
     if (accountId === null || !postgres) return transact();
 
-    const writeForAccount = async () => {
-        let active = accountWrites.get(accountId);
-        if (!active) {
-            active = { lock: new AsyncLock(), pending: 0 };
-            accountWrites.set(accountId, active);
-        }
-        active.pending++;
-        try {
-            return await active.lock.inLock(transact);
-        } finally {
-            if (--active.pending === 0) accountWrites.delete(accountId);
-        }
-    };
+    let active = accountWrites.get(accountId);
+    if (!active) {
+        active = { lock: new AsyncLock(), pending: 0 };
+        accountWrites.set(accountId, active);
+    }
+    const accountLock = active.lock;
+    active.pending++;
+    try {
+        if (!globalMintCap) return await accountLock.inLock(transact);
 
-    // Queue for global admission before taking the Account lock, which lease writes also use.
-    return globalMintCap ? cappedMints.inLock(writeForAccount) : writeForAccount();
+        while (true) {
+            const admitted = await cappedMints.inLock(() => accountLock.tryInLock(async () => ({ result: await transact() })));
+            if (admitted) return admitted.result;
+
+            // Wait in the Account queue with the global permit released. The queue turn only
+            // signals progress. The transaction starts once both permits are available together.
+            await accountLock.inLock(() => {});
+        }
+    } finally {
+        if (--active.pending === 0) accountWrites.delete(accountId);
+    }
 }
 
 /** Callbacks carry a lease ID. Resolve its immutable Account before opening the write transaction. */

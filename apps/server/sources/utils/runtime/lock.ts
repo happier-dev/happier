@@ -28,6 +28,11 @@ export class AsyncLock {
         this.permits = capacity;
     }
 
+    /** Run immediately with an available permit, or return without joining the queue. */
+    tryInLock<T>(func: () => Promise<T> | T): Promise<T> | undefined {
+        return this.permits > 0 ? this.inLock(func) : undefined;
+    }
+
     inLock<T>(
         func: () => Promise<T> | T,
         options?: Readonly<{ deadlineAtMs?: number }>,
