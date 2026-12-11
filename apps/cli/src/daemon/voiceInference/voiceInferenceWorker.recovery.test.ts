@@ -1,75 +1,46 @@
-import { describe, expect, it, vi } from 'vitest';
-import * as fsPromises from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 
 import { createDaemonPublicVoiceModelPackRuntime } from './publicModelPacks/runtime';
 import { startVoiceInferenceWorker } from './voiceInferenceWorker';
-import { resolveVoiceInferencePaths } from './voiceInferencePaths';
-
-// Native ESM exports are immutable; expose only this OS leaf as a call-through
-// spy while preserving every filesystem operation and all recovery owners.
-vi.mock('node:fs/promises', async (importOriginal) => {
-  const native = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...native, readdir: vi.fn(native.readdir) };
-});
+import { readVoiceInferencePaths } from './voiceInferencePaths';
 
 describe('voice inference worker recovery ordering', () => {
-  it('awaits public pack convergence before constructing an observable worker', async () => {
+  it('leaves interrupted promotion untouched on inventory and settles it before model removal', async () => {
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
-    const home = await fsPromises.mkdtemp(join(tmpdir(), 'happier-worker-recovery-'));
+    const home = await mkdtemp(join(tmpdir(), 'happier-worker-recovery-'));
     envScope.patch({ HAPPIER_HOME_DIR: home });
     reloadConfiguration();
-    const paths = resolveVoiceInferencePaths();
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    let markEntered!: () => void;
-    const entered = new Promise<void>((resolve) => { markEntered = resolve; });
-    const { readdir: realReadDirectory } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
-    // Only the exact model root's filesystem read is held. Public promotion
-    // convergence and the worker's initialization gate both remain canonical.
-    vi.mocked(fsPromises.readdir).mockImplementation((async (...args: Parameters<typeof fsPromises.readdir>) => {
-      if (String(args[0]) === paths.packsRootDir) {
-        markEntered();
-        await gate;
-      }
-      return await realReadDirectory(...args);
-    }) as typeof fsPromises.readdir); // Preserve the native SDK's overloaded signatures.
+
+    const paths = readVoiceInferencePaths();
+    const packId = 'previous-pack';
+    const backup = join(paths.packsRootDir, `.${packId}.backup`);
     const publicModelPacks = createDaemonPublicVoiceModelPackRuntime({
       accountId: 'recovery-account', machineId: 'recovery-machine', happyHomeDir: configuration.happyHomeDir, paths,
     });
-    let started = false;
-    const workerPromise = startVoiceInferenceWorker({
-      publicModelPacks,
-      runtimeLoader: async () => null,
-    }).then((worker) => {
-      started = true;
-      return worker;
-    });
+    let worker: Awaited<ReturnType<typeof startVoiceInferenceWorker>> | undefined;
     try {
-      // A wrong owner/path must fail on actual premature observability, not
-      // hang waiting for a mocked method call that a frozen runtime cannot expose.
-      await Promise.race([
-        entered,
-        workerPromise.then(() => { throw new Error('worker became observable before canonical pack convergence'); }),
-      ]);
-      expect(fsPromises.readdir).toHaveBeenCalledWith(paths.packsRootDir);
-      expect(started).toBe(false);
+      await mkdir(backup, { recursive: true });
+      await mkdir(join(paths.packsRootDir, packId));
+      worker = await startVoiceInferenceWorker({ publicModelPacks });
+      expect(await worker.getModelsStatus(null)).not.toEqual([]);
+      expect((await stat(backup)).isDirectory()).toBe(true);
+      expect(worker.readProcessRoots()).toEqual([]);
 
-      release();
-      const worker = await workerPromise;
-      expect(started).toBe(true);
-      await worker.stop();
+      await worker.removeModel(packId);
+      await expect(stat(backup)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(stat(join(paths.packsRootDir, packId))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(worker.readProcessRoots()).toEqual([]);
     } finally {
-      release();
-      await workerPromise.then((worker) => worker.stop());
-      vi.mocked(fsPromises.readdir).mockImplementation(realReadDirectory);
-      vi.restoreAllMocks();
+      await worker?.stop();
       envScope.restore();
       reloadConfiguration();
-      await fsPromises.rm(home, { recursive: true, force: true });
+      await rm(home, { recursive: true, force: true });
     }
   });
 });
