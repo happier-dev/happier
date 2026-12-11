@@ -535,10 +535,8 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
             return placement;
           })();
         // Any band left without an inline label is named in the key (N3: every band is named).
-        // Every third week and the last. The last label always shows; a mid label that would crowd it yields.
-        // The week the inline shares describe gets its tick straight under them, so "Claude 64%" names its week and
-        // never reads as the period's share beside Orbit's (review 77B V7); other ticks yield to it, and it yields only
-        // to the last week's.
+        // Keep the final date and give the inline share's week the next priority. Walk the other
+        // dates in axis order so each also clears the last ordinary label we chose to show.
         const last = weeks.length - 1;
         const pinned = placement?.index ?? null;
         const extent = (text: string) => text.length * svgText.fontSize * HAPPIER_DATA_METRICS.averageCharacterEm;
@@ -552,9 +550,14 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
         const overlaps = (one: number, other: number) => one !== other
           && span(one).right + HAPPIER_DATA_METRICS.columnGapPx > span(other).left
           && span(other).right + HAPPIER_DATA_METRICS.columnGapPx > span(one).left;
-        const kept = pinned === null || overlaps(last, pinned) ? [last] : [pinned, last];
+        const priorityTicks = pinned === null || overlaps(last, pinned) ? [last] : [pinned, last];
+        let previousTick: number | null = null;
         const ticks = weeks.flatMap((week, index) => {
-          if (!kept.includes(index) && (index % 3 !== 0 || kept.some(other => overlaps(index, other)))) return [];
+          if (!priorityTicks.includes(index)) {
+            if (index % 3 !== 0 || priorityTicks.some(other => overlaps(index, other))) return [];
+            if (previousTick !== null && overlaps(index, previousTick)) return [];
+            previousTick = index;
+          }
           return [{ index, partial: week.partial, text: weekLabels[index]! }];
         });
         const smoothProgress = createUsageSmoothProgress();

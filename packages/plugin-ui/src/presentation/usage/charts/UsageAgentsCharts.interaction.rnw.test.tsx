@@ -208,11 +208,12 @@ describe('Agent chart exact data targets', () => {
   });
 
   it.each([358, 720])('keeps every River week label clear of its neighbours over 14 weeks at %s px', (width) => {
-    // Cut 71: with 14 weeks, the label every third week landed one week before the last ("Nov 23" over "Nov 30").
-    const weeks = Array.from({ length: 14 }, (_, index) => ({ start: `Week ${index}`, end: `End ${index}`, partial: false, total: null,
+    // On the 319 public page the opening partial-week label overlapped the next ordinary tick on phones.
+    const weeks = Array.from({ length: 14 }, (_, index) => ({ start: `Week ${index}`, end: `End ${index}`, partial: index === 0 || index === 13, total: null,
       shares: [{ agentId: 'claude', share: 0.6 }, { agentId: 'codex', share: 0.4 }] }));
     const chart = mount(<UsageAgentRiver {...common} width={width} model={{ width: 'share', weeks }}
-      labels={{ week: String, partialWeek: String, inline: () => '', caption: '', unknownAgent: 'Unknown', values: { ...values, weekColumn: 'Week', percent } }} />);
+      labels={{ week: String, partialWeek: (start, end) => `${start}–${end} · part week`, inline: () => '',
+        caption: '', unknownAgent: 'Unknown', values: { ...values, weekColumn: 'Week', percent } }} />);
     try {
       const charWidth = (resolveHappierTypeRoleStyle('micro', theme, undefined).fontSize ?? 11) * HAPPIER_DATA_METRICS.averageCharacterEm;
       const ticks = [...chart.container.querySelectorAll('svg text')].filter(label => label.textContent?.startsWith('Week '))
@@ -224,7 +225,9 @@ describe('Agent chart exact data targets', () => {
           const left = anchor === 'end' ? x - size : anchor === 'middle' ? x - size / 2 : x;
           return { text: label.textContent, left, right: left + size };
         }).sort((a, b) => a.left - b.left);
-      expect(ticks.at(-1)?.text).toBe('Week 13');
+      expect(ticks[0]?.text).toBe('Week 0–End 0 · part week');
+      expect(ticks.at(-1)?.text).toBe('Week 13–End 13 · part week');
+      if (width === 720) expect(ticks.some(tick => tick.text === 'Week 6')).toBe(true);
       for (let index = 1; index < ticks.length; index++) {
         expect(ticks[index]!.left, `${ticks[index - 1]!.text} overlaps ${ticks[index]!.text}`).toBeGreaterThanOrEqual(ticks[index - 1]!.right);
       }
