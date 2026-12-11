@@ -186,6 +186,9 @@ describe('forked voice inference runtime loader', () => {
       await engine.releaseModel?.(stt);
       await handle.retire('stt_sherpa');
       await replacement.waitForTermination();
+      expect(handle.readProcessRoots().some(root => root.pid === replacement.pid)).toBe(false);
+      // The cancelled synthesis slot can have a supervised replacement by now.
+      await handle.retire('tts_sherpa');
       expect(handle.readProcessRoots()).toEqual([]);
     } finally {
       await handle.dispose();
