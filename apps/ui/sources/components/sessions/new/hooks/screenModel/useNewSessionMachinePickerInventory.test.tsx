@@ -7,6 +7,8 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { resolveNewSessionMachinePickerHistory } from '@/components/sessions/new/modules/newSessionPlacementSources';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createEmptyAccountMigrationCensusHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -117,11 +119,16 @@ describe('mounted New Session machine inventory', () => {
                 revision: 1, createdAt: 1, updatedAt: 1, members: [] },
             availability: { state: 'known', connectedCount: 0, enabledCount: 0 },
         };
-        setRuntimeFetch(async (url) => {
-            if (String(url).endsWith('/v1/features')) return Response.json(enabledFeatures);
-            if (String(url).endsWith('/v1/account/encryption')) return Response.json({ mode: 'plain', updatedAt: 1 });
-            if (String(url).endsWith('/v2/account/settings')) return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
-            return Response.json({ pools: [pool] });
+        // The Home answers with the opaque private view; the mounted owner opens it into `pool`.
+        const poolWire = { ...pool, pool: { ...pool.pool,
+            name: { kind: 'available' as const, label: { content: { t: 'plain' as const, v: pool.pool.name }, recipientEnvelope: null } } } };
+        setRuntimeFetch(async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/features') return Response.json(enabledFeatures);
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
+            if (path === '/v1/machines/pools/list') return Response.json({ pools: [poolWire] });
+            return createEmptyAccountMigrationCensusHttpResponse(path, init) ?? new Response('unexpected', { status: 404 });
         });
         retireActiveServerAccountScopeLifetime();
         const inventory: NewSessionMachinePickerInventory = { allowedServerIds: [serverId], activeServerId: serverId,

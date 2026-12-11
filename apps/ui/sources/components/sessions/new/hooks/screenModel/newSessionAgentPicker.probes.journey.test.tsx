@@ -112,7 +112,7 @@ it('probes the plugin Agent rather than its backend carrier through mounted pick
     }));
 });
 
-it('opening detail reuses the screen projection without a second physical Provider request', async () => {
+it('opening detail reuses the screen projection without repeating its Provider request; Account sources are one separate read', async () => {
     rpc.setResponse(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
         createProviderModelProjectionFixture({ agentTargetKey: installed.backendTargetKey, groups: [] }));
     const screen = await renderScreen(<ProjectionDetail open={false} />);
@@ -121,5 +121,9 @@ it('opening detail reuses the screen projection without a second physical Provid
     expect(projectionRequests()).toHaveLength(1);
     await screen.update(<ProjectionDetail open />);
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Native probe model'));
-    expect(projectionRequests()).toHaveLength(1);
+    // SessionAccountModelPicker owns one distinct read for Account/Pool sources (connectedServices bindings);
+    // the host's saved-Provider projection is the one request already made.
+    const providerRequests = projectionRequests().filter(request => !('connectedServices' in (request.payload as object)));
+    expect(providerRequests).toHaveLength(1);
+    expect(projectionRequests()).toHaveLength(2);
 });

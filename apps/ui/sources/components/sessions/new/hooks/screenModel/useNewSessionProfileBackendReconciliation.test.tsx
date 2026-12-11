@@ -347,7 +347,8 @@ describe('useNewSessionProfileBackendReconciliation', () => {
                     ],
                 },
                 profileMap: new Map([[profile.id, profile]]),
-                machineAgentsById: { codex: createMachineAgent('codex') },
+                machineAgentsById: { // An unanswered inventory row stays selectable, so Claude must be answered as not installed.
+                    claude: { ...createMachineAgent('claude', false, 'notInstalled'), installed: false }, codex: createMachineAgent('codex') },
                 applyPermissionModeSpy,
                 prepareSecretPromptForProfileSelectionSpy,
                 resolveDefaultPermissionMode: () => 'default',

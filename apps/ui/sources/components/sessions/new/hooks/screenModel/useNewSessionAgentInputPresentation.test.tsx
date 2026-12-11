@@ -557,9 +557,11 @@ describe('useNewSessionAgentInputPresentation', () => {
             throw new Error('Expected link-file popover content to be a React element');
         }
 
-        const { LinkFilePickerPopoverContent } = await import('@/components/sessions/linkedFiles/projectPicker/LinkFilePickerPopoverContent');
-        expect(contentNode.type).toBe(LinkFilePickerPopoverContent);
-        const { onPickPath } = contentNode.props as { onPickPath: (path: string) => void };
+        // The picker loads lazily behind a Suspense boundary; its props live on the boundary's child.
+        expect(contentNode.type).toBe(React.Suspense);
+        const picker = React.Children.only((contentNode.props as { children: React.ReactNode }).children);
+        if (!React.isValidElement(picker)) throw new Error('Expected the lazy link-file picker inside Suspense');
+        const { onPickPath } = picker.props as { onPickPath: (path: string) => void };
         expect(typeof onPickPath).toBe('function');
 
         onPickPath('/repo/file.ts');
@@ -700,7 +702,9 @@ describe('useNewSessionAgentInputPresentation', () => {
         if (!React.isValidElement(contentNode)) {
             throw new Error('Expected link-file popover content to be a React element');
         }
-        const { onPickPath } = contentNode.props as { onPickPath: (path: string) => void };
+        const picker = React.Children.only((contentNode.props as { children: React.ReactNode }).children);
+        if (!React.isValidElement(picker)) throw new Error('Expected the lazy link-file picker inside Suspense');
+        const { onPickPath } = picker.props as { onPickPath: (path: string) => void };
         onPickPath('/repo/file.ts');
 
         expect(promptStore.getPrompt()).toBe('hello @file.ts ');
