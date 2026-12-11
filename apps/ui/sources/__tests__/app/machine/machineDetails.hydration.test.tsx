@@ -2,6 +2,7 @@ import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, createMachineFixture, flushHookEffects, standardCleanup } from '@/dev/testkit';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { installTerminalRouteCommonModuleMocks } from '@/__tests__/routes/(app)/terminal/terminalRouteTestHelpers';
 import { arrangeMachineDetailsHomeForTests, initializeMachineDetailsRuntimeForTests } from './machineDetailsRuntimeHarness';
@@ -29,6 +30,8 @@ const network = await initializeMachineDetailsRuntimeForTests();
 const disposeActionExecutorLoader = await installRealActionExecutorModuleLoader();
 afterAll(disposeActionExecutorLoader);
 const MachineDetailScreen = (await import('@/components/machines/page/MachinePageScreen')).MachinePageScreen;
+// Runs live on the Runs and workflows page (lab machine-surfaces-1204), which asks only once presence answers.
+const MachineRunsPage = (await import('@/components/machines/page/MachineSubPageScreen')).MachineSubPageScreen;
 stopDialogs.alertAsync.mockImplementation(async (title, message, buttons) => {
     stopDialogs.alert(title, message, buttons);
     buttons?.find(button => button.text === 'runs.stop.stopSession')?.onPress?.();
@@ -148,9 +151,9 @@ describe('MachineDetailScreen canonical Stop fallback', () => {
                 serverUrl: `https://machine-stop-${settlement}.example.test`, machines: [machine], sessions: [session],
                 settings: { actionsSettingsV1 },
             });
-            routeParams.current = { id: machine.id, tab: 'overview' };
+            routeParams.current = { id: machine.id, page: 'runs' };
             if (settlement === 'route-home') {
-                routeParams.current = { id: machine.id, serverId: home.home.id, tab: 'overview' };
+                routeParams.current = { id: machine.id, serverId: home.home.id, page: 'runs' };
                 const focused = await network.addHome('https://machine-stop-focused-elsewhere.example.test', 'focused-account');
                 const { setActiveServerId, getActiveServerId } = await import('@/sync/domains/server/serverProfiles');
                 const { resolveRoutineServerSelectionScope } = await import('@/sync/domains/server/selection/serverSelectionScope');
@@ -192,7 +195,10 @@ describe('MachineDetailScreen canonical Stop fallback', () => {
                 await fallbackConfirmation.promise;
                 buttons?.find(button => button.text === 'runs.stop.stopSession')?.onPress?.();
             });
-            const screen = await home.render(MachineDetailScreen);
+            // Republish the Machine as Sync hydrated it: a bare fixture row has no content mode, so its Machine RPC is refused.
+            await publishMachineInventoryForTest({ serverId: home.home.id, accountId: home.home.accountId },
+                [home.storage.getState().machines[machine.id] ?? machine]);
+            const screen = await home.render(MachineRunsPage);
             await vi.waitFor(() => expect(screen.findAllByProps({ accessibilityLabel: 'runs.stop.stopRunA11y' }).length).toBeGreaterThan(0));
             const stop = screen.findAllByProps({ accessibilityLabel: 'runs.stop.stopRunA11y' })[0]!.props.onPress;
             let stopping: Promise<void> | undefined;
@@ -290,9 +296,10 @@ describe('MachineDetailScreen hydration', () => {
         home = await arrangeMachineDetailsHomeForTests(network, { serverUrl: 'https://machine-hydration-pending.example.test' });
         deferred = createDeferred<readonly Machine[]>();
         home.state.readMachines = () => deferred!.promise;
-        const beforeRequests = home.state.machineListRequests;
+        const beforeRequests = home.state.machineReadBatchRequests;
         const screen = await home.render(MachineDetailScreen);
-        await vi.waitFor(() => expect(home!.state.machineListRequests).toBeGreaterThan(beforeRequests));
+        // The page asks for its missing row by id (a532f4a1e0), not through the fleet list.
+        await vi.waitFor(() => expect(home!.state.machineReadBatchRequests).toBeGreaterThan(beforeRequests));
         expect(screen.getTextContent()).toContain('common.loading');
         expect(screen.getTextContent()).not.toContain('machine.notFound');
         expect(screen.findAllByProps({ testID: 'machine-detail-header' }).length).toBeGreaterThan(0);

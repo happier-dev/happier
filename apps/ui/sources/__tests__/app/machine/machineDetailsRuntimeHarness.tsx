@@ -11,6 +11,7 @@ type MachineDetailsHome = {
     state: {
         machines: readonly Machine[];
         machineListRequests: number;
+        machineReadBatchRequests: number;
         readMachines: (() => Promise<readonly Machine[]>) | null;
         beforeSessionRead: (() => Promise<void>) | null;
         beforeRequest: ((url: URL, init?: RequestInit) => Promise<void>) | null;
@@ -79,6 +80,7 @@ export async function arrangeMachineDetailsHomeForTests(
     const state = {
         machines: options.machines ?? [],
         machineListRequests: 0,
+        machineReadBatchRequests: 0,
         readMachines: null as (() => Promise<readonly Machine[]>) | null,
         beforeSessionRead: null as (() => Promise<void>) | null,
         beforeRequest: null as MachineDetailsHome['state']['beforeRequest'],
@@ -104,8 +106,11 @@ export async function arrangeMachineDetailsHomeForTests(
             return Response.json((state.readMachines ? await state.readMachines() : state.machines).map(toWire));
         }
         if (url.origin === new URL(home.serverUrl).origin && url.pathname === '/v1/machines/read-batch' && init?.method === 'POST') {
+            state.machineReadBatchRequests += 1;
+            // The exact by-id read (a532f4a1e0) answers from the same rows, and a held list answer holds it too.
+            const rows = state.readMachines ? await state.readMachines() : state.machines;
             return createMachineReadBatchResponseFixture(init.body, machineId => {
-                const machine = state.machines.find(row => row.id === machineId);
+                const machine = rows.find(row => row.id === machineId);
                 return machine ? toWire(machine) : null;
             });
         }

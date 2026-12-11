@@ -41,13 +41,15 @@ describe('MachineDetailScreen capabilities request', () => {
             serverUrl: 'https://machine-capabilities-stable.example.test',
             machines: [machine],
         });
-        await publishMachineInventoryForTest({ serverId: home.home.id, accountId: home.home.accountId }, [machine]);
+        // Republish the Machine as Sync hydrated it: a bare fixture row has no content mode, so its Machine RPC is refused.
+        const hydrated = () => home!.storage.getState().machines[machine.id] ?? machine;
+        await publishMachineInventoryForTest({ serverId: home.home.id, accountId: home.home.accountId }, [hydrated()]);
         network.respond(RPC_METHODS.CAPABILITIES_DETECT, { protocolVersion: 1, results: {} });
         const screen = await home.render(MachineDetailScreen);
         // Mounting refreshes the Home's Machine list, which leaves presence unanswered until the next ingress;
         // the test stands in for the pushed presence answer until the refresh has settled.
         await vi.waitFor(async () => {
-            await publishMachineInventoryForTest({ serverId: home!.home.id, accountId: home!.home.accountId }, [machine]);
+            await publishMachineInventoryForTest({ serverId: home!.home.id, accountId: home!.home.accountId }, [hydrated()]);
             expect(detailsRequests()).toHaveLength(1);
         }, { timeout: 5000 });
         await flushHookEffects({ cycles: 3, turns: 2 });
