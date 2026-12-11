@@ -666,7 +666,7 @@ describe("Polar billing end to end on a real database", () => {
         await app.close();
     });
 
-    it("a refund ends Plus into grace and revokes Supporter until a paid purchase restores the same number", async () => {
+    it.each([false, true])("a refund revokes financial Supporter and preserves an independent Contributor opt-in (%s)", async (contributor) => {
         const polar = createFakePolar();
         const app = await buildApp(CLOUD_ENV, polar.fetchImpl);
         const { accountId } = await createAccountWithSessions(0);
@@ -692,6 +692,9 @@ describe("Polar billing end to end on a real database", () => {
         Object.assign(sub, { status: "active", started_at: restartedAt });
         expect(await refresh()).toBe(200);
         expect((await readPlan()).supporter.recurringSince).toBe(Date.parse(restartedAt));
+        if (contributor) {
+            await db.contributorRecord.create({ data: { accountId, number: 125 } });
+        }
         const ring = await app.inject({ method: "PUT", url: "/v1/account/supporter/ring", headers: { "x-test-user-id": accountId }, payload: { visible: true } });
         expect(ring.statusCode).toBe(200);
         const number = (await readPlan()).supporter.number;
@@ -703,7 +706,7 @@ describe("Polar billing end to end on a real database", () => {
         expect(refunded.plan).toMatchObject({ id: "plus", renews: false });
         expect(refunded.plan?.graceEndsAt).toBeGreaterThan(Date.now());
         expect(refunded.supporter).toEqual({ active: false, since: null, number: null, recurringSince: null });
-        expect(refunded.supporterRing).toBe(false);
+        expect(refunded.supporterRing).toBe(contributor);
         expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { plan: true } })).toEqual({ plan: "plus" });
 
         polar.state.subscriptions.length = 0;

@@ -540,7 +540,8 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     if (keepsAlwaysOnPlan && deps.recoverAlwaysOnAddOns) recovery.push(snapshot);
                 }
                 const planColumns = nextPlanColumns(account, selectedPlan, now);
-                const clearRing = supporter.revokedNow || id === movedFrom;
+                const clearRing = (supporter.revokedNow || id === movedFrom)
+                    && !await tx.contributorRecord.findUnique({ where: { accountId: account.id }, select: { number: true } });
                 const plan = await writeAccountPlanStateInTx(tx, account.id, {
                     ...planColumns, ...(clearRing ? { supporterRing: false } : {}),
                 });
