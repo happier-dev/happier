@@ -101,14 +101,18 @@ export async function admitTeamDirectActionMaterialOrigins(input: Readonly<{
   directMaterialOperation?: DirectMaterialOperation;
   signal: AbortSignal;
 }>): Promise<readonly ConnectedAccountTeamDirectMaterialOrigin[]> {
-  const origins: ConnectedAccountTeamDirectMaterialOrigin[] = [];
-  for (const origin of input.origins) {
-    input.signal.throwIfAborted();
-    if (!input.openTeamDirect) throw listedAccountOutOfScope();
-    const operation = input.directMaterialOperation;
+  if (input.origins.length === 0) return Object.freeze([]);
+  input.signal.throwIfAborted();
+  const openTeamDirect = input.openTeamDirect;
+  if (!openTeamDirect) throw listedAccountOutOfScope();
+  const operation = input.directMaterialOperation;
+  const prepared = input.origins.map((origin) => {
     const pluginVersion = operation ? operation.pluginVersions.get(origin.purpose.consumer.pluginId) : input.subject.pluginVersion;
     if (!pluginVersion) throw teamDirectMaterialFailure('access_removed', origin.disclosedMember.service);
-    const opened = await input.openTeamDirect({
+    return { origin, pluginVersion };
+  });
+  const openedResults = await Promise.all(prepared.map(({ origin, pluginVersion }) => (
+    openTeamDirect({
       ...(origin.teamId ? { teamId: origin.teamId } : {}),
       resourceId: origin.resourceId,
       consumer: { kind: 'action_operation', operationId: operation?.requestId ?? input.subject.operationId,
@@ -117,8 +121,13 @@ export async function admitTeamDirectActionMaterialOrigins(input: Readonly<{
       disclosedMember: origin.disclosedMember,
       signal: input.signal,
       resolvePlatformOperationRequestHeaders: input.resolveRequestHeaders,
-    });
-    input.signal.throwIfAborted();
+    })
+  )));
+  input.signal.throwIfAborted();
+  const origins: ConnectedAccountTeamDirectMaterialOrigin[] = [];
+  for (let i = 0; i < prepared.length; i += 1) {
+    const { origin } = prepared[i]!;
+    const opened = openedResults[i]!;
     if (!opened.ok) {
       if ('operationError' in opened) throw teamDirectMaterialOperationFailure(opened.operationError);
       throw teamDirectMaterialFailure(opened.reason, origin.disclosedMember.service);

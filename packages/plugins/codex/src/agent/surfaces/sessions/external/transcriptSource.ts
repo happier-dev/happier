@@ -1966,7 +1966,7 @@ async function readAfterCodexRolloutTranscript(
   let cursorContinuationInvalid = false;
 
   await withCodexExternalSessionJsonlScannerFileSystem(params, async (fileSystem) => {
-    for (const stream of streams) {
+    const streamResults = await Promise.all(streams.map(async (stream) => {
       throwIfCodexExternalSessionInvocationStopped(params);
       const progress = progressByStreamId.get(stream.fileRelPath) ?? {
         nextOffsetBytes: 0,
@@ -1985,13 +1985,17 @@ async function readAfterCodexRolloutTranscript(
         fileSystem,
       });
       throwIfCodexExternalSessionInvocationStopped(params);
-      malformedSourceDiagnostics.push(...(page.diagnostics ?? []));
-      if (!page.reachedEnd || page.truncated) truncated = true;
 
       let projectedCount = 0;
+      const streamRecords: CodexProjectedTranscriptRecord[] = [];
       const streamKnownNonTranscriptPositions: number[] = [];
       const streamUnsupportedPositions: number[] = [];
       let cursorContinuationValidated = progress.subIndex === 0;
+      let streamCursorInvalid = false;
+      let semanticSnapshot: Readonly<{
+        startState: CodexTranscriptSemanticCursor;
+        snapshots: readonly Readonly<{ endOffsetBytes: number; state: CodexTranscriptSemanticCursor }>[];
+      }> | undefined;
 
       if (page.items.length > 0) {
         const pageStartState = progress.semanticState
@@ -2030,10 +2034,10 @@ async function readAfterCodexRolloutTranscript(
           });
         }
 
-        semanticSnapshotsByStream.set(stream.fileRelPath, {
+        semanticSnapshot = {
           startState: pageStartState,
           snapshots: lineSnapshots,
-        });
+        };
 
         // Compute retainedOffsets: when page.reachedEnd is true, all complete records up to EOF
         // are already in projectedLines — filter rollback + compaction in-memory with zero disk re-read.
@@ -2078,7 +2082,7 @@ async function readAfterCodexRolloutTranscript(
               || progress.subIndex <= 0
               || progress.subIndex >= projected.records.length
             ) {
-              cursorContinuationInvalid = true;
+              streamCursorInvalid = true;
             }
             cursorContinuationValidated = true;
           }
@@ -2094,21 +2098,41 @@ async function readAfterCodexRolloutTranscript(
             ? records
             : [];
           projectedCount += retainedRecords.length;
-          candidateRecords.push(...retainedRecords);
+          streamRecords.push(...retainedRecords);
         }
       }
 
       if (!cursorContinuationValidated) {
-        cursorContinuationInvalid = true;
+        streamCursorInvalid = true;
       }
-      if (projectedCount === 0) {
-        emptyScanAdvances.set(stream.fileRelPath, page.nextOffsetBytes);
+      return {
+        stream,
+        page,
+        projectedCount,
+        streamRecords,
+        streamKnownNonTranscriptPositions,
+        streamUnsupportedPositions,
+        streamCursorInvalid,
+        semanticSnapshot,
+      };
+    }));
+
+    for (const result of streamResults) {
+      malformedSourceDiagnostics.push(...(result.page.diagnostics ?? []));
+      if (!result.page.reachedEnd || result.page.truncated) truncated = true;
+      if (result.streamCursorInvalid) cursorContinuationInvalid = true;
+      if (result.semanticSnapshot) {
+        semanticSnapshotsByStream.set(result.stream.fileRelPath, result.semanticSnapshot);
+      }
+      candidateRecords.push(...result.streamRecords);
+      if (result.projectedCount === 0) {
+        emptyScanAdvances.set(result.stream.fileRelPath, result.page.nextOffsetBytes);
       }
       knownNonTranscriptPositionsByStream.set(
-        stream.fileRelPath,
-        streamKnownNonTranscriptPositions,
+        result.stream.fileRelPath,
+        result.streamKnownNonTranscriptPositions,
       );
-      unsupportedPositionsByStream.set(stream.fileRelPath, streamUnsupportedPositions);
+      unsupportedPositionsByStream.set(result.stream.fileRelPath, result.streamUnsupportedPositions);
     }
   });
 

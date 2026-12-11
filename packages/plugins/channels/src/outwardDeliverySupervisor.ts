@@ -822,38 +822,44 @@ export async function runConversationOutwardDeliveryCycle(
     if (!pending.truncated || hasNonUserAction) statusTargets.set(bindingId, {
       target: source, waitingForApproval: hasNonUserAction,
     });
-    for (const request of pending.requests) {
-      if (context.signal.aborted) break;
+    const eligibleRequests = pending.requests.filter((request) => (
       // AskUserQuestion is a canonical user action, not a permission grant.
       // Permission requests retain the binding's explicit approval policy.
-      if (request.kind !== 'user_action' && !source.permissionApprovalsEnabled) continue;
+      request.kind === 'user_action' || source.permissionApprovalsEnabled
+    ));
+    for (const request of eligibleRequests) {
       pendingRequestKeys.add(permissionWaitRequestIdentityKey({
         sessionId: source.source.sessionId,
         turnId: request.turnId,
         requestId: request.requestId,
       }));
-      const accepted = await acceptConversationPermissionWaitOutwardDelivery({
-        stateCollection,
-        store: deliveryStore,
-        source: source.source,
-        request,
-        signal: context.signal,
-      });
-      if ((accepted.kind === 'unavailable' || accepted.kind === 'invalid')
-        && !context.signal.aborted) {
-        workFailed('permission-mediation', { bindingId });
-      }
-      if (accepted.kind === 'accepted' && !isConversationDeliveryAutomaticTerminal(accepted.custody)) {
-        // Admission already supplied the exact durable record. Send through
-        // the canonical claim/currentness owner now, before transcript
-        // publication or another binding's unavailable Session can delay it.
-        retainedPermissionWaits.get(bindingId)?.delete(accepted.custodyId);
-        try {
-          await redriveRetainedDelivery(accepted.record);
-        } catch (error) {
-          workFailed('delivery-operation', { error, bindingId, connectionId: source.source.connectionId });
+    }
+    if (!context.signal.aborted && eligibleRequests.length > 0) {
+      await Promise.all(eligibleRequests.map(async (request) => {
+        if (context.signal.aborted) return;
+        const accepted = await acceptConversationPermissionWaitOutwardDelivery({
+          stateCollection,
+          store: deliveryStore,
+          source: source.source,
+          request,
+          signal: context.signal,
+        });
+        if ((accepted.kind === 'unavailable' || accepted.kind === 'invalid')
+          && !context.signal.aborted) {
+          workFailed('permission-mediation', { bindingId });
         }
-      }
+        if (accepted.kind === 'accepted' && !isConversationDeliveryAutomaticTerminal(accepted.custody)) {
+          // Admission already supplied the exact durable record. Send through
+          // the canonical claim/currentness owner now, before transcript
+          // publication or another binding's unavailable Session can delay it.
+          retainedPermissionWaits.get(bindingId)?.delete(accepted.custodyId);
+          try {
+            await redriveRetainedDelivery(accepted.record);
+          } catch (error) {
+            workFailed('delivery-operation', { error, bindingId, connectionId: source.source.connectionId });
+          }
+        }
+      }));
     }
     // Only the canonical reader's complete projection proves absence. Positive
     // requests above remain usable even when another page is unavailable.
@@ -867,14 +873,17 @@ export async function runConversationOutwardDeliveryCycle(
     });
   };
   const recoverBindingPermissionWaits = async (bindingId: string): Promise<void> => {
-    for (const record of retainedPermissionWaits.get(bindingId)?.values() ?? []) {
-      if (context.signal.aborted) break;
-      const mediation = permissionMediationsByBindingId.get(bindingId);
-      if (mediation === undefined || !matchesPermissionWaitMediationSource(record, mediation.source)) {
-        continue;
-      }
+    const mediation = permissionMediationsByBindingId.get(bindingId);
+    if (mediation === undefined || context.signal.aborted) return;
+    const records = [...(retainedPermissionWaits.get(bindingId)?.values() ?? [])].filter((record) => (
+      record.obligation.source.kind === 'permissionWait'
+      && matchesPermissionWaitMediationSource(record, mediation.source)
+    ));
+    if (records.length === 0) return;
+    await Promise.all(records.map(async (record) => {
+      if (context.signal.aborted) return;
       const source = record.obligation.source;
-      if (source.kind !== 'permissionWait') continue;
+      if (source.kind !== 'permissionWait') return;
       const stillPending = mediation.pendingRequestKeys.has(permissionWaitRequestIdentityKey(source));
       if (stillPending) {
         // A changed summary can conflict with frozen admission content. The
@@ -886,7 +895,7 @@ export async function runConversationOutwardDeliveryCycle(
           workFailed('delivery-operation', { error, connectionId: record.obligation.connectionId,
             ...(record.obligation.bindingId === undefined ? {} : { bindingId: record.obligation.bindingId }) });
         }
-        continue;
+        return;
       }
       // Snapshot admission already proved a complete exact-source read. Attempted
       // or ambiguous effects retain their ordinary custody truth.
@@ -896,7 +905,7 @@ export async function runConversationOutwardDeliveryCycle(
           record.obligation.connectionId,
           prefetchedRetainedConnections.get(record.obligation.connectionId) ?? undefined,
           await readCycleRouting(),
-        )) continue;
+        )) return;
       try {
         const result = await redriveConversationOutwardDelivery({
           store: deliveryStore,
@@ -923,7 +932,7 @@ export async function runConversationOutwardDeliveryCycle(
           ...(record.obligation.bindingId === undefined ? {} : { bindingId: record.obligation.bindingId }),
         });
       }
-    }
+    }));
   };
 
   if (context.signal.aborted) return cycleResult();

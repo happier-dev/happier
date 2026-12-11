@@ -160,9 +160,14 @@ export async function dispatchConnectedServiceQuotaLifecycleNotificationAsync(pa
   if (transition.phase === 'observed') {
     const nowMs = (params.nowMs ?? Date.now)();
     const preferences = readUsageQuotaNotificationsPreferences(params.settings);
-    for (const event of deriveUsageNotifications({ ...transition, preferences }, nowMs)) {
-      if (isUsageQuotaNotificationEnabled(preferences, event.kind)) await dispatchActivityNotificationAsync({ ...params, event });
+    const enabledEvents = deriveUsageNotifications({ ...transition, preferences }, nowMs)
+      .filter((event) => isUsageQuotaNotificationEnabled(preferences, event.kind));
+    if (enabledEvents.length <= 1) {
+      const onlyEvent = enabledEvents[0];
+      if (onlyEvent !== undefined) await dispatchActivityNotificationAsync({ ...params, event: onlyEvent });
+      return;
     }
+    await Promise.all(enabledEvents.map((event) => dispatchActivityNotificationAsync({ ...params, event })));
     return;
   }
   const topic = transition.phase === 'blocked'

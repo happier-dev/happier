@@ -68,27 +68,45 @@ export async function listAuggieSessionFiles(store: AuggieStore, signal: AbortSi
   const sources = new Map<string, string>();
   const directories = [store.sessions, store.journals].filter(path => path !== null);
   const legacy = store.sessions;
+  const journals = store.journals;
+  signal.throwIfAborted();
+  const [legacyNames, journalRootEntries] = await Promise.all([
+    legacy ? readdir(legacy) : Promise.resolve<string[]>([]),
+    journals ? readdir(journals, { withFileTypes: true }) : Promise.resolve([]),
+  ]);
+  signal.throwIfAborted();
   if (legacy) {
-    for (const name of await readdir(legacy)) {
+    for (const name of legacyNames) {
       if (name.endsWith('.json') && isSessionId(name.slice(0, -5))) sources.set(name.slice(0, -5), join(legacy, name));
     }
   }
-  const journals = store.journals;
   if (journals) {
-    const readDirectory = async (directory: string, projectRoot: boolean) => {
-      signal.throwIfAborted();
-      for (const entry of await readdir(directory, { withFileTypes: true })) {
-        if (entry.isFile()) {
-          const id = NATIVE_JOURNAL_NAME.exec(entry.name)?.[1];
-          if (id && !sources.has(id)) sources.set(id, join(directory, entry.name));
-        } else if (projectRoot && entry.isDirectory()) {
-          const project = join(directory, entry.name);
-          directories.push(project);
-          await readDirectory(project, false);
+    const projectDirs: string[] = [];
+    for (const entry of journalRootEntries) {
+      if (entry.isDirectory()) {
+        const project = join(journals, entry.name);
+        directories.push(project);
+        projectDirs.push(project);
+      }
+    }
+    const projectEntryLists = await Promise.all(projectDirs.map((project) => readdir(project, { withFileTypes: true })));
+    signal.throwIfAborted();
+    let projectIndex = 0;
+    for (const entry of journalRootEntries) {
+      if (entry.isFile()) {
+        const id = NATIVE_JOURNAL_NAME.exec(entry.name)?.[1];
+        if (id && !sources.has(id)) sources.set(id, join(journals, entry.name));
+      } else if (entry.isDirectory()) {
+        const project = projectDirs[projectIndex]!;
+        const childEntries = projectEntryLists[projectIndex]!;
+        projectIndex += 1;
+        for (const child of childEntries) {
+          if (!child.isFile()) continue;
+          const id = NATIVE_JOURNAL_NAME.exec(child.name)?.[1];
+          if (id && !sources.has(id)) sources.set(id, join(project, child.name));
         }
       }
-    };
-    await readDirectory(journals, true);
+    }
   }
   signal.throwIfAborted();
   return { sources, directories };
@@ -96,8 +114,7 @@ export async function listAuggieSessionFiles(store: AuggieStore, signal: AbortSi
 
 async function stampSessionFile(store: AuggieStore, path: string): Promise<{ path: string; stamp: AuggieFileStamp }> {
   const root = path.endsWith('.jsonl') ? store.journals : store.sessions;
-  const info = await lstat(path, { bigint: true });
-  const physical = await realpath(path);
+  const [info, physical] = await Promise.all([lstat(path, { bigint: true }), realpath(path)]);
   if (!root || !info.isFile() || info.isSymbolicLink() || !isCanonicalAbsolutePathInsideRoot(root, physical)) {
     throw new AuggieSourceError('source_invalid');
   }

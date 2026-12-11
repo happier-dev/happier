@@ -429,21 +429,24 @@ async function resolveComposerReferences(params: Readonly<{
     throw new StructuredInputComposerReferenceUnavailableError();
   }
 
-  const entries: ComposerReferenceContextBlockEntryV1[] = [];
-  for (const reference of params.references) {
-    params.signal.throwIfAborted();
-    const resolution = await params.resolver.resolve(Object.freeze({
+  const resolver = params.resolver;
+  const signal = params.signal;
+  signal.throwIfAborted();
+  const entries = await Promise.all(params.references.map(async (reference) => {
+    signal.throwIfAborted();
+    const resolution = await resolver.resolve(Object.freeze({
       reference: reference.reference,
       candidateId: reference.candidateId,
-      signal: params.signal,
+      signal,
     }));
-    params.signal.throwIfAborted();
-    entries.push(Object.freeze({
+    signal.throwIfAborted();
+    return Object.freeze({
       reference: reference.reference,
       candidateId: reference.candidateId,
       resolution,
-    }));
-  }
+    });
+  }));
+  signal.throwIfAborted();
   return Object.freeze(entries);
 }
 
@@ -609,26 +612,37 @@ async function resolveComposerAttachments(params: Readonly<{
     throw new StructuredInputComposerAttachmentUnavailableError();
   }
 
-  const resolvedByInstanceId = new Map<string, ResolvedComposerAttachmentDispatchV1>();
-  const contextByInstanceId = new Map<string, ComposerAttachmentContextBlockEntryV1>();
-  for (const group of groupComposerAttachmentsForDispatch(params.attachments)) {
-    params.signal.throwIfAborted();
-    const result = await params.resolver.resolve({
+  const resolver = params.resolver;
+  const scope = params.scope;
+  const localId = params.localId;
+  const signal = params.signal;
+  signal.throwIfAborted();
+  const groups = groupComposerAttachmentsForDispatch(params.attachments);
+  const resolvedGroups = await Promise.all(groups.map(async (group) => {
+    signal.throwIfAborted();
+    const result = await resolver.resolve({
       attachment: group.attachment,
       request: Object.freeze({
-        ...(params.scope.kind === 'session'
-          ? { sessionId: params.scope.sessionId }
-          : { scope: params.scope }),
-        localId: params.localId,
+        ...(scope.kind === 'session'
+          ? { sessionId: scope.sessionId }
+          : { scope }),
+        localId,
         attachments: Object.freeze(group.attachments.map((attachment) => Object.freeze({
           instanceId: attachment.instanceId,
           key: attachment.key,
           value: attachment.value,
         }))),
       }),
-      signal: params.signal,
+      signal,
     });
-    params.signal.throwIfAborted();
+    signal.throwIfAborted();
+    return { group, result };
+  }));
+  signal.throwIfAborted();
+
+  const resolvedByInstanceId = new Map<string, ResolvedComposerAttachmentDispatchV1>();
+  const contextByInstanceId = new Map<string, ComposerAttachmentContextBlockEntryV1>();
+  for (const { group, result } of resolvedGroups) {
     const outcomes = correlateComposerAttachmentResolution({
       attachment: group.attachment,
       requested: group.attachments,
@@ -641,10 +655,10 @@ async function resolveComposerAttachments(params: Readonly<{
       }
       const { content: _content, ...contentlessAttachment } = attachment;
       const resolved = ResolvedComposerAttachmentDispatchV1Schema.parse({
-          ...contentlessAttachment,
-          ...(outcome.data === undefined ? {} : { data: outcome.data }),
-          ...(outcome.forgeEvidence === undefined ? {} : { forgeEvidence: outcome.forgeEvidence }),
-        });
+        ...contentlessAttachment,
+        ...(outcome.data === undefined ? {} : { data: outcome.data }),
+        ...(outcome.forgeEvidence === undefined ? {} : { forgeEvidence: outcome.forgeEvidence }),
+      });
       resolvedByInstanceId.set(attachment.instanceId, resolved);
       contextByInstanceId.set(attachment.instanceId, Object.freeze({
         attachment: resolved,

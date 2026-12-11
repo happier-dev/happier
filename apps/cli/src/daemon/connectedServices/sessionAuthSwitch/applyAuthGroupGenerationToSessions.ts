@@ -268,44 +268,54 @@ export async function applyConnectedServiceAuthGroupGenerationToSessions(
   });
   throwIfFanoutAborted(input.signal);
   const expandedResults = { ...(reduced.resultsBySessionId ?? {}) };
+  const pendingSiblingClears: Array<Readonly<{
+    sibling: ApplyAuthGroupGenerationSessionTarget;
+    adopted: ConnectedServiceProviderAdoptedGenerationTarget;
+  }>> = [];
   for (const targets of sharedTargetsByOwner.values()) {
     const representative = targets[0];
     if (!representative || targets.length === 1) continue;
     throwIfFanoutAborted(input.signal);
     const representativeResult = expandedResults[representative.sessionId];
     if (!representativeResult) continue;
+    const adopted = adoptedByRepresentative.get(representative.sessionId);
     for (const sibling of targets.slice(1)) {
       throwIfFanoutAborted(input.signal);
       if (sibling.isCurrent?.() === false) continue;
-      const adopted = adoptedByRepresentative.get(representative.sessionId);
-      try {
-        if (adopted) {
-          const clear = await input.clearAdoptedGeneration({ sessionId: sibling.sessionId, providerAdoptedTarget: adopted });
-          throwIfFanoutAborted(input.signal);
-          expandedResults[sibling.sessionId] = clear?.status === 'superseded'
-            ? {
-                reconciliationDisposition: 'superseded_after_apply',
-                errorCode: 'provider_adoption_clear_superseded',
-                pendingRecorded: true,
-              }
-            : {
-                reconciliationDisposition: 'converged',
-                errorCode: null,
-                pendingRecorded: false,
-              };
-        } else {
-          expandedResults[sibling.sessionId] = { ...representativeResult, pendingRecorded: false };
-        }
-      } catch {
-        throwIfFanoutAborted(input.signal);
-        expandedResults[sibling.sessionId] = {
-          reconciliationDisposition: 'failed',
-          errorCode: 'provider_adoption_persist_failed',
-          pendingRecorded: false,
-        };
+      if (adopted) {
+        pendingSiblingClears.push({ sibling, adopted });
+      } else {
+        expandedResults[sibling.sessionId] = { ...representativeResult, pendingRecorded: false };
       }
     }
   }
+  await Promise.all(pendingSiblingClears.map(async ({ sibling, adopted }) => {
+    throwIfFanoutAborted(input.signal);
+    try {
+      const clear = await input.clearAdoptedGeneration({ sessionId: sibling.sessionId, providerAdoptedTarget: adopted });
+      throwIfFanoutAborted(input.signal);
+      expandedResults[sibling.sessionId] = clear?.status === 'superseded'
+        ? {
+            reconciliationDisposition: 'superseded_after_apply',
+            errorCode: 'provider_adoption_clear_superseded',
+            pendingRecorded: true,
+          }
+        : {
+            reconciliationDisposition: 'converged',
+            errorCode: null,
+            pendingRecorded: false,
+          };
+    } catch (error) {
+      throwIfFanoutAborted(input.signal);
+      if (error instanceof Error && error.name === 'AbortError') throw error;
+      expandedResults[sibling.sessionId] = {
+        reconciliationDisposition: 'failed',
+        errorCode: 'provider_adoption_persist_failed',
+        pendingRecorded: false,
+      };
+    }
+  }));
+  throwIfFanoutAborted(input.signal);
   const entries = Object.entries(expandedResults);
   const failures = entries.flatMap(([sessionId, result]) => (
     result.reconciliationDisposition === 'failed' || result.reconciliationDisposition === 'superseded_after_apply'

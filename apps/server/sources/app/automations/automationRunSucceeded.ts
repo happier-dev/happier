@@ -13,7 +13,10 @@ import { occupiesAutomationRuleSlot } from "./automationRunClaimEligibility";
 import { automationRunItemSelect } from "./automationPersistenceSelect";
 import { emitHostedPresetWake } from './automationScheduleWake';
 import { decodeAutomationRunCause, projectAutomationOriginRun } from "./automationRunCauseCodec";
-import { advanceAutomationScheduleCursorAfterTerminalRunTx } from "./automationRunQueueService";
+import {
+    advanceAutomationScheduleCursorAfterTerminalRunTx,
+    advanceAutomationScheduleCursorsAfterTerminalRunsTx,
+} from "./automationRunQueueService";
 import { getSessionReviewProjectionIdForRun, invalidateSessionReviewProjectionForRunInTx } from "./sessionReviewProjectionInvalidation";
 import type { AutomationRunItem } from "./automationTypes";
 import type { Prisma } from '@prisma/client';
@@ -266,7 +269,6 @@ export async function supersedeQueuedAutomationRunsTx(params: Readonly<{
         });
     }
 
-    const seenScheduleCursors = new Set<string>();
     const seenReviewSessionIds = new Set<string>();
     const settledRuns: AutomationRunItem[] = [];
     const workflowRunEntityRecipients = new Map<string, readonly string[]>();
@@ -284,21 +286,6 @@ export async function supersedeQueuedAutomationRunsTx(params: Readonly<{
                 : {}),
         };
         settledRuns.push(settledRun);
-        if (
-            settledRun.causeTriggerKind === "schedule"
-            && settledRun.causeTriggerRevision !== null
-            && settledRun.causeScheduledFor !== null
-        ) {
-            const scheduleKey = `${settledRun.triggerId}:${settledRun.causeTriggerRevision}:${settledRun.causeScheduledFor.getTime()}`;
-            if (!seenScheduleCursors.has(scheduleKey)) {
-                seenScheduleCursors.add(scheduleKey);
-                await advanceAutomationScheduleCursorAfterTerminalRunTx({
-                    tx: params.tx,
-                    run: settledRun,
-                    now: params.now,
-                });
-            }
-        }
         const reviewSessionId = getSessionReviewProjectionIdForRun(settledRun);
         if (reviewSessionId !== null && !seenReviewSessionIds.has(reviewSessionId)) {
             seenReviewSessionIds.add(reviewSessionId);
@@ -308,6 +295,11 @@ export async function supersedeQueuedAutomationRunsTx(params: Readonly<{
             workflowRunEntityRecipients.set(`workflow-run:${settledRun.id}`, [params.accountId]);
         }
     }
+    await advanceAutomationScheduleCursorsAfterTerminalRunsTx({
+        tx: params.tx,
+        runs: settledRuns,
+        now: params.now,
+    });
     if (workflowRunEntityRecipients.size > 0) {
         await markAccountProjectionChanges(params.tx, "account", workflowRunEntityRecipients);
     }

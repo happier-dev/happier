@@ -101,9 +101,7 @@ export async function rehydrateLiveExecutionRunTargets(input: Readonly<{
     runKeyCounts.set(runKey, (runKeyCounts.get(runKey) ?? 0) + 1);
   }
 
-  const registeredRunIds: string[] = [];
-  const inactiveRunIds: string[] = [];
-  for (const candidate of candidates) {
+  const outcomes = await Promise.all(candidates.map(async (candidate): Promise<{ kind: 'registered' | 'inactive'; runId: string }> => {
     const { marker, normalized } = candidate;
     const isRunning = marker.status === 'running' && typeof marker.finishedAtMs !== 'number';
     if (!isRunning) {
@@ -119,14 +117,12 @@ export async function rehydrateLiveExecutionRunTargets(input: Readonly<{
           await input.clearTerminalCleanupReceipt?.(marker.runId);
         }
       }
-      inactiveRunIds.push(marker.runId);
-      continue;
+      return { kind: 'inactive', runId: marker.runId };
     }
     // A detached running marker cannot re-create the lost daemon owner.
     // Terminal cleanup above has no execution authority and also serves it.
     if (marker.happySessionId === null) {
-      inactiveRunIds.push(marker.runId);
-      continue;
+      return { kind: 'inactive', runId: marker.runId };
     }
     const registration = normalized?.registration;
     const isExact = Boolean(
@@ -141,8 +137,7 @@ export async function rehydrateLiveExecutionRunTargets(input: Readonly<{
       && runKeyCounts.get(registration.runKey) === 1,
     );
     if (!isExact || !(await input.proveRunnerLive(marker))) {
-      inactiveRunIds.push(marker.runId);
-      continue;
+      return { kind: 'inactive', runId: marker.runId };
     }
     if (
       !registration
@@ -154,10 +149,15 @@ export async function rehydrateLiveExecutionRunTargets(input: Readonly<{
         persistedLaunch: marker.executionRunConnectedServicesLaunchV1,
       }))
     ) {
-      inactiveRunIds.push(marker.runId);
-      continue;
+      return { kind: 'inactive', runId: marker.runId };
     }
-    registeredRunIds.push(marker.runId);
+    return { kind: 'registered', runId: marker.runId };
+  }));
+  const registeredRunIds: string[] = [];
+  const inactiveRunIds: string[] = [];
+  for (const outcome of outcomes) {
+    if (outcome.kind === 'registered') registeredRunIds.push(outcome.runId);
+    else inactiveRunIds.push(outcome.runId);
   }
   return { registeredRunIds, inactiveRunIds };
 }

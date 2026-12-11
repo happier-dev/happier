@@ -513,6 +513,164 @@ export async function advanceAutomationScheduleCursorAfterTerminalRunTx(params: 
     await advanceAutomationScheduleCursorTx(params);
 }
 
+/**
+ * Batched terminal schedule cursor advancement for multi-run settlement paths.
+ * Uses 1 batched trigger read, grouped CAS updates, and 1 shared summary invalidation
+ * using sequential single-connection portable Prisma queries.
+ */
+export async function advanceAutomationScheduleCursorsAfterTerminalRunsTx(params: Readonly<{
+    tx: Tx;
+    runs: readonly AutomationRunItem[];
+    now: Date;
+}>): Promise<void> {
+    const candidatesByKey = new Map<string, Readonly<{
+        run: AutomationRunItem;
+        triggerId: string;
+        revision: number;
+        scheduledForMs: number;
+    }>>();
+    for (const run of params.runs) {
+        if (
+            !isTerminalAutomationRunState(run.state)
+            || run.triggerId === null
+            || run.causeTriggerKind !== "schedule"
+            || run.causeTriggerRevision === null
+            || run.causeScheduledFor === null
+        ) continue;
+        const scheduledForMs = run.causeScheduledFor.getTime();
+        const key = `${run.triggerId}:${run.causeTriggerRevision}:${scheduledForMs}`;
+        if (!candidatesByKey.has(key)) {
+            candidatesByKey.set(key, {
+                run,
+                triggerId: run.triggerId,
+                revision: run.causeTriggerRevision,
+                scheduledForMs,
+            });
+        }
+    }
+    if (candidatesByKey.size === 0) return;
+    if (candidatesByKey.size === 1) {
+        const only = candidatesByKey.values().next().value!;
+        await advanceAutomationScheduleCursorTx({ tx: params.tx, run: only.run, now: params.now });
+        return;
+    }
+
+    afterTx(params.tx, emitAutomationScheduleWake);
+    const uniqueTriggerIds = [...new Set([...candidatesByKey.values()].map((c) => c.triggerId))];
+    const triggersById = new Map<string, {
+        id: string;
+        automationId: string;
+        revision: number;
+        enabled: boolean;
+        deletedAt: Date | null;
+        scheduleKind: string | null;
+        scheduleExpr: string | null;
+        everyMs: number | null;
+        timezone: string | null;
+        nextRunAt: Date | null;
+    }>();
+    for (const chunk of portableQueryChunks({ values: uniqueTriggerIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await params.tx.automationTrigger.findMany({
+            where: {
+                id: { in: [...chunk] },
+                kind: "schedule",
+                nextRunAt: { not: null },
+            },
+            select: {
+                id: true, automationId: true, revision: true, enabled: true, deletedAt: true,
+                scheduleKind: true, scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true,
+            },
+        });
+        for (const row of rows) triggersById.set(row.id, row);
+    }
+
+    type MatchedTrigger = Readonly<{
+        id: string;
+        automationId: string;
+        revision: number;
+        nextRunAt: Date;
+    }>;
+    const onceTriggers: MatchedTrigger[] = [];
+    const recurringByNextRunAt = new Map<string, { nextRunAt: Date | null; triggers: MatchedTrigger[] }>();
+
+    for (const candidate of candidatesByKey.values()) {
+        const trigger = triggersById.get(candidate.triggerId);
+        if (
+            !trigger
+            || trigger.revision !== candidate.revision
+            || !isCanonicalScheduleKind(trigger.scheduleKind)
+            || trigger.nextRunAt === null
+            || trigger.nextRunAt.getTime() !== candidate.scheduledForMs
+        ) continue;
+
+        const matched: MatchedTrigger = {
+            id: trigger.id,
+            automationId: trigger.automationId,
+            revision: trigger.revision,
+            nextRunAt: trigger.nextRunAt,
+        };
+        if (trigger.scheduleKind === "once") {
+            onceTriggers.push(matched);
+            continue;
+        }
+        const nextRunAt = trigger.enabled && trigger.deletedAt === null
+            ? resolveScheduledRunDueAt({
+                now: params.now,
+                scheduleKind: trigger.scheduleKind,
+                everyMs: trigger.everyMs,
+                scheduleExpr: trigger.scheduleExpr,
+                timezone: trigger.timezone,
+                nextRunAt: trigger.nextRunAt,
+            })
+            : null;
+        const key = nextRunAt === null ? "null" : String(nextRunAt.getTime());
+        const group = recurringByNextRunAt.get(key);
+        if (group) group.triggers.push(matched);
+        else recurringByNextRunAt.set(key, { nextRunAt, triggers: [matched] });
+    }
+
+    const advancedAutomationIds: string[] = [];
+    if (onceTriggers.length > 0) {
+        for (const chunk of portableQueryChunks({ values: onceTriggers, bindingsPerValue: 4, fixedBindings: 2 })) {
+            const updated = await params.tx.automationTrigger.updateMany({
+                where: {
+                    OR: chunk.map((trigger) => ({
+                        id: trigger.id,
+                        automationId: trigger.automationId,
+                        revision: trigger.revision,
+                        nextRunAt: trigger.nextRunAt,
+                    })),
+                },
+                data: { nextRunAt: null, remainingOccurrences: 0 },
+            });
+            if (updated.count > 0) {
+                for (const trigger of chunk) advancedAutomationIds.push(trigger.automationId);
+            }
+        }
+    }
+    for (const group of recurringByNextRunAt.values()) {
+        for (const chunk of portableQueryChunks({ values: group.triggers, bindingsPerValue: 4, fixedBindings: 1 })) {
+            const updated = await params.tx.automationTrigger.updateMany({
+                where: {
+                    OR: chunk.map((trigger) => ({
+                        id: trigger.id,
+                        automationId: trigger.automationId,
+                        revision: trigger.revision,
+                        nextRunAt: trigger.nextRunAt,
+                    })),
+                },
+                data: { nextRunAt: group.nextRunAt },
+            });
+            if (updated.count > 0) {
+                for (const trigger of chunk) advancedAutomationIds.push(trigger.automationId);
+            }
+        }
+    }
+    if (advancedAutomationIds.length > 0) {
+        await markSharedWorkflowTriggerSummariesChangedInTx(params.tx, advancedAutomationIds);
+    }
+}
+
 /** Scoped admission and unscoped terminal settlement share the exact cursor CAS. */
 async function advanceAutomationScheduleCursorTx(params: Readonly<{
     tx: Tx;

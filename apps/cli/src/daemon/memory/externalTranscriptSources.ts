@@ -341,6 +341,13 @@ export function createMemoryExternalTranscriptReader(input: Readonly<{
     let changed = inventoryChanged;
     const refreshIds = new Set<string>();
     inventoryChanged = false;
+    const activeSources: Array<{
+      native: MemoryExternalSourceReader;
+      key: string;
+      state: NativeInventory;
+      refresh: { cursor?: string } | null;
+      cursor: string | undefined;
+    }> = [];
     for (const { native } of records) {
       const key = JSON.stringify([native.agentId, native.sourceKey]);
       const state = inventories.get(key)!;
@@ -366,6 +373,9 @@ export function createMemoryExternalTranscriptReader(input: Readonly<{
       if (state.refresh) state.preferRefresh = !state.preferRefresh;
       const cursor = refresh ? refresh.cursor : state.cursor;
       changed = true;
+      activeSources.push({ native, key, state, refresh, cursor });
+    }
+    await Promise.all(activeSources.map(async ({ native, key, state, refresh, cursor }) => {
       try {
         // Consume one existing bounded native page per source, then let the
         // worker ingest it. A large sibling cannot hold all transcript work
@@ -381,14 +391,22 @@ export function createMemoryExternalTranscriptReader(input: Readonly<{
         if (!page.ok) throw memoryExternalSourceReadError(native, page);
         state.failed = false;
         state.failure = undefined;
-        for (const candidate of page.value.candidates) {
-          // Native activity metadata is the source's last-update authority.
-          // Unknown activity stays eligible; an expired source never needs a
-          // link-identity or transcript read just to discard its old rows.
-          if (cutoff !== null && typeof candidate.updatedAtMs === 'number' && candidate.updatedAtMs < cutoff) continue;
-          const identity = await native.reader.resolveLinkIdentity({ source: native.source,
-            remoteSessionId: candidate.remoteSessionId, ...(candidate.linkData ? { linkData: candidate.linkData } : {}), signal });
-          signal.throwIfAborted();
+        // Native activity metadata is the source's last-update authority.
+        // Unknown activity stays eligible; an expired source never needs a
+        // link-identity or transcript read just to discard its old rows.
+        const eligibleCandidates = page.value.candidates.filter(
+          (candidate) => !(cutoff !== null && typeof candidate.updatedAtMs === 'number' && candidate.updatedAtMs < cutoff),
+        );
+        const identities = await Promise.all(eligibleCandidates.map((candidate) => (
+          native.reader.resolveLinkIdentity({
+            source: native.source,
+            remoteSessionId: candidate.remoteSessionId,
+            ...(candidate.linkData ? { linkData: candidate.linkData } : {}),
+            signal,
+          })
+        )));
+        signal.throwIfAborted();
+        for (const identity of identities) {
           if (!identity.ok) { state.needsInventory = true; state.pendingIdentitiesComplete = false; continue; }
           const source = { type: 'external_transcript' as const,
             agentId: native.agentId, sourceKey: native.sourceKey, nativeSessionId: identity.value.remoteSessionId };
@@ -396,8 +414,8 @@ export function createMemoryExternalTranscriptReader(input: Readonly<{
           // Inventory may finish long before transcript backfill. A sibling
           // discovered by a later ordinary crawl needs the same refresh slot
           // as one found during an interrupted inventory's refresh pass.
-          if ((refresh || state.initialInventoryComplete) && !state.pending.has(id) && !state.candidates.has(id)) refreshIds.add(id);
-          state.pending.set(id, { native: { ...native, source: identity.value.source,
+          if ((refresh || state.initialInventoryComplete) && !state.pending!.has(id) && !state.candidates.has(id)) refreshIds.add(id);
+          state.pending!.set(id, { native: { ...native, source: identity.value.source,
             readObservation: () => state.native.readObservation?.() ?? state.native.observation }, source });
         }
         if (page.value.nextCursor) {
@@ -410,14 +428,14 @@ export function createMemoryExternalTranscriptReader(input: Readonly<{
           // Preparation describes the native inventory chunk, including its
           // terminal page. Its exhausted cursor establishes inventory completion.
           if (!state.needsInventory && !page.value.searchIncomplete) {
-            state.candidates = state.pending;
+            state.candidates = state.pending!;
             // This full traversal also covers the older refresh request.
             state.refresh = null;
             state.refreshRequested = false;
             completeSources.add(key);
           } else {
             // Changes during a crawl or an incomplete page cannot prove absence.
-            state.candidates = new Map([...state.candidates, ...state.pending]);
+            state.candidates = new Map([...state.candidates, ...state.pending!]);
             // A real topology invalidation still owns a clean absence pass.
             // Unreadable identities/partial pages wait for later observation.
             if (!page.value.searchIncomplete && state.pendingIdentitiesComplete) state.refreshRequested = true;
@@ -447,7 +465,7 @@ export function createMemoryExternalTranscriptReader(input: Readonly<{
           state.cursor = undefined;
         }
       }
-    }
+    }));
     if (!changed) return null;
     const candidates = new Map([...inventories.values()].flatMap(state => [...state.candidates, ...(state.pending ?? [])]));
     traversal.replace([...candidates.values()], refreshIds);

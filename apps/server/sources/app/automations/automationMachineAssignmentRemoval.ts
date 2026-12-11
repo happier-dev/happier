@@ -43,7 +43,7 @@ import { automationListItemSelect, automationRunItemSelect } from "./automationP
 import { projectAutomationPullRequestWatches } from "./automationPullRequestWatch";
 import { isAutomationCauseRow, projectAutomationOriginRun } from "./automationRunCauseCodec";
 import { occupiesAutomationRuleSlot } from "./automationRunClaimEligibility";
-import { advanceAutomationScheduleCursorAfterTerminalRunTx } from "./automationRunQueueService";
+import { advanceAutomationScheduleCursorsAfterTerminalRunsTx } from "./automationRunQueueService";
 import { markSharedWorkflowTriggerSummariesChangedInTx } from "./automationSharedWorkflowSummaries";
 import {
     AUTOMATION_RUN_TERMINAL_STATES,
@@ -1023,28 +1023,17 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
                 await params.tx.automationRunEvent.createMany({ data: [...chunk] });
             }
 
-            const seenScheduleCursors = new Set<string>();
             const seenReviewSessionIds = new Set<string>();
             const workflowRunEntityRecipients = new Map<string, Set<string>>();
             const runsByAccount = new Map<string, Array<{ automationId: string; runId: string }>>();
             const wakeCandidatesByKey = new Map<string, { accountId: string; automationId: string; runId: string }>();
 
+            await advanceAutomationScheduleCursorsAfterTerminalRunsTx({
+                tx: params.tx,
+                runs: settledItems.map(({ settledRun }) => settledRun),
+                now: params.now,
+            });
             for (const { settlement, settledRun } of settledItems) {
-                if (
-                    settledRun.causeTriggerKind === "schedule"
-                    && settledRun.causeTriggerRevision !== null
-                    && settledRun.causeScheduledFor !== null
-                ) {
-                    const scheduleKey = `${settledRun.triggerId}:${settledRun.causeTriggerRevision}:${settledRun.causeScheduledFor.getTime()}`;
-                    if (!seenScheduleCursors.has(scheduleKey)) {
-                        seenScheduleCursors.add(scheduleKey);
-                        await advanceAutomationScheduleCursorAfterTerminalRunTx({
-                            tx: params.tx,
-                            run: settledRun,
-                            now: params.now,
-                        });
-                    }
-                }
                 const reviewSessionId = getSessionReviewProjectionIdForRun(settledRun);
                 if (reviewSessionId !== null && !seenReviewSessionIds.has(reviewSessionId)) {
                     seenReviewSessionIds.add(reviewSessionId);

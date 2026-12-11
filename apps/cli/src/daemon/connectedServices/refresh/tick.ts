@@ -82,8 +82,8 @@ export async function runConnectedServiceRefreshTick(input: Readonly<{
     }
   }
 
-  for (const binding of unique.values()) {
-    if (!shouldRefreshBinding(binding)) continue;
+  await Promise.all([...unique.values()].map(async (binding) => {
+    if (!shouldRefreshBinding(binding)) return;
     try {
       const key = bindingKey(binding);
       const compatibility = BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID[binding.serviceId];
@@ -94,7 +94,7 @@ export async function runConnectedServiceRefreshTick(input: Readonly<{
         // The same qualified health deadline/settlement owns bound and unbound
         // Accounts. Its bound settlement retains native distribution.
         input.scheduledHealthProbeAtByKey.delete(key);
-        continue;
+        return;
       }
       const basis = qualifiedHealth ? JSON.stringify([profile?.credentialRevision,
         profile?.configurationRevision, profile?.authenticationModeId, profile?.status,
@@ -128,7 +128,7 @@ export async function runConnectedServiceRefreshTick(input: Readonly<{
       signal?.throwIfAborted();
       errors.push(error);
     }
-  }
+  }));
 
   await Promise.all([...qualified.values()].map(async (profile) => {
     try {
