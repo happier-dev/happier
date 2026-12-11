@@ -131,8 +131,7 @@ describe('ThemeActionResultView', () => {
     const screen = await renderResultInTranscript(props({ phase: { kind: 'kept' }, distribution: {
       applied: [], failed: Array.from({ length: 200 }, (_, index) => ({ label: `Failed-device-${index}`, reason: 'failed' as const })),
     } }));
-    const failures = screen.tree.findAll(node => typeof node.type === 'string'
-      && typeof node.props.children === 'string' && /Failed-device-\d+/.test(node.props.children));
+    const failures = screen.getTextContent().match(/Failed-device-\d+/g) ?? [];
     expect(failures.length).toBeGreaterThan(0);
     expect(failures.length).toBeLessThan(200);
     console.info('[theme-window-cost] device failures', { source: 200, mounted: failures.length });
@@ -186,11 +185,12 @@ describe('ThemeActionResultView', () => {
           for (; node; node = node.parent) {
             if (typeof node.type !== 'string') continue;
             const width = StyleSheet.flatten(typeof node.props.style === 'function' ? node.props.style({ pressed: false }) : node.props.style)?.width;
-            if (typeof width === 'number') return width;
+            if (typeof width === 'number' || typeof width === 'string') return width;
           }
           return undefined;
         };
-        expect(options.map(option => tileWidth(option.key))).toEqual(Array(3).fill(Math.floor((width - gap * (columns - 1)) / columns)));
+        // A single column follows its container (a full row), so it carries no measured width; wider rows share the measured one.
+        expect(options.map(option => tileWidth(option.key))).toEqual(Array(3).fill(columns === 1 ? '100%' : Math.floor((width - gap * (columns - 1)) / columns)));
         // Tried candidates carry no Try; the others each try themselves, and nothing is kept or saved.
         expect(has(screen, 'card:option:linen:try')).toBe(false);
         const tryKraft = screen.tree.findAll(node => node.props.testID === 'card:option:kraft:try' && typeof node.props.onPress === 'function')[0];
