@@ -156,6 +156,20 @@ machine connection, but a computer with no agent is not coding-ready. Installing
 an agent only makes its CLI available; complete that agent's own authentication
 separately before starting a session.
 
+### Start a session with a first prompt
+
+On the current development line, `--prompt` names the first prompt of an
+interactive session with the default agent:
+
+```bash
+happier --prompt "explain this repository"
+```
+
+The session stays interactive, like a plain `happier`. The prompt is delivered
+where the agent supports an initial prompt; it cannot start with a dash. Everything
+after `--` is passed through untouched. Scripts should use
+[`happier session create --prompt`](#create-a-session-scriptable) instead.
+
 ## Authenticate
 
 ```bash

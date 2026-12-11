@@ -3,6 +3,40 @@ export function argvBeforeOptionTerminator(argv: readonly string[]): readonly st
   return index < 0 ? argv : argv.slice(0, index);
 }
 
+const ROOT_PROMPT_FLAG = '--prompt';
+const ROOT_PROMPT_FLAG_PREFIX = `${ROOT_PROMPT_FLAG}=`;
+
+export type RootPromptFlagResult = Readonly<
+  | { readonly ok: true; readonly applied: boolean; readonly args: string[] }
+  | { readonly ok: false; readonly error: string }
+>;
+
+/**
+ * Rewrites the root `--prompt <text>` / `--prompt=<text>` flag into the positional
+ * initial prompt the default agent already accepts. Only the text before the option
+ * terminator is scanned, so `--` keeps everything after it literal. A prompt that starts
+ * with `-` is refused: it would be re-read as a flag once it sits in the positional slot.
+ */
+export function applyRootPromptFlag(args: readonly string[]): RootPromptFlagResult {
+  const flagIndex = argvBeforeOptionTerminator(args).findIndex(
+    (value) => value === ROOT_PROMPT_FLAG || value.startsWith(ROOT_PROMPT_FLAG_PREFIX),
+  );
+  if (flagIndex < 0) return { ok: true, applied: false, args: [...args] };
+
+  const inline = args[flagIndex].startsWith(ROOT_PROMPT_FLAG_PREFIX);
+  const text = inline ? args[flagIndex].slice(ROOT_PROMPT_FLAG_PREFIX.length) : args[flagIndex + 1];
+  if (text === undefined || text.trim().length === 0) {
+    return { ok: false, error: 'Missing value for --prompt. Usage: happier --prompt "<text>"' };
+  }
+  if (text.startsWith('-')) {
+    return { ok: false, error: 'Invalid value for --prompt: the prompt cannot start with "-". Usage: happier --prompt "<text>"' };
+  }
+
+  const rewritten = [...args];
+  rewritten.splice(flagIndex, inline ? 1 : 2, text);
+  return { ok: true, applied: true, args: rewritten };
+}
+
 export function hasFlag(argv: readonly string[], flag: string): boolean {
   return argv.includes(flag);
 }

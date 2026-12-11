@@ -6,6 +6,7 @@ const HELP_LABEL_WIDTH = 27;
 
 const EXAMPLES = [
   { label: 'happier', description: 'Start session' },
+  { label: 'happier --prompt "<text>"', description: 'Start the default agent with this first prompt', detail: 'Interactive. Scripts should use happier session create --prompt.' },
   { label: 'happier session create --help', description: 'Create a scripted session with a model, title, and prompt' },
   { label: 'happier --refresh-settings', description: 'Force-refresh account settings before starting' },
   { label: 'happier --launch-profile <id-or-name>', description: 'Start with a launch profile from your settings' },
