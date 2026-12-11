@@ -78,21 +78,34 @@ function resolveAskerContextLine(
  * The where-line facts decided once for the whole rendered list (owner 11-19): the Home speaks only when the
  * listed Sessions span more than one Home, and a Machine is told apart only from the other listed Machines.
  */
+const EMPTY_LISTED_MACHINES: readonly MachineNameSource[] = Object.freeze([]);
+
 function resolveDesktopActivityOverlayListWhere(
     candidates: readonly SessionActivityAttention[],
     machineDisplaysByServerId: DesktopActivityOverlayMachineDisplays | undefined,
 ): Readonly<{ showHome: boolean; listedMachinesByServerId: ReadonlyMap<string, readonly MachineNameSource[]> }> {
     const homes = new Set<string | null>();
-    const listed = new Map<string, MachineNameSource[]>();
-    for (const candidate of candidates) {
+    const listedSets = new Map<string, Set<MachineNameSource>>();
+    for (let i = 0; i < candidates.length; i += 1) {
+        const candidate = candidates[i]!;
         const serverId = candidate.address?.serverId ?? candidate.serverId ?? candidate.session.serverId ?? null;
         homes.add(serverId);
+        if (!serverId || !machineDisplaysByServerId) continue;
+        const serverDisplays = machineDisplaysByServerId[serverId];
+        if (!serverDisplays) continue;
         const machineId = readSessionListIdentityFacts(candidate.session, candidate.presentationSource).machineId;
-        const machine = serverId && machineId ? machineDisplaysByServerId?.[serverId]?.[machineId] : undefined;
-        if (!serverId || !machine) continue;
-        const machines = listed.get(serverId) ?? [];
-        if (!machines.includes(machine)) machines.push(machine);
-        listed.set(serverId, machines);
+        const machine = machineId ? serverDisplays[machineId] : undefined;
+        if (!machine) continue;
+        let machines = listedSets.get(serverId);
+        if (!machines) {
+            machines = new Set();
+            listedSets.set(serverId, machines);
+        }
+        machines.add(machine);
+    }
+    const listed = new Map<string, readonly MachineNameSource[]>();
+    for (const [serverId, machines] of listedSets) {
+        listed.set(serverId, Array.from(machines));
     }
     return { showHome: homes.size > 1, listedMachinesByServerId: listed };
 }
@@ -116,16 +129,22 @@ function buildDesktopActivityOverlaySessionSnapshots(
         else requestsByAddress.set(key, [request]);
     }
     const candidateByAddress = new Map<string, SessionActivityAttention>();
-    for (const candidate of candidates) {
+    const uniqueCandidateBySessionId = new Map<string, SessionActivityAttention | null>();
+    for (let i = 0; i < candidates.length; i += 1) {
+        const candidate = candidates[i]!;
         if (candidate.address) {
             candidateByAddress.set(sessionAddressKey(candidate.address), candidate);
         }
+        const sid = candidate.sessionId;
+        if (uniqueCandidateBySessionId.has(sid)) {
+            uniqueCandidateBySessionId.set(sid, null);
+        } else {
+            uniqueCandidateBySessionId.set(sid, candidate);
+        }
     }
 
-    const resolveLegacyCandidate = (sessionId: string): SessionActivityAttention | undefined => {
-        const matches = candidates.filter((candidate) => candidate.sessionId === sessionId);
-        return matches.length === 1 ? matches[0] : undefined;
-    };
+    const resolveLegacyCandidate = (sessionId: string): SessionActivityAttention | undefined =>
+        uniqueCandidateBySessionId.get(sessionId) ?? undefined;
 
     return sessionViewModels.map((viewModel) => {
         const address = viewModel.serverId
@@ -140,7 +159,7 @@ function buildDesktopActivityOverlaySessionSnapshots(
         const projectedAsk = ask && addressed?.find(request => request.requestId === ask.id);
         const askerContext = candidate && viewModel.serverId && addressed
             ? resolveAskerContextLine(candidate, identity?.machineId, machineDisplaysByServerId?.[viewModel.serverId],
-                where.listedMachinesByServerId.get(viewModel.serverId) ?? [], where.showHome)
+                where.listedMachinesByServerId.get(viewModel.serverId) ?? EMPTY_LISTED_MACHINES, where.showHome)
             : null;
         return {
             sessionId: viewModel.sessionId,

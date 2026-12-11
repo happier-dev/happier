@@ -25,18 +25,53 @@ type Worktree = Readonly<{ path: string; branchName: string }>;
 export type RepositoryFilesPullRequestPartial = ScmRepositoryFilesPullRequestPartialV1;
 export type RepositoryFilesPullRequestResult = ScmRepositoryFilesPullRequestResultV1;
 
+const PREPARE_BASE_FILE_READ_CONCURRENCY = 4;
+
 /** Captures immutable before/after bytes for the caller's ordinary exact-input review. */
 export async function prepareRepositoryFilesPullRequest<TContent extends string | null>(input: RepositoryFilesPullRequestInput<TContent>,
   host: RepositoryFilesPullRequestHost): Promise<RepositoryFilesPullRequestReview<TContent>> {
-  const files: RepositoryFilesPullRequestReview<TContent>['files'][number][] = [];
-  for (const file of input.files) {
-    const request = ScmFileAtRevisionRequestSchema.parse({ cwd: input.cwd, path: file.path, selector: { commit: input.baseCommit } });
-    const read = ScmFileAtRevisionResponseSchema.parse(await host.executeScm('scm.file.read', request));
-    if (!read.success && read.errorCode !== 'not_found') throw Object.assign(new Error(read.error ?? read.errorCode), { code: read.errorCode });
-    const bytes = read.success ? Buffer.from(read.contentBase64, 'base64') : null;
-    files.push({ path: request.path, content: file.content, before: bytes?.toString('utf8') ?? null,
-      expectedHash: bytes === null ? null : createHash('sha256').update(bytes).digest('hex') });
-  }
+  const requests = input.files.map((file) => ({
+    file,
+    request: ScmFileAtRevisionRequestSchema.parse({ cwd: input.cwd, path: file.path, selector: { commit: input.baseCommit } }),
+  }));
+  const files = new Array<RepositoryFilesPullRequestReview<TContent>['files'][number]>(requests.length);
+  if (requests.length === 0) return { ...input, files };
+
+  const workerCount = Math.min(PREPARE_BASE_FILE_READ_CONCURRENCY, requests.length);
+  let nextIndex = 0;
+  let firstErrorIndex = Number.POSITIVE_INFINITY;
+  let firstError: unknown;
+
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const index = nextIndex;
+      if (index >= requests.length || index >= firstErrorIndex) return;
+      nextIndex = index + 1;
+      const { file, request } = requests[index]!;
+      try {
+        const read = ScmFileAtRevisionResponseSchema.parse(await host.executeScm('scm.file.read', request));
+        if (!read.success && read.errorCode !== 'not_found') {
+          throw Object.assign(new Error(read.error ?? read.errorCode), { code: read.errorCode });
+        }
+        const bytes = read.success ? Buffer.from(read.contentBase64, 'base64') : null;
+        files[index] = {
+          path: request.path,
+          content: file.content,
+          before: bytes?.toString('utf8') ?? null,
+          expectedHash: bytes === null ? null : createHash('sha256').update(bytes).digest('hex'),
+        };
+      } catch (error) {
+        if (index < firstErrorIndex) {
+          firstErrorIndex = index;
+          firstError = error;
+        }
+        return;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  if (firstErrorIndex < Number.POSITIVE_INFINITY) throw firstError;
   return { ...input, files };
 }
 

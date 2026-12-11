@@ -12,8 +12,7 @@ import {
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { resolveServerScopedMachines } from '@/sync/domains/machines/resolveServerScopedMachines';
-import { findMachineInCollection } from '@/sync/domains/machines/identity/machineCollection';
+import { resolveExactServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { resolveRepoScmMachinePathRequest } from './resolveRepoScmMachinePathRequest';
 
 export type RepoScmSessionRequest = Readonly<{
@@ -58,17 +57,19 @@ function resolveExactHomeRepoScmSessionRequest(
                 ownerMetadataView: directSession.ownerMetadataView,
             })
             : null);
-    const scopedMachines = resolveServerScopedMachines({
-        serverId,
-        activeServerId: getActiveServerSnapshot().serverId,
-        activeMachines: Object.values(state.machines ?? {}),
-        machineListByServerId: state.machineListByServerId ?? {},
-        machineListStatusByServerId: state.machineListStatusByServerId,
-    }) ?? [];
-    const homeDir = normalizeNonEmptyString(exactMetadata?.homeDir)
-        ?? normalizeNonEmptyString(
-            findMachineInCollection(scopedMachines, target.machineId)?.metadata?.homeDir,
-        );
+    let homeDir = normalizeNonEmptyString(exactMetadata?.homeDir);
+    if (homeDir === null) {
+        const machine = resolveExactServerScopedMachine({
+            serverId,
+            machineId: target.machineId,
+            activeServerId: getActiveServerSnapshot().serverId,
+            get activeMachines() { return Object.values(state.machines ?? {}); },
+            activeMachineRecords: state.machines,
+            machineListByServerId: state.machineListByServerId ?? {},
+            machineListStatusByServerId: state.machineListStatusByServerId,
+        });
+        homeDir = normalizeNonEmptyString(machine?.metadata?.homeDir);
+    }
 
     const request = resolveRepoScmMachinePathRequest({
         serverId,

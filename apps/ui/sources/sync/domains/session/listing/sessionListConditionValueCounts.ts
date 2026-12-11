@@ -83,21 +83,39 @@ export function projectSessionListConditionValueCounts(
         apply(outcomes, 1);
     };
     if (matchers.some(Boolean)) {
+        const previousContributions = previous?.contributions;
+        const checkSource = request.fieldId === 'source';
+        const checkSections = request.fieldId === 'sections';
+        const isArchivedCorpus = params.corpusStorage === 'archived';
         for (const [key, entry] of membership.sessions) {
             if (!entry.ordinary || entry.row?.origin?.kind === 'run_step') continue;
-            if (entry.row && (params.corpusStorage === 'archived' ? entry.row.archivedAt == null : entry.row.archivedAt != null && entry.row.archiving !== true)) continue;
+            if (entry.row && (isArchivedCorpus ? entry.row.archivedAt == null : entry.row.archivedAt != null && entry.row.archiving !== true)) continue;
+            const contributionKey = `session:${key}`;
+            const old = previousContributions?.get(contributionKey);
+            if (old && sameFactContext && old.subject === entry.row && old.viewerAccountId === entry.viewerAccountId
+                && (!checkSource || old.storageKind === entry.storageKind)
+                && (!checkSections || old.sectionId === entry.sectionId)) {
+                contributions.set(contributionKey, old);
+                continue;
+            }
             const [serverId] = JSON.parse(key) as [string, string];
-            admit(`session:${key}`, entry.row, entry.viewerAccountId, entry.storageKind, entry.sectionId,
-                () => buildSessionListRowFilterFacts(entry.row, serverId, {
+            admit(contributionKey, entry.row, entry.viewerAccountId, entry.storageKind, entry.sectionId, () =>
+                buildSessionListRowFilterFacts(entry.row, serverId, {
                     nowMs: membership.nowMs, viewerAccountId: entry.viewerAccountId, storageKind: entry.storageKind,
                     workspaceRefs: params.workspaceRefs, workspaceRefsServerId: params.workspaceRefsServerId,
                     sessionProjectKeyResolver: membership.projectKeyResolver,
                     section: entry.sectionId === undefined ? undefined : entry.sectionId === null ? null : { serverId, sectionId: entry.sectionId },
-                    includeStatus, includeAgent: request.fieldId === 'agents', includeSource: request.fieldId === 'source',
+                    includeStatus, includeAgent: request.fieldId === 'agents', includeSource: checkSource,
                 }));
         }
-        if (params.corpusStorage !== 'archived') for (const entry of membership.runs.values()) {
-            admit(`run:${JSON.stringify([entry.serverId, entry.summary.id])}`, entry.summary, entry.viewerAccountId,
+        if (!isArchivedCorpus) for (const [runKey, entry] of membership.runs) {
+            const contributionKey = `run:${runKey}`;
+            const old = previousContributions?.get(contributionKey);
+            if (old && sameFactContext && old.subject === entry.summary && old.viewerAccountId === entry.viewerAccountId) {
+                contributions.set(contributionKey, old);
+                continue;
+            }
+            admit(contributionKey, entry.summary, entry.viewerAccountId,
                 undefined, undefined, () => buildWorkflowRunFilterFacts(entry.summary, entry.serverId, entry.viewerAccountId, undefined, includeStatus));
         }
     }

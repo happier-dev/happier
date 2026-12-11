@@ -28,13 +28,26 @@ const initialWorkspace: SessionTerminalWorkspaceV1 = {
 /** New non-Session hosts begin with an invitation, not an implicitly spawned shell. */
 export const EMPTY_TERMINAL_WORKSPACE: SessionTerminalWorkspaceV1 = { v: 1, tabs: [], activeTabId: null, showList: false };
 const storedWorkspaceSchema = createStoredReadSchema(SessionTerminalWorkspaceV1Schema);
+const EMPTY_VISIBLE_TERMINAL_TABS: readonly SessionTerminalTabV1[] = Object.freeze([]);
+const parsedTerminalWorkspaceCache = new WeakMap<object, SessionTerminalWorkspaceV1>([
+    [initialWorkspace, initialWorkspace],
+    [EMPTY_TERMINAL_WORKSPACE, EMPTY_TERMINAL_WORKSPACE],
+]);
 
 export function readSessionTerminalWorkspace(value: unknown): SessionTerminalWorkspaceV1 {
     // Missing predecessor state gets its original shell. An explicitly empty workspace stays empty.
+    if (value == null || typeof value !== 'object') return initialWorkspace;
+    const cached = parsedTerminalWorkspaceCache.get(value);
+    if (cached !== undefined) return cached;
     const parsed = SessionTerminalWorkspaceV1Schema.safeParse(value);
-    if (parsed.success) return value as SessionTerminalWorkspaceV1;
-    const stored = storedWorkspaceSchema.safeParse(value);
-    return stored.success ? stored.data : initialWorkspace;
+    const resolved = parsed.success
+        ? (value as SessionTerminalWorkspaceV1)
+        : (() => {
+            const stored = storedWorkspaceSchema.safeParse(value);
+            return stored.success ? stored.data : initialWorkspace;
+        })();
+    parsedTerminalWorkspaceCache.set(value, resolved);
+    return resolved;
 }
 
 /** Pane visibility and terminal tab selection share the AppPane workspace owner. */
@@ -76,11 +89,14 @@ export function selectSessionTerminalWorkspaceHost(state: AppPaneState, scopeId:
 }
 
 export function selectVisibleSessionTerminalTabs(state: AppPaneState, scopeId: string): readonly SessionTerminalTabV1[] {
+    if (state.activeScopeId !== scopeId) return EMPTY_VISIBLE_TERMINAL_TABS;
     const scope = state.scopes[scopeId];
+    if (!scope) return EMPTY_VISIBLE_TERMINAL_TABS;
     const host = selectSessionTerminalWorkspaceHost(state, scopeId);
-    if (state.activeScopeId !== scopeId || !scope || !host || host === 'details') return [];
+    if (!host || host === 'details') return EMPTY_VISIBLE_TERMINAL_TABS;
     const workspace = readSessionTerminalWorkspace(scope.bottom.tabState.terminal);
-    return workspace.tabs.filter(tab => tab.id === workspace.activeTabId);
+    const activeTab = workspace.tabs.find(tab => tab.id === workspace.activeTabId);
+    return activeTab ? [activeTab] : EMPTY_VISIBLE_TERMINAL_TABS;
 }
 
 function leaf(terminal: SessionTerminalMemberV1): SplitCanvasLeafNode<SessionTerminalMemberV1> {

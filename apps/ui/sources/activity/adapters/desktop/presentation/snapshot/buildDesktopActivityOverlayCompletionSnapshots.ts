@@ -14,40 +14,43 @@ export function buildDesktopActivityOverlayCompletionSnapshots(params: Readonly<
     nowMs: number;
 }>): readonly DesktopActivityOverlayCompletionStateSnapshot[] {
     const candidateByAddress = new Map<string, SessionActivityAttention>();
-    for (const candidate of params.candidates) {
+    const uniqueCandidateBySessionId = new Map<string, SessionActivityAttention | null>();
+    for (let i = 0; i < params.candidates.length; i += 1) {
+        const candidate = params.candidates[i]!;
         if (candidate.address) candidateByAddress.set(sessionAddressKey(candidate.address), candidate);
+        const sid = candidate.sessionId;
+        if (uniqueCandidateBySessionId.has(sid)) {
+            uniqueCandidateBySessionId.set(sid, null);
+        } else {
+            uniqueCandidateBySessionId.set(sid, candidate);
+        }
     }
 
-    const findCandidate = (viewModel: ActivitySurfaceSessionViewModel) => {
-        if (viewModel.serverId) return candidateByAddress.get(sessionAddressKey({
-            serverId: viewModel.serverId,
-            sessionId: viewModel.sessionId,
-        }));
-        const matches = params.candidates.filter((candidate) => candidate.sessionId === viewModel.sessionId);
-        return matches.length === 1 ? matches[0] : undefined;
-    };
-
-    return params.sessionViewModels
-        .filter((viewModel) => isRecentActivityCompletion(
-            findCandidate(viewModel)?.lastTurnCompletedAt,
-            params.nowMs,
-        ))
-        .map((viewModel) => {
-            const candidate = findCandidate(viewModel);
-            const serverId = candidate?.address?.serverId
-                ?? candidate?.serverId
-                ?? viewModel.serverId
-                ?? null;
-
-            return {
+    const out: DesktopActivityOverlayCompletionStateSnapshot[] = [];
+    for (let i = 0; i < params.sessionViewModels.length; i += 1) {
+        const viewModel = params.sessionViewModels[i]!;
+        const candidate = viewModel.serverId
+            ? candidateByAddress.get(sessionAddressKey({
+                serverId: viewModel.serverId,
                 sessionId: viewModel.sessionId,
-                serverId,
-                title: viewModel.title,
-                summary: t('notifications.activity.readyFallbackBody'),
-                openActionIdentifier: createActivitySurfaceSessionTarget(viewModel.sessionId, serverId),
-                variant: 'turn_complete' as const,
-                autoDismissMs: DESKTOP_ACTIVITY_OVERLAY_TURN_COMPLETE_AUTO_DISMISS_MS,
-                sticky: false,
-            };
+            }))
+            : (uniqueCandidateBySessionId.get(viewModel.sessionId) ?? undefined);
+        if (!isRecentActivityCompletion(candidate?.lastTurnCompletedAt, params.nowMs)) continue;
+        const serverId = candidate?.address?.serverId
+            ?? candidate?.serverId
+            ?? viewModel.serverId
+            ?? null;
+
+        out.push({
+            sessionId: viewModel.sessionId,
+            serverId,
+            title: viewModel.title,
+            summary: t('notifications.activity.readyFallbackBody'),
+            openActionIdentifier: createActivitySurfaceSessionTarget(viewModel.sessionId, serverId),
+            variant: 'turn_complete' as const,
+            autoDismissMs: DESKTOP_ACTIVITY_OVERLAY_TURN_COMPLETE_AUTO_DISMISS_MS,
+            sticky: false,
         });
+    }
+    return out;
 }

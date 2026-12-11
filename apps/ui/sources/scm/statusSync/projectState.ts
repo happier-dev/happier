@@ -31,18 +31,62 @@ export type ScmStatusSyncStateMaps = {
 };
 
 /** Order-sensitive 64-bit digest (two FNV-1a lanes) of status rows: an equality token, not a security hash. */
-function createRowDigest(): Readonly<{ add: (row: string) => void; digest: () => string }> {
+function createRowDigest(): Readonly<{
+    addString: (value: string) => void;
+    addChar: (code: number) => void;
+    addBoolean: (value: boolean) => void;
+    addNumber: (value: number) => void;
+    endRow: () => void;
+    digest: () => string;
+}> {
     let low = 0x811c9dc5;
     let high = 0x01000193 ^ 0x9e3779b9;
     let rows = 0;
+    const digitStack = new Int32Array(24);
     const mix = (code: number) => {
         low = Math.imul(low ^ code, 0x01000193);
         high = Math.imul(high ^ code, 0x5bd1e995);
         high ^= high >>> 15;
     };
+    const addString = (value: string) => {
+        for (let index = 0; index < value.length; index += 1) mix(value.charCodeAt(index));
+    };
+    const addBoolean = (value: boolean) => {
+        if (value) {
+            mix(0x74); mix(0x72); mix(0x75); mix(0x65); // "true"
+        } else {
+            mix(0x66); mix(0x61); mix(0x6c); mix(0x73); mix(0x65); // "false"
+        }
+    };
+    const addNumber = (value: number) => {
+        if (Number.isSafeInteger(value)) {
+            if (value === 0) {
+                mix(0x30);
+                return;
+            }
+            let n = value;
+            if (n < 0) {
+                mix(0x2d);
+                n = -n;
+            }
+            let len = 0;
+            while (n > 0) {
+                const next = Math.floor(n / 10);
+                digitStack[len] = 0x30 + (n - next * 10);
+                len += 1;
+                n = next;
+            }
+            for (let i = len - 1; i >= 0; i -= 1) mix(digitStack[i]!);
+            return;
+        }
+        addString(String(value));
+    };
     return {
-        add(row) {
-            for (let index = 0; index < row.length; index += 1) mix(row.charCodeAt(index));
+        addString,
+        addChar: mix,
+        addBoolean,
+        addNumber,
+        endRow() {
             mix(0x0a);
             rows += 1;
         },
@@ -55,23 +99,35 @@ export function buildSnapshotSignature(snapshot: ScmWorkingSnapshot): string {
         return 'not-scm-repo';
     }
 
-    // The row list is digested, not concatenated: the diff cache and status sync keep this string after
-    // the review closes, and the joined rows are megabytes on a large repository (4.4 MB at 59k rows).
+    // The row list is digested directly without per-row array/string allocations: the diff cache and status
+    // sync keep this string after the review closes, and joined rows are megabytes on large repositories.
     const files = createRowDigest();
-    for (const entry of snapshot.entries) {
-        files.add([
-            entry.path,
-            entry.previousPath ?? '',
-            entry.includeStatus,
-            entry.pendingStatus,
-            String(entry.hasIncludedDelta),
-            String(entry.hasPendingDelta),
-            String(entry.stats.includedAdded),
-            String(entry.stats.includedRemoved),
-            String(entry.stats.pendingAdded),
-            String(entry.stats.pendingRemoved),
-            String(entry.stats.isBinary),
-        ].join('|'));
+    const entries = snapshot.entries;
+    for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i]!;
+        const stats = entry.stats;
+        files.addString(entry.path);
+        files.addChar(0x7c);
+        if (entry.previousPath) files.addString(entry.previousPath);
+        files.addChar(0x7c);
+        files.addString(entry.includeStatus);
+        files.addChar(0x7c);
+        files.addString(entry.pendingStatus);
+        files.addChar(0x7c);
+        files.addBoolean(entry.hasIncludedDelta);
+        files.addChar(0x7c);
+        files.addBoolean(entry.hasPendingDelta);
+        files.addChar(0x7c);
+        files.addNumber(stats.includedAdded);
+        files.addChar(0x7c);
+        files.addNumber(stats.includedRemoved);
+        files.addChar(0x7c);
+        files.addNumber(stats.pendingAdded);
+        files.addChar(0x7c);
+        files.addNumber(stats.pendingRemoved);
+        files.addChar(0x7c);
+        files.addBoolean(stats.isBinary);
+        files.endRow();
     }
     const filesSig = files.digest();
     // A poorer delivery has no rows: its level and shared counts stand in for them.
@@ -128,18 +184,33 @@ export async function clearSearchCacheForProject(
     for (const workspaceCacheKey of workspaceKeys) clearCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey, reason });
 }
 
-export function readScmSessionContext(sessionId: string, serverId?: string | null) {
-    const state = storage.getState();
+function readScmSessionContextFromState(
+    state: ReturnType<typeof storage.getState>,
+    sessionId: string,
+    serverId: string | null | undefined,
+    serverRows?: ReturnType<typeof readSessionListRowsForServerId>,
+    machineHomeDirById?: ReadonlyMap<string, string | undefined>,
+) {
     if (serverId) {
         const target = resolveWorkspaceTargetForSessionFromState(state, { sessionId, serverId });
-        const row = readSessionListRowsForServerId(state.sessionListRowsByServerId, serverId)?.[sessionId];
+        const row = (serverRows ?? readSessionListRowsForServerId(state.sessionListRowsByServerId, serverId))?.[sessionId];
         const directSession = state.sessions[sessionId];
         const metadata = row?.metadata ?? (directSession?.serverId === serverId ? readSessionOwnerMetadataView(directSession) : null);
-        const machine = state.machineListByServerId?.[serverId]?.find((candidate) => candidate.id === target?.machineId);
+        let homeDir: string | undefined = metadata?.homeDir ?? undefined;
+        if (homeDir === undefined && target?.machineId) {
+            if (machineHomeDirById) {
+                homeDir = machineHomeDirById.get(target.machineId) ?? undefined;
+            } else {
+                const recordMachine = state.machineRecordsByServerId?.[serverId]?.[target.machineId];
+                homeDir = (recordMachine
+                    ? recordMachine.metadata?.homeDir
+                    : state.machineListByServerId?.[serverId]?.find((candidate) => candidate.id === target.machineId)?.metadata?.homeDir) ?? undefined;
+            }
+        }
         return {
             workspacePath: target?.rootPath ?? null,
             machineId: target?.machineId ?? null,
-            homeDir: metadata?.homeDir ?? machine?.metadata?.homeDir,
+            homeDir,
         };
     }
     const context = readSessionWorkspaceContext(state, sessionId);
@@ -153,21 +224,52 @@ export function readScmSessionContext(sessionId: string, serverId?: string | nul
     };
 }
 
+export function readScmSessionContext(sessionId: string, serverId?: string | null) {
+    return readScmSessionContextFromState(storage.getState(), sessionId, serverId);
+}
+
 export function getRepoScopeSessionIds(referenceSessionId: string, repoRoot: string, serverId?: string | null): string[] {
     const state = storage.getState();
-    const reference = readScmSessionContext(referenceSessionId, serverId);
+    const serverRows = serverId ? readSessionListRowsForServerId(state.sessionListRowsByServerId, serverId) : undefined;
+    let machineHomeDirById: Map<string, string | undefined> | undefined;
+    if (serverId) {
+        machineHomeDirById = new Map();
+        const records = state.machineRecordsByServerId?.[serverId];
+        if (records) {
+            for (const machineId in records) {
+                machineHomeDirById.set(machineId, records[machineId]?.metadata?.homeDir);
+            }
+        } else {
+            const list = state.machineListByServerId?.[serverId];
+            if (list) {
+                for (let i = 0; i < list.length; i += 1) {
+                    const candidate = list[i]!;
+                    if (!machineHomeDirById.has(candidate.id)) {
+                        machineHomeDirById.set(candidate.id, candidate.metadata?.homeDir);
+                    }
+                }
+            }
+        }
+    }
+    const reference = readScmSessionContextFromState(state, referenceSessionId, serverId, serverRows, machineHomeDirById);
     if (!reference.machineId || reference.machineId === 'unknown') return [referenceSessionId];
-    const sessionIds = serverId
-        ? new Set([
-            ...Object.keys(readSessionListRowsForServerId(state.sessionListRowsByServerId, serverId) ?? {}),
-            ...Object.values(state.sessions).filter((session) => session.serverId === serverId).map((session) => session.id),
-        ])
-        : new Set(Object.keys(state.sessions));
+    const sessionIds = new Set<string>();
+    if (serverId) {
+        if (serverRows) {
+            for (const id in serverRows) sessionIds.add(id);
+        }
+        for (const id in state.sessions) {
+            const session = state.sessions[id];
+            if (session && session.serverId === serverId) sessionIds.add(session.id);
+        }
+    } else {
+        for (const id in state.sessions) sessionIds.add(id);
+    }
     const inScope = new Set<string>();
     for (const sessionId of sessionIds) {
-        const context = readScmSessionContext(sessionId, serverId);
+        const context = readScmSessionContextFromState(state, sessionId, serverId, serverRows, machineHomeDirById);
         if (!context.workspacePath || context.machineId !== reference.machineId) continue;
-        if (!isSessionPathWithinRepoRoot(context.workspacePath, repoRoot, context.homeDir)) continue;
+        if (!isSessionPathWithinRepoRoot(context.workspacePath, repoRoot, context.homeDir ?? undefined)) continue;
         inScope.add(sessionId);
     }
     inScope.add(referenceSessionId);
@@ -215,16 +317,20 @@ export function collectStaleProjectKeysAfterReassign(input: {
     targetProjectKey: string;
     sessionToProjectKey: Map<string, string>;
 }): string[] {
-    const staleProjectKeys = new Set<string>();
-    for (const sessionId of input.sessionIds) {
+    const candidateStaleKeys = new Set<string>();
+    for (let i = 0; i < input.sessionIds.length; i += 1) {
+        const sessionId = input.sessionIds[i]!;
         const previousKey = input.sessionToProjectKey.get(sessionId);
         input.sessionToProjectKey.set(sessionId, input.targetProjectKey);
-        if (!previousKey || previousKey === input.targetProjectKey) continue;
-
-        const hasConsumers = Array.from(input.sessionToProjectKey.values()).some((value) => value === previousKey);
-        if (!hasConsumers) {
-            staleProjectKeys.add(previousKey);
+        if (previousKey && previousKey !== input.targetProjectKey) {
+            candidateStaleKeys.add(previousKey);
         }
     }
-    return Array.from(staleProjectKeys);
+    if (candidateStaleKeys.size === 0) return [];
+    for (const activeKey of input.sessionToProjectKey.values()) {
+        if (candidateStaleKeys.delete(activeKey) && candidateStaleKeys.size === 0) {
+            return [];
+        }
+    }
+    return Array.from(candidateStaleKeys);
 }

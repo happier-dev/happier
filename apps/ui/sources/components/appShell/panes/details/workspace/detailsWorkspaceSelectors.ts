@@ -51,6 +51,8 @@ export function readDetailsWorkspaceActiveTabKey(details: PaneDetailsState): str
     return group ? readGroupActiveTabKey(details, group) : null;
 }
 
+const detailsWorkspaceStateViewCache = new WeakMap<PaneDetailsState, PaneDetailsStateView>();
+
 function buildGroupView(
     details: PaneDetailsState,
     groupId: string,
@@ -58,13 +60,25 @@ function buildGroupView(
 ): DetailsWorkspaceGroupView | null {
     const group = getOwnDetailsWorkspaceRecordEntry(details.groupsById, groupId);
     if (!group) return null;
-    const tabs = group.tabKeys
-        .map((tabKey) => getOwnDetailsWorkspaceRecordEntry(details.tabsByKey, tabKey) ?? null)
-        .filter((tab): tab is NonNullable<typeof tab> => tab != null && !tab.presentation);
-    const activeTabKey = readGroupActiveTabKey(details, group);
+    const tabs: NonNullable<ReturnType<typeof getOwnDetailsWorkspaceRecordEntry<PaneDetailsState['tabsByKey'][string]>>>[] = [];
+    const tabKeys: string[] = [];
+    let activeTabKey: string | null = null;
+    let matchedActive = false;
+    for (let i = 0; i < group.tabKeys.length; i += 1) {
+        const tab = getOwnDetailsWorkspaceRecordEntry(details.tabsByKey, group.tabKeys[i]!);
+        if (!tab || tab.presentation) continue;
+        tabs.push(tab);
+        tabKeys.push(tab.key);
+        if (tab.key === group.activeTabKey) {
+            activeTabKey = tab.key;
+            matchedActive = true;
+        } else if (!matchedActive) {
+            activeTabKey = tab.key;
+        }
+    }
     return {
         id: group.id,
-        tabKeys: tabs.map((tab) => tab.key),
+        tabKeys,
         activeTabKey,
         tabs,
         isFocused: group.id === focusedGroupId,
@@ -72,13 +86,20 @@ function buildGroupView(
 }
 
 export function buildDetailsWorkspaceStateView(details: PaneDetailsState): PaneDetailsStateView {
+    const cached = detailsWorkspaceStateViewCache.get(details);
+    if (cached !== undefined) return cached;
     const focusedGroupId = getFocusedGroupId(details);
     const groupIds = listDetailsWorkspaceGroupIds(details.root);
-    const groups = groupIds
-        .map((groupId) => buildGroupView(details, groupId, focusedGroupId))
-        .filter((group): group is NonNullable<typeof group> => group != null);
-    const focusedGroup = groups.find((group) => group.id === focusedGroupId) ?? groups[0] ?? null;
-    return {
+    const groups: DetailsWorkspaceGroupView[] = [];
+    let focusedGroup: DetailsWorkspaceGroupView | null = null;
+    for (let i = 0; i < groupIds.length; i += 1) {
+        const groupView = buildGroupView(details, groupIds[i]!, focusedGroupId);
+        if (!groupView) continue;
+        groups.push(groupView);
+        if (groupView.id === focusedGroupId) focusedGroup = groupView;
+    }
+    focusedGroup ??= groups[0] ?? null;
+    const view: PaneDetailsStateView = {
         isOpen: details.isOpen,
         tabState: details.tabState,
         tabs: focusedGroup?.tabs ?? [],
@@ -89,4 +110,6 @@ export function buildDetailsWorkspaceStateView(details: PaneDetailsState): PaneD
         maximizedGroupId: details.maximizedGroupId,
         overlay: details.overlay,
     };
+    detailsWorkspaceStateViewCache.set(details, view);
+    return view;
 }

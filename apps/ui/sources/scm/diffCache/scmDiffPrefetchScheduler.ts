@@ -22,6 +22,7 @@ type PrefetchScopeState = {
     readonly snapshotSignature: string;
     readonly diffArea: ScmDiffArea;
     queue: string[];
+    queueHead: number;
     queued: Set<string>;
     inFlight: Set<string>;
     lastAccessAtMs: number;
@@ -76,8 +77,16 @@ export class ScmDiffPrefetchScheduler {
 
     private pump(scope: PrefetchScopeState): void {
         const maxConcurrency = this.maxConcurrency;
-        while (scope.inFlight.size < maxConcurrency && scope.queue.length > 0) {
-            const path = scope.queue.shift();
+        while (scope.inFlight.size < maxConcurrency && scope.queueHead < scope.queue.length) {
+            const path = scope.queue[scope.queueHead]!;
+            scope.queueHead += 1;
+            if (scope.queueHead === scope.queue.length) {
+                scope.queue.length = 0;
+                scope.queueHead = 0;
+            } else if (scope.queueHead >= 64 && scope.queueHead * 2 >= scope.queue.length) {
+                scope.queue = scope.queue.slice(scope.queueHead);
+                scope.queueHead = 0;
+            }
             if (!path) continue;
             scope.queued.delete(path);
             scope.inFlight.add(path);
@@ -110,6 +119,7 @@ export class ScmDiffPrefetchScheduler {
             snapshotSignature: input.snapshotSignature,
             diffArea: input.diffArea,
             queue: [],
+            queueHead: 0,
             queued: new Set(),
             inFlight: new Set(),
             lastAccessAtMs: input.now,

@@ -5,6 +5,10 @@ import { useLocalSearchParams, useNavigation, useRouter } from '@/components/app
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
+
+const selectFullscreenRouteDetails = (scope: PaneScopeState | null) => scope?.details ?? null;
 import { SessionInvalidLinkFallback } from '@/components/sessions/shell/SessionInvalidLinkFallback';
 import { SessionRightPanel } from '@/components/sessions/panes/SessionRightPanel';
 import { buildActiveDetailsRouteParams } from '@/components/sessions/panes/url/sessionPaneUrlState';
@@ -45,13 +49,16 @@ export function FilesScreenRoute() {
         leaf: 'files', sessionId, params, cockpitEnabled, terminalTabAvailable: true,
     });
     const scopeId = useDestinationPaneScopeId(createSessionPaneScopeId(sessionId, routeScope.serverId));
-    const pane = useAppPaneScope(scopeId);
+    const pane = useAppPaneScope(scopeId, selectFullscreenRouteDetails);
     const openRight = pane.openRight;
     const closeRight = pane.closeRight;
-    const setRightTab = pane.setRightTab;
     const initializedRightPaneSessionRef = React.useRef<string | null>(null);
 
-    const detailsState = pane.scopeState?.details ?? null;
+    const rawDetails = pane.scopeState;
+    const detailsState = React.useMemo(
+        () => (rawDetails ? buildDetailsWorkspaceStateView(rawDetails) : null),
+        [rawDetails],
+    );
     const detailsSelection = React.useMemo(() => resolveFullscreenDetailsRouteSelection({
         detailsTabs: detailsState?.tabs,
         activeDetailsKey: detailsState?.activeTabKey ?? null,
@@ -65,10 +72,7 @@ export function FilesScreenRoute() {
         if (initializedRightPaneSessionRef.current === sessionId) return;
         initializedRightPaneSessionRef.current = sessionId;
         openRight({ tabId: 'files' });
-        if (pane.scopeState?.right?.activeTabId !== 'files') {
-            setRightTab('files');
-        }
-    }, [isFocused, openRight, sessionId, setRightTab, pane.scopeState?.right?.activeTabId]);
+    }, [isFocused, openRight, sessionId]);
 
     const handleNavigateToDetails = React.useCallback((key: string) => {
         const targetQuery = buildSessionDetailsRouteQuery(
