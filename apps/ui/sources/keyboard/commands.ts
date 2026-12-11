@@ -962,7 +962,6 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         defaultBinding: { binding: 'Alt+Shift+F5', allowInEditable: true, nativeConsumable: true },
     },
     { id: 'workflow.new', settingsTitleKey: 'workflows.newWorkflow' },
-    { id: 'workflow.createWithAgent', settingsTitleKey: 'workflows.authoring.create' },
     // Workflow authoring. Both commands fire while the caret is inside the workflow editor's own
     // fields, so they are `allowInEditable`; save/run are exactly the actions an author reaches for
     // mid-edit and there is no competing text-field meaning for either chord.

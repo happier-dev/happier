@@ -62,8 +62,6 @@ import { isDesktopHost } from '@/utils/platform/desktopHost';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { buildCommandPaletteCommands, type FileViewCommandControls, type PetCommandControls } from './buildCommandPaletteCommands';
 import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
-import { useWorkflowAgentAuthoring } from '@/components/workflows/authoring/useWorkflowAgentAuthoring';
-import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
 import { executeCommandPaletteKeyboardCommand, registerCommandPaletteActionCatalog } from './commandPaletteActionRuntime';
 import { useSavedWorkflowCommands } from '@/components/workflows/run/useSavedWorkflowCommands';
 import { hasBoundPluginActionKeyboardShortcut, resolveKeyboardCommands } from '@/keyboard/commands';
@@ -206,12 +204,8 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
         configuredWorkflowIds,
         { demanded: savedWorkflowsDemanded },
     );
-    const openWorkflowAgentDraft = useWorkflowAgentAuthoring();
     const { start: startAskHappier } = useAskHappierStarter();
     const openNewWorkflow = useCallback(() => { router.push('/workflows/new' as never); }, [router]);
-    const openWorkflowAgentAuthoring = useCallback(() => {
-        openWorkflowAgentDraft(buildWorkflowAgentAuthoringSeed({ kind: 'create' }));
-    }, [openWorkflowAgentDraft]);
     const compactAppDestinations = useCompactAppDestinations();
     // Search is this palette's own runtime, so it is not listed as a command inside it.
     const paletteDestinations = useMemo(
@@ -249,7 +243,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
             'panes.region.previous': () => undefined,
             'session.new': () => undefined,
             'shortcutsHelp.open': () => undefined,
-            ...(workflowsEnabled ? { 'workflow.new': () => undefined, 'workflow.createWithAgent': () => undefined } : {}),
+            ...(workflowsEnabled ? { 'workflow.new': () => undefined } : {}),
             'settings.open': () => undefined,
             'search.textInFiles': () => undefined,
             'search.replaceInFiles': () => undefined,
@@ -448,7 +442,6 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                 openNewSession,
                 ...(desktopWindowCommands.available ? { openNewWindow: desktopWindowCommands.open } : {}),
                 openNewWorkflow,
-                openWorkflowAgentAuthoring,
                 openAskHappier: async (context) => {
                     await startAskHappier({ lifetime: askHappierLifetime, context, currentUiContext: askHappierCurrentContext });
                 },
@@ -470,7 +463,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                 await Modal.alertAsync(title, message);
             },
         });
-    }, [derivedKeyboardCommands, savedWorkflows.build, openExecutionRunDraft, isExactSessionContext, commandContextSessionId, resolveModelPickerServerId, commandContextServerId, currentUiContextReader, executionRunsEnabled, voiceEnabled, petsCompanionEnabled, workflowsEnabled, paletteDestinations, activateCompactAppDestination, shortcutLabels, petControls, pluginActionPresentation, router, openNewSession, openNewWorkflow, openWorkflowAgentAuthoring, navigateToSession, actionExecutor, desktopWindowCommands, fileViewControls, loadThemeCommands, startAskHappier, togglePaneArrangement]);
+    }, [derivedKeyboardCommands, savedWorkflows.build, openExecutionRunDraft, isExactSessionContext, commandContextSessionId, resolveModelPickerServerId, commandContextServerId, currentUiContextReader, executionRunsEnabled, voiceEnabled, petsCompanionEnabled, workflowsEnabled, paletteDestinations, activateCompactAppDestination, shortcutLabels, petControls, pluginActionPresentation, router, openNewSession, openNewWorkflow, navigateToSession, actionExecutor, desktopWindowCommands, fileViewControls, loadThemeCommands, startAskHappier, togglePaneArrangement]);
 
     const actionCommandBuilder = React.useRef(buildCommands);
     actionCommandBuilder.current = buildCommands;
@@ -727,7 +720,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                 return 'handled';
             } } satisfies KeyboardShortcutHandlers : {}),
             'session.new': openNewSession,
-            ...(workflowsEnabled ? { 'workflow.new': openNewWorkflow, 'workflow.createWithAgent': openWorkflowAgentAuthoring } : {}),
+            ...(workflowsEnabled ? { 'workflow.new': openNewWorkflow } : {}),
             'search.textInFiles': () => showCommandPalette(undefined, undefined, { source: 'fileContent' }),
             'search.replaceInFiles': () => showCommandPalette(undefined, undefined, { source: 'fileContent', replace: true }),
             'search.files': () => showCommandPalette(undefined, undefined, { source: 'files' }),
@@ -741,7 +734,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                 router.push('/settings' as any);
             },
         }),
-        [commandContextSessionId, workflowsEnabled, derivedKeyboardCommands, destinationKeyboardHandlers, fileViewControls, openNewSession, openNewWorkflow, openWorkflowAgentAuthoring, paneArrangementAvailable, router, showCommandPalette, toggleTheme, togglePaneArrangement],
+        [commandContextSessionId, workflowsEnabled, derivedKeyboardCommands, destinationKeyboardHandlers, fileViewControls, openNewSession, openNewWorkflow, paneArrangementAvailable, router, showCommandPalette, toggleTheme, togglePaneArrangement],
     );
     return (
         <UniversalSearchRuntimeProvider value={universalSearchRuntime}>

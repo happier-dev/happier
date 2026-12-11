@@ -61,7 +61,7 @@ it('keeps catalog Actions and default keyboard commands discoverable in the real
         // through the builder's actual shortcut association, rather than a copied alias map.
         shortcutLabels: Object.fromEntries(resolveKeyboardCommands().map(command => [command.id, command.id])),
         nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {}, openNewWindow: () => {},
-            openNewWorkflow: () => {}, openWorkflowAgentAuthoring: () => {}, openTextInFiles: () => {},
+            openNewWorkflow: () => {}, openTextInFiles: () => {},
             openReplaceInFiles: () => {}, openFiles: () => {}, openSymbols: () => {}, openHomePairingModal: () => {}, openAskHappier: () => {} },
         actions: { execute: async () => ({ ok: true }) }, alert: () => {},
     });
@@ -443,25 +443,26 @@ function buildCommandsWithPluginActions(input: Readonly<{
 }
 
 describe('buildCommandPaletteCommands', () => {
-  it('offers gated workflow creation commands through their canonical authoring openers', async () => {
+  it('offers the gated Workflow editor entry without duplicating the library’s Create with an agent entry', async () => {
     const openNewWorkflow = vi.fn();
-    const openWorkflowAgentAuthoring = vi.fn();
     const input: Parameters<typeof buildCommandPaletteCommands>[0] = {
       sessionsById: {}, isDev: false, activeSessionId: null,
       features: { executionRunsEnabled: false, voiceEnabled: false, workflowsEnabled: true },
       nav: {
-      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push: vi.fn(), openNewSession: vi.fn(), navigateToSession: vi.fn(), openNewWorkflow, openWorkflowAgentAuthoring },
+        openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
+        push: vi.fn(), openNewSession: vi.fn(), navigateToSession: vi.fn(), openNewWorkflow,
+      },
       actions: { execute: vi.fn() }, alert: vi.fn(),
     };
     const commands = buildCommandPaletteCommands(input);
     const create = commands.find((command) => command.id === 'workflow.new');
     const agent = commands.find((command) => command.id === 'workflow.createWithAgent');
     expect(create).toBeDefined();
-    expect(agent).toBeDefined();
+    expect(agent).toBeUndefined();
+    expect(resolveKeyboardCommands({ 'workflow.createWithAgent': [{ binding: 'Mod+Shift+9' }] })
+      .map(command => command.id)).not.toContain('workflow.createWithAgent');
     await create?.action();
-    await agent?.action();
     expect(openNewWorkflow).toHaveBeenCalledOnce();
-    expect(openWorkflowAgentAuthoring).toHaveBeenCalledOnce();
     expect(buildCommandPaletteCommands({ ...input, features: { ...input.features, workflowsEnabled: false } })
       .some((command) => command.id.startsWith('workflow.'))).toBe(false);
   });

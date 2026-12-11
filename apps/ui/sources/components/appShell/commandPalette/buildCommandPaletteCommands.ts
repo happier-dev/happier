@@ -171,7 +171,6 @@ type BuildCommandPaletteCommandsBaseParams = Readonly<{
     openNewSession: () => void;
     openNewWindow?: () => void | Promise<void>;
     openNewWorkflow?: () => void;
-    openWorkflowAgentAuthoring?: () => void;
     /** Reopens the canonical Search surface in its content source, retaining exact invocation scope. */
     openTextInFiles?: () => void;
     openReplaceInFiles?: () => void;
@@ -458,8 +457,6 @@ export function buildCommandPaletteCommands(
   if (features.workflowsEnabled === true) {
     if (nav.openNewWorkflow) cmds.push({ id: 'workflow.new', title: t('workflows.newWorkflow'), icon: 'plus',
       category: t('commandPalette.commands.actionsCategory'), shortcut: params.shortcutLabels?.['workflow.new'], action: nav.openNewWorkflow });
-    if (nav.openWorkflowAgentAuthoring) cmds.push({ id: 'workflow.createWithAgent', title: t('workflows.authoring.create'), icon: 'sparkle',
-      category: t('commandPalette.commands.actionsCategory'), shortcut: params.shortcutLabels?.['workflow.createWithAgent'], action: nav.openWorkflowAgentAuthoring });
   }
 
   if (features.petsCompanionEnabled === true) {

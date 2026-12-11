@@ -153,7 +153,6 @@ export type KeyboardCommandId =
     | 'workflow.run'
     | 'database.console.run'
     | 'workflow.new'
-    | 'workflow.createWithAgent'
     | 'workflow.save'
     | 'files.editor.save'
     | 'files.editor.change.next'
