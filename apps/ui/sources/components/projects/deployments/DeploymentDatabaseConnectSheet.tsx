@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { StyleSheet } from 'react-native-unistyles';
+import { useUnistyles } from 'react-native-unistyles';
+import { HappierRadioChoiceList, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
 import {
   buildDeploymentConnectWorkflowDefinition,
   deploymentRevisionLabelV1,
@@ -11,9 +12,9 @@ import {
 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentCollectionV1, EnvironmentVariableBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
 import { MachinePrivateNetworkObservationV1Schema, type MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
+import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { FieldLayout, FieldValue } from '@/components/ui/lists/FieldRow';
 import { Item } from '@/components/ui/lists/Item';
@@ -67,6 +68,8 @@ export type DeploymentDatabaseConnectSheetProps = Readonly<{
   source: Detail;
   data: TemplateData;
   lifetime: ServerAccountScopeLifetime;
+  /** Opens this database Environment's Variables tab so the user can save a plain password as a Saved Secret. */
+  onOpenVariables?: () => void;
 }>;
 
 const ENGINE_DEFAULT_PORTS: Readonly<Record<TemplateData['engine'], number>> = {
@@ -87,6 +90,8 @@ const ENGINE_DEFAULT_PORTS: Readonly<Record<TemplateData['engine'], number>> = {
 export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectSheetProps & CustomModalInjectedProps) {
   const { controller, source, data, lifetime, onClose, setChrome } = props;
   const router = useRouter();
+  const { theme } = useUnistyles();
+  const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
   const phone = useDeviceType() === 'phone';
   const serverId = lifetime.scope.serverId;
   const sourceContent = source.content;
@@ -156,16 +161,16 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
   const scheme = (sourceContent ? readPrivateServiceSharingScheme(sourceContent, data.service, containerPort, null) : null)
     ?? (data.engine === 'mariadb' ? 'mysql' : data.engine === 'mongo' ? 'mongodb' : data.engine);
 
-  const reachOptions = React.useMemo(() => {
-    const happierNetwork = {
+  const reachOptions = React.useMemo<readonly HappierRadioChoiceOption<string>[]>(() => {
+    const happierNetwork: HappierRadioChoiceOption<string> = {
       id: HAPPIER_NETWORK,
       title: t('projects.deployments.settingsSections.privateSharingHappierNetwork'),
-      subtitle: t('projects.deployments.settingsSections.privateSharingHappierNetworkBody'),
+      description: t('projects.deployments.settingsSections.privateSharingHappierNetworkBody'),
     };
-    const joined = networks.map(network => ({
+    const joined: HappierRadioChoiceOption<string>[] = networks.map(network => ({
       id: networkReachId(network),
       title: network.displayName ?? network.networkIdentity!,
-      subtitle: t('projects.deployments.settingsSections.privateSharingJoinedNetworkBody'),
+      description: t('projects.deployments.settingsSections.privateSharingJoinedNetworkBody'),
     }));
     return [happierNetwork, ...joined];
   }, [networks]);
@@ -321,22 +326,33 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
     }
   };
 
+  const blockedByPassword = plainPasswordVariable !== null;
+  const blockedBySharing = !blockedByPassword && needsShare && sharingBlocked !== null;
   const onReview = useEventCallback(() => { if (canReview) setReviewing(true); });
   const onBack = useEventCallback(() => setReviewing(false));
   const onConfirm = useEventCallback(() => { void confirm(); });
+  const onOpenVariables = useEventCallback(() => {
+    onClose();
+    props.onOpenVariables?.();
+  });
 
-  // D1: publish Back through the card chrome's `back` slot; footer holds only the primary button.
+  // D1/D2/D7: publish Back through the card chrome's `back` slot; footer holds one primary per step (or none when blocked without remedy).
   const footer = React.useMemo(() => (
     <ModalCardFooterActions cancel={{ onPress: onClose, testID: 'project-deployments.connect.cancel', disabled: busy }}>
       {reviewing ? (
         <RoundButton testID="project-deployments.connect.confirm" size="normal"
           title={t('projects.deployments.databaseConnectConfirm')} disabled={busy} loading={busy} onPress={onConfirm} />
-      ) : (
+      ) : blockedByPassword ? (
+        props.onOpenVariables ? (
+          <RoundButton testID="project-deployments.connect.openVariables" size="normal"
+            title={t('projects.deployments.databaseConnectOpenVariables')} onPress={onOpenVariables} />
+        ) : null
+      ) : blockedBySharing ? null : (
         <RoundButton testID="project-deployments.connect.review" size="normal"
-          title={t('projects.deployments.settingsSections.privateSharingReview')} disabled={!canReview || busy} onPress={onReview} />
+          title={t('projects.deployments.databaseConnectReview')} disabled={!canReview || busy} onPress={onReview} />
       )}
     </ModalCardFooterActions>
-  ), [onClose, busy, reviewing, onConfirm, canReview, onReview]);
+  ), [onClose, busy, reviewing, onConfirm, blockedByPassword, props.onOpenVariables, onOpenVariables, blockedBySharing, canReview, onReview]);
 
   const chrome = React.useMemo(() => ({
     kind: 'card' as const,
@@ -364,6 +380,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
     : needsShare && hostAddress
       ? `${reachLabel} · ${hostAddress}:${parsedHostPort}`
       : `${reachLabel} · port ${targetExport.containerPort}`;
+  const addressVariables = directExport && variable === 'DATABASE_URL' ? `${variable}, DIRECT_URL` : variable;
 
   const deploysData = Boolean(privateSharePatch && source.runtimeTargetLink?.id);
   const deploysConsumer = Boolean(destinationDetail?.runtimeTargetLink?.id);
@@ -376,8 +393,14 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
 
   const sourceMachine = sourceMachineLabel ?? sourceMachineId;
   const destinationMachine = destinationMachineLabel ?? destinationMachineId;
-  const sourceNote = [sourceMachine ? `on ${sourceMachine}` : null, sourceRevLabel].filter(Boolean).join(' · ');
-  const destinationNote = [destinationMachine ? `on ${destinationMachine}` : null, destinationRevLabel].filter(Boolean).join(' · ');
+  const sourceNote = [
+    sourceMachine ? `on ${sourceMachine}` : null,
+    sourceRevLabel ? t('projects.deployments.databaseConnectRevisionNote', { revision: sourceRevLabel }) : null,
+  ].filter(Boolean).join(' · ');
+  const destinationNote = [
+    destinationMachine ? `on ${destinationMachine}` : null,
+    destinationRevLabel ? t('projects.deployments.databaseConnectRevisionNote', { revision: destinationRevLabel }) : null,
+  ].filter(Boolean).join(' · ');
 
   // D3: resolve every binding through `deploymentBindingSourceTitle` with the Saved Secret catalog.
   const bindingLines = React.useMemo<readonly TechnicalDetailsLine[]>(() => [
@@ -390,208 +413,233 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
     })),
   ], [data.service, containerPort, effectiveExportKey, consumerBindings, environmentName, secretName]);
 
-  const credentialSummary = React.useMemo(
-    () => consumerBindings
-      .map((binding) => `${binding.name}: ${deploymentBindingSourceTitle(binding, environmentName, secretName)}`)
-      .join(' · '),
-    [consumerBindings, environmentName, secretName],
+  // D4: Credentials row lists each credential binding as `NAME = source` (one per line), without the address variable.
+  const credentialLines = React.useMemo(
+    () => credentialBindings
+      .map((binding) => `${binding.name} = ${deploymentBindingSourceTitle(binding, environmentName, secretName)}`)
+      .join('\n'),
+    [credentialBindings, environmentName, secretName],
   );
 
-  // D2: approval-review shape without doubled `ListPresentationProvider pageInsets="contained"`.
-  if (reviewing) {
-    return (
-      <View testID="project-deployments.connect" style={styles.reviewBody}>
-        <View testID="project-deployments.connect.reviewCard" style={styles.reviewBody}>
-          <Text style={deploymentSheetStyles.lead}>
-            {deploysData
-              ? t('projects.deployments.databaseConnectReviewLeadBoth', { app: destinationName })
-              : t('projects.deployments.databaseConnectReviewLeadAppOnly', { app: destinationName })}
-          </Text>
-          <WorkflowStartRefusal refusal={workflow.refusal} testID="project-deployments.connect.refused" />
-          <Text variant="meta" emphasis="semiBold" style={styles.sectionHeading}>
-            {t('projects.deployments.review.updateWhatTitle')}
-          </Text>
-          <View style={styles.factsSheet}>
-            <View testID="project-deployments.connect.review.source" style={styles.factRow}>
-              <FieldLayout label={t('projects.deployments.databaseConnectDatabase')} columns={!phone}>
-                <FieldValue value={sourceName} note={sourceNote || null} />
-              </FieldLayout>
-            </View>
-            <View testID="project-deployments.connect.review.destination" style={styles.factRow}>
-              <FieldLayout label={t('projects.deployments.databaseConnectDestination')} columns={!phone}>
-                <FieldValue value={destinationName} note={destinationNote || null} />
-              </FieldLayout>
-            </View>
-            <View testID="project-deployments.connect.review.exposure" style={styles.factRow}>
-              <FieldLayout label={t('projects.deployments.databaseConnectExport')} columns={!phone}>
-                <FieldValue value={exposureAfterLabel} note={needsShare ? t('projects.deployments.databaseNotShared') : null} />
-              </FieldLayout>
-            </View>
-            <View testID="project-deployments.connect.review.credentials" style={styles.factRow}>
-              <FieldLayout label={t('projects.deployments.databaseConnectCredentials')} columns={!phone}>
-                <FieldValue
-                  value={credentialSummary}
-                  names={consumerBindings.map((binding) => binding.name)}
-                />
-              </FieldLayout>
-            </View>
-            <View testID="project-deployments.connect.review.availability" style={styles.factRow}>
-              <FieldLayout label={t('projects.deployments.databaseAvailability')} columns={!phone}>
-                <FieldValue
-                  value={t('projects.deployments.databaseAvailabilityOneServer')}
-                  note={t('projects.deployments.databaseAvailabilityNotHighlyAvailable')}
-                />
-              </FieldLayout>
-            </View>
-            {deploysData ? (
-              <View testID="project-deployments.connect.review.deployData" style={styles.factRow}>
-                <FieldLayout label={`1. ${sourceName}`} columns={!phone}>
-                  <FieldValue value={t('projects.deployments.databaseConnectDeployDataConsequence')} />
-                </FieldLayout>
-              </View>
-            ) : null}
-            {deploysConsumer ? (
-              <View testID="project-deployments.connect.review.deployConsumer" style={styles.factRow}>
-                <FieldLayout label={`${deploysData ? '2' : '1'}. ${destinationName}`} columns={!phone}>
-                  <FieldValue value={t('projects.deployments.databaseConnectDeployAppConsequence', { variable })} />
-                </FieldLayout>
-              </View>
-            ) : null}
-          </View>
-          <TechnicalDetailsDisclosure
-            testID="project-deployments.connect.review.technical"
-            title={t('approvals.technicalDetails')}
-            lines={bindingLines}
-          />
-        </View>
-        {setChrome ? null : footer}
-      </View>
-    );
-  }
-
+  // D1/D3: both steps share the sheet body owner (`deploymentSheetStyles.body`) inside `ListPresentationProvider pageInsets="contained"`.
   return (
     <ListPresentationProvider value="page" pageInsets="contained">
       <View testID="project-deployments.connect" style={deploymentSheetStyles.body}>
-        <Text style={deploymentSheetStyles.lead}>{t('projects.deployments.databaseConnectLead')}</Text>
-        {needsShare && sharingBlocked ? (
+        {reviewing ? (
+          <>
+            <Text style={deploymentSheetStyles.lead}>
+              {deploysData
+                ? t('projects.deployments.databaseConnectReviewLeadBoth', { app: destinationName })
+                : t('projects.deployments.databaseConnectReviewLeadAppOnly', { app: destinationName })}
+            </Text>
+            <WorkflowStartRefusal refusal={workflow.refusal} testID="project-deployments.connect.refused" />
+            <ItemGroup
+              testID="project-deployments.connect.reviewCard"
+              title={t('projects.deployments.review.updateWhatTitle')}
+            >
+              <Item
+                testID="project-deployments.connect.review.source"
+                mode="info"
+                showChevron={false}
+                title={
+                  <FieldLayout label={t('projects.deployments.databaseConnectDatabase')} columns={!phone}>
+                    <FieldValue value={sourceName} note={sourceNote || null} />
+                  </FieldLayout>
+                }
+              />
+              <Item
+                testID="project-deployments.connect.review.destination"
+                mode="info"
+                showChevron={false}
+                title={
+                  <FieldLayout label={t('projects.deployments.databaseConnectDestination')} columns={!phone}>
+                    <FieldValue value={destinationName} note={destinationNote || null} />
+                  </FieldLayout>
+                }
+              />
+              <Item
+                testID="project-deployments.connect.review.exposure"
+                mode="info"
+                showChevron={false}
+                title={
+                  <FieldLayout label={t('projects.deployments.databaseConnectExport')} columns={!phone}>
+                    <FieldValue value={`${addressVariables} · ${exposureAfterLabel}`} />
+                  </FieldLayout>
+                }
+              />
+              {credentialBindings.length > 0 ? (
+                <Item
+                  testID="project-deployments.connect.review.credentials"
+                  mode="info"
+                  showChevron={false}
+                  title={
+                    <FieldLayout label={t('projects.deployments.databaseConnectCredentials')} columns={!phone}>
+                      <FieldValue value={credentialLines} />
+                    </FieldLayout>
+                  }
+                />
+              ) : null}
+              <Item
+                testID="project-deployments.connect.review.availability"
+                mode="info"
+                showChevron={false}
+                title={
+                  <FieldLayout label={t('projects.deployments.databaseAvailability')} columns={!phone}>
+                    <FieldValue
+                      value={`${t('projects.deployments.databaseAvailabilityOneServer')} · ${t('projects.deployments.databaseAvailabilityNotHighlyAvailable')}`}
+                    />
+                  </FieldLayout>
+                }
+              />
+              {deploysData ? (
+                <Item
+                  testID="project-deployments.connect.review.deployData"
+                  mode="info"
+                  showChevron={false}
+                  title={
+                    <FieldLayout label={t('projects.deployments.databaseConnectStepFirst')} columns={!phone}>
+                      <FieldValue
+                        value={sourceName}
+                        note={t('projects.deployments.databaseConnectDeployDataConsequence')}
+                      />
+                    </FieldLayout>
+                  }
+                />
+              ) : null}
+              {deploysConsumer ? (
+                <Item
+                  testID="project-deployments.connect.review.deployConsumer"
+                  mode="info"
+                  showChevron={false}
+                  title={
+                    <FieldLayout
+                      label={deploysData
+                        ? t('projects.deployments.databaseConnectStepThen')
+                        : t('projects.deployments.databaseConnectStepRedeploys')}
+                      columns={!phone}
+                    >
+                      <FieldValue
+                        value={destinationName}
+                        note={t('projects.deployments.databaseConnectDeployAppConsequence', { variable })}
+                      />
+                    </FieldLayout>
+                  }
+                />
+              ) : null}
+            </ItemGroup>
+            <TechnicalDetailsDisclosure
+              testID="project-deployments.connect.review.technical"
+              title={t('approvals.technicalDetails')}
+              lines={bindingLines}
+            />
+          </>
+        ) : blockedByPassword ? (
+          <SurfaceStateCard
+            testID="project-deployments.connect.passwordMustBeSecret"
+            kind="warning"
+            replacesContent
+            title={t('projects.deployments.databaseConnectPasswordMustBeSecretTitle', { variable: plainPasswordVariable })}
+            reason={t('projects.deployments.databaseConnectPasswordMustBeSecretReason')}
+          />
+        ) : blockedBySharing ? (
           <SurfaceStateCard
             testID="project-deployments.connect.sharingUnavailable"
-            size="line"
-            kind="unavailable"
+            kind="warning"
+            replacesContent
             title={t('projects.deployments.databaseNotShared')}
             reason={sharingBlocked}
           />
-        ) : null}
-        {plainPasswordVariable ? (
-          <SurfaceStateCard
-            testID="project-deployments.connect.passwordMustBeSecret"
-            size="line"
-            kind="unavailable"
-            title={t('projects.deployments.databaseConnectRefused')}
-            reason={t('projects.deployments.databaseConnectPasswordMustBeSecret', { variable: plainPasswordVariable })}
-          />
-        ) : null}
-        <DeploymentEnvironmentChooser
-          controller={controller}
-          testID="project-deployments.connect.destination"
-          title={t('projects.deployments.databaseConnectDestination')}
-          eligible={(row) => row.environment.id !== source.environment.id && row.environment.capabilities.manage}
-          selectedId={selectedId}
-          disabled={busy}
-          onSelect={selectDestination}
-          loadFailedTitle={t('projects.deployments.promotion.loadFailed')}
-          emptyTitle={t('projects.deployments.databaseConnectEmptyTitle')}
-          emptyBody={t('projects.deployments.databaseConnectEmptyBody')}
-        />
-        {needsShare && sharing.kind === 'ready' ? (
+        ) : (
           <>
-            <FieldItem label={t('projects.deployments.settingsSections.privateSharingWho')}>
-              <SelectionTiles<string>
-                testIdPrefix="project-deployments.connect.reach"
-                density="compact"
-                subtitleLines={0}
-                minimumTileWidth={220}
-                accessibilityLabel={t('projects.deployments.settingsSections.privateSharingWho')}
-                options={reachOptions}
-                value={happier ? HAPPIER_NETWORK : selectedNetwork ? networkReachId(selectedNetwork) : HAPPIER_NETWORK}
-                onChange={(next) => { if (next) { setReachId(next); setHostAddressOverride(null); } }}
+            <Text style={deploymentSheetStyles.lead}>{t('projects.deployments.databaseConnectLead')}</Text>
+            <DeploymentEnvironmentChooser
+              controller={controller}
+              testID="project-deployments.connect.destination"
+              title={t('projects.deployments.databaseConnectDestination')}
+              eligible={(row) => row.environment.id !== source.environment.id && row.environment.capabilities.manage}
+              selectedId={selectedId}
+              disabled={busy}
+              onSelect={selectDestination}
+              loadFailedTitle={t('projects.deployments.promotion.loadFailed')}
+              emptyTitle={t('projects.deployments.databaseConnectEmptyTitle')}
+              emptyBody={t('projects.deployments.databaseConnectEmptyBody')}
+            />
+            {needsShare && sharing.kind === 'ready' ? (
+              <>
+                <FieldItem label={t('projects.deployments.settingsSections.privateSharingWho')}>
+                  {reachOptions.length === 1 ? (
+                    <FieldValue
+                      value={reachOptions[0]!.title}
+                      note={reachOptions[0]!.description}
+                    />
+                  ) : (
+                    <HappierRadioChoiceList<string>
+                      presentation="rows"
+                      theme={pluginTheme}
+                      testIDPrefix="project-deployments.connect.reach"
+                      accessibilityLabel={t('projects.deployments.settingsSections.privateSharingWho')}
+                      options={reachOptions}
+                      value={happier ? HAPPIER_NETWORK : selectedNetwork ? networkReachId(selectedNetwork) : HAPPIER_NETWORK}
+                      onChange={(next) => { setReachId(next); setHostAddressOverride(null); }}
+                      disabled={busy}
+                    />
+                  )}
+                </FieldItem>
+                {!happier && selectedNetwork ? (
+                  <>
+                    <FieldItem label={t('projects.deployments.settingsSections.privateSharingAddress')}>
+                      <ValueFieldSelect
+                        testID="project-deployments.connect.address"
+                        label={t('projects.deployments.settingsSections.privateSharingAddress')}
+                        items={selectedNetwork.addresses.map((addr) => ({ id: addr, title: addr }))}
+                        selectedId={hostAddress}
+                        onSelect={setHostAddressOverride}
+                        fill
+                      />
+                    </FieldItem>
+                    <FieldItem label={t('projects.deployments.settingsSections.privateSharingHostPort')}>
+                      <FieldTextInput
+                        testID="project-deployments.connect.hostPort"
+                        accessibilityLabel={t('projects.deployments.settingsSections.privateSharingHostPort')}
+                        value={hostPort}
+                        onChangeText={setHostPort}
+                        keyboardType="number-pad"
+                        autoCapitalize="none"
+                      />
+                    </FieldItem>
+                  </>
+                ) : null}
+              </>
+            ) : existingExports.length > 1 ? (
+              <ItemGroup title={t('projects.deployments.databaseConnectExport')}>
+                {existingExports.map((entry) => (
+                  <Item
+                    key={entry.key}
+                    testID={`project-deployments.connect.export:${entry.key}`}
+                    accessibilityRole="radio"
+                    title={privateServiceExportReachLabel(entry)}
+                    subtitle={`${entry.service}:${entry.containerPort}`}
+                    selected={exportKey === entry.key}
+                    showChevron={false}
+                    disabled={busy}
+                    onPress={() => setExportKey(entry.key)}
+                  />
+                ))}
+              </ItemGroup>
+            ) : null}
+            <FieldItem label={t('projects.deployments.databaseConnectVariable')}>
+              <FieldTextInput
+                testID="project-deployments.connect.variable"
+                value={variable}
+                onChangeText={setVariable}
+                autoCapitalize="none"
+                accessibilityLabel={t('projects.deployments.databaseConnectVariable')}
               />
             </FieldItem>
-            {!happier && selectedNetwork ? (
-              <>
-                <FieldItem label={t('projects.deployments.settingsSections.privateSharingAddress')}>
-                  <ValueFieldSelect
-                    testID="project-deployments.connect.address"
-                    label={t('projects.deployments.settingsSections.privateSharingAddress')}
-                    items={selectedNetwork.addresses.map((addr) => ({ id: addr, title: addr }))}
-                    selectedId={hostAddress}
-                    onSelect={setHostAddressOverride}
-                    fill
-                  />
-                </FieldItem>
-                <FieldItem label={t('projects.deployments.settingsSections.privateSharingHostPort')}>
-                  <FieldTextInput
-                    testID="project-deployments.connect.hostPort"
-                    accessibilityLabel={t('projects.deployments.settingsSections.privateSharingHostPort')}
-                    value={hostPort}
-                    onChangeText={setHostPort}
-                    keyboardType="number-pad"
-                    autoCapitalize="none"
-                  />
-                </FieldItem>
-              </>
-            ) : null}
           </>
-        ) : existingExports.length > 1 ? (
-          <ItemGroup title={t('projects.deployments.databaseConnectExport')}>
-            {existingExports.map((entry) => (
-              <Item
-                key={entry.key}
-                testID={`project-deployments.connect.export:${entry.key}`}
-                accessibilityRole="radio"
-                title={privateServiceExportReachLabel(entry)}
-                subtitle={`${entry.service}:${entry.containerPort}`}
-                selected={exportKey === entry.key}
-                showChevron={false}
-                disabled={busy}
-                onPress={() => setExportKey(entry.key)}
-              />
-            ))}
-          </ItemGroup>
-        ) : null}
-        <FieldItem label={t('projects.deployments.databaseConnectVariable')}>
-          <FieldTextInput
-            testID="project-deployments.connect.variable"
-            value={variable}
-            onChangeText={setVariable}
-            autoCapitalize="none"
-            accessibilityLabel={t('projects.deployments.databaseConnectVariable')}
-          />
-        </FieldItem>
+        )}
         {setChrome ? null : footer}
       </View>
     </ListPresentationProvider>
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  reviewBody: {
-    gap: theme.space.s12,
-  },
-  sectionHeading: {
-    color: theme.colors.text.secondary,
-  },
-  factsSheet: {
-    borderWidth: 1,
-    borderColor: theme.colors.border.default,
-    borderRadius: theme.space.s10,
-    backgroundColor: theme.colors.surface.base,
-    overflow: 'hidden',
-  },
-  factRow: {
-    paddingHorizontal: theme.space.s12,
-    paddingVertical: theme.space.s10,
-    borderBottomWidth: 1,
-    borderBottomColor: theme.colors.border.default,
-  },
-}));

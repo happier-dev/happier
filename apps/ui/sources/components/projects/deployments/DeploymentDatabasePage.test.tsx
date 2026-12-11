@@ -2361,17 +2361,25 @@ describe('Environment → Data → Database page (P9)', () => {
       // The source itself is never a destination.
       expect(await view.settle('project-deployments.connect.destination:environment-web')).not.toBeNull();
       expect(view.screen.findByTestId(`project-deployments.connect.destination:${view.environmentId}`)).toBeNull();
+      // D6/D7: edit lead promises the review (never "on its next deploy"), primary says "Review connection".
+      const editText = view.screen.getTextContent();
+      expect(editText).not.toContain('on its next deploy');
+      expect(editText).toContain('Review connection');
       await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
       await view.screen.pressByTestIdAsync('project-deployments.connect.review');
       expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
       expect(view.screen.findByTestId('project-deployments.connect.review.source')).not.toBeNull();
       expect(view.screen.findByTestId('project-deployments.connect.review.destination')).not.toBeNull();
-      // D2/D4/D5: approval-review shape, "What changes" heading, consequence lead (never "on its next deploy"), no loopback host.
+      // D2/D4/D5/D6/D7: approval-review shape, "What changes" heading, consequence lead, address variable on Address row,
+      // "One server · not highly available" on one line, short step label ("Redeploys"), labelled revision.
       const reviewText = view.screen.getTextContent();
       expect(reviewText).toContain('What changes');
       expect(reviewText).toContain('Only the app redeploys');
       expect(reviewText).not.toContain('on its next deploy');
       expect(reviewText).not.toContain('127.0.0.1');
+      expect(reviewText).toContain('DATABASE_URL · shop-net · port 5432');
+      expect(reviewText).toContain('One server · not highly available');
+      expect(reviewText).toContain('revision ');
       expect(view.screen.findByTestId('project-deployments.connect.review.technical')).not.toBeNull();
       await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
       await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
@@ -2418,15 +2426,20 @@ describe('Environment → Data → Database page (P9)', () => {
       expect(view.screen.findByTestId('project-deployments.connect.needsShare')).toBeNull();
       expect(view.screen.findByTestId('project-deployments.connect.openSettings')).toBeNull();
       expect(await view.settle('project-deployments.connect.destination:environment-web')).not.toBeNull();
+      // D8: single reach option ("Happier network") is shown as a fact, not a selectable tile.
+      expect(view.screen.findByTestId('project-deployments.connect.reach:happierNetwork')).toBeNull();
+      expect(view.screen.getTextContent()).toContain('Happier network');
       await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
       await view.screen.pressByTestIdAsync('project-deployments.connect.review');
       expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
       expect(view.screen.findByTestId('project-deployments.connect.review.deployData')).not.toBeNull();
-      // D4/D5: Happier network + port (no 127.0.0.1), consequence lead for both redeploys.
+      // D4/D5/D6: address variable on Address row (never "Not shared"), short "First"/"Then" labels, consequence lead.
       const unsharedReviewText = view.screen.getTextContent();
       expect(unsharedReviewText).toContain('The database redeploys first, then the app.');
-      expect(unsharedReviewText).toContain('Happier network · port 5432');
+      expect(unsharedReviewText).toContain('DATABASE_URL · Happier network · port 5432');
+      expect(unsharedReviewText).not.toContain('Not shared');
       expect(unsharedReviewText).not.toContain('127.0.0.1');
+      expect(unsharedReviewText).toContain('First');
       expect(unsharedReviewText).toContain('Restarts with private sharing turned on.');
       await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
       await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
@@ -2489,11 +2502,11 @@ describe('Environment → Data → Database page (P9)', () => {
       expect(await view.settle(`${page}.history.empty`)).not.toBeNull();
       await view.settle(`${page}.connect`);
       await view.screen.pressByTestIdAsync(`${page}.connect`);
-      expect(await view.settle('project-deployments.connect.destination:environment-web')).not.toBeNull();
+      // Public export is excluded; Connect replaces the dead form with the canonical private-sharing unavailable state.
+      expect(await view.settle('project-deployments.connect.sharingUnavailable')).not.toBeNull();
       expect(view.screen.findByTestId('project-deployments.connect.export:public-db')).toBeNull();
-      // Public export is excluded; Connect shows the canonical private-sharing unavailable reason instead of offering a choice that cannot succeed.
-      expect(view.screen.findByTestId('project-deployments.connect.sharingUnavailable')).not.toBeNull();
-      expect(view.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(true);
+      expect(view.screen.findByTestId('project-deployments.connect.destination:environment-web')).toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.review')).toBeNull();
     } finally { await view.dispose(); }
   });
 
@@ -2507,11 +2520,12 @@ describe('Environment → Data → Database page (P9)', () => {
       await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
       await view.screen.pressByTestIdAsync('project-deployments.connect.review');
       expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
-      // D3: Secret credential rows show Saved Secret name (never raw happier:shared-secret:v1:... ref ids).
+      // D4: Credentials row shows name = source (never raw ref ids, never DATABASE_URL in credentials).
       const credReviewText = view.screen.getTextContent();
       expect(credReviewText).not.toContain('happier:shared-secret:v1:');
-      expect(credReviewText).toContain('DB_USER');
-      expect(credReviewText).toContain('DB_PASSWORD');
+      expect(credReviewText).toContain('DB_USER = happier');
+      expect(credReviewText).toContain('DB_PASSWORD =');
+      expect(credReviewText).toContain('DATABASE_URL · shop-net · port 5432');
       await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
       await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
       const started = view.effects.find(effect => effect.actionId === 'workflow.run.start')?.input as { inputs?: { connect?: { bindings?: { set?: unknown[] } } } };
@@ -2523,23 +2537,25 @@ describe('Environment → Data → Database page (P9)', () => {
     } finally { await view.dispose(); }
   });
 
-  it('refuses Connect when DB_PASSWORD is a plain value so the plaintext password is never copied or shown on review (N2)', async () => {
+  it('refuses Connect when DB_PASSWORD is a plain value with no dead form and leads to Variables (D2, N2)', async () => {
     const view = await renderDatabase({ shared: true, plainPasswordCredential: true, connectWorkflow: true });
     try {
       expect(await view.settle(`${page}.history.empty`)).not.toBeNull();
       await view.settle(`${page}.connect`);
       await view.screen.pressByTestIdAsync(`${page}.connect`);
-      expect(await view.settle('project-deployments.connect.destination:environment-web')).not.toBeNull();
-      await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
-      expect(view.screen.findByTestId('project-deployments.connect.passwordMustBeSecret')).not.toBeNull();
-      expect(view.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(true);
+      // D2: block refusal replaces the dead form (no chooser, no variable input, no disabled Review button).
+      expect(await view.settle('project-deployments.connect.passwordMustBeSecret')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.destination:environment-web')).toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.variable')).toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.review')).toBeNull();
       const sheetText = view.screen.getTextContent();
-      expect(sheetText).toContain('DB_PASSWORD');
-      expect(sheetText).toContain('Saved Secret');
+      expect(sheetText).toContain('DB_PASSWORD isn’t a Saved Secret yet');
       expect(sheetText).not.toContain('plain-clear-password-never-copy');
-      await view.screen.pressByTestIdAsync('project-deployments.connect.review');
+      // One primary action leads directly to the database's Variables tab.
+      expect(view.screen.findByTestId('project-deployments.connect.openVariables')).not.toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.connect.openVariables');
+      expect(view.navigate).toHaveBeenCalledWith({ tab: 'variables', section: null });
       expect(view.screen.findByTestId('project-deployments.connect.reviewCard')).toBeNull();
-      expect(view.screen.getTextContent()).not.toContain('plain-clear-password-never-copy');
       expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(false);
     } finally { await view.dispose(); }
   });

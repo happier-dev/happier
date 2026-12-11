@@ -544,7 +544,13 @@ export function DeploymentDatabasePage(
   const openConnect = !redacted && database.kind === 'selfHosted' && controller && lifetime && detail.environment.capabilities.manage
     ? () => showDeploymentSheet({
         component: DeploymentDatabaseConnectSheet,
-        props: { controller, source: detail, data: database.data, lifetime },
+        props: {
+          controller,
+          source: detail,
+          data: database.data,
+          lifetime,
+          onOpenVariables: () => props.onNavigate({ tab: 'variables', section: null }),
+        },
         title: t('projects.deployments.databaseConnectTitle'),
         testID: 'project-deployments.connect.modal',
       })
