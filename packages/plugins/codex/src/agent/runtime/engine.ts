@@ -17,7 +17,6 @@ import {
   readNonBlankOpaqueIdentifier,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isRecord, PluginError } from '@happier-dev/plugin-sdk';
-import type { AgentSessionCloudLaunchV1 } from '@happier-dev/protocol/runtime';
 
 import { buildCodexNativeAcpRuntimeOptions } from '../acp/backend.js';
 import { resolveCanonicalCodexBackendModeFromCompatInput } from '../lifecycle/backendMode.js';
@@ -174,7 +173,7 @@ export const createCodexAgentRuntime = ((_context: Parameters<AgentRuntimeFactor
   return {
     sessions: {
       ...controls,
-      resolveCloudSourceDescriptor(selection: AgentSessionCloudLaunchV1) {
+      resolveCloudSourceDescriptor(selection) {
         if (selection.kind === 'environment') {
           if (selection.selection === undefined) {
             return buildCodexAgentRuntimeDescriptorV1({ backendMode: 'appServer', appServerTransport: 'cloud' });

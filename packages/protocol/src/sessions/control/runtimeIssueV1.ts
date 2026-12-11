@@ -61,7 +61,7 @@ export const AGENT_STARTUP_FAILURE_PREVIEWS = {
   agent_resume_session_in_use: 'This native Session is open in another process. Close it there, then resume here.',
   codex_refresh_free_auth_unsupported: 'Agent startup authentication is unavailable',
   cloud_permission_policy_unsupported: 'This Cloud runtime cannot enforce the requested permission policy.',
-  codex_cloud_github_origin_required: 'Codex Cloud needs a GitHub.com origin on the selected checkout. Choose a GitHub checkout or enter a saved environment ID.',
+  codex_cloud_github_origin_required: 'The Agent cannot use the selected checkout for Cloud startup.',
   plugin_services_managed_provider_authority_unavailable: 'Access to the shared provider is unavailable. Check the Gateway and its machine connection, then retry the session.',
   provider_endpoint_unavailable: 'The provider endpoint is unavailable. Check the Gateway and its machine connection, then retry the session.',
 } as const;

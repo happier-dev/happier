@@ -6,7 +6,6 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService, PluginProcessHandle, PluginProcessOutput, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { readSessionStartupFailurePreview } from '@happier-dev/plugin-sdk/sessions';
 import { cloudProviderConformance } from '../../../../../../plugin-sdk/src/testing/cloudProviderConformance.js';
 
 import { createCodexAgentRuntime } from '../engine.js';
@@ -147,8 +146,9 @@ describe('Codex Cloud Session Exec boundary', () => {
       expect(runtimeDescriptorV1).not.toBeNull();
       await expect(fixture.open({
         ...fixture.request, kind: 'create', sessionDirectoryKind: 'path', runtimeDescriptorV1: runtimeDescriptorV1!,
-      })).rejects.toMatchObject({ code: 'codex_cloud_github_origin_required' });
-      expect(readSessionStartupFailurePreview('codex_cloud_github_origin_required')).toMatch(/GitHub\.com origin/);
+      })).rejects.toMatchObject({
+        code: 'codex_cloud_github_origin_required', message: expect.stringMatching(/GitHub\.com origin.*saved environment ID/),
+      });
       expect(fixture.resolve).not.toHaveBeenCalled();
       expect(fixture.spawn).not.toHaveBeenCalled();
     },

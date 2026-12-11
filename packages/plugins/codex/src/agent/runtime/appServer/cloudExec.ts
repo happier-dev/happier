@@ -54,6 +54,7 @@ export async function requireCodexCloudGitHubOrigin(
   }
   throw new PluginError({
     code: 'codex_cloud_github_origin_required', retryable: false,
+    message: 'Codex Cloud needs a GitHub.com origin on the selected checkout. Choose a GitHub checkout or enter a saved environment ID.',
   });
 }
 
