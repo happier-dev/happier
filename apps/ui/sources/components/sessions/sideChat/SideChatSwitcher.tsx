@@ -157,7 +157,14 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
             id: 'new',
             testID: 'side-chat-switcher-new',
             title: t('sideChat.new'),
-            subtitle: recordRef ? t('sideChat.forThisRecord') : undefined,
+            icon: <Icon name="plus" size={16} color={color} />,
+            keepMenuOpen: true,
+        }] : []),
+        ...(onNew && (recordRef?.kind === 'artifact' || recordRef?.kind === 'artifact-draft') ? [{
+            id: 'new-for-record',
+            testID: 'side-chat-switcher-new-for-record',
+            title: t('sideChat.new'),
+            subtitle: t('sideChat.forThisRecord'),
             icon: <Icon name="plus" size={16} color={color} />,
             keepMenuOpen: true,
         }] : []),
@@ -183,7 +190,8 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
         if (!next) onClose();
     }, [onClose]);
     const handleSelect = React.useCallback((id: string) => {
-        if (id === 'new') onNew?.(recordRef ?? undefined);
+        if (id === 'new') onNew?.();
+        if (id === 'new-for-record' && recordRef) onNew?.(recordRef);
     }, [onNew, recordRef]);
     const recordMore = React.useMemo<ActionListItemContent | undefined>(() => (
         history?.failed

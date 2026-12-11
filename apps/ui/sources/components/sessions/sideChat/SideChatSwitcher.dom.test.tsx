@@ -57,7 +57,8 @@ it('shows live bodyless rows in the current Home and opens the exact row once', 
             return <>
                 <button ref={anchorRef}>Switcher</button>
                 <SideChatSwitcher anchorRef={anchorRef} active={[first]} recents={[first, reusedId]}
-                    serverId={home} open={open} onClose={close} onNew={newChat} />
+                    serverId={home} open={open} onClose={close} onNew={newChat}
+                    recordRef={{ kind: 'design-work', id: 'foreground-design' }} />
             </>;
         }
         return root.render(<Harness />);
@@ -66,7 +67,7 @@ it('shows live bodyless rows in the current Home and opens the exact row once', 
     try {
         setRows('Initial title');
         await act(async () => render());
-        await vi.waitFor(() => expect(row()?.textContent ?? '').toContain('Initial title'));
+        expect(row()?.textContent).toContain('Initial title');
         expect(document.body.textContent).not.toContain('Other Home');
         expect(document.querySelector('[data-testid="side-chat-switcher-recent-session"]')).toBeNull();
         const footerActions = [...document.querySelectorAll(
@@ -86,7 +87,7 @@ it('shows live bodyless rows in the current Home and opens the exact row once', 
         const newButton = document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-new"]');
         expect(newButton).not.toBeNull();
         await act(async () => newButton?.click());
-        await vi.waitFor(() => expect(newChat).toHaveBeenCalledWith(undefined));
+        expect(newChat).toHaveBeenCalledWith();
         expect(closedBeforeNewChat).toBe(false);
         expect(close).toHaveBeenCalledOnce();
     } finally {
@@ -97,7 +98,7 @@ it('shows live bodyless rows in the current Home and opens the exact row once', 
     }
 });
 
-it('closes without an error when the window opened with its reclaim offer, and explains a real refusal', async () => {
+it('opens an unpinned chat from a Design screen and keeps an occupied existing Session recoverable', async () => {
     const home = 'side-chat-switcher-refusal-home';
     const target = { serverId: home, sessionId: 'occupied' };
     const previous = storage.getState();
@@ -115,13 +116,17 @@ it('closes without an error when the window opened with its reclaim offer, and e
     document.body.append(container);
     const root = createRoot(container);
     const close = vi.fn();
+    const newChat = vi.fn();
     let result: { status: 'unavailable'; reason: string } = { status: 'unavailable', reason: 'route_claim_refused' };
     const open = vi.fn(async () => result);
-    function Harness() {
+    function Harness({ artifactDraft = false }: { artifactDraft?: boolean }) {
         const anchorRef = React.useRef<HTMLButtonElement>(null);
         return <>
             <button ref={anchorRef}>Switcher</button>
-            <SideChatSwitcher anchorRef={anchorRef} active={[target]} recents={[]} serverId={home} open={open} onClose={close} />
+            <SideChatSwitcher anchorRef={anchorRef} active={[target]} recents={[]} serverId={home} open={open} onClose={close}
+                onNew={newChat} recordRef={artifactDraft
+                    ? { kind: 'artifact-draft', id: 'open-artifact-draft' }
+                    : { kind: 'design-work', id: 'foreground-design' }} />
         </>;
     }
     const row = () => document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-active-occupied"]');
@@ -138,6 +143,17 @@ it('closes without an error when the window opened with its reclaim offer, and e
         await act(async () => row()?.click());
         expect(alert).toHaveBeenCalledOnce();
         expect(close).not.toHaveBeenCalled();
+
+        const newButton = document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-new"]');
+        expect(newButton).not.toBeNull();
+        await act(async () => newButton?.click());
+        expect(newChat.mock.calls).toEqual([[]]);
+
+        await act(async () => root.render(<Harness artifactDraft />));
+        const pinnedButton = document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-new-for-record"]');
+        expect(pinnedButton).not.toBeNull();
+        await act(async () => pinnedButton?.click());
+        expect(newChat.mock.calls).toEqual([[], [{ kind: 'artifact-draft', id: 'open-artifact-draft' }]]);
     } finally {
         await act(async () => root.unmount());
         alert.mockRestore();
