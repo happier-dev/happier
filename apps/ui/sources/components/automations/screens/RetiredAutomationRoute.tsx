@@ -9,6 +9,7 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { t } from '@/text';
 
 /** Old bookmarks resolve through the existing direct read; they never open another editor or write. */
@@ -26,13 +27,15 @@ function ResolveAutomation({ id, serverId }: Readonly<{ id: string; serverId: st
     const [destination, setDestination] = React.useState<TriggerEditorHref | Readonly<{
         pathname: '/workflows'; params: Readonly<{ automationUnavailable: '1' }>;
     }> | null>(null);
-    const [failed, setFailed] = React.useState(false);
+    // A Demo refusal keeps its typed code so the card presents the shared refusal, not a retryable failure.
+    const [failure, setFailure] = React.useState<Readonly<{ code: string | null }> | null>(null);
+    const failed = failure !== null;
     const [attempt, setAttempt] = React.useState(0);
     React.useEffect(() => {
         const lifetime = binding;
         let cancelled = false;
         const current = () => !cancelled && lifetime?.isCurrent() === true;
-        setFailed(false);
+        setFailure(null);
         if (!lifetime) {
             if (resolution.kind !== 'resolving') setDestination({ pathname: '/workflows', params: { automationUnavailable: '1' } });
             return;
@@ -58,14 +61,14 @@ function ResolveAutomation({ id, serverId }: Readonly<{ id: string; serverId: st
             if (!current()) return;
             if (error instanceof AutomationApiError && error.status === 404) {
                 setDestination({ pathname: '/workflows', params: { automationUnavailable: '1' } });
-            } else setFailed(true);
+            } else setFailure({ code: isDemoUnavailable(error) ? DEMO_UNAVAILABLE : null });
         });
         return () => { cancelled = true; };
     }, [id, attempt, binding, resolution.kind]);
     if (destination !== null) return <Redirect href={destination} />;
     return <SurfaceStateCard testID="retired-automation-read" kind={failed ? 'error' : 'loading'}
         title={t(failed ? 'workflows.loadFailedTitle' : 'workflows.editor.loadingTitle')}
-        {...(failed ? { reason: t('workflows.loadFailedBody'), action: {
+        {...(failed ? { reason: t('workflows.loadFailedBody'), diagnosticCode: failure.code, action: {
             testID: 'retired-automation-read-retry', label: t('workflows.retry'), onPress: () => setAttempt((value) => value + 1),
         } } : {})} />;
 }

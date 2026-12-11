@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { usePeripheralFeedDemand } from '@/sync/domains/state/storage';
 import { DaemonPetDiscoverResponseV1Schema, DaemonPetForgetLocalPackageResponseV1Schema, DaemonPetImportLocalPackageResponseV1Schema, PET_DAEMON_RPC_METHODS, type DaemonPetDiscoverRequestV1, type DaemonPetForgetLocalPackageRequestV1, type DaemonPetImportLocalPackageRequestV1, type DiscoveredPetPackageV1, type ImportedLocalPetPackageV1 } from '@happier-dev/protocol/pets/daemonRpc';
 import type { AccountPetLibraryEntryV1 } from '@happier-dev/protocol/pets/accountLibrary';
 
@@ -108,6 +109,7 @@ export function PetsSettingsScreen() {
     const selectPet = usePetSelectionAction();
     const companionEnabled = useFeatureEnabled('pets.companion');
     const syncEnabled = useFeatureEnabled('pets.sync');
+    usePeripheralFeedDemand('accountPets', syncEnabled);
     const [codexDetectionState, setCodexDetectionState] = React.useState<CodexDetectionState>('idle');
     const [codexDetectionTargetKey, setCodexDetectionTargetKey] = React.useState<string | null>(null);
     const [discoveredPets, setDiscoveredPets] = React.useState<DiscoveredPetPackageV1[]>([]);
@@ -428,6 +430,7 @@ export function PetsSettingsScreen() {
                 <SettingsPageHeader description={t('settings.petsSubtitle')} />
                 <ItemGroup>
                     <Item
+                        testID="settings-pets-disabled"
                         title={t('settingsPets.disabledTitle')}
                         subtitle={t('settingsPets.disabledSubtitle')}
                         mode="info"

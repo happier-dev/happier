@@ -178,6 +178,7 @@ export const SkillsUpdatesPage = React.memo(function SkillsUpdatesPage(
           size="page"
           kind="error"
           title={t('capabilities.skills.loadFailed')}
+          diagnosticCode={library.errorCode ?? undefined}
           action={{ label: t('common.retry'), onPress: library.retry }}
         />
       ) : loading ? (

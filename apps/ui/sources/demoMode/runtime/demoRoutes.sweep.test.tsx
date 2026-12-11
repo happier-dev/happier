@@ -246,6 +246,16 @@ const routesRequiringDemoHostRefusal = new Set([
     'embed/session/[id]',
 ]);
 
+/** Routes whose read goes through a Demo refusal and must present the shared copy, not their own failure. */
+const routesRequiringDemoRefusal = new Set([
+    'session/[id]/runs/[runId]',
+    'settings/account/api-tokens',
+    'settings/skills/updates',
+    'settings/appearance/themes/[profileId]',
+    'settings/teams/new',
+    'automations/[id]',
+]);
+
 function usesSignedOutEntry(route: string): boolean {
     return route.startsWith('auth/email/verify/') || route.startsWith('auth/password/')
         || route === 'restore' || route.startsWith('restore/');
@@ -254,6 +264,26 @@ function usesSignedOutEntry(route: string): boolean {
 function rendersRouteControls(route: string, body: Element, content: string): boolean {
     const has = (testId: string) => body.querySelector(`[data-testid="${testId}"]`) !== null;
     switch (route) {
+        case 'settings/pets':
+            return has('settings-pets-disabled') && content.includes(t('settingsPets.disabledTitle'));
+        case 'settings/plugins/webhooks':
+            return has('settings.plugins.webhooks.unavailable')
+                && content.includes(t('settingsPlugins.webhookAdministration.unavailableTitle'));
+        case 'settings/session/provider-limits':
+            return has('settings-session-provider-limits-unavailable')
+                && content.includes(t('settingsSessionPages.providerLimits.unavailableTitle'));
+        case 'settings/account/public-profile':
+            return has('settings-public-profile-unavailable');
+        case 'workflows/events':
+        case 'workflows/events/[eventKey]':
+            // The Demo has no live event feed: the owner draws its own paused state instead of a feed.
+            return has('workflow-events:pick:feed') && content.includes(t('workflows.events.paused'));
+        case 'settings/voice/conversations':
+            return has('settings-page-feature-gate-unavailable') && content.includes(t('settings.voiceAssistant'));
+        case 'session/[id]/log':
+            return has('session-log') && content.includes(t('sessionLog.title'));
+        case 'settings/connected-services/gateway':
+            return has('connected-service-gateway-unavailable') && content.includes(t('common.unavailable'));
         case 'direct/browse':
         case 'external/browse':
             return (has('external-sessions-browse-route-gate-unavailable')
@@ -523,6 +553,16 @@ async function renderRoute(file: string, load: (typeof routes)[number][1],
                     expect(content).toContain(t('common.demo.notInDemoReason'));
                     expect(content).toContain(t('common.demo.getHappier'));
                 }
+                if (routesRequiringDemoRefusal.has(key)) {
+                    // Demo refuses this read; the page presents the shared refusal, not its own failure.
+                    expect(
+                        content.includes(t('common.demo.notInDemo')) || content.includes(t('common.demo.notInDemoReason')),
+                        `Route body rendered: ${content.slice(0, 250) || '<blank>'}. Codes: ${
+                            Array.from(body?.querySelectorAll('[data-testid$="-details-code"]') ?? [])
+                                .map(element => element.textContent).join(' | ')}`,
+                    ).toBe(true);
+                    return null;
+                }
                 if (saved) {
                     expect(content, `Route body rendered: ${content || '<blank>'}`).toContain(saved.title);
                     expect(body?.querySelector(`[data-testid="${saved.control}"]`)).toBeTruthy();
@@ -536,7 +576,9 @@ async function renderRoute(file: string, load: (typeof routes)[number][1],
                         || rendersExpectedMissingRecord(key, navigation.params, body, content))),
                     `Route body rendered: ${content.slice(0, 350) || '<blank>'}. Controls: ${
                         Array.from(body?.querySelectorAll('[data-testid]') ?? [])
-                            .slice(0, 12).map(element => element.getAttribute('data-testid')).join(', ')}`,
+                            .slice(0, 12).map(element => element.getAttribute('data-testid')).join(', ')}. Codes: ${
+                        Array.from(body?.querySelectorAll('[data-testid$="-details-code"]') ?? [])
+                            .map(element => element.textContent).join(' | ')}`,
                 ).toBe(true);
                 return null;
             }, { timeout: 1000 });

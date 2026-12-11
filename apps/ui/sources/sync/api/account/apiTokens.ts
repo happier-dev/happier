@@ -2,6 +2,7 @@ import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PA
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { z } from 'zod/mini';
 
+import { demoUnavailableResult, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import {
     captureActiveServerAccountScopeLifetime,
@@ -127,6 +128,7 @@ async function requestCurrentAccountApiTokens<
             return effect === 'write' && issued ? outcomeUnknown() : unavailable();
         }
         if (!response.ok) {
+            if (isDemoUnavailable(body)) return demoUnavailableResult();
             const parsedError = AccountApiTokensServerErrorV1Schema.safeParse(body);
             if (!parsedError.success) return invalidResponse();
             return {

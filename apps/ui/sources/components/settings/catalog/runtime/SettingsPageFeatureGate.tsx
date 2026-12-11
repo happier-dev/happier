@@ -46,6 +46,7 @@ function GatedPage(props: Readonly<{ gate: SettingsPageGate; featureId: FeatureI
         ? t('settingsVoice.pages.conversations.agentFeatureRequired', { feature: tLoose(featureTitleKey) })
         : arm === 'unknown' ? tLoose('voice.readiness.server_feature_unknown') : tLoose('voice.readiness.server_feature_disabled');
     return <SurfaceStateCard
+        testID="settings-page-feature-gate-unavailable"
         kind="unavailable"
         accessibilitySemantics="alert"
         title={t('settings.voiceAssistant')}

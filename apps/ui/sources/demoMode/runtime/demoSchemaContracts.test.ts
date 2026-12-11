@@ -747,9 +747,10 @@ it('uses the canonical probes and rejects access to an unseeded machine', async 
     PluginMarketplaceCapabilityDataV1Schema.parse(marketplace?.ok ? marketplace.data : undefined);
     methods.add(RPC_METHODS.CAPABILITIES_DETECT);
     await rpc(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, {}, DaemonContributionRegistryProjectionDescribeResponseSchema);
-    for (const method of [RPC_METHODS.CAPABILITIES_DETECT, RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, 'demo.unknown']) {
+    for (const method of [RPC_METHODS.CAPABILITIES_DETECT, RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE]) {
         await expect(dispatchRpc(method, payload, { kind: 'machine', id: missingId })).rejects.toMatchObject({ code: 'demo_unavailable' });
     }
+    await expect(dispatchRpc('demo.unknown', payload, { kind: 'machine', id: missingId })).resolves.toMatchObject({ ok: false, errorCode: 'demo_unavailable' });
 });
 
 it('validates permission outcomes and the stale permission refusal', async () => {

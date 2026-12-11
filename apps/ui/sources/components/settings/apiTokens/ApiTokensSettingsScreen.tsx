@@ -9,10 +9,10 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { Icon } from '@/components/ui/icons/Icon';
+import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
-import { CenteredInfoTile } from '@/components/ui/lists/CenteredInfoTile';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -94,7 +94,6 @@ function ApiTokenListRetry(props: Readonly<{
     retryTestID: string;
     disabled: boolean;
 }>) {
-    const { theme } = useUnistyles();
     const styles = stylesheet;
     return (
         <ItemGroup>
@@ -106,10 +105,12 @@ function ApiTokenListRetry(props: Readonly<{
                 role="alert"
                 aria-live="assertive"
             >
-                <CenteredInfoTile
-                    icon={<Icon name="warning" size={30} color={theme.colors.state.danger.foreground} />}
+                <SurfaceStateCard
+                    kind="error"
+                    size="page"
                     title={t('settingsApiTokens.errors.listTitle')}
-                    description={t(resolveApiTokenOperationErrorMessageKey(props.error))}
+                    reason={t(resolveApiTokenOperationErrorMessageKey(props.error))}
+                    diagnosticCode={props.error}
                 />
                 <View style={styles.retryAction}>
                     <RoundButton

@@ -16,6 +16,7 @@ import { fetchAccountEncryptionCurrentness, AccountEncryptionCurrentnessReadines
 import { issuesApiTokenContentRoot, prepareApiTokenEncryptionAccess } from '@/sync/ops/account/prepareApiTokenEncryptionAccess';
 import { HappyError } from '@/utils/errors/errors';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import {
     createPrivateLabelClient as createCanonicalPrivateLabelClient,
@@ -49,6 +50,7 @@ export type ApiTokenSettingsErrorCode =
     | 'credential_authentication_evidence_unavailable'
     | 'outcome_unknown'
     | 'grant_incomplete'
+    | typeof DEMO_UNAVAILABLE
     | 'unavailable';
 
 export type ApiTokenSettingsExecute = ReturnType<typeof createDefaultActionExecutor>['execute'] & Partial<Readonly<{
@@ -230,6 +232,7 @@ function normalizeActionErrorCode(errorCode: unknown): ApiTokenSettingsErrorCode
         case 'credential_authentication_evidence_unavailable':
         case 'outcome_unknown':
         case 'grant_incomplete':
+        case DEMO_UNAVAILABLE:
         case 'unavailable':
             return code;
         case 'unsupported_action':

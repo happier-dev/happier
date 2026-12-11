@@ -142,8 +142,11 @@ it('starts Demo through its storage entry and serves a ready Home through the Ac
     const features = FeaturesResponseSchema.parse(await (await runtimeFetch('/v1/features')).json());
     expect(readServerEnabledBit(features, 'workflows')).toBe(true);
     expect(readServerEnabledBit(features, 'voice')).toBe(false);
-    await expect(runtimeFetch('/v1/unimplemented')).rejects.toMatchObject({ code: 'demo_unavailable' });
-    await expect(runtimeFetch('https://external.invalid/health')).rejects.toMatchObject({ code: 'demo_unavailable' });
+    for (const url of ['/v1/unimplemented', 'https://external.invalid/health']) {
+        const refusal = await runtimeFetch(url);
+        expect(refusal.ok).toBe(false);
+        expect(await refusal.json()).toMatchObject({ ok: false, errorCode: 'demo_unavailable' });
+    }
 
     const id = story.featuredSessionId;
     const session = () => storage.getState().sessions[id];
@@ -175,10 +178,11 @@ it('starts Demo through its storage entry and serves a ready Home through the Ac
     expect(status).toMatchObject({ ok: true, result: { readiness: {
         status: 'ready', machine: { machineId }, agent: { agentId: 'claude' },
     } } });
+    const refusal = { ok: false, errorCode: 'demo_unavailable' };
     await expect(machineRpcWithServerScope({ machineId, serverId: scope.serverId, method: 'demo.unknown', payload: {} }))
-        .rejects.toMatchObject({ code: 'demo_unavailable' });
-    await expect(apiSocket.machineRPC(machineId, 'demo.unknown', {})).rejects.toMatchObject({ code: 'demo_unavailable' });
-    await expect(apiSocket.sessionRPC(id, 'demo.unknown', {})).rejects.toMatchObject({ code: 'demo_unavailable' });
+        .resolves.toMatchObject(refusal);
+    await expect(apiSocket.machineRPC(machineId, 'demo.unknown', {})).resolves.toMatchObject(refusal);
+    await expect(apiSocket.sessionRPC(id, 'demo.unknown', {})).resolves.toMatchObject(refusal);
     await expect(machineLanguageIntelligenceApplyAction(machineId, {
         rootPath: '/repo', path: 'src/retry.ts', operation: { kind: 'rename', files: [{
             path: 'src/retry.ts', expectedHash: 'a'.repeat(64), edits: [{
@@ -262,7 +266,7 @@ it('starts Demo through its storage entry and serves a ready Home through the Ac
     expect(stopped.ok && getActionSpec(SESSION_TURN_CANCEL_ACTION_ID_V1).outputSchema?.safeParse(stopped.result).success).toBe(true);
     expect(timers.size).toBe(0);
     await expect(sessionRpcWithServerScope({ sessionId: id, serverId: scope.serverId, method: 'demo.unknown', payload: {} }))
-        .rejects.toMatchObject({ code: 'demo_unavailable' });
+        .resolves.toMatchObject({ ok: false, errorCode: 'demo_unavailable' });
 
     // A new browser document starts with no previous Session records or versions.
     const clearSessions = () => story.sessions.forEach(({ id }) => storage.getState().deleteSession(id));

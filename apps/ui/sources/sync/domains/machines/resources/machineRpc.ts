@@ -17,6 +17,7 @@ import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverSc
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { resolveMachineDaemonReadServerId } from '../useMachineDaemonReadTarget';
 import { projectMachineDaemonRpcFailure, type MachineDaemonRpcFailure } from '../machineDaemonRpcErrors';
+import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 
 export type MachineResourceKey = Readonly<{ machineId: string; serverId?: string | null; expectedAccountId?: string | null; daemonStateVersion?: number | null }>;
 export type MachineVitalsView = 'summary' | 'overview';
@@ -51,6 +52,7 @@ async function read<T>(input: MachineResourceKey & Readonly<{ signal?: AbortSign
         const raw = await request();
         if (input.signal?.aborted) return { ok: false, reason: 'request_failed' };
         if (isRpcMethodNotFoundResult(raw)) return { ok: false, reason: 'older_happier' };
+        if (isDemoUnavailable(raw)) return projectMachineDaemonRpcFailure(raw);
         const parsed = parse(raw);
         return parsed.success ? { ok: true, value: parsed.data } : { ok: false, reason: 'invalid_response' };
     } catch (error) {

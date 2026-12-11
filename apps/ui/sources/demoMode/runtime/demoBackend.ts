@@ -2,7 +2,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { DemoActionDispatch, DemoRpcDispatch, DemoRpcRequest } from '@/sync/runtime/demoDispatchSlots';
-import { demoUnavailableError, demoUnavailableResult } from '@/sync/runtime/demoUnavailable';
+import { demoUnavailableResult } from '@/sync/runtime/demoUnavailable';
 
 type ActionHandler = (
     input: unknown, context: Parameters<DemoActionDispatch>[2], options: Parameters<DemoActionDispatch>[3],
@@ -23,7 +23,7 @@ export function createDemoBackend(origin: string) {
     const dispatchRpc: DemoRpcDispatch = async (request) => {
         request.signal?.throwIfAborted();
         const handler = methods.get(request.method);
-        if (!handler) throw demoUnavailableError(request.method);
+        if (!handler) return demoUnavailableResult();
         request.onIssued?.();
         return handler(request);
     };
@@ -32,7 +32,7 @@ export function createDemoBackend(origin: string) {
         if (url.protocol === 'data:' || url.protocol === 'blob:') return globalThis.fetch(input, init);
         const handler = url.origin === origin ? paths.get(url.pathname) : undefined;
         if (handler) return handler(url, init, input);
-        throw demoUnavailableError(url.pathname);
+        return Response.json(demoUnavailableResult(), { status: 403 });
     };
 
     return {

@@ -42,11 +42,11 @@ export function ConnectedServiceGatewayPage(props: GatewayPageProps = {}) {
         key={connectionId.data} connectionId={connectionId.data}
         onDeleted={() => router.replace('/(app)/settings/connected-services')}
         onDuplicated={id => router.replace(buildConnectedServicesGatewayRoute({ connectionId: id }) as never)}
-    /> : <SurfaceStateCard kind="unavailable" title={t('common.unavailable')} />;
+    /> : <SurfaceStateCard testID="connected-service-gateway-unavailable" kind="unavailable" title={t('common.unavailable')} />;
     const contributionKey = props.contributionKey ?? first('contributionKey');
     const contributionIdentity = parseQualifiedPluginContributionKey(contributionKey);
     if (!contributionKey || !contributionIdentity) {
-        return <SurfaceStateCard kind="unavailable" title={t('common.unavailable')} />;
+        return <SurfaceStateCard testID="connected-service-gateway-unavailable" kind="unavailable" title={t('common.unavailable')} />;
     }
     const poolService = parseQualifiedPluginContributionKey(first('poolService'));
     const purpose = first('purpose');

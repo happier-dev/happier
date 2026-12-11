@@ -163,7 +163,7 @@ export function SessionLogScreen() {
     }
 
     return (
-        <ItemList presentation="grouped">
+        <ItemList presentation="grouped" testID="session-log">
             <ItemGroup title={t('sessionLog.title')}>
                 <Item
                     title={t('sessionLog.logPathTitle')}
