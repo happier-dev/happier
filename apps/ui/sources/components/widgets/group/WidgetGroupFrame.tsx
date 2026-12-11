@@ -178,18 +178,19 @@ function WidgetGroupBands(
   const dividerWidth = happierPageRowDividerWidth();
   const seam = (show: boolean) =>
     show ? { borderTopWidth: dividerWidth, borderTopColor: divider } : null;
-  const cell = (entry: WidgetGroupCell, index: number, side?: 0 | 1) => (
+  const cell = (entry: WidgetGroupCell, index: number, column?: { side: 0 | 1; singleChild: boolean }) => (
     <View
       key={entry.id}
       testID={`${props.testID}.cell.${entry.id}`}
       style={[
         styles.childCell,
+        !column || column.singleChild ? styles.stretchCell : null,
         // A card group insets every child from its edges; a plain group only from the vertical divider.
         props.card
           ? styles.cardCell
-          : side === 0
+          : column?.side === 0
             ? styles.leftCell
-            : side === 1
+            : column?.side === 1
               ? styles.rightCell
               : null,
         seam(index > 0),
@@ -197,7 +198,7 @@ function WidgetGroupBands(
     >
       {/* The group draws every divider: a child's loading rows add none of their own. */}
       <ItemLoadStateRowDividersContext.Provider value={false}>
-        {props.renderChild(entry.id, { wide: side === undefined && props.columns === 2 })}
+        {props.renderChild(entry.id, { wide: column === undefined && props.columns === 2 })}
       </ItemLoadStateRowDividersContext.Provider>
     </View>
   );
@@ -235,7 +236,9 @@ function WidgetGroupBands(
                       : null,
                   ]}
                 >
-                  {band.columns[side].map((entry, at) => cell(entry, at, side))}
+                  {band.columns[side].map((entry, at) =>
+                    cell(entry, at, { side, singleChild: band.columns[side].length === 1 }),
+                  )}
                   {band.slot === side ? (
                     <WidgetGroupEmptySlot
                       testID={`${props.testID}.slot`}
@@ -301,8 +304,9 @@ const styles = StyleSheet.create((theme) => ({
   // Both columns take the band's height, so a hole's slot fills the room beside the cell next to it.
   columns: { flexDirection: 'row', alignItems: 'stretch' },
   column: { flex: 1, minWidth: 0 },
-  // A column shorter than its band hands the extra height to its cells, so a card fills the room beside a taller neighbour.
-  childCell: { minWidth: 0, flexGrow: 1 },
+  // Stacked cells keep their content height as their neighbours read. A single cell can fill the band.
+  childCell: { minWidth: 0 },
+  stretchCell: { flexGrow: 1 },
   cardCell: { paddingHorizontal: CELL_INSET_PX, paddingTop: HAPPIER_WIDGET_GROUP_CARD_CELL_INSETS.topPx },
   leftCell: { paddingRight: CELL_INSET_PX },
   rightCell: { paddingLeft: CELL_INSET_PX },

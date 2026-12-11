@@ -10189,8 +10189,10 @@ group in the shared widget frame (no header row when untitled) and packs the
 children with `packWidgetGroupBands` (shorter-column packing; a full-width
 child takes its own band; a lone child fills its row in view mode and keeps
 its half beside an empty slot while customizing; one column on phones and at
-half width). The group draws ink dividers; children draw plain without their
-own hairline. On an untitled group, the child's Follow badge names the value
+half width). In a two-column band, stacked children keep their own content
+heights as their neighbors load. A single child can fill its column's height.
+The group draws the ink dividers. Each child draws plain without its own
+hairline. On an untitled group, the child's Follow badge names the value
 resolved for its first group-supplied field in declaration order, using the
 same labels as the group editor. If the label owner withholds the value or
 there is no usable label, the badge names the field. A named group replaces a
