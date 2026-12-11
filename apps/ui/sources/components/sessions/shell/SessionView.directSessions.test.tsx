@@ -877,6 +877,12 @@ installDisconnectedServerSocketBoundary((socket: Socket, serverUrl) => {
           '@happier-dev/protocol/sessions/control/sessionConfigOptionV1'
         );
         const request = SessionConfigOptionRequestSchema.parse(rpc.params);
+        // The receiving daemon publishes the chosen value into the Session's metadata before it acknowledges.
+        const { sync } = await import('@/sync/sync');
+        await sync.patchSessionMetadataWithRetry(request.sessionId, metadata => ({ ...metadata, acpConfigOptionOverridesV1: {
+          v: 1, updatedAt: Date.now(), overrides: { ...metadata.acpConfigOptionOverridesV1?.overrides,
+            [request.configId]: { updatedAt: Date.now(), value: request.valueId } },
+        } }));
         result = SessionConfigOptionWriteReceiptSchema.parse({ ...request, metadataVersion: 2 });
       } else if (method === RPC_METHODS.SESSION_AGENT_TRANSITION) {
         const request = SessionAgentTransitionRequestV1Schema.parse(rpc.params);
