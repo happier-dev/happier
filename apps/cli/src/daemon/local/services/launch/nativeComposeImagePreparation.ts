@@ -154,15 +154,37 @@ export function createNativeComposeImagePreparation(input: Readonly<{
     const acquiredReferences = new Map<string, string>();
     const ownedTag = (service: string, platform: string) => resolveNativeComposeDeploymentOwnedImageTag({
         environmentInstanceId: input.source.environmentInstanceId, deploymentId: input.source.deploymentId, service, platform });
+    const bareComposeSecretId = /^[a-zA-Z0-9._-]+$/u;
     const buildProjection = (model: Record<string, unknown>, services: ReturnType<typeof selectedServices>, platform?: string) => {
-        const sources = new Set(services.flatMap(({ definition }) => record(definition.build) && Array.isArray(definition.build.secrets)
-            ? definition.build.secrets.flatMap(secret => typeof secret === 'string' ? [secret]
-                : record(secret) && typeof secret.source === 'string' ? [secret.source] : []) : []));
+        const modelSecrets = record(model.secrets) ? model.secrets : undefined;
+        const projectedSecrets = new Map<string, { source: string; definition: unknown }>();
+        const registerSecret = (projectedId: string, source: string) => {
+            if (!modelSecrets || !Object.hasOwn(modelSecrets, source)) return refuse('native_compose_configuration_invalid');
+            const existing = projectedSecrets.get(projectedId);
+            if (existing && existing.source !== source) return refuse('native_compose_configuration_invalid');
+            if (!existing) projectedSecrets.set(projectedId, { source, definition: modelSecrets[source] });
+        };
+        const projectBuildSecrets = (secrets: readonly unknown[]) => secrets.map(secret => {
+            if (typeof secret === 'string') {
+                registerSecret(secret, secret);
+                return secret;
+            }
+            if (record(secret) && typeof secret.source === 'string') {
+                const source = secret.source;
+                const target = typeof secret.target === 'string' && bareComposeSecretId.test(secret.target) ? secret.target : undefined;
+                const projectedId = target ?? source;
+                registerSecret(projectedId, source);
+                return target && target !== source ? { ...secret, source: target } : secret;
+            }
+            return secret;
+        });
         return { name: input.projectName, services: Object.fromEntries(services.map(({ service, definition }) => [service, {
-            build: platform && record(definition.build) ? { ...definition.build,
-                tags: [...(Array.isArray(definition.build.tags) ? definition.build.tags : []), ownedTag(service, platform)] } : definition.build,
+            build: record(definition.build) ? { ...definition.build,
+                ...(Array.isArray(definition.build.secrets) ? { secrets: projectBuildSecrets(definition.build.secrets) } : {}),
+                ...(platform ? { tags: [...(Array.isArray(definition.build.tags) ? definition.build.tags : []), ownedTag(service, platform)] } : {}),
+            } : definition.build,
             ...(platform ? { image: ownedTag(service, platform) } : {}),
-        }])), ...(record(model.secrets) ? { secrets: Object.fromEntries(Object.entries(model.secrets).filter(([name]) => sources.has(name))) } : {}) };
+        }])), ...(modelSecrets ? { secrets: Object.fromEntries([...projectedSecrets].map(([name, { definition }]) => [name, definition])) } : {}) };
     };
     const readTargets = (stdout: string, services: ReturnType<typeof selectedServices>, platform: string, onlyPresent = false) => {
         const evaluated: unknown = JSON.parse(stdout);
