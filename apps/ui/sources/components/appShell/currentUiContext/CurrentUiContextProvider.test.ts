@@ -162,6 +162,16 @@ import { CurrentRouteLocationProvider } from '@/components/appShell/workspace/cu
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+// Keep cold transforms out of the phone journey's interaction budget. The
+// real shell still mounts these entries through its normal lazy boundaries.
+await Promise.all([
+    import('@/components/sessions/sideChat/SideChatHost'),
+    import('@/components/sessions/panes/SessionInPane'),
+    import('@/components/sessions/sideChat/SideChatSwitcher'),
+    import('@/components/sessions/sideChat/SideChatDraft'),
+    import('@/components/sessions/new/NewSessionScreen'),
+]);
+
 let currentUiHome: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
 let currentUiCredentials: AuthCredentials;
 
@@ -1419,6 +1429,12 @@ describe('CurrentUiContextProvider', () => {
         await act(async () => {
             expect([...nativeAppState.backListeners].reverse().some(handle => handle())).toBe(true);
         });
+        expect(readSheetGeometry()).toMatchObject({ height: height * 0.56, bottom: 80 });
+        expect(screen.findAllHostsByTestId('session-in-pane:session-b')).toHaveLength(1);
+        expect(focusLauncher).not.toHaveBeenCalled();
+        await act(async () => {
+            expect([...nativeAppState.backListeners].reverse().some(handle => handle())).toBe(true);
+        });
         expect(screen.findAllByTestId('side-chat-sheet')).toHaveLength(0);
         expect(screen.findAllByTestId('session-in-pane:session-b')).toHaveLength(0);
         expect(nativeAppState.backListeners.size).toBe(0);
@@ -1472,6 +1488,10 @@ describe('CurrentUiContextProvider', () => {
             expect(readSheet()).toMatchObject({ height: height * 0.56 });
             await act(async () => { await pressable('side-chat-sheet-grabber')?.props.onPress(); });
             expect(readSheet()).toMatchObject({ height: height * 0.74 });
+            await act(async () => {
+                expect([...nativeAppState.backListeners].reverse().some(handle => handle())).toBe(true);
+            });
+            expect(readSheet()).toMatchObject({ height: height * 0.56 });
         } finally {
             await act(async () => screen.unmount());
         }

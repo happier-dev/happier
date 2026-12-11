@@ -951,7 +951,7 @@ const SideChatPhoneFrame = React.memo(function SideChatPhoneFrame(props: React.P
         return { bottom, height: Math.min(height * (large || keyboard > 0 ? SHEET_LARGE : SHEET_MEDIUM),
             Math.max(0, height + safeAreaBottom - bottom)) };
     }, [bottomChrome, height, keyboardHeightLive, large, safeAreaBottom]);
-    return <NativeBackLayerBoundary active={!props.withdrawn} onRequestClose={props.onBack} forwardInputBack>
+    return <NativeBackLayerBoundary active={!props.withdrawn} onRequestClose={large ? () => changeDetent('medium') : props.onBack} forwardInputBack>
         <Animated.View style={[styles.sheet, geometry, props.withdrawn ? styles.withdrawn : null]} testID="side-chat-sheet">
             {/* Nondimming (OF-5): the page above stays visible and live while the sheet is up. */}
             <SideChatWindowSurface shape="sheet" focused>
