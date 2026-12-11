@@ -192,7 +192,7 @@ describe('dispatchCli unknown command', () => {
 
   it.each([
     ['--debug', 'hooks,mcp'],
-    ['--add-dir', 'src', 'tests'],
+    ['--add-dir', 'src', '-', 'tests'],
   ].map((args) => ({ args })))('keeps native option values in noninteractive argv $args', async ({ args }) => {
     await dispatch(args);
     expect(claudeArgs()).toEqual(args);

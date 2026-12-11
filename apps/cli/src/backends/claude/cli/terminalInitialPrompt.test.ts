@@ -53,7 +53,7 @@ describe('extractClaudeTerminalInitialPrompt', () => {
   });
 
   it('keeps native optional and variadic values out of the explicit first prompt', () => {
-    const args = ['--debug', 'hooks,mcp', '--add-dir', 'src', 'tests'];
+    const args = ['--debug', 'hooks,mcp', '--add-dir', 'src', '-', 'tests'];
 
     expect(extractClaudeTerminalInitialPrompt(args, 'Explain the layout')).toEqual({
       prompt: 'Explain the layout',
