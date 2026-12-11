@@ -2,7 +2,7 @@ import * as React from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { APP_SHELL_CONTENT_SHEET_TEST_ID } from './desktopChrome/desktopChromeMetrics';
 import { Platform, View, type ViewStyle } from 'react-native';
-import { HappierShellTitleRowContext } from '@happier-dev/plugin-ui/presentation';
+import { HappierShellTitleRowContext, resolveVerticalScrollEdgeMaskStyle } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { DesktopMainContentDragSurface } from '@/components/navigation/desktopWindowChrome/DesktopMainContentDragSurface';
 import { AtmosphereLayer } from '@/components/atmosphere/AtmosphereLayer';
@@ -40,8 +40,26 @@ const CONTENT_SHEET_WINDOW_INSET_PX = APP_SHELL_SHEET_INSET_PX;
  */
 const WEB_NO_STACKING_CONTEXT = Platform.OS === 'web' ? { zIndex: 'auto' as unknown as number } : null;
 
+/**
+ * The line between the rail and the open column (owner 2026-12-10): one pixel in the border role on the rail's
+ * trailing edge, faded out toward both ends so it reads as a seam, not a frame. Web and desktop only: on native the
+ * column's own plane already parts the two.
+ */
+const RAIL_COLUMN_DIVIDER_FADE_PX = 48;
+const RAIL_COLUMN_DIVIDER_MASK = resolveVerticalScrollEdgeMaskStyle(
+    { top: true, bottom: true, left: false, right: false }, { fadeSize: RAIL_COLUMN_DIVIDER_FADE_PX },
+);
+
 const stylesheet = StyleSheet.create((theme) => ({
     columnContent: { flex: 1, minHeight: 0, minWidth: 0 },
+    railColumnDivider: {
+        position: 'absolute',
+        top: 0,
+        bottom: 0,
+        right: 0,
+        width: 1,
+        backgroundColor: theme.colors.border.default,
+    },
     // Armed to hide: the rows step back so the capsule's sentence leads (lab D2).
     columnArmed: { opacity: 0.38 },
     releaseLayer: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
@@ -300,6 +318,8 @@ export function AppShellMaterialFrame(props: Readonly<{
                 flexShrink: 0,
             }]}>
                 {props.rail}
+                {columnShown && Platform.OS === 'web' ? <View testID="app-rail-column-divider" pointerEvents="none"
+                    style={[styles.railColumnDivider, RAIL_COLUMN_DIVIDER_MASK as ViewStyle]} /> : null}
             </AppShellMaterialPlane> : null}
             {props.column ? <AppShellMaterialPlane key="column" testID="navigation-sidebar" themeSurface={{ surface: 'sidebar', part: 'root', state: 'default' }} group="sidebar" color={appShellColumnPlaneColor(theme.colors)}
                 translucentColor={theme.colors.surface.selected} style={[appShellColumnSurface.column, {

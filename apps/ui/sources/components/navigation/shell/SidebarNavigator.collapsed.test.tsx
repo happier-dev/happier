@@ -269,13 +269,13 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     const { SidebarNavigator } = await import('./SidebarNavigator');
     let command: ReturnType<typeof useKeyboardCommand> | undefined;
     function CommandProbe() { command = useKeyboardCommand(); return null; }
-    const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><SidebarNavigator /><CommandProbe /></KeyboardShortcutProvider>);
+    const screen = await renderActionSidebar(<KeyboardShortcutProvider handlers={{}}><SidebarNavigator /><CommandProbe /></KeyboardShortcutProvider>);
     await act(async () => { expect(command?.('shell.column.toggle')).toBe(true); });
-    await vi.waitFor(() => expect(mockLocalSettingsStore.sidebarCollapsed).toBe(true));
-    expect(screen.findByTestId('navigation-sidebar')).toBeNull();
+    await waitForHomeGovernance(() => expect(mockLocalSettingsStore.sidebarCollapsed).toBe(true));
+    expect(columnPresented(screen.tree)).toBe(false);
     await act(async () => { expect(command?.('shell.column.toggle')).toBe(true); });
-    await vi.waitFor(() => expect(mockLocalSettingsStore.sidebarCollapsed).toBe(false));
-    expect(screen.findByTestId('navigation-sidebar')).not.toBeNull();
+    await waitForHomeGovernance(() => expect(mockLocalSettingsStore.sidebarCollapsed).toBe(false));
+    expect(columnPresented(screen.tree)).toBe(true);
   });
 
   it('resets the sidebar preference through the shared resize handle to its default', async () => {

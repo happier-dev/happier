@@ -19,6 +19,7 @@ import { t } from '@/text';
 import { WorkspaceLocalChromeContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
 
 import { APP_RAIL_AVATAR_SIZE_PX, APP_RAIL_ITEM_EDGES_PX, APP_RAIL_ITEM_SIZE_PX } from './appRailMetrics';
+import { useAppRailPopoverSide } from './appRailPopoverSide';
 
 const ACCOUNT_IDENTITY_PROFILE_KEYS = ['id', 'name', 'username', 'avatar', 'linkedProviders'] as const;
 
@@ -40,9 +41,10 @@ export const AppRailAccount = React.memo(function AppRailAccount(props: Readonly
         (state: ConnectionStatusTriggerState) => <AppRailAccountTrigger state={state} />,
         [],
     );
+    const side = useAppRailPopoverSide();
 
     return (
-        <ConnectionStatusControl variant="sidebar" popoverPlacement="right" renderTrigger={props.renderTrigger ?? renderTrigger} />
+        <ConnectionStatusControl variant="sidebar" popoverPlacement={side} renderTrigger={props.renderTrigger ?? renderTrigger} />
     );
 });
 
@@ -74,6 +76,7 @@ const AppRailAccountTrigger = React.memo(function AppRailAccountTrigger(props: R
 }>) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
+    const side = useAppRailPopoverSide();
     const materialColor = useHappierMaterialColorResolver();
     const { state } = props;
     const selectAccountIdentity = React.useCallback(
@@ -137,7 +140,7 @@ const AppRailAccountTrigger = React.memo(function AppRailAccountTrigger(props: R
                 <DeferredAnchoredTooltip hovered={hovered} focused={focused}
                     activationKey={`${hovered}`}
                     anchorRef={anchorRef}
-                    placement="right"
+                    placement={side}
                     label={tooltip}
                     testID="app-rail-account-tooltip"
                 />

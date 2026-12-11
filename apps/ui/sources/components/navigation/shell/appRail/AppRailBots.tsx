@@ -53,6 +53,7 @@ import type { SidebarFooterPopoverContentProps } from '../sidebarFooter/SidebarF
 import { SidebarFooterPopoverButton } from '../sidebarFooter/SidebarFooterPopoverButton';
 import { AppRailBadge } from './AppRailBadge';
 import { AppRailIcon } from './AppRailIcon';
+import { resolveAppRailFooterPopoverPlacement, useAppRailPopoverSide } from './appRailPopoverSide';
 import { AppRailSlot } from './AppRailSlot';
 import {
   APP_RAIL_ICON_GLYPH_SIZE_PX,
@@ -155,6 +156,7 @@ export const AppRailBots = React.memo(function AppRailBots(
   props: Readonly<{ entry: AppRailEntry }>,
 ) {
   const runtime = useOptionalBotsRosterRuntime();
+  const side = useAppRailPopoverSide();
   const needsYou = useBotsSummary().needsYou;
   const label =
     needsYou > 0
@@ -178,7 +180,7 @@ export const AppRailBots = React.memo(function AppRailBots(
         iconName={props.entry.icon}
         label={label}
         shortcutCommandId={props.entry.shortcut}
-        placement="right"
+        placement={resolveAppRailFooterPopoverPlacement(side)}
         anchorAlignVertical="start"
         buttonSizePx={APP_RAIL_ITEM_SIZE_PX}
         interactiveTargetEdgesPx={APP_RAIL_ITEM_EDGES_PX}
@@ -271,6 +273,7 @@ export const AppRailBotPin = React.memo(function AppRailBotPin(
   }>,
 ) {
   const reducedMotion = useReducedMotionPreference();
+  const side = useAppRailPopoverSide();
   const navigateToSession = useNavigateToSession();
   const pathname = useDestinationPathname();
   const { bot } = props;
@@ -321,7 +324,7 @@ export const AppRailBotPin = React.memo(function AppRailBotPin(
             else if (id === 'move-down' && props.nextBotSessionId) fireAndForget(reorder.move(props.nextBotSessionId, 'bottom'), { tag: 'AppRail.Bot.moveDown' });
             else actions.select(id);
           }}
-          placement="right" variant="slim" matchTriggerWidth={false}
+          placement={side} variant="slim" matchTriggerWidth={false}
           trigger={({ openMenu }) =>
         <IconButton
           testID={`app-rail:${bot.id}`}
@@ -330,7 +333,7 @@ export const AppRailBotPin = React.memo(function AppRailBotPin(
           interactiveTargetEdgesPx={APP_RAIL_ITEM_EDGES_PX}
           accessibilityLabel={label}
           tooltip={name}
-          tooltipPlacement="right"
+          tooltipPlacement={side}
           selected={active}
           onLongPress={openMenu}
           onContextMenu={event => {

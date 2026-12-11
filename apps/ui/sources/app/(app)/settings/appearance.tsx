@@ -7,6 +7,8 @@ import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { usePaneArrangement } from '@/components/appShell/panes/arrangement/usePaneArrangement';
 import { PaneArrangementPreview } from '@/components/settings/appearance/PaneArrangementPreview';
 import { useRightPanelPlacement } from '@/components/appShell/panes/arrangement/useRightPanelPlacement';
+import { NavigationPresentationPreview } from '@/components/settings/appearance/NavigationPresentationPreview';
+import { isNavigationPresentation, useNavigationPresentation } from '@/components/navigation/shell/appRail/navigationPresentation';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -98,6 +100,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
     const panelsSupported = Platform.OS === 'web' || deviceType === 'tablet';
     const { arrangement: paneArrangement, setArrangement: setPaneArrangement } = usePaneArrangement();
     const { placement: rightPanelPlacement, setPlacement: setRightPanelPlacement } = useRightPanelPlacement();
+    const { presentation: navigationPresentation, setPresentation: setNavigationPresentation } = useNavigationPresentation();
     const [avatarStyle, setAvatarStyle] = useSettingMutable('avatarStyle');
     const botFacesLayout = useSetting('botFacesLayout');
     const { setSetting } = useSettingActionFeedback();
@@ -482,6 +485,33 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                         rightElement={<Switch value={uiMultiPanePanelsEnabled} onValueChange={setUiMultiPanePanelsEnabled} />}
                         showChevron={false}
                     />
+                ) : null}
+                {/* Where the app's destinations stand (owner 2026-12-10): the desktop shell's choice; a phone keeps its tab bar. */}
+                {deviceType !== 'phone' ? (
+                    <SettingAnchor setting={APPEARANCE_SETTINGS.settings.navigationPresentation}>
+                        <Item
+                            title={t(APPEARANCE_SETTINGS.settings.navigationPresentation.titleKey)}
+                            subtitle={t('settingsAppearance.navigationPresentationDescription')}
+                            subtitleLines={0}
+                            accessoryLayout="stacked"
+                            showChevron={false}
+                            rightElement={
+                                <SelectionTiles
+                                    variant="visual"
+                                    tileSizing="fill"
+                                    accessibilityLabel={t(APPEARANCE_SETTINGS.settings.navigationPresentation.titleKey)}
+                                    testIdPrefix="settings-appearance-navigationPresentation"
+                                    value={navigationPresentation}
+                                    onChange={(next) => { if (isNavigationPresentation(next)) setNavigationPresentation(next); }}
+                                    options={[
+                                        { id: 'rail', title: t('settingsAppearance.navigationPresentationRail'), subtitle: t('settingsAppearance.navigationPresentationRailCaption'), preview: <NavigationPresentationPreview presentation="rail" /> },
+                                        { id: 'sidebarTop', title: t('settingsAppearance.navigationPresentationSidebarTop'), subtitle: t('settingsAppearance.navigationPresentationSidebarTopCaption'), preview: <NavigationPresentationPreview presentation="sidebarTop" /> },
+                                        { id: 'sidebarBottom', title: t('settingsAppearance.navigationPresentationSidebarBottom'), subtitle: t('settingsAppearance.navigationPresentationSidebarBottomCaption'), preview: <NavigationPresentationPreview presentation="sidebarBottom" /> },
+                                    ]}
+                                />
+                            }
+                        />
+                    </SettingAnchor>
                 ) : null}
                 {/* An arrangement only exists where panes sit side by side; a phone never shows it. */}
                 {panelsSupported && deviceType !== 'phone' ? (

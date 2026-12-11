@@ -119,6 +119,82 @@ export type ColumnLeadingRow = Readonly<{
     onPress: () => void;
 }>;
 
+/** The column rows' one height: the Sessions list's narrow row, at the person's text size. */
+export function useColumnRowHeight(): number {
+    const uiFontScale = useLocalSetting('uiFontScale');
+    const isTablet = useIsTablet();
+    const { width: windowWidth } = useWindowDimensions();
+    return resolveSessionListDensityViewState('narrow', {
+        isTablet,
+        platform: Platform.OS,
+        windowWidth,
+        uiFontScale,
+    }).rowHeight;
+}
+
+/**
+ * One navigation row in a column: a destination, a leading row or the navigation's own rows (`AppSidebarNavigation`).
+ * The column's row anatomy (quiet title, 14 px glyph, the sessions' selection shape) has this one owner.
+ */
+export const ColumnRow = React.memo(function ColumnRow(props: Readonly<{
+    testID: string;
+    /** The destination the row opens (modifier-click, middle click, context menu), or none. */
+    href: string | null;
+    title: string;
+    icon: IconName;
+    subtitle?: string;
+    rightElement?: React.ReactNode;
+    selected: boolean;
+    disabled?: boolean;
+    onPress?: () => void;
+    onLongPress?: () => void;
+    /** From `useColumnRowHeight`, read once by the rows' owner; measured here when omitted. */
+    rowHeight?: number;
+}>) {
+    const { theme } = useUnistyles();
+    const measuredRowHeight = useColumnRowHeight();
+    const rowHeight = props.rowHeight ?? measuredRowHeight;
+    // The carried card, Open in menu and composer chip name the row as it reads (a pinned board's own name).
+    return <WorkspaceDestinationRow href={props.href} entityTitle={props.title || undefined}><Item
+        testID={props.testID}
+        title={props.title}
+        titleLines={1}
+        quietTitle
+        subtitle={props.subtitle}
+        subtitleLines={1}
+        // `icon`, not `leftElement`: only `icon` is resized to the density's glyph scale.
+        icon={<Icon name={props.icon} color={theme.colors.text.secondary} />}
+        rightElement={props.rightElement}
+        density="compact"
+        showChevron={false}
+        showDivider={false}
+        // `style` lands last on the row CONTAINER, so it beats the density minimum and
+        // the Pressable hugs it exactly; `pressableStyle` would leave dead space.
+        style={props.subtitle ? { minHeight: rowHeight } : { height: rowHeight, minHeight: rowHeight }}
+        pressableStyle={ROW_FILL_SHAPE_STYLE}
+        disabled={props.disabled}
+        selected={props.selected}
+        onPress={props.onPress}
+        onLongPress={props.onLongPress}
+    /></WorkspaceDestinationRow>;
+});
+
+/** The column rows' group: the column's own plane and its sheet edge, where the session sheets start. */
+export function ColumnRowGroup(props: Readonly<{ children: React.ReactNode; style?: React.ComponentProps<typeof ItemGroup>['style'] }>) {
+    return (
+        <ItemGroup
+            style={props.style}
+            // Columns keep their own plane.
+            surface="none"
+            constrainToContentWidth={false}
+            // The column's sheet edge (the shared column frame), where the session sheets start.
+            containerStyle={sessionListStyles.groupSheetInset}
+        >
+            {props.children}
+        </ItemGroup>
+    );
+}
+
 /**
  * The destinations a column lists under its header (user ruling U1: "Browse external sessions" in the
  * Sessions column, a plugin page placed in any column). Rows, selection and activation come from the one
@@ -131,50 +207,26 @@ export const ColumnDestinationRows = React.memo(function ColumnDestinationRows(p
     universalSearchScope?: UniversalSearchScopeSeed;
     leadingRows?: readonly ColumnLeadingRow[];
 }>) {
-    const { theme } = useUnistyles();
     const styles = stylesheet;
-    const uiFontScale = useLocalSetting('uiFontScale');
-    const isTablet = useIsTablet();
-    const { width: windowWidth } = useWindowDimensions();
-    const { rowHeight } = resolveSessionListDensityViewState('narrow', {
-        isTablet,
-        platform: Platform.OS,
-        windowWidth,
-        uiFontScale,
-    });
-    const rowHeightStyle = React.useMemo(
-        () => ({ height: rowHeight, minHeight: rowHeight }),
-        [rowHeight],
-    );
+    const rowHeight = useColumnRowHeight();
     const { destinations, currentId, activate } = useColumnDestinations(props.column);
     const leadingRows = props.leadingRows ?? NO_LEADING_ROWS;
     if (destinations.length === 0 && leadingRows.length === 0) return null;
 
     return (
-        <ItemGroup
-            style={styles.column}
-            // Columns keep their own plane.
-            surface="none"
-            constrainToContentWidth={false}
-            // The column's sheet edge (the shared column frame), where the session sheets start.
-            containerStyle={sessionListStyles.groupSheetInset}
-        >
+        <ColumnRowGroup style={styles.column}>
             {leadingRows.map((row) => (
-                <WorkspaceDestinationRow key={row.id} href={row.href ?? null} entityTitle={row.title || undefined}><Item
+                <ColumnRow
+                    key={row.id}
+                    href={row.href ?? null}
                     testID={row.testID}
                     title={row.title}
-                    titleLines={1}
-                    quietTitle
-                    icon={<Icon name={row.icon} color={theme.colors.text.secondary} />}
+                    icon={row.icon}
                     rightElement={row.rightElement}
-                    density="compact"
-                    showChevron={false}
-                    showDivider={false}
-                    style={rowHeightStyle}
-                    pressableStyle={ROW_FILL_SHAPE_STYLE}
+                    rowHeight={rowHeight}
                     selected={row.selected}
                     onPress={row.onPress}
-                /></WorkspaceDestinationRow>
+                />
             ))}
             {destinations.map((destination) => {
                 const subtitle = destination.kind === 'plugin' && destination.availability === 'unavailable'
@@ -183,33 +235,24 @@ export const ColumnDestinationRows = React.memo(function ColumnDestinationRows(p
                         kind: 'pluginRuntime',
                     }).message
                     : undefined;
-                return <WorkspaceDestinationRow key={destination.id} entityTitle={destination.title || undefined}
-                        href={destination.activation === 'navigate' && destination.availability === 'available' ? destination.routePath : null}><Item
-                        testID={destinationRowTestId(destination)}
-                        title={destination.title}
-                        titleLines={1}
-                        quietTitle
-                        subtitle={subtitle}
-                        subtitleLines={1}
-                        // `icon`, not `leftElement`: only `icon` is resized to the density's glyph scale.
-                        icon={<Icon name={destination.icon} color={theme.colors.text.secondary} />}
-                        rightElement={destination.kind === 'plugin' && destination.badge ? (
-                            <CompactAppDestinationBadge destination={destination} />
-                        ) : undefined}
-                        density="compact"
-                        showChevron={false}
-                        showDivider={false}
-                        // `style` lands last on the row CONTAINER, so it beats the density minimum and
-                        // the Pressable hugs it exactly; `pressableStyle` would leave dead space.
-                        style={subtitle ? { minHeight: rowHeight } : rowHeightStyle}
-                        pressableStyle={ROW_FILL_SHAPE_STYLE}
-                        disabled={destination.availability !== 'available'}
-                        selected={destination.id === currentId}
-                        onPress={destination.availability === 'available'
-                            ? () => activate(destination, { searchScope: props.universalSearchScope })
-                            : undefined}
-                    /></WorkspaceDestinationRow>;
+                return <ColumnRow
+                    key={destination.id}
+                    href={destination.activation === 'navigate' && destination.availability === 'available' ? destination.routePath : null}
+                    testID={destinationRowTestId(destination)}
+                    title={destination.title}
+                    icon={destination.icon}
+                    subtitle={subtitle}
+                    rightElement={destination.kind === 'plugin' && destination.badge ? (
+                        <CompactAppDestinationBadge destination={destination} />
+                    ) : undefined}
+                    rowHeight={rowHeight}
+                    disabled={destination.availability !== 'available'}
+                    selected={destination.id === currentId}
+                    onPress={destination.availability === 'available'
+                        ? () => activate(destination, { searchScope: props.universalSearchScope })
+                        : undefined}
+                />;
             })}
-        </ItemGroup>
+        </ColumnRowGroup>
     );
 });

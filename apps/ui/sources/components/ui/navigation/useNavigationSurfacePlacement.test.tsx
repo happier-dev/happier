@@ -63,7 +63,8 @@ it('commits deliberate rail pin/order and page-tab choices without an Inbox appr
         let placed: boolean | undefined;
         await act(async () => { void hook.getCurrent().place({ orderedIds: ['insights', 'database'],
             placements: { insights: 'pinned', database: 'pinned' } }).then(result => { placed = result; }); });
-        await vi.waitFor(() => expect(placed).toBeDefined());
+        // The first settings Action loads its executor lazily (a cold module load of about 6 s on a loaded worker; 14 ms warm).
+        await vi.waitFor(() => expect(placed).toBeDefined(), { timeout: 15_000 });
         expect(Modal.confirm).not.toHaveBeenCalled();
         expect(account.artifacts.list()).toHaveLength(0);
         expect(placed).toBe(true);

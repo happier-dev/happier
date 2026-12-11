@@ -66,6 +66,7 @@ export const APPEARANCE_PAGE_SETTINGS = defineSettingsPage({
                 contentWidth: {},
                 editorTabs: {},
                 rightPanels: {},
+                navigationPresentation: {},
                 paneArrangement: {},
                 rightPanelPlacement: {},
                 settingsSidebar: {},

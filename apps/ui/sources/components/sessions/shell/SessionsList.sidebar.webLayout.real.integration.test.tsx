@@ -41,7 +41,7 @@ const leading = (botFacesLayout?: 'grid') => <>
         id: 'board', testID: 'pinned-board', title: 'Pinned board', icon: 'squares-four', selected: false, onPress: ignore,
     }]} />
     <HomeBotFacesRowView presentation="column" layout={botFacesLayout} visible names={['Build bot']} onOpenBot={ignore} onOpenRoster={ignore}
-        bots={Array.from({ length: 9 }, (_, index) => ({
+        bots={Array.from({ length: 13 }, (_, index) => ({
             key: `build-bot-${index}`, serverId: 'home', sessionId: `build-bot-${index}`,
             face: { seed: `build-bot-${index}`, face: null }, meaningfulActivityAt: 1, activity: 'needsYou',
         }))} />

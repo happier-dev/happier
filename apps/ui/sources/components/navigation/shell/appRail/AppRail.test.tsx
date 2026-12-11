@@ -168,8 +168,8 @@ describe('AppRail measured room', () => {
         const screen = await renderScreen(<InjectedAuthProvider credentials={null}><InboxSummaryProvider><AppRailSurface entries={all} activeId={null} onOpen={() => {}}
             preferences={pinAll(all)} renderFooter={(item) => <View testID={item.id} />} /></InboxSummaryProvider></InjectedAuthProvider>);
         await act(async () => {
-            // Layout is the OS boundary. The screenshot's rail has room for all eleven destinations.
-            screen.findByTestId('app-rail')?.props.onLayout?.(layout(810));
+            // Layout is the OS boundary. A tall rail has room for every destination, Deployments, Monitoring and Reviews included.
+            screen.findByTestId('app-rail')?.props.onLayout?.(layout(930));
             screen.findByTestId('app-rail-plugins')?.props.onLayout?.(layout(0));
         });
         expect(all.plugins.every((entry) => screen.findByTestId(`app-rail:${entry.id}`) !== null)).toBe(true);
@@ -194,7 +194,7 @@ describe('AppRail measured room', () => {
             for (const child of json.children ?? []) walk(child);
         };
         walk(screen.findByTestId('app-rail-destinations'));
-        expect(order.join(' ')).toBe(['sessions search inbox projects workflows', 'friends bots', 'boards artifacts',
+        expect(order.join(' ')).toBe(['sessions search inbox projects workflows', 'friends bots', 'deployments monitoring boards artifacts reviews',
             'plugins plugin:acme.channels:channels plugin:acme.inspector:inspector plugin:acme.triage:triage'].join(' | '));
     });
 

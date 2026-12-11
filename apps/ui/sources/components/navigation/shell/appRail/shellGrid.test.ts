@@ -14,6 +14,8 @@ import {
   APP_RAIL_PADDING_TOP_PX,
   APP_RAIL_WIDTH_PX,
   APP_SHELL_TITLE_STRIP_CONTROLS_START_PX,
+  APP_SHELL_TITLE_STRIP_LEADING,
+  APP_SHELL_TITLE_STRIP_LOGO_PX,
 } from './appRailMetrics';
 
 // The desktop shell grid (DESIGN.md "Spacing, shape, and alignment", owner 2026-11-10): one title row and
@@ -40,5 +42,19 @@ describe('the shell grid', () => {
     expect(firstGlyphLeftPx).toBe(
       APP_RAIL_WIDTH_PX + HAPPIER_COLLECTION_LIST_METRICS.contentInset,
     );
+  });
+
+  it("without the rail, starts the logo on the column's text edge and keeps the rail's spacing to the first glyph", () => {
+    const glyphInsetPx =
+      (DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX -
+        DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX) /
+      2;
+    const logoToGlyph = (leading: { logoStartPx: number; controlsStartPx: number }) =>
+      leading.controlsStartPx + glyphInsetPx - (leading.logoStartPx + APP_SHELL_TITLE_STRIP_LOGO_PX);
+    const { rail, column } = APP_SHELL_TITLE_STRIP_LEADING;
+    expect(rail.logoStartPx * 2 + APP_SHELL_TITLE_STRIP_LOGO_PX).toBe(APP_RAIL_WIDTH_PX);
+    expect(column.logoStartPx).toBe(HAPPIER_COLLECTION_LIST_METRICS.contentInset);
+    expect(logoToGlyph(column)).toBe(logoToGlyph(rail));
+    expect(logoToGlyph(column)).toBeGreaterThan(0);
   });
 });

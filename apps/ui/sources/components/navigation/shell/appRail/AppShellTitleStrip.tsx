@@ -24,7 +24,7 @@ import {
 import { useDesktopSidebarHistoryNavigationAvailability } from '../desktopChrome/useDesktopSidebarHistoryNavigationAvailability';
 import { useResolvedDesktopWindowControls } from '../desktopChrome/useResolvedDesktopWindowControls';
 import { SidebarCollapseIcon, SidebarExpandIcon } from '../SidebarIcons';
-import { APP_RAIL_WIDTH_PX, APP_SHELL_TITLE_STRIP_CONTROLS_START_PX, APP_SHELL_TITLE_STRIP_HEIGHT_PX } from './appRailMetrics';
+import { APP_SHELL_TITLE_STRIP_HEIGHT_PX, APP_SHELL_TITLE_STRIP_LEADING, APP_SHELL_TITLE_STRIP_LOGO_INSET_PX, APP_SHELL_TITLE_STRIP_LOGO_PX } from './appRailMetrics';
 import { usePaneArrangement, usePaneArrangementAvailable } from '@/components/appShell/panes/arrangement/usePaneArrangement';
 import { PANE_ACTION_RAIL_CANVAS_AXIS_FROM_END_PX } from '@/components/appShell/panes/PaneActionRailContext';
 import { VOICE_TOP_BAR_PILL_HEIGHT } from '@/components/voice/presence/voicePresenceAnatomy';
@@ -45,6 +45,8 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
  */
 export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: Readonly<{
     columnVisible: boolean;
+    /** False when the destinations are in the column (no rail): the logo and controls then follow the column's grid. */
+    railShown?: boolean;
     /** False where the open destination has no column to show or hide. */
     columnToggleAvailable: boolean;
     onToggleColumn: () => void;
@@ -115,21 +117,22 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
     const backLabel = t('common.previous');
     const forwardLabel = t('common.next');
     const toggleLabel = props.columnVisible ? t('common.collapse') : t('common.expand');
+    const leading = props.railShown === false ? 'column' : 'rail';
     return (
         <View {...dragProps} testID="app-shell-title-strip" dataSet={themeSurfaceDataSet('sidebar', 'header', 'default')}
             style={[styles.strip, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'sidebar', part: 'header' } : undefined)]} onLayout={onStripLayout}>
             <DesktopShellWindowControlsHost>{windowControls}</DesktopShellWindowControlsHost>
-            <View style={styles.logoSlot}>
+            <View style={leading === 'rail' ? styles.logoSlotRail : styles.logoSlotColumn}>
                 <HappierPressable
                     testID="app-shell-logo"
                     accessibilityRole="button"
                     accessibilityLabel={t('common.home')}
                     onPress={home}
                 >
-                    <HeaderLogo size={20} />
+                    <HeaderLogo size={APP_SHELL_TITLE_STRIP_LOGO_PX} inset={APP_SHELL_TITLE_STRIP_LOGO_INSET_PX} />
                 </HappierPressable>
             </View>
-            <View style={styles.controls} onLayout={onClusterLayout}>
+            <View style={[styles.controls, leading === 'rail' ? styles.controlsRail : styles.controlsColumn]} onLayout={onClusterLayout}>
                 <IconButton
                     testID="app-shell-back"
                     variant="plain"
@@ -245,6 +248,20 @@ const TITLE_STRIP_GAP_PX = 4;
  */
 const TITLE_STRIP_END_PADDING_PX = PANE_ACTION_RAIL_CANVAS_AXIS_FROM_END_PX - VOICE_TOP_BAR_PILL_HEIGHT / 2;
 
+function logoSlotStyle(leading: keyof typeof APP_SHELL_TITLE_STRIP_LEADING) {
+    return {
+        // The mark stands on the leading edge; its pressable box reaches half its inset past it.
+        paddingLeft: APP_SHELL_TITLE_STRIP_LEADING[leading].logoStartPx - APP_SHELL_TITLE_STRIP_LOGO_INSET_PX / 2,
+        alignItems: 'flex-start',
+        justifyContent: 'center',
+    } as const;
+}
+
+function controlsMarginLeft(leading: keyof typeof APP_SHELL_TITLE_STRIP_LEADING) {
+    const { logoStartPx, controlsStartPx } = APP_SHELL_TITLE_STRIP_LEADING[leading];
+    return controlsStartPx - (logoStartPx + APP_SHELL_TITLE_STRIP_LOGO_PX + APP_SHELL_TITLE_STRIP_LOGO_INSET_PX / 2) - TITLE_STRIP_GAP_PX;
+}
+
 const stylesheet = StyleSheet.create(() => ({
     strip: {
         backgroundColor: sidebarWrapperPaint().color,
@@ -256,19 +273,17 @@ const stylesheet = StyleSheet.create(() => ({
         paddingRight: TITLE_STRIP_END_PADDING_PX,
         gap: TITLE_STRIP_GAP_PX,
     },
-    // Centred over the rail, so the logo heads the rail's column of icons.
-    logoSlot: {
-        width: APP_RAIL_WIDTH_PX,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    // The first control's glyph stands on the column's text edge below it (the shell grid).
+    // Over the rail the logo heads the rail's icons; without it, the column's text edge (`APP_SHELL_TITLE_STRIP_LEADING`).
+    logoSlotRail: logoSlotStyle('rail'),
+    logoSlotColumn: logoSlotStyle('column'),
     controls: {
-        marginLeft: APP_SHELL_TITLE_STRIP_CONTROLS_START_PX - APP_RAIL_WIDTH_PX - TITLE_STRIP_GAP_PX,
         flexDirection: 'row',
         alignItems: 'center',
         gap: TITLE_STRIP_CONTROL_GAP_PX,
     },
+    // The first control's glyph stands on the shell grid.
+    controlsRail: { marginLeft: controlsMarginLeft('rail') },
+    controlsColumn: { marginLeft: controlsMarginLeft('column') },
     trailing: {
         marginLeft: 'auto',
         flexShrink: 1,

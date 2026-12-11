@@ -14,6 +14,7 @@ const LazySidebarMachinesPopoverContent = retryableLazy<React.ComponentProps<typ
 import { RAIL_POPOVER_ROSTER_MAX_HEIGHT_PX, RAIL_POPOVER_ROSTER_WIDTH_PX } from '../sidebarFooter/sidebarFooterLayout';
 import { AppRailBadge, AppRailMenuCount } from './AppRailBadge';
 import { AppRailIcon } from './AppRailIcon';
+import { resolveAppRailFooterPopoverPlacement, useAppRailPopoverSide } from './appRailPopoverSide';
 import { AppRailSlot } from './AppRailSlot';
 import { APP_RAIL_ICON_GLYPH_SIZE_PX, APP_RAIL_ITEM_EDGES_PX, APP_RAIL_ITEM_SIZE_PX } from './appRailMetrics';
 import { buildMachinesRailSeen, forgetRecoveredMachinesRailReasons, useMachinesRailSignal } from './useMachinesRailSignal';
@@ -32,6 +33,7 @@ export const AppRailMachines = React.memo(function AppRailMachines(props: Readon
     selected?: boolean;
 }>) {
     const rail = useMachinesRailSignal();
+    const side = useAppRailPopoverSide();
     const seen = useMachinesRailSeen(rail.fleet.accountScope);
     const scopeKey = rail.fleet.accountScope ? serverAccountScopeKeySuffix(rail.fleet.accountScope) : null;
     const title = t('settings.machines');
@@ -76,7 +78,7 @@ export const AppRailMachines = React.memo(function AppRailMachines(props: Readon
             iconName="desktop"
             renderIcon={renderIcon}
             label={label}
-            placement="right"
+            placement={resolveAppRailFooterPopoverPlacement(side)}
             buttonSizePx={APP_RAIL_ITEM_SIZE_PX}
             interactiveTargetEdgesPx={APP_RAIL_ITEM_EDGES_PX}
             iconSizePx={APP_RAIL_ICON_GLYPH_SIZE_PX}

@@ -6,6 +6,9 @@ import { getStorage, useActiveServerAccountScope, useLocalSetting } from '@/sync
 import { ResizableDockedPane, type ResizableDockedPaneCommitMeta } from '@/components/ui/panels/ResizableDockedPane';
 import { resolveFoldAlignedSidebarWidthPx, resolveSidebarDockMaxWidthPx, SIDEBAR_DEFAULT_WIDTH_PX, SIDEBAR_DOCK_MIN_WIDTH_PX } from './sidebarSizing';
 import { AppRail } from './appRail/AppRail';
+import { HappierColumnLeadContext, useHappierColumnOfferClaims, type HappierColumnOffer } from '@happier-dev/plugin-ui/presentation';
+import { AppSidebarNavigation, AppSidebarNavigationFoot, AppSidebarNavigationTop, createAppSidebarNavigationModelStore } from './appRail/AppSidebarNavigation';
+import { useNavigationPresentation } from './appRail/navigationPresentation';
 import { AppShellColumn } from './appRail/AppShellColumn';
 import { AppShellTitleStrip } from './appRail/AppShellTitleStrip';
 import { AppShellTitleMoreSlot } from './appShellTail';
@@ -71,12 +74,13 @@ const selectTitleStripNavigation = (workspace: WorkspaceNavigationContextValue |
 /** The strip's workspace tabs and history controls subscribe here, beside the route tree rather than above it. */
 function ShellTitleStrip(props: Readonly<{
     columnVisible: boolean;
+    railShown: boolean;
     columnToggleAvailable: boolean;
     onToggleColumn: () => void;
     catalog: readonly CompactAppDestination[];
 }>) {
     const navigation = useOptionalWorkspaceNavigation(useShallow(selectTitleStripNavigation));
-    return <AppShellTitleStrip columnVisible={props.columnVisible}
+    return <AppShellTitleStrip columnVisible={props.columnVisible} railShown={props.railShown}
         columnToggleAvailable={props.columnToggleAvailable} onToggleColumn={props.onToggleColumn}
         navigation={navigation ?? undefined}
         workspaceCatalog={navigation ? props.catalog : undefined}
@@ -215,6 +219,18 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     const sidebarCollapsed = useLocalSetting('sidebarCollapsed');
     const sidebarWidthPx = usePaneGeometry('sidebarWidthPx');
     const rightPanelPlacement = useLocalSetting('rightPanelPlacement');
+    // Where the destinations stand (owner 2026-12-10): on the rail, or in the column, which then always stands while
+    // shown, a full-page destination keeping the Sessions column under them.
+    const { presentation } = useNavigationPresentation();
+    const railShown = presentation === 'rail';
+    const [navigationModelStore] = React.useState(createAppSidebarNavigationModelStore);
+    // One scroll per column (owner 2026-12-10): the destination rows (`sidebarTop`) are offered to the open column, which
+    // draws them above its title so they scroll away; a column that cannot leaves them here, above it.
+    const [navigationRowsClaimed, claimNavigationRows] = useHappierColumnOfferClaims();
+    const navigationRowsOffer = React.useMemo<HappierColumnOffer<React.ReactNode> | null>(() => presentation === 'sidebarTop'
+        ? { value: <AppSidebarNavigationTop store={navigationModelStore} />, claim: claimNavigationRows } : null,
+    [claimNavigationRows, navigationModelStore, presentation]);
+    const navigationColumn = !railShown && column.kind === 'none' ? SESSIONS_COLUMN : column;
     const [dragSidebarWidthPx, setDragSidebarWidthPx] = React.useState<number | null>(null);
     const [sidebarCollapseArmed, setSidebarCollapseArmed] = React.useState(false);
     const [sidebarOvershootPx, setSidebarOvershootPx] = React.useState(0);
@@ -234,8 +250,8 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
 
     // The column shows when the open destination has one and the person has not hidden it; the rail
     // stays either way. Hidden chrome reserves no horizontal space.
-    const columnShown = showSidebar && !sidebarCollapsed && column.kind !== 'none';
-    const sessionsShown = columnShown && column.kind === 'builtin' && column.id === 'sessions';
+    const columnShown = showSidebar && !sidebarCollapsed && navigationColumn.kind !== 'none';
+    const sessionsShown = columnShown && navigationColumn.kind === 'builtin' && navigationColumn.id === 'sessions';
     // Retained from its first presentation until the shell itself goes (a phone layout has no column).
     const [sessionsRetained, setSessionsRetained] = React.useState(sessionsShown);
     if (sessionsShown && !sessionsRetained) setSessionsRetained(true);
@@ -243,14 +259,14 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     const sessionsMounted = sessionsShown || (sessionsRetained && showSidebar);
     const foldAlignedSidebarWidthPx = columnShown ? resolveFoldAlignedSidebarWidthPx({
         foldMetrics,
-        sidebarStartPx: horizontalSafeArea.left + APP_RAIL_WIDTH_PX,
+        sidebarStartPx: horizontalSafeArea.left + (railShown ? APP_RAIL_WIDTH_PX : 0),
     }) : null;
     const columnFocus = usePaneRegionFocusBoundary('navigation', columnShown);
     const sidebarWidth = React.useMemo(() => {
         if (!columnShown) return 0;
         return foldAlignedSidebarWidthPx ?? dragSidebarWidthPx ?? effectiveSidebarWidthPx;
     }, [columnShown, dragSidebarWidthPx, effectiveSidebarWidthPx, foldAlignedSidebarWidthPx]);
-    const shellLeftPx = showSidebar ? APP_RAIL_WIDTH_PX + sidebarWidth : 0;
+    const shellLeftPx = showSidebar ? (railShown ? APP_RAIL_WIDTH_PX : 0) + sidebarWidth : 0;
     const appShellState = React.useMemo<AppShellColumnState>(
         () => ({ present: showSidebar, columnVisible: columnShown }),
         [columnShown, showSidebar],
@@ -290,9 +306,9 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     const handleToggleColumn = React.useCallback(() => {
         fireAndForget(requestSetColumnVisible(sidebarCollapsed), { tag: 'SidebarNavigator.toggleColumn' });
     }, [sidebarCollapsed, requestSetColumnVisible]);
-    useKeyboardShortcutHandlers(React.useMemo(() => showSidebar && column.kind !== 'none'
+    useKeyboardShortcutHandlers(React.useMemo(() => showSidebar && navigationColumn.kind !== 'none'
         ? { 'shell.column.toggle': handleToggleColumn }
-        : {}, [column.kind, handleToggleColumn, showSidebar]));
+        : {}, [navigationColumn.kind, handleToggleColumn, showSidebar]));
 
     const columnLandmark = React.useMemo(() => ({ role: 'navigation' as const, label: t('settingsKeyboard.paneRegions.navigation') }), []);
     const columnContent = columnShown || sessionsMounted ? (
@@ -322,23 +338,32 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
                     ? { tabIndex: -1, onFocusCapture: columnFocus.onFocusCapture, onWheel: stopScrollEventPropagationOnWeb, onTouchMove: stopScrollEventPropagationOnWeb }
                     : {})}
             >
+                {/* Fixed slots in every presentation: the destinations above and below the open column come and go
+                    around it without remounting it. */}
+                {railShown ? null : <AppSidebarNavigation presentation={presentation} store={navigationModelStore}
+                    drawsTop={!navigationRowsClaimed} />}
                 <AppShellPeekCovered>
                     {/* Fixed slots: the retained Sessions column keeps its place while the other column comes and goes. */}
                     {sessionsMounted ? <RetainedActivity visible={sessionsShown}>
-                        <AppShellColumn column={SESSIONS_COLUMN} />
+                        <HappierColumnLeadContext.Provider value={sessionsShown ? navigationRowsOffer : null}>
+                            <AppShellColumn column={SESSIONS_COLUMN} />
+                        </HappierColumnLeadContext.Provider>
                     </RetainedActivity> : null}
-                    {columnShown && !sessionsShown ? <AppShellColumn column={column} /> : null}
+                    {columnShown && !sessionsShown ? <HappierColumnLeadContext.Provider value={navigationRowsOffer}>
+                        <AppShellColumn column={navigationColumn} />
+                    </HappierColumnLeadContext.Provider> : null}
                 </AppShellPeekCovered>
+                {railShown ? null : <AppSidebarNavigationFoot presentation={presentation} store={navigationModelStore} />}
             </View>
         </ResizableDockedPane>
     ) : null;
 
-    const columnToggleAvailable = column.kind !== 'none';
+    const columnToggleAvailable = navigationColumn.kind !== 'none';
     const titleStrip = React.useMemo(() => (showSidebar || workspaceActive ? (
-        <ShellTitleStrip key="title-strip" columnVisible={columnShown}
+        <ShellTitleStrip key="title-strip" columnVisible={columnShown} railShown={railShown}
             columnToggleAvailable={columnToggleAvailable} onToggleColumn={handleToggleColumn}
             catalog={catalog} />
-    ) : null), [catalog, columnShown, columnToggleAvailable, handleToggleColumn, showSidebar, workspaceActive]);
+    ) : null), [catalog, columnShown, columnToggleAvailable, handleToggleColumn, railShown, showSidebar, workspaceActive]);
 
     const columnResizeState = React.useMemo<SidebarColumnResizeState>(() => (
         foldAlignedSidebarWidthPx === null
@@ -346,23 +371,25 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
             : IDLE_COLUMN_RESIZE_STATE
     ), [dragSidebarWidthPx, foldAlignedSidebarWidthPx, sidebarCollapseArmed, sidebarOvershootPx]);
 
-    const rail = React.useMemo(() => (showSidebar ? <AppRail key="rail" /> : null), [showSidebar]);
+    const rail = React.useMemo(() => (showSidebar && railShown ? <AppRail key="rail" /> : null), [railShown, showSidebar]);
     const peekWidthPx = columnShown ? sidebarWidth : effectiveSidebarWidthPx;
-    const peek = React.useMemo(() => (showSidebar ? (
+    // Peeks open from the rail's icons; in the column the destinations swap the column itself.
+    const peekEnabled = showSidebar && railShown;
+    const peek = React.useMemo(() => (peekEnabled ? (
         <AppShellPeekLayer
             key="column-peek"
             widthPx={peekWidthPx}
             resolveColumn={resolvePeekColumn}
             renderColumn={renderPeekColumn}
         />
-    ) : null), [peekWidthPx, resolvePeekColumn, showSidebar]);
+    ) : null), [peekEnabled, peekWidthPx, resolvePeekColumn]);
 
-    const projectsColumnActive = columnShown && column.kind === 'builtin' && column.id === 'projects';
+    const projectsColumnActive = columnShown && navigationColumn.kind === 'builtin' && navigationColumn.id === 'projects';
     const peekCurrentId = column.kind === 'none' ? null : location.railEntryId;
     const nextSnapshot = React.useMemo<SidebarChromeSnapshot>(() => ({
         appShellState,
         projectsColumnActive,
-        peekEnabled: showSidebar,
+        peekEnabled,
         peekCurrentId,
         columnShown,
         leftOffsetPx: shellLeftPx,
@@ -382,6 +409,7 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
         columnShown,
         peek,
         peekCurrentId,
+        peekEnabled,
         projectsColumnActive,
         rail,
         rightPanelPlacement,
@@ -395,11 +423,11 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
         columnActionRef.current = {
             present: showSidebar,
             visible: columnShown,
-            available: column.kind !== 'none',
+            available: navigationColumn.kind !== 'none',
             setVisible: onSetColumnVisible,
         };
         chromeStore.setSnapshot(nextSnapshot);
-    }, [chromeStore, column.kind, columnActionRef, columnShown, nextSnapshot, onSetColumnVisible, showSidebar]);
+    }, [chromeStore, navigationColumn.kind, columnActionRef, columnShown, nextSnapshot, onSetColumnVisible, showSidebar]);
 
     React.useLayoutEffect(() => () => {
         columnActionRef.current = {

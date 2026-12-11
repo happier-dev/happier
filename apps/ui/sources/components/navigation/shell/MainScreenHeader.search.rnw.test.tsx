@@ -1,0 +1,55 @@
+/** @vitest-environment jsdom */
+import * as React from 'react';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { describe, expect, it, vi } from 'vitest';
+
+// The field is a real RNW text input, so web key delivery to the disclosure is exercised.
+vi.mock('react-native', () => vi.importActual<typeof import('react-native-web')>('react-native-web'));
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+
+const { useMainScreenSearch } = await import('./MainScreenHeader');
+const { CompactSearchField } = await import('@/components/ui/forms/CompactSearchField');
+
+function SessionsSearch() {
+    const [value, setValue] = React.useState('');
+    const search = { value, onChangeText: setValue, placeholder: 'Search sessions...', testID: 'sessions-search' };
+    const disclosure = useMainScreenSearch(search);
+    return (
+        <>
+            <button data-testid="toggle" onClick={disclosure.toggle}>Search</button>
+            {disclosure.open ? (
+                <CompactSearchField testID={search.testID} value={value} onChangeText={setValue} placeholder={search.placeholder}
+                    autoFocus={disclosure.focusOnOpen} onKeyPress={disclosure.onKeyPress} />
+            ) : null}
+        </>
+    );
+}
+
+function typeInto(input: HTMLInputElement, text: string) {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    setter.call(input, text);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+describe('a main screen search on web', () => {
+    it('Escape in the field with a query clears it and folds the field away', async () => {
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        try {
+            await act(async () => root.render(<SessionsSearch />));
+            await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="toggle"]')!.click());
+            const input = container.querySelector<HTMLInputElement>('input')!;
+            expect(input).not.toBeNull();
+            await act(async () => typeInto(input, '/'));
+            expect(container.querySelector<HTMLInputElement>('input')!.value).toBe('/');
+            input.focus();
+            await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+            expect(container.querySelector('input')).toBeNull();
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
+});

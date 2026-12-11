@@ -157,15 +157,21 @@ vi.mock('@/activity/adapters/desktop/runtime/isDesktopActivityOverlayWindowConte
     isDesktopActivityOverlayWindowContext: () => false,
 }));
 
-vi.mock('@/utils/platform/desktopHost', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@/utils/platform/desktopHost')>()),
-    isDesktopHost: () => hoistedState.isDesktopHost,
-}));
+vi.mock('@/utils/platform/desktopHost', async (importOriginal) => {
+    const host = await importOriginal<typeof import('@/utils/platform/desktopHost')>();
+    return {
+        ...host,
+        isDesktopHost: () => hoistedState.isDesktopHost,
+        invokeDesktopHost: (command: string, args?: Parameters<typeof host.invokeDesktopHost>[1]) =>
+            command === 'desktop_get_window_chrome_policy'
+                ? hoistedState.getDesktopWindowChromePolicy()
+                : host.invokeDesktopHost(command, args),
+    };
+});
 
 vi.mock('@/utils/platform/desktopWindowBridge', async (importOriginal) => ({
     // Policy interpretation stays real; only the native window bridge is replaced.
     ...(await importOriginal<typeof import('@/utils/platform/desktopWindowBridge')>()),
-    getDesktopWindowChromePolicy: () => hoistedState.getDesktopWindowChromePolicy(),
     getDesktopWindowState: () => hoistedState.getDesktopWindowState(),
     listenDesktopWindowState: (handler: (state: DesktopWindowState) => void) =>
         hoistedState.listenDesktopWindowState(handler),
@@ -454,8 +460,73 @@ describe('SidebarNavigator real sidebar render stability', () => {
         expect(list().props).toMatchObject({ mount: mounted[0], scrollTop: 240 });
     });
 
+    // Navigation placement (owner 2026-12-10): the rail, rows atop the column and icons at its foot draw one model.
+    it('draws one set of destinations, open entry and Inbox signal in every navigation placement, keeping the Sessions column', async () => {
+        const noop = () => {};
+        const inactive: import('@/components/appShell/workspace/WorkspaceNavigationContext').WorkspaceNavigationContextValue = {
+            active: false, state: createWorkspaceState({ id: 'tab', target: { kind: 'newTab', params: {} }, pinned: false, preview: true }),
+            canGoBack: false, canGoForward: false, openHref: () => false, activateTab: noop, closeTab: noop, closeTabs: noop,
+            dispatch: noop, navigationForTab: () => ({ push: noop, replace: noop, back: noop }), registerBackStep: () => noop,
+            back: noop, forward: noop,
+        };
+        const render = (pathname: string) => <AppPaneProvider><MainAppTabStateProvider>
+            <WorkspaceNavigationProvider value={inactive} routePathname={pathname}><SidebarNavigator /></WorkspaceNavigationProvider>
+        </MainAppTabStateProvider></AppPaneProvider>;
+        const screen = await renderScreen(render('/'));
+        const sessions = () => screen.tree.root.findAll(node => node.type === 'MainView').map(node => node.props.mount);
+        const list = () => screen.findByTestId('main-view')!;
+        const mounted = sessions();
+        expect(mounted).toHaveLength(1);
+        await act(async () => { list().props.onScroll(240); });
+
+        const place = async (navigationPresentation: 'rail' | 'sidebarTop' | 'sidebarBottom') => {
+            await act(async () => storage.setState(state => ({
+                localSettings: { ...state.localSettings, navigationPresentation },
+            })));
+        };
+        // Each placement's destinations, read from the drawn controls: id, open, and whether the Inbox shows its signal.
+        const read = (rootTestId: string, prefix: string) => {
+            const root = screen.findHostByTestId(rootTestId);
+            if (!root) return null;
+            const hosts = root.findAll(node => typeof node.type === 'string' && typeof node.props.testID === 'string'
+                && node.props.testID.startsWith(prefix));
+            const ids = new Set(hosts.map(node => node.props.testID.slice(prefix.length) as string));
+            const destinations = [...ids].filter(id => !/-(surface|icon|badge|face)$|\.order-menu$|^bot:/.test(id));
+            // The open destination's control (the rail's button, the column's row) is the one drawn selected.
+            const open = destinations.filter(id => root.findAll(node => node.props?.testID === prefix + id
+                && node.props?.selected === true).length > 0);
+            return { destinations, open, inboxSignal: ids.has('inbox-badge') };
+        };
+
+        await screen.update(render('/inbox'));
+        const rail = read('app-rail-destinations', 'app-rail:');
+        expect(rail?.destinations).toEqual(expect.arrayContaining(['sessions', 'inbox']));
+        expect(rail?.open).toEqual(['inbox']);
+        expect(rail?.inboxSignal).toBe(true);
+
+        await place('sidebarTop');
+        expect(screen.findHostByTestId('app-rail')).toBeNull();
+        expect(read('app-sidebar-nav', 'app-sidebar-nav:')).toEqual(rail);
+        // The open destination has no column of its own, so the column keeps Sessions under the rows.
+        expect(sessions()).toEqual(mounted);
+        expect(list().props).toMatchObject({ mount: mounted[0], scrollTop: 240 });
+
+        await place('sidebarBottom');
+        expect(screen.findHostByTestId('app-sidebar-nav')).toBeNull();
+        const foot = read('app-sidebar-nav-foot', 'app-rail:');
+        expect(foot && { ...foot, destinations: foot.destinations.filter(id => rail!.destinations.includes(id)) }).toEqual(rail);
+        expect(sessions()).toEqual(mounted);
+
+        await place('rail');
+        expect(read('app-rail-destinations', 'app-rail:')).toEqual(rail);
+        await screen.update(render('/'));
+        expect(sessions()).toEqual(mounted);
+        expect(list().props).toMatchObject({ mount: mounted[0], scrollTop: 240 });
+    });
+
     it('starts Tauri dragging from the main content titlebar strip without blocking interactive targets', async () => {
         hoistedState.isDesktopHost = true;
+        hoistedState.getDesktopWindowChromePolicy.mockResolvedValue({ strategy: 'custom-controls' });
         const documentListenerSpy = installDocumentEventListenerSpy();
         try {
             const screen = await renderScreen(<AppPaneProvider><SidebarNavigator /></AppPaneProvider>);
@@ -467,11 +538,13 @@ describe('SidebarNavigator real sidebar render stability', () => {
             const flattenedStyle = flattenStyle(dragSurface?.props.style);
             expect(flattenedStyle.flex).toBe(1);
 
+            const leftOffsetPx = screen.findByType(AppShellMaterialFrame)?.props.leftOffsetPx;
+            expect(leftOffsetPx).toBeGreaterThan(0);
             const mouseDownListener = resolveMainContentMouseDownListener(documentListenerSpy.records);
             const preventDefault = vi.fn();
             mouseDownListener({
                 buttons: 1,
-                clientX: 377,
+                clientX: leftOffsetPx + 1,
                 clientY: 40,
                 preventDefault,
                 target: { closest: vi.fn(() => null) },
@@ -482,14 +555,14 @@ describe('SidebarNavigator real sidebar render stability', () => {
 
             mouseDownListener({
                 buttons: 1,
-                clientX: 375,
+                clientX: leftOffsetPx - 1,
                 clientY: 40,
                 preventDefault: vi.fn(),
                 target: { closest: vi.fn(() => null) },
             } as unknown as MouseEvent);
             mouseDownListener({
                 buttons: 1,
-                clientX: 377,
+                clientX: leftOffsetPx + 1,
                 clientY: 40,
                 preventDefault: vi.fn(),
                 target: { closest: vi.fn(() => ({})) },

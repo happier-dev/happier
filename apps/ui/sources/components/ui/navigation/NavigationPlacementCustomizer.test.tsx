@@ -80,7 +80,9 @@ it('opens selection customization from overflow and persists one list edit witho
         });
         try {
             await act(async () => { await editor.findHostByTestId('navigation-placement-customizer.placement:copy:overflow')!.props.onPress(); });
-            await vi.waitFor(() => expect(storage.getState().localSettings.navigationSurfacePlacementsV1.selectionBars?.transcript?.placements.copy).toBe('overflow'));
+            // The first settings Action loads its executor lazily (a cold module load of seconds on a loaded worker).
+            await vi.waitFor(() => expect(storage.getState().localSettings.navigationSurfacePlacementsV1.selectionBars?.transcript?.placements.copy).toBe('overflow'),
+                { timeout: 15_000 });
             expect(publications).toBe(1);
             expect(storage.getState().localSettings.navigationSurfacePlacementsV1.selectionBars?.inbox).toEqual(other);
             // No verb on a selection bar can be hidden, so the bar's rows offer only its two places.

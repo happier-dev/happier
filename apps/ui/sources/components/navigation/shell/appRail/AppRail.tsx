@@ -63,6 +63,9 @@ import {
 } from './appRailModel';
 import { useAppShellLocation } from './useAppShellLocation';
 import { AppRailArrivals, useAppRailArrivals } from './AppRailArrivals';
+import { resolveAppRailFooterPopoverPlacement, useAppRailPopoverSide } from './appRailPopoverSide';
+import { ColumnRow } from '@/components/appShell/destinations/ColumnDestinationRows';
+import { TabBadge } from '@/components/ui/navigation/tabBadge/TabBadge';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { usePluginAccountAvailabilityDemand } from '@/sync/domains/plugins/availability/projection';
 import { useSessionListRailOrganizationAction } from '@/components/sessions/shell/useSessionListRailOrganizationAction';
@@ -72,7 +75,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { usePaneRegionFocusBoundary } from '@/components/appShell/panes/paneRegion';
 
 /** The top of the rail: destinations and, right under the Bots entry, the rail-pinned Bots. */
-type AppRailTopItem =
+export type AppRailTopItem =
     | AppRailPlacementItem
     | Readonly<{ kind: 'botPin'; id: string; group: 'app'; bot: AppRailBotSlot }>;
 
@@ -85,7 +88,7 @@ const APP_RAIL_BAND_TITLE_KEYS = {
 } as const satisfies Record<AppRailBand, TranslationKeyNoParams>;
 
 /** The band an item stands in (owner Q8): a hairline between bands on the rail, a name in its customizer. */
-function appRailItemBand(item: AppRailTopItem): AppRailBand {
+export function appRailItemBand(item: AppRailTopItem): AppRailBand {
     if (item.kind === 'botPin') return 'together';
     return item.kind === 'destination' ? resolveAppRailBand(item.entry) : 'account';
 }
@@ -106,13 +109,12 @@ const renderUsage = (content: SidebarFooterPopoverContentProps) => (
 );
 
 /**
- * The app's rail (lab `xrail-R1`): every destination as an icon, the open one filled. The app's own
- * destinations come first, then Plugins and the plugin destinations that asked for the navigation;
- * those that do not fit go into "More". At the bottom: Usage and Machines (with hover previews), Updates
- * while one exists, Settings and the person, whose Home/account popover opens from the avatar.
+ * The one navigation model every presentation draws (owner 2026-12-10): the rail's entries, the open entry, the
+ * person's placements, arrivals and the one way to open an entry. The rail (`AppRail`) and the navigation column's
+ * presentations (`AppSidebarNavigation`) each mount it once; none of them decides a list, a badge or an active
+ * entry of its own.
  */
-export const AppRail = React.memo(function AppRail() {
-    const focusBoundary = usePaneRegionFocusBoundary('rail', true);
+export function useAppRailModel() {
     const { catalog, location } = useAppShellLocation();
     const botHomes = useAppRailBotHomes();
     const botHomeIds = React.useMemo(() => botHomes.map(home => home.serverId), [botHomes]);
@@ -167,10 +169,26 @@ export const AppRail = React.memo(function AppRail() {
                 props: { surfaceId: 'appRail', items: banded, testID: 'app-rail-customizer' } });
         }), { tag: 'AppRail.customize' });
     }, [items]);
+    return React.useMemo(() => ({
+        entries, activeId, open, preferences, items, waitingForPlacement, customize, scope, arrived, arrivalTitles,
+    }), [activeId, arrivalTitles, arrived, customize, entries, items, open, preferences, scope, waitingForPlacement]);
+}
+
+export type AppRailModel = ReturnType<typeof useAppRailModel>;
+
+/**
+ * The app's rail (lab `xrail-R1`): every destination as an icon, the open one filled. The app's own
+ * destinations come first, then Plugins and the plugin destinations that asked for the navigation;
+ * those that do not fit go into "More". At the bottom: Usage and Machines (with hover previews), Updates
+ * while one exists, Settings and the person, whose Home/account popover opens from the avatar.
+ */
+export const AppRail = React.memo(function AppRail() {
+    const focusBoundary = usePaneRegionFocusBoundary('rail', true);
+    const model = useAppRailModel();
     return <>
-        <AppRailSurface entries={entries} activeId={activeId} onOpen={open} preferences={preferences}
-            placementItems={items} waitingForPlacement={waitingForPlacement} onCustomize={customize} focusBoundary={focusBoundary} />
-        <AppRailArrivals scope={scope} arrived={arrived} preferences={preferences} titles={arrivalTitles} />
+        <AppRailSurface entries={model.entries} activeId={model.activeId} onOpen={model.open} preferences={model.preferences}
+            placementItems={model.items} waitingForPlacement={model.waitingForPlacement} onCustomize={model.customize} focusBoundary={focusBoundary} />
+        <AppRailArrivals scope={model.scope} arrived={model.arrived} preferences={model.preferences} titles={model.arrivalTitles} />
     </>;
 });
 
@@ -197,19 +215,7 @@ export const AppRailSurface = React.memo(function AppRailSurface(props: Readonly
     const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const { entries, activeId, onOpen: open } = props;
     const railRef = useVerticalRailNavigation(props.focusBoundary?.ref);
-    const botNeighbors = React.useMemo(() => {
-        const byHome = new Map<string, AppRailBotSlot[]>();
-        for (const bot of entries.bots) {
-            const siblings = byHome.get(bot.serverId);
-            if (siblings) siblings.push(bot);
-            else byHome.set(bot.serverId, [bot]);
-        }
-        const neighbors = new Map<string, { previous?: string; next?: string }>();
-        for (const bots of byHome.values()) bots.forEach((bot, index) => neighbors.set(bot.id, {
-            previous: bots[index - 1]?.sessionId, next: bots[index + 1]?.sessionId,
-        }));
-        return neighbors;
-    }, [entries.bots]);
+    const botNeighbors = useAppRailBotNeighbors(entries.bots);
 
     const [availableHeight, setAvailableHeight] = React.useState<number | null>(null);
     const onRailLayout = React.useCallback((event: LayoutChangeEvent) => {
@@ -219,46 +225,10 @@ export const AppRailSurface = React.memo(function AppRailSurface(props: Readonly
     const { placementItems, updatesVisible, arrived } = props;
     const items = React.useMemo(() => placementItems ?? buildAppRailPlacementItems(entries, updatesVisible === true, arrived),
         [placementItems, entries, arrived, updatesVisible]);
-    const { fitted, shownTop, shownBottom, overflow, overflowBotSlots, overflowBots } = React.useMemo(() => {
-        const placements = resolveNavigationPlacements(items, props.preferences);
-        // Bots pinned to the rail stand right under the one Bots entry, in the person's order (60s3). A pin
-        // is its own explicit placement: when the Bots entry is in overflow or hidden, the pins close the top.
-        const botPins = entries.bots.map((bot): AppRailTopItem => ({ kind: 'botPin', id: bot.id, group: 'app', bot }));
-        const isBotsEntry = (item: AppRailPlacementItem) => item.kind === 'destination' && item.entry.activation === 'botsRoster';
-        const topItems = placements.pinned.filter(item => item.group !== 'account');
-        const top: AppRailTopItem[] = [
-            ...topItems.flatMap((item): AppRailTopItem[] => isBotsEntry(item) ? [item, ...botPins] : [item]),
-            ...(topItems.some(isBotsEntry) ? [] : botPins),
-        ];
-        const bottom = placements.pinned.filter(item => item.group === 'account');
-        // The anchored footer has priority when space is short. Measuring it in the first top band avoids
-        // counting a divider between the footer and the top: only top bands divide.
-        const firstBand = top[0] ? appRailItemBand(top[0]) : 'work';
-        const nextFitted = resolveNavigationOverflow([
-            ...bottom.map(item => ({ id: item.id, group: firstBand })),
-            ...top.map(item => ({ id: item.id, group: appRailItemBand(item) })),
-        ], placements.overflow.map(item => ({ id: item.id, group: appRailItemBand(item) })), {
-            availableSize: availableHeight, itemSize: APP_RAIL_ITEM_SLOT_PX, separatorSize: RAIL_SEPARATOR_SIZE_PX,
-        });
-        const shownIds = new Set(nextFitted.shown.map(item => item.id));
-        const overflowIds = new Set(nextFitted.overflow.map(item => item.id));
-        const nextOverflowBotSlots = entries.bots.filter(bot => overflowIds.has(bot.id));
-        return {
-            fitted: nextFitted,
-            shownTop: top.filter(item => shownIds.has(item.id)),
-            shownBottom: bottom.filter(item => shownIds.has(item.id)),
-            overflow: placements.ordered.filter(item => overflowIds.has(item.id)),
-            // A measured overflow keeps every rail-pinned Bot reachable in More.
-            overflowBotSlots: nextOverflowBotSlots,
-            overflowBots: nextOverflowBotSlots.filter((bot): bot is AppRailBotEntry => bot.session !== null),
-        };
-    }, [availableHeight, entries.bots, items, props.preferences]);
-    // Pins already there when the rail mounts stand still; only a newly accepted pin lands.
-    const seenBotIdsRef = React.useRef<ReadonlySet<string> | null>(null);
-    const seenBotIds = seenBotIdsRef.current;
-    React.useEffect(() => {
-        seenBotIdsRef.current = new Set([...(seenBotIdsRef.current ?? []), ...entries.bots.map(bot => bot.id)]);
-    }, [entries.bots]);
+    const { fitted, shownTop, shownBottom, overflow, overflowBotSlots, overflowBots } = useAppRailPlacement(entries, items, props.preferences, {
+        availableSize: availableHeight, itemSize: APP_RAIL_ITEM_SLOT_PX, separatorSize: RAIL_SEPARATOR_SIZE_PX,
+    });
+    const seenBotIds = useSeenAppRailBotIds(entries.bots);
     const defaultRenderFooter = React.useCallback((item: AppRailPlacementItem, trigger?: SidebarFooterPopoverTrigger) => (
         <AppRailFooterItem item={item} renderTrigger={trigger} activeId={activeId} onOpen={open} />
     ), [activeId, open]);
@@ -308,14 +278,86 @@ export const AppRailSurface = React.memo(function AppRailSurface(props: Readonly
     </AppRailHoverScope>);
 });
 
-const AppRailItem = React.memo(function AppRailItem(props: Readonly<{
+/** Each rail-pinned Bot's neighbours within its Home, for its Move up / Move down. */
+export function useAppRailBotNeighbors(bots: readonly AppRailBotSlot[]): ReadonlyMap<string, { previous?: string; next?: string }> {
+    return React.useMemo(() => {
+        const byHome = new Map<string, AppRailBotSlot[]>();
+        for (const bot of bots) {
+            const siblings = byHome.get(bot.serverId);
+            if (siblings) siblings.push(bot);
+            else byHome.set(bot.serverId, [bot]);
+        }
+        const neighbors = new Map<string, { previous?: string; next?: string }>();
+        for (const siblings of byHome.values()) siblings.forEach((bot, index) => neighbors.set(bot.id, {
+            previous: siblings[index - 1]?.sessionId, next: siblings[index + 1]?.sessionId,
+        }));
+        return neighbors;
+    }, [bots]);
+}
+
+/** Pins already there when the navigation mounts stand still; only a newly accepted pin lands. */
+export function useSeenAppRailBotIds(bots: readonly AppRailBotSlot[]): ReadonlySet<string> | null {
+    const seenBotIdsRef = React.useRef<ReadonlySet<string> | null>(null);
+    const seenBotIds = seenBotIdsRef.current;
+    React.useEffect(() => {
+        seenBotIdsRef.current = new Set([...(seenBotIdsRef.current ?? []), ...bots.map(bot => bot.id)]);
+    }, [bots]);
+    return seenBotIds;
+}
+
+/**
+ * The one placement of the rail's items, for every presentation: the person's pinned, More and hidden choices
+ * (`resolveNavigationPlacements`), the rail-pinned Bots under the Bots entry, and what fits the measured length
+ * (the anchored footer first). An unmeasured length (`null`) shows every pinned item.
+ */
+export function useAppRailPlacement(entries: AppRailEntries, items: readonly AppRailPlacementItem[],
+    preferences: NavigationPlacementPreferences | undefined,
+    fit: Readonly<{ availableSize: number | null; itemSize: number; separatorSize: number }>) {
+    const { availableSize, itemSize, separatorSize } = fit;
+    return React.useMemo(() => {
+        const placements = resolveNavigationPlacements(items, preferences);
+        // Bots pinned to the rail stand right under the one Bots entry, in the person's order (60s3). A pin
+        // is its own explicit placement: when the Bots entry is in overflow or hidden, the pins close the top.
+        const botPins = entries.bots.map((bot): AppRailTopItem => ({ kind: 'botPin', id: bot.id, group: 'app', bot }));
+        const isBotsEntry = (item: AppRailPlacementItem) => item.kind === 'destination' && item.entry.activation === 'botsRoster';
+        const topItems = placements.pinned.filter(item => item.group !== 'account');
+        const top: AppRailTopItem[] = [
+            ...topItems.flatMap((item): AppRailTopItem[] => isBotsEntry(item) ? [item, ...botPins] : [item]),
+            ...(topItems.some(isBotsEntry) ? [] : botPins),
+        ];
+        const bottom = placements.pinned.filter(item => item.group === 'account');
+        // The anchored footer has priority when space is short. Measuring it in the first top band avoids
+        // counting a divider between the footer and the top: only top bands divide.
+        const firstBand = top[0] ? appRailItemBand(top[0]) : 'work';
+        const nextFitted = resolveNavigationOverflow([
+            ...bottom.map(item => ({ id: item.id, group: firstBand })),
+            ...top.map(item => ({ id: item.id, group: appRailItemBand(item) })),
+        ], placements.overflow.map(item => ({ id: item.id, group: appRailItemBand(item) })), {
+            availableSize, itemSize, separatorSize,
+        });
+        const shownIds = new Set(nextFitted.shown.map(item => item.id));
+        const overflowIds = new Set(nextFitted.overflow.map(item => item.id));
+        const nextOverflowBotSlots = entries.bots.filter(bot => overflowIds.has(bot.id));
+        return {
+            fitted: nextFitted,
+            shownTop: top.filter(item => shownIds.has(item.id)),
+            shownBottom: bottom.filter(item => shownIds.has(item.id)),
+            overflow: placements.ordered.filter(item => overflowIds.has(item.id)),
+            // A measured overflow keeps every rail-pinned Bot reachable in More.
+            overflowBotSlots: nextOverflowBotSlots,
+            overflowBots: nextOverflowBotSlots.filter((bot): bot is AppRailBotEntry => bot.session !== null),
+        };
+    }, [availableSize, entries.bots, itemSize, items, preferences, separatorSize]);
+}
+
+export const AppRailItem = React.memo(function AppRailItem(props: Readonly<{
     entry: AppRailEntry;
     active: boolean;
     onOpen: (entry: AppRailEntry) => void;
     onCustomize?: () => void;
 }>) {
-    const styles = stylesheet;
     const { entry } = props;
+    const side = useAppRailPopoverSide();
     const unavailable = entry.availability !== 'available';
     const column = resolveAppRailEntryColumn(entry);
     // A plugin destination's static badge ("Beta") has no room for text on the rail: it marks the icon.
@@ -339,7 +381,7 @@ const AppRailItem = React.memo(function AppRailItem(props: Readonly<{
             tooltip={entry.title}
             shortcutCommandId={entry.shortcut}
             tooltipHidden={peeks}
-            tooltipPlacement="right"
+            tooltipPlacement={side}
             selected={props.active}
             disabled={unavailable}
             disabledReason={describeUnavailableBuiltin(entry)}
@@ -366,7 +408,7 @@ const AppRailItem = React.memo(function AppRailItem(props: Readonly<{
     );
 });
 
-function describeUnavailableBuiltin(entry: AppRailEntry): string | undefined {
+export function describeUnavailableBuiltin(entry: AppRailEntry): string | undefined {
     return entry.kind === 'builtin' && entry.availability !== 'available'
         ? t('settingsActions.reasons.notAvailableInThisApp') : undefined;
 }
@@ -388,6 +430,7 @@ const AppRailInbox = React.memo(function AppRailInbox(props: Readonly<{
         </React.Suspense>
     ), [openPage]);
     const renderIcon = React.useCallback((open: boolean) => <AppRailIcon name={entry.icon} active={open || active} />, [active, entry.icon]);
+    const side = useAppRailPopoverSide();
     return (
         <AppRailSlot href={entry.routePath} badge={<AppRailInboxBadge testID={`app-rail:${entry.id}-badge`} />}>
             <SidebarFooterPopoverButton
@@ -399,7 +442,7 @@ const AppRailInbox = React.memo(function AppRailInbox(props: Readonly<{
                 selected={active}
                 hoverPreview={!active}
                 onLongPress={active ? props.onCustomize : undefined}
-                placement="right"
+                placement={resolveAppRailFooterPopoverPlacement(side)}
                 anchorAlignVertical="start"
                 buttonSizePx={APP_RAIL_ITEM_SIZE_PX}
                 interactiveTargetEdgesPx={APP_RAIL_ITEM_EDGES_PX}
@@ -420,7 +463,16 @@ const AppRailInboxBadge = React.memo(function AppRailInboxBadge(props: Readonly<
     return signal ? <AppRailBadge testID={props.testID} signal={signal} /> : null;
 });
 
-const AppRailMore = React.memo(function AppRailMore(props: Readonly<{
+/** The Inbox's signal in a row's trailing slot (a navigation row, a More row): the same dot, inline. */
+export const AppRailInboxRowSignal = React.memo(function AppRailInboxRowSignal(props: Readonly<{ testID: string }>) {
+    const signal = resolveAppRailInboxBadge(useSharedInboxSummary());
+    if (!signal) return null;
+    return signal.kind === 'count'
+        ? <AppRailMenuCount tone={signal.tone} value={signal.value} />
+        : <TabBadge testID={props.testID} variant="dot" inline tone={signal.tone === 'attention' ? 'attention' : undefined} />;
+});
+
+export const AppRailMore = React.memo(function AppRailMore(props: Readonly<{
     entries: readonly AppRailPlacementItem[];
     bots?: readonly AppRailBotEntry[];
     botNeighbors: ReadonlyMap<string, { previous?: string; next?: string }>;
@@ -428,9 +480,11 @@ const AppRailMore = React.memo(function AppRailMore(props: Readonly<{
     onOpen: (entry: AppRailEntry) => void;
     onCustomize?: () => void;
     renderFooter: (item: AppRailPlacementItem, renderTrigger?: SidebarFooterPopoverTrigger) => React.ReactNode;
+    /** `row`: the navigation column's More row (`sidebarTop`); the rail's icon otherwise. */
+    trigger?: 'icon' | 'row';
 }>) {
-    const styles = stylesheet;
     const { theme } = useUnistyles();
+    const side = useAppRailPopoverSide();
     const [open, setOpen] = React.useState(false);
     const accountScope = useActiveServerAccountScope(undefined, open);
     usePluginAccountAvailabilityDemand(accountScope, open);
@@ -471,8 +525,8 @@ const AppRailMore = React.memo(function AppRailMore(props: Readonly<{
         icon: <Icon name={entry.icon} size={MENU_ROW_METRICS.iconGlyphSizePx} color={theme.colors.text.secondary} />,
         disabled: entry.kind === 'destination' && entry.entry.availability !== 'available',
     }))];
-    return (
-        <AppRailSlot>
+    const content = (
+        <>
             {botHomeIds.map(serverId => <AppRailBotOverflowActions key={serverId} serverId={serverId}
                 bots={props.bots ?? []} neighbors={props.botNeighbors} registerAction={registerFooterAction} />)}
             <DropdownMenu
@@ -503,14 +557,17 @@ const AppRailMore = React.memo(function AppRailMore(props: Readonly<{
                     if (entry?.kind === 'destination') { setOpen(false); props.onOpen(entry.entry); }
                     else footerActions.current.get(id)?.();
                 }}
-                placement="right"
+                placement={side}
                 // The rail's dock menu, like its other popovers, centres on its trigger and may use the window's whole
                 // height; the start alignment is for a submenu beside its row, which scrolls instead (SHELL-ACCEPT-1116).
-                popoverAnchorAlignVertical="center"
+                popoverAnchorAlignVertical={side === 'right' ? 'center' : undefined}
                 variant="slim"
                 matchTriggerWidth={false}
                 popoverPortalWebTarget="body"
-                trigger={({ toggle }) => (
+                trigger={({ toggle }) => props.trigger === 'row' ? (
+                    <ColumnRow testID="app-rail-more.trigger" href={null} title={t('common.more')} icon="dots-three"
+                        selected={props.active || open} onPress={toggle} onLongPress={props.onCustomize} />
+                ) : (
                     <IconButton
                         testID="app-rail-more.trigger"
                         variant="plain"
@@ -518,7 +575,7 @@ const AppRailMore = React.memo(function AppRailMore(props: Readonly<{
                         interactiveTargetEdgesPx={APP_RAIL_ITEM_EDGES_PX}
                         accessibilityLabel={t('common.moreActions')}
                         tooltip={t('common.moreActions')}
-                        tooltipPlacement="right"
+                        tooltipPlacement={side === 'bottom' ? 'right' : side}
                         tooltipHidden={open}
                         selected={props.active || open}
                         icon={<AppRailIcon name="dots-three" />}
@@ -527,8 +584,10 @@ const AppRailMore = React.memo(function AppRailMore(props: Readonly<{
                     />
                 )}
             />
-        </AppRailSlot>
+        </>
     );
+    // The column's More row stands in the rows' flow; the rail's More stands in a rail slot.
+    return props.trigger === 'row' ? content : <AppRailSlot>{content}</AppRailSlot>;
 });
 
 /** Keep each overflow Home's original result continuation mounted even while More is closed. */
@@ -584,7 +643,7 @@ function AppRailFooterMenuRow(props: Readonly<{
     </WorkspaceDestinationRow>;
 }
 
-const AppRailFooterItem = React.memo(function AppRailFooterItem(props: Readonly<{
+export const AppRailFooterItem = React.memo(function AppRailFooterItem(props: Readonly<{
     item: AppRailPlacementItem;
     onOpen: (entry: AppRailEntry) => void;
     renderTrigger?: SidebarFooterPopoverTrigger;
@@ -609,6 +668,7 @@ const AppRailFooterItem = React.memo(function AppRailFooterItem(props: Readonly<
 });
 
 const AppRailUsage = React.memo(function AppRailUsage(props: Readonly<{ destination: SidebarFooterDestination; renderTrigger?: SidebarFooterPopoverTrigger }>) {
+    const side = useAppRailPopoverSide();
     // The Usage icon opens the page. Where this Home reports limits, it also previews them on hover.
     const quotaMetersAvailable = useFeatureEnabled('connectedServices.quotas');
     // A red count only for accounts that need a new sign-in; low limits never badge (lab G2).
@@ -623,7 +683,7 @@ const AppRailUsage = React.memo(function AppRailUsage(props: Readonly<{ destinat
             renderIcon={renderUsageIcon}
             label={t('settings.usage')}
             destination={props.destination}
-            placement="right"
+            placement={resolveAppRailFooterPopoverPlacement(side)}
             buttonSizePx={APP_RAIL_ITEM_SIZE_PX}
             interactiveTargetEdgesPx={APP_RAIL_ITEM_EDGES_PX}
             iconSizePx={APP_RAIL_ICON_GLYPH_SIZE_PX}
