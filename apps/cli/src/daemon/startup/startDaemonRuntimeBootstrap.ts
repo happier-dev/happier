@@ -338,6 +338,7 @@ export async function startDaemonRuntimeBootstrap(
     serviceLabel: params.serviceLabel,
     machineId: params.machineId,
     ...(accountId ? { accountId } : {}),
+    machineControlReady: false,
     daemonLogPath: params.daemonLogPath,
     controlToken: params.controlToken,
   };

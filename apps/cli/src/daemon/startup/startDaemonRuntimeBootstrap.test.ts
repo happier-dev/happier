@@ -800,4 +800,54 @@ describe('startDaemonRuntimeBootstrap', () => {
       accountUsageStore?: unknown;
     }).accountUsageStore).toBe(providerAccountUsageStore);
   });
+
+  it('publishes machineControlReady: false in daemon state before machine-control registration completes', async () => {
+    vi.stubEnv('HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED', 'false');
+    vi.stubEnv('HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED', 'false');
+    stubQuotaFeatureHttp(false);
+    let published: unknown;
+    const result = await startDaemonRuntimeBootstrap({
+      api: {} as never,
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
+      nativeAccountSettingsReady: Promise.resolve(true),
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+      processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false' },
+      controlPort: 41237,
+      machineId: 'machine-1',
+      machineIdProvider: () => 'machine-1',
+      runtimeId: 'runtime-1',
+      cliVersion: '0.0.0-test',
+      runningRuntime: UNVERIFIED_RUNTIME,
+      startupSource: 'background-service',
+      serviceLabel: 'happier-daemon',
+      daemonLogPath: '/tmp/happier-daemon.log',
+      controlToken: 'control-token',
+      publishDaemonState: state => { published = state; return true; },
+      happyHomeDir: '/tmp/happy-home',
+      activeServerDir: '/tmp/happy-active-server',
+      filesystemAccessPolicy: { kind: 'osUser' },
+      publicReleaseChannel: 'dev',
+      connectedServicesRestartRequestedSessions: new Set(),
+      trackedSessionsByKey: new Map(),
+      connectedServiceAuthGroupPreTurnSwitchCoordinator: {
+        ...healthSwitchContext,
+        switchBeforeTurn: vi.fn(async () => ({ status: 'session_not_found' as const })),
+        applyCommittedGeneration: vi.fn(async () => ({ reconciliationDisposition: 'failed' as const, errorCode: 'session_not_found' })),
+        applyCredentialUpdate: vi.fn(async () => ({ status: 'failed' as const, errorCode: 'session_not_found' })),
+      },
+      connectedServiceRuntimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
+      providerAccountUsageStore: createProviderAccountUsageStore(),
+    });
+    try {
+      expect(published).toMatchObject({
+        httpPort: 41237,
+        controlToken: 'control-token',
+        machineControlReady: false,
+      });
+      expect(result.fileState.machineControlReady).toBe(false);
+    } finally {
+      await result.stopDirectPeerServer();
+      await result.stopTailscaleTransferServeLifecycle();
+    }
+  });
 });
