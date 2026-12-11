@@ -1,4 +1,4 @@
-import { HealthCheckResultV1ProtocolSchema, SavedHealthTransitionSourceV1ProtocolSchema, createSavedHealthTransitionSourceInstanceIdV1,
+import { HealthCheckResultV1ProtocolSchema, HealthCheckTransitionV1ProtocolSchema, SavedHealthTransitionSourceV1ProtocolSchema, createSavedHealthTransitionSourceInstanceIdV1,
     type SavedHealthTransitionSourceV1,
     computeCanonicalDomainSeparatedDigest, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createProtocolStoredReadSchema, defineProtocolArray, defineProtocolLiteral, defineProtocolNumber,
@@ -21,6 +21,23 @@ export const healthTransitionCursorSchema = defineProtocolObject({ basis: define
 }, { policy: 'closed' });
 export type HealthTransitionCursor = ReturnType<typeof healthTransitionCursorSchema.parse>;
 export const healthTransitionCursorStoredSchema = createProtocolStoredReadSchema(healthTransitionCursorSchema);
+
+export function projectCommittedHealthTransition(
+    sourceInstanceId: string,
+    subject: ReturnType<typeof HealthCheckTransitionV1ProtocolSchema.parse>['subject'],
+    value: ReturnType<typeof transition.parse>,
+): ReturnType<typeof HealthCheckTransitionV1ProtocolSchema.parse> {
+    const vantage = value.result.cause?.vantage;
+    return {
+        sourceInstanceId,
+        subject,
+        checkId: value.checkId,
+        transition: value.result.status === 'up' ? 'recovered' : 'failed',
+        observedAt: value.result.observedAt,
+        ...(vantage === undefined ? {} : { vantage }),
+    };
+}
+
 const setup = defineProtocolObject({ v: defineProtocolLiteral(1), serverId: defineProtocolString({ minLength: 1 }),
     nativeSourceInstanceId: defineProtocolString().optional() }, { policy: 'closed' });
 export const savedHealthTransitionSourceSchema = SavedHealthTransitionSourceV1ProtocolSchema;
@@ -202,8 +219,7 @@ export function createSavedHealthTransitionReader(host?: BackgroundServiceContex
                     observations.push({ eventRef: definition.eventRef, sourceInstanceId: definition.sourceInstanceId,
                         sourceContractVersion: definition.sourceContractVersion, occurrenceId,
                         occurredAt: value.result.observedAt, observationReceivedAt: value.receivedAt, observedDelta: 1,
-                        payload: { sourceInstanceId: origin.sourceInstanceId, subject: origin.subject,
-                            checkId: value.checkId, transition: value.result.status === 'up' ? 'recovered' : 'failed', observedAt: value.result.observedAt },
+                        payload: projectCommittedHealthTransition(origin.sourceInstanceId, origin.subject, value),
                         subjectContexts: [{ role: 'operand', subject: { kind: 'healthCheck', serverId: source.serverId,
                             sourceInstanceId: origin.sourceInstanceId, checkId: value.checkId } },
                             { role: 'context', subject: origin.subject.kind === 'environment' ? { kind: 'environment', serverId: source.serverId, environmentId: origin.subject.environmentId }

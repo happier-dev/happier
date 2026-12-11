@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { HealthCheckResultV1 } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { PLUGIN_ACCOUNT_STORAGE_LIMITS_V1, type AccountKvService } from '@happier-dev/plugin-sdk/storage';
 import { createHealthCheckSourceAdapter, HEALTH_CHECK_FAILED_EVENT } from './healthObserver.js';
@@ -12,7 +13,7 @@ function makeFixture() {
     const getCalls: string[] = [];
     const setCalls: Array<{ key: string; expectedVersion: number | 'absent' | undefined; value: unknown }> = [];
     let nextSetError: Error | null = null;
-    let currentResult: { status: 'up' | 'down'; observedAt: number } | null = { status: 'up', observedAt: time };
+    let currentResult: Pick<HealthCheckResultV1, 'status' | 'observedAt' | 'cause'> | null = { status: 'up', observedAt: time };
 
     const kv: AccountKvService = {
         async get<TValue = unknown>(key: string) {
@@ -37,7 +38,10 @@ function makeFixture() {
             return { version: nextVersion };
         },
         async delete() { return { version: 1, deleted: true as const }; },
-        async list() { return { items: [] }; },
+        async list<TValue>({ prefix }: { prefix?: string } = {}) {
+            return { items: [...rows].filter(([key]) => key.startsWith(prefix ?? ''))
+                .map(([key, row]) => ({ key, version: row.version, value: structuredClone(row.value) as TValue })) };
+        },
         async transaction() { throw new Error('Unexpected transaction'); },
     };
 
@@ -90,9 +94,10 @@ function makeFixture() {
         },
     } as any;
 
-    const adapter = createHealthCheckSourceAdapter(() => time);
+    const createAdapter = () => createHealthCheckSourceAdapter(() => time);
     return {
-        adapter,
+        adapter: createAdapter(),
+        createAdapter,
         context,
         definition: definition as any,
         source: source as any,
@@ -100,8 +105,8 @@ function makeFixture() {
         getCalls,
         setCalls,
         advance(ms: number) { time += ms; },
-        setResult(result: { status: 'up' | 'down'; observedAt?: number } | null) {
-            currentResult = result ? { status: result.status, observedAt: result.observedAt ?? time } : null;
+        setResult(result: (Pick<HealthCheckResultV1, 'status' | 'cause'> & { observedAt?: number }) | null) {
+            currentResult = result ? { ...result, observedAt: result.observedAt ?? time } : null;
         },
         injectExternalWrite(key: string) {
             const existing = rows.get(key);
@@ -112,6 +117,36 @@ function makeFixture() {
         failNextSet(error: Error) { nextSetError = error; },
     };
 }
+
+it('replays the committed probe vantage in both health Event paths', async () => {
+    const fx = makeFixture();
+    const source = { ...fx.source, subject: { kind: 'machineService', machineId: 'subject', serviceId: 'web' } };
+    const definition = { ...fx.definition, sourceConfig: source };
+    const request = { context: fx.context, definition, definitions: [definition], source };
+    const baseline = await fx.adapter.observe(request);
+    if (baseline.checkpoint) await fx.adapter.save({ ...request, checkpoint: baseline.checkpoint });
+    fx.advance(30_000);
+    fx.setResult({ status: 'down', cause: { kind: 'http', vantage: 'outside', observerMachineId: 'm1', httpStatus: 503 } });
+    const transition = (await fx.adapter.observe(request)).observations[0]!;
+    expect(transition.payload).toMatchObject({ subject: source.subject, transition: 'failed', vantage: 'outside' });
+    expect(transition.payload).not.toHaveProperty('httpStatus');
+
+    // Keep the checkpoint before acknowledging the Event and restart the observer.
+    // The following native probe independently reports a different basis.
+    fx.advance(30_000);
+    fx.setResult({ status: 'down', cause: { kind: 'http', vantage: 'sameMachine', observerMachineId: 'subject' } });
+    const replay = await fx.createAdapter().observe(request);
+    expect(replay.observations).toMatchObject([{
+        occurrenceId: transition.occurrenceId, payload: transition.payload,
+    }]);
+
+    const reader = createSavedHealthTransitionReader();
+    const saved = await reader.observe(fx.context, { ...definition, sourceInstanceId: 'saved-selector' },
+        { v: 1, serverId: 'home', observingSince: 0, nativeSourceInstanceId: definition.sourceInstanceId });
+    expect(saved.observations).toMatchObject([{
+        occurrenceId: transition.occurrenceId, payload: transition.payload,
+    }]);
+});
 
 describe('healthObserver performance (W3-8)', () => {
     it('commits current + transitions + pending in 1 storage.set on transition and uses 0 KV calls on unchanged steady-state warm ticks', async () => {

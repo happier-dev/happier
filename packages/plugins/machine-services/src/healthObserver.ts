@@ -14,7 +14,7 @@ import { fitHealthResultCheckpoint } from './healthResultCheckpoint.js';
 import { isMonitorCheck, monitorDefinitions, monitorKinds, monitorObserved, type MonitorKind } from './monitorDefinitions.js';
 export { HEALTH_STATUS_EVENT, HEALTH_CHECK_FAILED_EVENT, HEALTH_CHECK_RECOVERED_EVENT } from './healthSetup.js';
 import { healthTransitionCursorSchema as cursorSchema, healthTransitionCursorStoredSchema as cursorStoredSchema,
-    createSavedHealthTransitionReader, savedHealthTransitionSourceSchema, type SavedHealthTransitionSource,
+    createSavedHealthTransitionReader, projectCommittedHealthTransition, savedHealthTransitionSourceSchema, type SavedHealthTransitionSource,
     type SavedHealthTransitionCheckpoint } from './healthSavedTransitions.js';
 export const healthTransition = HealthCheckTransitionV1ProtocolSchema;
 type Cursor = ReturnType<typeof cursorSchema.parse>;
@@ -216,9 +216,7 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
                     occurrenceId: computeCanonicalDomainSeparatedDigest('happier.health.transition.v1',
                         [definition.sourceInstanceId, basis, value.checkId, String(value.ordinal), value.result.status]),
                     occurredAt: value.result.observedAt, observationReceivedAt: value.receivedAt, observedDelta: replaying ? 0 as const : 1 as const,
-                    payload: healthTransition.parse({ sourceInstanceId: definition.sourceInstanceId,
-                        subject: source.subject, checkId: value.checkId,
-                        transition: value.result.status === 'up' ? 'recovered' : 'failed', observedAt: value.result.observedAt }),
+                    payload: projectCommittedHealthTransition(definition.sourceInstanceId, source.subject, value),
                 }));
             });
             let minDeadline: number | null = null;

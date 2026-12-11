@@ -11599,9 +11599,12 @@ Machine services declares `health-check-failed`, `health-check-recovered`,
 `deployment-failed`, `deployment-succeeded`, `promotion-completed`,
 `deployment-cancelled`, `deployment-outcome-unknown`, `rollback-completed`,
 `managed-machine-setup-failed` and `mcp-update-available` through the ordinary plugin Event
-catalog. Health payloads contain structural subject/check identity, transition
-and observation time; endpoint results and evidence stay at the daemon. The
-incumbent `health-status` subscription uses the same producer and cursor.
+catalog. Health payloads contain structural subject/check identity, transition,
+observation time and optional probe vantage from the committed checkpoint.
+Endpoint results and evidence stay at the daemon. The incumbent `health-status`
+subscription uses the same producer and cursor. Earlier checkpoints without
+vantage retain their transition and generic notice text. Strict development
+readers and the observer reload together before the new field is emitted.
 Native health source configurations remain readable through that probe adapter.
 New failed/recovered setup Actions select saved Account transitions with
 `{ v: 1, serverId, observingSince }` instead of configuring another probe. The

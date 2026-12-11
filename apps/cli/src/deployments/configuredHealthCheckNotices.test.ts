@@ -1,4 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { NotificationChannelRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { HealthCheckTransitionV1Schema, type HealthCheckSourceConfigV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { MachineServiceRowV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
@@ -6,8 +9,14 @@ import { createConfiguredHealthCheckNotices } from './deploymentServiceHealthNot
 import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
 import { AutomationEventSourceDefinitionV1Schema, AutomationEventAdmitInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { PushNotificationClient } from '@/api/pushNotifications';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+    vi.restoreAllMocks();
+    resetActiveAccountSettingsSnapshotForTests();
+});
 
 it('keeps Domain probe and certificate conditions independent and recovers only the matching condition', async () => {
     const f = createPlainAccountArtifactHttpBoundary();
@@ -134,4 +143,71 @@ it('uses a check custom name in the inbox notice title when present', async () =
     const storedHeader = [...f.rows.values()][0]!.header;
     if (typeof storedHeader !== 'string') throw new Error('Expected encoded header');
     expect(decodePlainArtifactStoredContent(storedHeader)).toMatchObject({ title: 'Web server: Checkout API needs attention' });
+});
+
+it.each([
+    { vantage: 'outside', disclosure: /checked from outside/i },
+    { vantage: 'sameMachine', disclosure: /checked from the server itself\. Outside reachability is unverified\./i },
+] as const)('delivers the committed $vantage from the saved observer after replay', async ({ vantage, disclosure }) => {
+    const f = createPlainAccountArtifactHttpBoundary();
+    const environment = createDeploymentEnvironmentDetailV1();
+    environment.environment.protection = 'production';
+    environment.environment.controllerMachineId = 'environment-controller';
+    const caller = { pluginId: 'happier.machine.services', machineId: 'saved-observer', materializationId: 'installed' };
+    const subject = { kind: 'machineService' as const, machineId: vantage === 'sameMachine' ? caller.machineId : 'service-machine',
+        serviceId: 'instance/web' };
+    const serviceIdentity = { kind: 'deployment' as const, machineId: subject.machineId, serviceId: subject.serviceId,
+        environmentId: environment.environment.id, environmentInstanceId: 'instance', composeService: 'web' };
+    const service = MachineServiceRowV1Schema.parse({ serviceId: subject.serviceId, name: 'Web server', authority: 'project',
+        lifecyclePurpose: 'deployment', generation: 'running-generation', state: 'running', environmentId: serviceIdentity.environmentId,
+        deployment: { deploymentId: 'deployment', installationId: 'service-installation', service: serviceIdentity },
+        capabilities: { start: true, stop: true, restart: true, logs: true, accounting: false } });
+    const channelId = 'configured-health-push';
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({
+        attentionDeliveryPolicyV1: { v: 1, events: { service_health: { previewBehavior: 'include_preview' } } },
+    }), settingsVersion: 1,
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(f.credentials),
+        notificationChannelCatalog: { status: 'ready', revision: 1, diagnostics: [], channels: [
+            NotificationChannelRecordV1Schema.parse({ v: 1, id: channelId, kind: 'expo_push', topics: { machines: true },
+                requestIncludeMessageText: true }),
+        ] } });
+    const push = vi.spyOn(PushNotificationClient.prototype, 'sendToAllDevicesAsync').mockResolvedValue(true);
+    const sourceConfig: HealthCheckSourceConfigV1 = { v: 1, subject,
+        checks: [{ checkId: 'http', kind: { pluginId: caller.pluginId, localId: 'http' }, binding: { kind: 'healthCheck' },
+            config: { endpoint: 'https://service.test/health', expectStatus: 200 }, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 }],
+        alerts: { channels: [{ channelId }], phases: ['open', 'recovered'] } };
+    const definition = AutomationEventSourceDefinitionV1Schema.parse({ observationOnly: { kind: 'observationOnly' },
+        automationId: '11111111-1111-4111-8111-111111111111', triggerId: 'health', triggerRevision: 1,
+        sourceSelectorId: '22222222-2222-4222-8222-222222222222', sourceContractVersion: 1,
+        filter: null, maximumObservationAgeMs: null, eventRef: { pluginId: caller.pluginId, localId: 'health-status' },
+        sourceConfig, sourceInstanceId: 'saved-deployed-service',
+        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller } });
+    const consume = createConfiguredHealthCheckNotices({ credentials: f.credentials, serverId: environment.environment.serverId,
+        serverHttpBaseUrl: 'https://deployed-service-notices.test', machineId: caller.machineId,
+        readService: async () => service, readEnvironment: async () => environment,
+    });
+    async function consumeAndReplay(transition: 'failed' | 'recovered', observedAt: number) {
+        const observation = AutomationEventAdmitInputV1Schema.parse({ eventRef: definition.eventRef,
+            occurrenceId: `${transition}-${observedAt}`, occurredAt: observedAt, observationReceivedAt: observedAt,
+            definitions: [{ automationId: definition.automationId, triggerId: definition.triggerId,
+                triggerRevision: definition.triggerRevision, sourceSelectorId: definition.sourceSelectorId }],
+            payload: { sourceInstanceId: definition.sourceInstanceId, subject, checkId: 'http', transition, observedAt, vantage } });
+        const committed = { caller, actionCaller: { kind: 'plugin' as const, pluginId: caller.pluginId, materialization: caller },
+            definition, admitted: true, observation, signal: new AbortController().signal };
+        expect(await consume(committed)).toMatchObject({ kind: 'consumed', changed: true });
+        expect(await consume(committed)).toMatchObject({ kind: 'consumed', changed: false });
+        expect(f.rows.size).toBe(1);
+        const header = [...f.rows.values()][0]!.header;
+        if (typeof header !== 'string') throw new Error('Expected encoded header');
+        return decodePlainArtifactStoredContent(header);
+    }
+    const failure = await consumeAndReplay('failed', 100);
+    expect(failure).toMatchObject({ type: 'blocked', healthPhase: 'open', body: expect.stringMatching(disclosure),
+        page: { page: 'machine_service', machine: { machineId: subject.machineId }, service: serviceIdentity } });
+    const recovery = await consumeAndReplay('recovered', 200);
+    expect(recovery).toMatchObject({ type: 'update', healthPhase: 'recovered', body: expect.stringMatching(disclosure) });
+    expect(push.mock.calls.map(([, body]) => body)).toEqual([failure, recovery].map(notice => Reflect.get(notice as object, 'body')));
+    const remoteMachineReads = vi.mocked(axios.get).mock.calls.map(([url]) => new URL(url).pathname)
+        .filter(path => path.startsWith('/v1/machines/'));
+    expect(remoteMachineReads).toEqual([]);
 });

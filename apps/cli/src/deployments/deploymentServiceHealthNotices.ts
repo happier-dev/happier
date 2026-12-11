@@ -202,6 +202,9 @@ export function createConfiguredHealthCheckNotices(host: ConfiguredHealthCheckNo
         input.signal.throwIfAborted();
         const recovered = transition.transition === 'recovered';
         const checkLabel = check.name?.trim() || check.checkId;
+        const probeCoverage = transition.vantage === 'sameMachine'
+            ? ' Checked from the server itself. Outside reachability is unverified.'
+            : transition.vantage === 'outside' ? ' Checked from outside.' : '';
         const notice = {
             accountId, source: { kind: 'host', topic: 'service_health', subject: check.binding.kind === 'domain'
                 && subject.kind === 'environment'
@@ -211,7 +214,7 @@ export function createConfiguredHealthCheckNotices(host: ConfiguredHealthCheckNo
             title: `${name}: ${checkLabel} ${recovered ? 'recovered' : 'needs attention'}`,
             type: !recovered && protection === 'production' ? 'blocked' : 'update',
             healthPhase: recovered ? 'recovered' : 'open', resolved: false,
-            body: `Saved health check ${recovered ? 'recovered' : 'failed'}.`, signal: input.signal,
+            body: `Saved health check ${recovered ? 'recovered' : 'failed'}.${probeCoverage}`, signal: input.signal,
         } satisfies Parameters<typeof store.writeNotice>[0];
         const committed = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => store.writeNotice(notice));
         try { await deliver({ receipt: committed, signal: input.signal, controllerMachineId, alerts: source.data.alerts }); }

@@ -86,11 +86,13 @@ export function readHealthCheckTransitionV1(input: Readonly<{
     transition: !changed ? null : status !== 'up' ? 'failed' : previousStatus === undefined ? null : 'recovered' };
 }
 
+export const HealthCheckProbeVantageV1Schema = lazyZodSchema(() => z.enum(['sameMachine', 'outside']));
+
 /** Finite producer diagnostics share the health Action's recursively closed
  * publication contract; retained readers own additive-field projection. */
 const finiteCause = lazyZodSchema(() => z.strictObject({
     kind: z.union([HealthCheckKindV1Schema, asProtocolZod(PluginContributionIdentityV1Schema)]),
-    vantage: z.enum(['sameMachine', 'outside']),
+    vantage: HealthCheckProbeVantageV1Schema,
     observerMachineId: z.string(),
     reason: z.optional(z.string()),
     httpStatus: z.optional(z.number().check(z.int())),

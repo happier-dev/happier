@@ -9,7 +9,7 @@ import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js
 import { EnvironmentHealthCheckSubjectV1Schema, HealthCheckSubjectV1Schema, type HealthCheckSubjectV1 } from './healthCheckSubjectV1.js';
 import type { AutomationPluginEventTrigger } from '../automations/automationTriggerProjectionV1.js';
 import { isLoopbackHostname } from '../server/urls/loopbackHostname.js';
-import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_KINDS_V1, HOME_MONITOR_EVENT_REFS_V1, type HealthCheckKindV1,
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_KINDS_V1, HOME_MONITOR_EVENT_REFS_V1, HealthCheckProbeVantageV1Schema, type HealthCheckKindV1,
   type HomeMonitorIncidentPayloadV1 } from './healthCheckV1.js';
 import type { DeploymentDomainHealthCheckV1 } from './deploymentDomainHealthCheckV1.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
@@ -287,11 +287,11 @@ export const HealthCheckSetupPreviewResultV1Schema = lazyZodSchema(() => z.stric
 export type HealthCheckSetupPreviewResultV1 = z.infer<typeof HealthCheckSetupPreviewResultV1Schema>;
 export const HealthCheckSetupPreviewResultV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(HealthCheckSetupPreviewResultV1Schema));
 
-/** Threshold decisions belong to the observer; consumers receive only its
- * committed transition, never endpoint configuration or probe evidence. */
+/** The observer commits both the transition and the coverage of that observation. */
 export const HealthCheckTransitionV1Schema = lazyZodSchema(() => z.strictObject({
     sourceInstanceId: z.string(), subject: HealthCheckSubjectV1Schema, checkId: z.string(),
     transition: z.enum(['failed', 'recovered']), observedAt: z.number().check(z.int(), z.minimum(0)),
+    vantage: z.optional(HealthCheckProbeVantageV1Schema),
 }));
 export type HealthCheckTransitionV1 = z.infer<typeof HealthCheckTransitionV1Schema>;
 export const HealthCheckTransitionV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(HealthCheckTransitionV1Schema));
