@@ -16,6 +16,8 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 import { resetMachinePoolSyncRuntimeForTests } from './machinePoolSyncRuntime';
 import { useMachinePoolProjections, type MachinePoolProjectionScope } from './useMachinePoolProjections';
 
+await import('@/sync/ops/actions/defaultActionExecutor');
+
 const initialStorageState = getStorage().getState();
 
 function poolWire(memberMachineIds: readonly string[], revision: number): MachinePoolPrivateViewV1 {
@@ -224,5 +226,82 @@ describe('W3-10 useMachinePoolProjections canonical revision key & pool-member a
             await flushHookEffects();
         });
         await vi.waitFor(() => expect(listRequests).toBe(2));
+    });
+
+    it('does not reissue /v1/machines/pools/list when cold Machine inventory hydrates while list #1 is in flight, but still reissues when an already-present Machine is revoked in flight', async () => {
+        const pendingResponses: Array<(response: Response) => void> = [];
+        setRuntimeFetch(async (url) => {
+            const pathname = new URL(String(url)).pathname;
+            if (pathname === '/v1/auth/ping') return Response.json({ ok: true });
+            if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (pathname === '/v1/account/encryption/currentness') {
+                return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            }
+            if (pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
+            if (pathname === '/v1/machines/pools/list') {
+                listRequests += 1;
+                return await new Promise<Response>((resolve) => pendingResponses.push(resolve));
+            }
+            throw new Error(`Unexpected request: ${pathname}`);
+        });
+
+        const scopes: readonly MachinePoolProjectionScope[] = [{ serverId, machines: [] }];
+        function Consumer() {
+            useMachinePoolProjections(scopes);
+            return null;
+        }
+
+        // (a) Cold hydration: mount with empty local Machine inventory (0 -> [m1]) while list #1 is in flight.
+        const m1 = createMachineFixture({ id: 'pool-member-1', active: true, activeAt: Date.now() });
+        const coldScreen = await renderScreen(React.createElement(Consumer));
+        try {
+            await vi.waitFor(() => expect(pendingResponses).toHaveLength(1), { timeout: 15_000 });
+            expect(listRequests).toBe(1);
+
+            await act(async () => {
+                getStorage().getState().applyMachines([m1], true, { sourceServerId: serverId });
+                await flushHookEffects();
+            });
+
+            pendingResponses[0]?.(Response.json({ pools: [poolWire(['pool-member-1'], 1)] }));
+            await vi.waitFor(() => {
+                expect(getStorage().getState().machinePoolListStatusByServerId[serverId]).toBe('idle');
+            });
+            await act(async () => {
+                await flushHookEffects();
+            });
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            expect(listRequests).toBe(1);
+            expect(pendingResponses).toHaveLength(1);
+        } finally {
+            await coldScreen.unmount();
+        }
+
+        // (b) Real-change control: revoking an already-present Machine (m1) while list #1 is in flight STILL issues 2 requests.
+        resetMachinePoolSyncRuntimeForTests();
+        getStorage().setState({ machinePoolListByServerId: {}, machinePoolListStatusByServerId: {} });
+        listRequests = 0;
+        pendingResponses.length = 0;
+
+        const revokeScreen = await renderScreen(React.createElement(Consumer));
+        try {
+            await vi.waitFor(() => expect(pendingResponses).toHaveLength(1), { timeout: 15_000 });
+            expect(listRequests).toBe(1);
+
+            await act(async () => {
+                getStorage().getState().applyMachines([{ ...m1, revokedAt: Date.now() }], true, { sourceServerId: serverId });
+                await flushHookEffects();
+            });
+
+            pendingResponses[0]?.(Response.json({ pools: [poolWire(['pool-member-1'], 1)] }));
+            await vi.waitFor(() => expect(pendingResponses).toHaveLength(2));
+            pendingResponses[1]?.(Response.json({ pools: [poolWire(['pool-member-1'], 2)] }));
+            await vi.waitFor(() => {
+                expect(getStorage().getState().machinePoolListStatusByServerId[serverId]).toBe('idle');
+            });
+            expect(listRequests).toBe(2);
+        } finally {
+            await revokeScreen.unmount();
+        }
     });
 });

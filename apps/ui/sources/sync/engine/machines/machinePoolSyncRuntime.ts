@@ -93,6 +93,9 @@ function didPoolMemberStructureChange(
     previous: CanonicalMachinePoolLifecycleSnapshot,
     next: CanonicalMachinePoolLifecycleSnapshot,
 ): boolean {
+    // Initial cold hydration from an empty local Machine inventory is not a structural
+    // mutation of an already-observed Machine.
+    if (previous.structuralFactsById.size === 0) return false;
     // Before the Pool answer settles, any Machine could be in an in-flight response.
     if (!next.settledPoolMemberIds) return previous.structuralKey !== next.structuralKey;
     for (const machineId of next.settledPoolMemberIds) {
