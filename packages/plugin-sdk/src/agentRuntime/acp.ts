@@ -400,8 +400,8 @@ export type AgentAcpRuntimeDefinition = Readonly<{
     projectStopReason?(stopReason: string): 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled' | null;
     /** Extract an ACP message chunk's vendor-native launch ID, if any. */
     readMessageLaunchToolCallId?(update: unknown): string | null;
-    /** Decode a completed native launch's child session ID and display text. */
-    readCompletedChildReplay?(result: JsonValue): Readonly<{ providerSessionId: string; text: string }> | null;
+    /** Decode a completed native launch's child text and, if exposed, the session ID for detached replay. */
+    readCompletedChildReplay?(result: JsonValue): Readonly<{ providerSessionId?: string; text: string }> | null;
     /** Decode a tool update for an exact native delegation. Null leaves the tool alone. An empty array recognizes the delegation without observing a child yet. */
     projectToolChildObservations?(
       update: JsonValue,

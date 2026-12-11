@@ -21,10 +21,14 @@ export const COPILOT_ACP_RUNTIME_DEFINITION = Object.freeze({
       const meta = isRecord(update) && isRecord(update._meta) ? update._meta['github.com/copilot'] : undefined;
       return isRecord(meta) && typeof meta.agentId === 'string' ? meta.agentId : null;
     },
+    readCompletedChildReplay(result) {
+      if (!isRecord(result) || typeof result.content !== 'string' || !result.content.trim()) return null;
+      // Copilot 1.0.124 streams a separate agent UUID, then returns the answer under the exact Task ID.
+      return { text: result.content };
+    },
     project(update) {
       if (!isRecord(update) || update.sessionUpdate !== 'tool_call' || !isRecord(update.rawInput)) return null;
-      // Copilot task notifications carry agent_type. Streamed child messages carry
-      // the task's toolCallId as github.com/copilot.agentId (Copilot CLI #4106).
+      // Copilot task notifications carry agent_type.
       const { name, agent_type: agentType, description, prompt } = update.rawInput;
       if (typeof name !== 'string' || typeof agentType !== 'string'
         || typeof description !== 'string' || typeof prompt !== 'string') return null;

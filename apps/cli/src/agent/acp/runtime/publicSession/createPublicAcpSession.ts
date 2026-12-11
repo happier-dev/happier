@@ -850,7 +850,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     ? createAcpNativeChildActivity(options.definition.nativeChildActivity)
     : null;
   // The transcript identity each generic subagent launch threads its child output under.
-  const subagentLaunches = new Map<string, Readonly<{ sidechainId: string; turnId: string; stopToolId?: string }>>();
+  const subagentLaunches = new Map<string, {
+    sidechainId: string;
+    turnId: string;
+    stopToolId?: string;
+    streamedAssistantText: boolean;
+  }>();
   const parentLaunchSidechainId = (turnId: string, toolCallId: string): string | null =>
     dependencies.sidechainSession && 'sessionId' in request
       ? createAcpToolIdentity({ sessionId: request.sessionId, turnId, sidechainId: null, toolCallId }).callLocalId
@@ -1178,7 +1183,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           : output.data,
         ...(message.isError === undefined ? {} : { isError: message.isError }),
       }, message);
-      if (dependencies.sidechainSession && sidechainId && childReplay) {
+      if (dependencies.sidechainSession && sidechainId && childReplay?.providerSessionId) {
         let replayBackend: AcpBackend | null = null;
         const importPromise = importToolSidechain({
           agentId: dependencies.agentId,
@@ -1211,6 +1216,14 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           },
         });
         trackSidechainImport(importPromise, () => { if (replayBackend) replayBackends.delete(replayBackend); });
+      } else if (sidechainId && childReplay?.text && 'sessionId' in request) {
+        const launch = subagentLaunches.get(message.callId);
+        if (launch?.turnId === turnId && !launch.streamedAssistantText) {
+          const { resultLocalId: messageId } = createAcpToolIdentity({
+            sessionId: request.sessionId, turnId, sidechainId, toolCallId: message.callId,
+          });
+          publish({ kind: 'transcript-message-committed', messageId, role: 'assistant', text: childReplay.text, sidechainId }, message);
+        }
       }
     }
   };
@@ -1256,9 +1269,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   ): void => {
     const launch = subagentLaunches.get(message.launchToolCallId);
     const turnId = nativeChildActivity ? launch?.turnId : fallbackTurnId;
-    if (!turnId) return;
+    if (!launch || !turnId || launch.turnId !== turnId) return;
+    if (message.channel === 'assistant') launch.streamedAssistantText = true;
     publish({ kind: 'message-delta', turnId, channel: message.channel, text: message.text,
-      sidechainId: resolveLaunchSidechainId(turnId, message.launchToolCallId) }, message);
+      sidechainId: launch.sidechainId }, message);
   };
   const emitBackendToolCall = (
     message: Extract<ProjectedBackendMessage, { type: 'tool-call' }>, turnId: string, turn: ActiveTurn | null,
@@ -1305,9 +1319,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             sessionId: request.sessionId, turnId, sidechainId: null, toolCallId: message.callId,
           }).callLocalId;
         }
+        const previousLaunch = subagentLaunches.get(message.callId);
         subagentLaunches.set(message.callId, {
           sidechainId: sidechainId ?? message.callId,
           turnId,
+          streamedAssistantText: previousLaunch?.turnId === turnId && previousLaunch.streamedAssistantText,
           ...(stopToolId ? { stopToolId } : {}),
         });
       }

@@ -98,7 +98,10 @@ describe('public ACP subagent activity', () => {
   });
 });
 
-it('keeps Copilot child text in the launched task while the parent is still running', async () => {
+it.each([
+  { name: 'live launch handle', agentId: 'launch', streamsBeforeCompletion: true },
+  { name: 'Copilot 1.0.124 agent UUID', agentId: 'b4bce1de-547f-449f-8390-479bdf9cd71d', streamsBeforeCompletion: false },
+])('keeps Copilot child text on its task with a $name', async ({ agentId, streamsBeforeCompletion }) => {
   await withTempDir('happier-acp-copilot-child-', async dir => {
     // github/copilot-cli#4106 documents the task handle and the vendor agentId annotation.
     const script = writeAcpTestAgentScript({ dir, fileName: 'copilot.mjs', source: `
@@ -114,19 +117,21 @@ it('keeps Copilot child text in the launched task while the parent is still runn
         else if (message.method === 'session/prompt') {
           promptId = message.id;
           update({ sessionUpdate: 'tool_call', toolCallId: 'launch', title: 'Explore', kind: 'other', status: 'pending',
-            rawInput: { name: 'explore-readme', agent_type: 'explore', description: 'Inspect the README', prompt: 'Read README.md' } });
+            rawInput: { name: 'task', agent_type: 'explore', description: 'Inspect the README', prompt: 'Read README.md' } });
           update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Child inspecting' },
-            _meta: { 'github.com/copilot': { agentId: 'launch' } } });
+            _meta: { 'github.com/copilot': { agentId: ${JSON.stringify(agentId)} } } });
           send({ method: 'session/request_permission', id: 'release', params: { sessionId: 'native', toolCall: blockingTool,
             options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }] } });
         } else if (message.id === 'release') {
-          update({ sessionUpdate: 'tool_call_update', toolCallId: 'launch', status: 'completed', rawOutput: { content: 'Child result' } });
+          update({ sessionUpdate: 'tool_call_update', toolCallId: 'launch', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'Child inspecting' } }],
+            rawOutput: { content: 'Child inspecting', detailedContent: 'Child inspecting' } });
           update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Parent completed' } });
           send({ id: promptId, result: { stopReason: 'end_turn' } });
         } else if (message.id !== undefined) send({ id: message.id, result: {} });
       }
     ` });
     const permission = Promise.withResolvers<HostSessionInteractionResult>();
+    const requestPermission = vi.fn(() => permission.promise);
     const runtime = await createPublicAcpSession({ kind: 'create', sessionId: 'host-session', cwd: dir }, {
       transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'copilot-cli' } },
       definition: COPILOT_ACP_RUNTIME_DEFINITION,
@@ -134,7 +139,7 @@ it('keeps Copilot child text in the launched task while the parent is still runn
       pluginId: 'happier.agent.copilot', agentId: 'copilot', signal: new AbortController().signal, isCurrent: () => true,
       sidechainSession: { enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: true }) },
       systemTools: { resolve: async ({ toolId }) => ({ toolId, launch: { kind: 'binary', executablePath: process.execPath, args: [script] } }) },
-      interactions: { request: (() => permission.promise) as PublicAcpComposerDependencies['interactions']['request'] },
+      interactions: { request: requestPermission as PublicAcpComposerDependencies['interactions']['request'] },
       media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
       models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
     });
@@ -143,7 +148,7 @@ it('keeps Copilot child text in the launched task while the parent is still runn
     try {
       await runtime.send({ inputIds: ['input'], input: { text: 'Delegate' }, delivery: { kind: 'newTurn', turnId: 'turn' },
         causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } });
-      await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'Child inspecting' })));
+      await vi.waitFor(() => expect(requestPermission).toHaveBeenCalled());
       const launch = events.find(event => event.kind === 'tool-call' && event.toolCallId === 'launch');
       expect(launch).toMatchObject({ toolName: 'SubAgent', input: { sidechainId: expect.any(String) } });
       const sidechainId = launch?.kind === 'tool-call' && launch.input && typeof launch.input === 'object'
@@ -151,10 +156,14 @@ it('keeps Copilot child text in the launched task while the parent is still runn
       if (typeof sidechainId !== 'string') throw new Error('Missing Copilot child transcript anchor');
       const liveChildDeltas = events.filter(event => event.kind === 'message-delta')
         .map(event => ({ text: event.text, sidechainId: event.sidechainId }));
-      expect(liveChildDeltas).toEqual([{ text: 'Child inspecting', sidechainId }]);
+      if (streamsBeforeCompletion) expect(liveChildDeltas).toEqual([{ text: 'Child inspecting', sidechainId }]);
       expect(events.some(event => event.kind === 'turn-complete')).toBe(false);
       permission.resolve({ requestId: 'approval', kind: 'approval', status: 'approved' });
       await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete' })));
+      const childAnswers = events.filter(event => (event.kind === 'message-delta' || event.kind === 'transcript-message-committed')
+        && event.text === 'Child inspecting');
+      expect(childAnswers).toContainEqual(expect.objectContaining({ sidechainId }));
+      expect(childAnswers).toHaveLength(1);
       const parent = events.find(event => event.kind === 'message-delta' && event.text === 'Parent completed');
       expect(parent).toBeDefined();
       expect(parent).not.toHaveProperty('sidechainId');
