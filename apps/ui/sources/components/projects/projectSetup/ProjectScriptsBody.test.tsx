@@ -1661,7 +1661,8 @@ describe('ProjectScriptsBody runs', () => {
     await act(async () => { await screen.pressByTestIdAsync('scripts.script:test.run'); });
     await vi.waitFor(() => expect(screen.findByTestId('scripts.script:test.noWorker.setUpCopy')).toBeTruthy());
     await act(async () => { await screen.pressByTestIdAsync('scripts.script:test.noWorker.setUpCopy'); });
-    expect(showModal).toHaveBeenCalledTimes(1);
+    // The setup opener loads its Sync dialogs on demand after the press settles.
+    await vi.waitFor(() => expect(showModal).toHaveBeenCalledTimes(1));
     expect(showModal.mock.calls[0]?.[0]).toMatchObject({ props: { options: { targetMachineId: 'm2', purpose: 'worker_clean_copy' } } });
     expect(receiveStatus).toHaveBeenCalledWith({
       workspace: { serverId: workspace.serverId, refId: workspace.workspaceId },

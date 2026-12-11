@@ -37,13 +37,16 @@ type CommandOption = SelectionListOption & Readonly<{
     [commandActivation]?: Command;
 }>;
 
-/** Nested rows carry the same command into Search's ordinary dismiss/activate path. */
+/**
+ * A nested row is loaded by its parent command and is in no catalog, so it carries its command into Search's
+ * ordinary dismiss/activate path. A top-level row is current only while its command stays in the catalog.
+ */
 export function readCommandPaletteOptionCommand(option: SelectionListOption): Command | null {
     return (option as CommandOption)[commandActivation] ?? null;
 }
 
 function buildOption(command: Command, previous?: SelectionListOption, titleQuery?: string, actions?: CommandPaletteOptionActions,
-    onTargetSubtitle?: string): CommandOption {
+    onTargetSubtitle?: string, nested = false): CommandOption {
     const icon = command.icon;
     // Under the section that already names its target ("Review keyboard navigation"), "on Review keyboard navigation"
     // would repeat the heading on every row; the target line speaks only where the row stands among others.
@@ -60,7 +63,7 @@ function buildOption(command: Command, previous?: SelectionListOption, titleQuer
     const hasMenu = actions && (command.chooseTarget || command.shortcutCommandId);
     const option: CommandOption = {
         [commandPresentation]: { icon, mark: command.mark, shortcut, loadCommands: command.loadCommands, chooseTarget: command.chooseTarget, shortcutCommandId: command.shortcutCommandId, actions },
-        [commandActivation]: command,
+        ...(nested ? { [commandActivation]: command } : {}),
         id: buildCommandPaletteOptionId(command.id),
         testID: `command-palette:option:${command.id}`,
         label: command.title,
@@ -79,7 +82,7 @@ function buildOption(command: Command, previous?: SelectionListOption, titleQuer
             id: `commands:${command.id}`, title: command.title, inputPlaceholder: command.title,
             sections: [{ kind: 'dynamic' as const, id: `commands:${command.id}:entries`,
                 seedFromInput: () => '',
-                resolve: async () => ({ options: (await command.loadCommands!()).map(child => buildOption(child, undefined, undefined, actions)) }),
+                resolve: async () => ({ options: (await command.loadCommands!()).map(child => buildOption(child, undefined, undefined, actions, undefined, true)) }),
             }],
         } } : {}),
     } satisfies CommandOption;
