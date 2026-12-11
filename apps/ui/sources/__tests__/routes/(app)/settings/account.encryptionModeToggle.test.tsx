@@ -866,6 +866,23 @@ async function mountCurrentEncryptionHome(params: Readonly<{
             requests.push({ path, method, body });
             if (path === '/health') return Response.json({});
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createAccountFeaturesResponse({ encryptionAccountOptOutEnabled: true }));
+            if (path === '/v1/account/encryption' && method === 'PATCH' && params.retainedCredential
+                && (body as { operation?: unknown } | null)?.operation === 'prepare_pq_enrollment') {
+                // Plain-to-E2EE conversion asks Home for the restored Account key's retained recipient proof
+                // (ddc394808f6); Home returns only an already enrolled binding.
+                const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+                const { projection } = await makeSignedAccountResourceRecipient({ homeId: homeIdentity, accountId: 'account-a',
+                    recoverySecret: new Uint8Array(32).fill(7), incumbentSigningSeed: new Uint8Array(32).fill(7) });
+                return Response.json({ status: 'enrolled', enrollment: projection.signedXWingRecipient });
+            }
+            if (path === '/v1/auth/challenge' && method === 'POST' && params.retainedCredential
+                && (body as { continuation?: unknown } | null)?.continuation !== undefined) {
+                // The ML-DSA continuation that binds the retained recipient to the migration.
+                const { keyChallengeV2Fixture } = await import('@/dev/testkit/fixtures/authChallengeFixtures');
+                const { canonicalizeKeyChallengeV2AudienceOrigin } = await import('@happier-dev/protocol/auth/keyChallenge');
+                return Response.json(keyChallengeV2Fixture({
+                    audience: { origin: canonicalizeKeyChallengeV2AudienceOrigin(serverUrl)!, serverIdentityId: homeIdentity } }));
+            }
             if (path === '/v1/account/encryption') return rejectModeRead
                 ? Response.json({ error: 'migration-required' }, { status: 400 })
                 : Response.json({ mode, updatedAt: 1 });

@@ -20,9 +20,11 @@ export function makeClassicalAccountResourceRecipient(contentPublicKey: Uint8Arr
 
 export async function makeSignedAccountResourceRecipient(input: Readonly<{
     homeId: string; accountId: string; recoverySecret: Uint8Array;
+    /** The incumbent Ed25519 seed; pass the Account's own signing seed when a caller checks the enrollment against it. */
+    incumbentSigningSeed?: Uint8Array;
 }>) {
     const { homeId, accountId, recoverySecret } = input;
-    const signingSecret = new Uint8Array(32).fill(52);
+    const signingSecret = input.incumbentSigningSeed ?? new Uint8Array(32).fill(52);
     const pqSeed = new Uint8Array(32).fill(53);
     const xWingSeed = deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret));
     const xWing = await createXWingDraft11Recipient(xWingSeed);
