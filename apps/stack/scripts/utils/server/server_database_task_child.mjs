@@ -132,15 +132,16 @@ async function copyLightToServer(sourceDb, targetDb, { force, targetMasterSecret
       throw new Error('[migrate] cannot merge into an occupied target unless its effective master secret matches the source');
     }
   }
-  const copyAll = async (model) => {
+  const copyAll = async (model, projectRows) => {
     const rows = await sourceDb[model].findMany();
-    if (rows.length) await targetDb[model].createMany({ data: rows, skipDuplicates: true });
+    if (rows.length) await targetDb[model].createMany({ data: projectRows ? projectRows(rows) : rows, skipDuplicates: true });
     return rows.length;
   };
   const accounts = await copyAll('account');
   const machines = await copyAll('machine');
+  // PostgreSQL derives this generated column from the copied Session fields.
+  const sessions = await copyAll('session', rows => rows.map(({ needsAttention: _generated, ...row }) => row));
   const accessKeys = await copyAll('accessKey');
-  const sessions = await copyAll('session');
   // Messages: stream in batches to avoid high memory.
   let messages = 0;
   const batchSize = 1000;
@@ -155,7 +156,7 @@ async function copyLightToServer(sourceDb, targetDb, { force, targetMasterSecret
     cursor = page[page.length - 1].id;
     await targetDb.sessionMessage.createMany({ data: page, skipDuplicates: true });
     messages += page.length;
-    if (messages % (batchSize * 20) === 0) process.stderr.write(`[migrate] migrated ${messages} messages...\n`);
+    if (messages % (batchSize * 20) === 0) process.stderr.write(`[migrate] staged ${messages} messages...\n`);
   }
   await copyAll('sessionPendingMessage');
   return { accounts, sessions, messages, machines, accessKeys };
@@ -179,10 +180,13 @@ const TASKS = {
     }));
   }),
   'copy-light-to-server': async (request) => await withDatabases(request, [request.source, request.target],
-    async (sourceDb, targetDb) => await copyLightToServer(sourceDb, targetDb, {
-      force: request.force === true,
-      targetMasterSecretMatches: request.targetMasterSecretMatches === true,
-    })),
+    async (sourceDb, targetDb) => {
+      // Let large copies run past Prisma's five-second default, up to the Node timer maximum.
+      return await targetDb.$transaction(tx => copyLightToServer(sourceDb, tx, {
+        force: request.force === true,
+        targetMasterSecretMatches: request.targetMasterSecretMatches === true,
+      }), { timeout: 2_147_483_647 });
+    }),
 };
 
 try {

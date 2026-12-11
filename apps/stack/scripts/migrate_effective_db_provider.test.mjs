@@ -118,7 +118,8 @@ async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0) 
       const empty = { findMany: async () => [], count: async () => 0 };
       const account = { ...empty, count: async () => ${targetAccountCount} };
       return { session, sessionMessage: empty, account, machine: empty,
-        accessKey: empty, sessionPendingMessage: empty, async $disconnect() {} };
+        accessKey: empty, sessionPendingMessage: empty,
+        async $transaction(run) { return await run(this); }, async $disconnect() {} };
     `,
   });
   await writeFile(join(serverDir, 'sources', 'storage', 'openPgliteDatabase.ts'),
