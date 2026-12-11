@@ -93,7 +93,7 @@ import { readAccountProviderDeclarations } from '@/providers/catalog/accountProv
 import { presentProviderConnectionIdentity } from '@/providers/connection/presentation';
 import { isApprovalArtifactKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { ApprovalRequestV2StatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { readApprovalArtifactTitleInput, resolveApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
+import { readApprovalArtifactTitleInput, resolveApprovalRequestTitle } from '@/components/approvals/resolveApprovalRequestTitle';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { formatApprovalStatusLabel, readApprovalArtifactDisplayStatus } from '@/components/approvals/approvalStatusLabel';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';

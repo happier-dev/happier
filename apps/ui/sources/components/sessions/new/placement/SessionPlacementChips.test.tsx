@@ -178,7 +178,7 @@ describe('SessionPlacementChips', () => {
 
   it('delegates managed flow Machine provider marks to PluginMark without stripping opticalScale and avoids letter flash', async () => {
     const brandModule = await import('@/components/plugins/shared/installedPluginBrandPresentation');
-    const managedModule = await import('@/components/settings/machines/managed/ManagedMachineSections');
+    const managedModule = await import('@/components/settings/machines/managed/useManagedEnrolledMachine');
     const { HappierBrandMark } = await import('@/components/ui/media/HappierBrandMark');
     const managedSpy = vi.spyOn(managedModule, 'useManagedEnrolledMachine').mockReturnValue({
       machine: {

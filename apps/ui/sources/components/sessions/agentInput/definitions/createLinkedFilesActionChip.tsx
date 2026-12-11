@@ -1,11 +1,16 @@
 import * as React from 'react';
+import { View } from 'react-native';
 
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import type { AgentInputPopoverContent } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { AgentInputChipLabel } from '@/components/sessions/agentInput/components/AgentInputChipLabel';
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
 import { t } from '@/text';
-import { LinkFilePickerPopoverContent } from '@/components/sessions/linkedFiles/projectPicker/LinkFilePickerPopoverContent';
+const LazyLinkFilePickerPopoverContent = React.lazy(() =>
+    import('@/components/sessions/linkedFiles/projectPicker/LinkFilePickerPopoverContent').then((module) => ({
+        default: module.LinkFilePickerPopoverContent,
+    })),
+);
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_CHIP_ICON_STYLE, AGENT_INPUT_MENU_ICON_SIZE_PX } from './agentInputChipIconMetrics';
 import { getLinkedFilesActionChipPlacement } from './agentInputActionChipPlacements';
@@ -108,13 +113,15 @@ export function createLinkedFilesActionChip(params: Readonly<{
         maxHeightCap: 520,
         maxWidthCap: 560,
         popoverContent: ({ requestClose, maxHeight }) => (
-            <LinkFilePickerPopoverContent
-                sessionId={params.sessionId}
-                serverId={params.serverId}
-                maxHeight={maxHeight}
-                onPickPath={params.onPickPath}
-                onRequestClose={requestClose}
-            />
+            <React.Suspense fallback={<View style={{ height: maxHeight }} />}>
+                <LazyLinkFilePickerPopoverContent
+                    sessionId={params.sessionId}
+                    serverId={params.serverId}
+                    maxHeight={maxHeight}
+                    onPickPath={params.onPickPath}
+                    onRequestClose={requestClose}
+                />
+            </React.Suspense>
         ),
     });
 }
@@ -137,17 +144,19 @@ export function createNewSessionLinkedFilesActionChip(params: Readonly<{
         maxHeightCap: 520,
         maxWidthCap: 560,
         popoverContent: ({ requestClose, maxHeight }) => (
-            <LinkFilePickerPopoverContent
-                machineId={machineId}
-                serverId={params.serverId}
-                rootDirectoryPath={rootDirectoryPath}
-                maxHeight={maxHeight}
-                onPickPath={(path) => {
-                    // Align with session repo-browser behavior: link files relative to the selected root.
-                    params.onPickPath(resolveRelativePathUnderDirectory(rootDirectoryPath, path));
-                }}
-                onRequestClose={requestClose}
-            />
+            <React.Suspense fallback={<View style={{ height: maxHeight }} />}>
+                <LazyLinkFilePickerPopoverContent
+                    machineId={machineId}
+                    serverId={params.serverId}
+                    rootDirectoryPath={rootDirectoryPath}
+                    maxHeight={maxHeight}
+                    onPickPath={(path) => {
+                        // Align with session repo-browser behavior: link files relative to the selected root.
+                        params.onPickPath(resolveRelativePathUnderDirectory(rootDirectoryPath, path));
+                    }}
+                    onRequestClose={requestClose}
+                />
+            </React.Suspense>
         ),
     });
 }

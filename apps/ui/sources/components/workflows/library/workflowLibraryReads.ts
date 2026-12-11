@@ -36,7 +36,10 @@ import {
 import { subscribeVisibleWorkflowRunListInvalidation, type WorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { retainWorkflowRunReadDemand } from '@/sync/domains/workflows/workflowRunReadDemand';
 import { assertWorkflowRunWindowScope, refreshWorkflowRunWindowChanges } from './workflowRunWindowChanges';
-import { resetWorkflowSectionsForTests } from './useWorkflowSections';
+let resetWorkflowSectionsForTestsHook: (() => void) | null = null;
+export function registerWorkflowSectionsResetForTests(reset: () => void): void {
+    resetWorkflowSectionsForTestsHook = reset;
+}
 import { subscribeHomeAccountChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -1207,7 +1210,7 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
 export function resetWorkflowLibraryReadsForTests(): void {
     activeDefinitionLibrary.reset();
     addressedDefinitionLibraries = new WeakMap();
-    resetWorkflowSectionsForTests();
+    resetWorkflowSectionsForTestsHook?.();
     runWindowStatusCell.set({});
     for (const reader of runWindowReaders.values()) { reader.read?.controller.abort(); reader.unsubscribe?.(); }
     runWindowReaders.clear();

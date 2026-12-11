@@ -78,7 +78,8 @@ import {
     selectPluginPagePlacements,
 } from '@/components/plugins/pages/pluginPages';
 import { usePluginPageDestinationHandler, usePluginPageDestinationHost } from '@/components/plugins/pages/pluginPageNavigation';
-import { createDeploymentDatabaseWorkbenchDestinationHandler } from '@/components/projects/deployments/deploymentEnvironmentPluginPageNavigation';
+import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
 import { usePluginSettingsPageDestinationHandler } from '@/components/settings/plugins/pluginSettingsPageNavigation';
 import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -864,9 +865,17 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
         }
     }, [accountLifetime, projectionPublication]);
     const pageDestinationHost = usePluginPageDestinationHost();
-    const openEnvironmentDatabase = React.useMemo(() => createDeploymentDatabaseWorkbenchDestinationHandler({
-        projection: pluginUiProjection, accountLifetime, host: pageDestinationHost,
-    }), [pluginUiProjection, accountLifetime, pageDestinationHost]);
+    const openEnvironmentDatabase = React.useMemo<PluginSurfaceOpenHandler>(() => async (request) => {
+        if (request.destination.pluginId !== DATABASE_PLUGIN_ID_V1 || !request.subPath) {
+            return { ok: false, code: 'unavailable', reason: 'plugin_surface_open_destination_unknown' } as const;
+        }
+        const { createDeploymentDatabaseWorkbenchDestinationHandler } = await import(
+            '@/components/projects/deployments/deploymentEnvironmentPluginPageNavigation'
+        );
+        return createDeploymentDatabaseWorkbenchDestinationHandler({
+            projection: pluginUiProjection, accountLifetime, host: pageDestinationHost,
+        })(request);
+    }, [pluginUiProjection, accountLifetime, pageDestinationHost]);
     const appNavigationBinding = usePluginSurfaceDestinationNavigationBindingForScope({
         projection: pluginUiProjection,
         placements: destinationSurfacePlacements,

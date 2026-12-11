@@ -1,10 +1,10 @@
+import { registerWorkflowSectionsResetForTests } from './workflowLibraryReads';
 import * as React from 'react';
 
 import { SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS } from '@happier-dev/protocol/sessions/organization/constants';
 import { Modal } from '@/modal';
 import { SessionSectionResultV1Schema } from '@happier-dev/protocol/actions/sessionSections';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { openSessionFolderSelection } from '@/components/sessions/organization/SessionFolderSelection';
 import { requestSessionSectionName } from '@/components/sessions/organization/sessionSectionEditing';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
@@ -73,6 +73,7 @@ export function resetWorkflowSectionsForTests(): void {
     }
     workflowSectionsByServerId.clear();
 }
+registerWorkflowSectionsResetForTests(resetWorkflowSectionsForTests);
 
 /** Workflow memberships in the same Account sections used by Sessions. */
 export function useWorkflowSections(focused: boolean, lifetime: ServerAccountScopeLifetime | null, ids: readonly string[]) {
@@ -184,6 +185,7 @@ export function useWorkflowSections(focused: boolean, lifetime: ServerAccountSco
             if (refreshed === undefined) return;
             current = Object.hasOwn(refreshed, id) ? refreshed[id] ?? null : null;
         }
+        const { openSessionFolderSelection } = await import('@/components/sessions/organization/SessionFolderSelection');
         const selected = await openSessionFolderSelection({
             sourceLabel, serverId,
             sections: projectWorkflowSections(serverId, store.getState().sessionOrganizationFoldersByFolderKey),

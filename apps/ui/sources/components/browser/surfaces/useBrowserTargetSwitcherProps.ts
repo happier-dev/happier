@@ -3,7 +3,6 @@ import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happ
 import { BrowserBridgeStatusResultV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
 
 import type { BrowserDaemonControlCommandSender } from '@/sync/domains/browser/control/machineRpc';
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 
 import type {
     BrowserBridgeConnectionStatus,
@@ -69,6 +68,7 @@ export function useBrowserTargetSwitcherProps(
             if (input.executeAction) {
                 return await input.executeAction(actionId, actionInput, context);
             }
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
             return await createDefaultActionExecutor().execute(actionId, actionInput, context);
         },
         [input.executeAction],

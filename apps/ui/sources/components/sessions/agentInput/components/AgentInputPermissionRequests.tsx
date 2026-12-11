@@ -12,7 +12,11 @@ import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
-import { ApprovalPromptCard } from '@/components/tools/shell/approvals/ApprovalPromptCard';
+const LazyApprovalPromptCard = React.lazy(() =>
+    import('@/components/tools/shell/approvals/ApprovalPromptCard').then((module) => ({
+        default: module.ApprovalPromptCard,
+    })),
+);
 import { ApprovalPromptRoomContext, resolveApprovalPromptTrayMaxHeight, shareApprovalPromptRoom, type ApprovalPromptCardHeights, type ApprovalPromptRoom } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
 import { Typography } from '@/constants/Typography';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
@@ -316,27 +320,29 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                     disabledReason={props.disabledReason}
                 />
             ) : (
-                <ApprovalPromptCard
-                    chrome="inline"
-                    artifact={item.request.artifact}
-                    approval={item.request.approval}
-                    location={props.approvalLocationsByArtifactId?.get(item.request.artifact.id) ?? null}
-                    sessionId={props.sessionId}
-                    metadata={props.metadata}
-                    canApprovePermissions={props.canApprovePermissions}
-                    disabledReason={props.disabledReason}
-                    settledPresentation={isPendingAttentionRequest(item) || item === leadingFailure ? undefined : 'line'}
-                    confidentialTray={{
-                        serverId: props.serverId,
-                        onSendStarted: () => {
-                            setCurrent({ key: getAttentionRequestKey(item), index: currentIndex });
-                            props.onConfidentialSend?.(item.request, 'sending');
-                        },
-                        onSendSettled: () => props.onConfidentialSend?.(item.request, 'settled'),
-                        onDecisionRecorded: props.onConfidentialDecisionRecorded,
-                        onDismiss: props.onConfidentialSend ? () => props.onConfidentialSend?.(item.request, 'dismissed') : undefined,
-                    }}
-                />
+                <React.Suspense fallback={null}>
+                    <LazyApprovalPromptCard
+                        chrome="inline"
+                        artifact={item.request.artifact}
+                        approval={item.request.approval}
+                        location={props.approvalLocationsByArtifactId?.get(item.request.artifact.id) ?? null}
+                        sessionId={props.sessionId}
+                        metadata={props.metadata}
+                        canApprovePermissions={props.canApprovePermissions}
+                        disabledReason={props.disabledReason}
+                        settledPresentation={isPendingAttentionRequest(item) || item === leadingFailure ? undefined : 'line'}
+                        confidentialTray={{
+                            serverId: props.serverId,
+                            onSendStarted: () => {
+                                setCurrent({ key: getAttentionRequestKey(item), index: currentIndex });
+                                props.onConfidentialSend?.(item.request, 'sending');
+                            },
+                            onSendSettled: () => props.onConfidentialSend?.(item.request, 'settled'),
+                            onDecisionRecorded: props.onConfidentialDecisionRecorded,
+                            onDismiss: props.onConfidentialSend ? () => props.onConfidentialSend?.(item.request, 'dismissed') : undefined,
+                        }}
+                    />
+                </React.Suspense>
             )}
         </React.Fragment>
     );

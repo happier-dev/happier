@@ -24,7 +24,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { HappierField, HappierFieldBoxChevron, HappierFieldBoxTrigger, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useBundledPluginBrandPresentation } from '@/components/plugins/shared/installedPluginBrandPresentation';
-import { useManagedEnrolledMachine } from '@/components/settings/machines/managed/ManagedMachineSections';
+import { useManagedEnrolledMachine } from '@/components/settings/machines/managed/useManagedEnrolledMachine';
 import { PluginMark } from '@/components/settings/plugins/PluginMark';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';

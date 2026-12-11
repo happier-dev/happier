@@ -8,7 +8,13 @@ import type { SessionPendingRequest } from '@happier-dev/session-core/pending';
 
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
-import { useSessionNextScheduledRun } from '@/components/sessions/workState/SessionWorkStatePopover';
+import type { SessionBotRowHoverNextRun } from './SessionBotRowHoverNext';
+
+const LazySessionBotRowHoverNext = React.lazy(() =>
+  import('./SessionBotRowHoverNext').then((module) => ({
+    default: module.SessionBotRowHoverNext,
+  })),
+);
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
@@ -295,18 +301,27 @@ function SessionBotRowHoverRequest(
   );
 }
 
+const renderBotNextRunLine = (nextRun: SessionBotRowHoverNextRun) => (
+  <HoverLine
+    icon="calendar"
+    label={t('sessionWork.list.botCardNext')}
+    text={nextRun.title}
+    meta={nextRun.when}
+  />
+);
+
 function SessionBotRowHoverNext(
   props: Readonly<{ homeId: string; sessionId: string }>,
 ) {
-  const nextRun = useSessionNextScheduledRun(props.homeId, props.sessionId);
-  return nextRun ? (
-    <HoverLine
-      icon="calendar"
-      label={t('sessionWork.list.botCardNext')}
-      text={nextRun.title}
-      meta={nextRun.when}
-    />
-  ) : null;
+  return (
+    <React.Suspense fallback={null}>
+      <LazySessionBotRowHoverNext
+        homeId={props.homeId}
+        sessionId={props.sessionId}
+        renderNextRun={renderBotNextRunLine}
+      />
+    </React.Suspense>
+  );
 }
 
 function HoverLine(

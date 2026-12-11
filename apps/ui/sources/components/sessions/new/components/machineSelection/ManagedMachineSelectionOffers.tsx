@@ -16,7 +16,7 @@ import { MANAGED_PROVISIONER_MARK_SIZE, ManagedPresetMark, ManagedPresetOfferLin
 import { describeManagedPresetOffer } from '@/components/settings/machines/managed/managedConfigurationPresentation';
 import { classifyManagedProvisionerKind } from '@/components/settings/machines/managed/managedProvisionerKind';
 import { describeManagedPresetKeyPending } from '@/components/settings/machines/managed/managedNativeFailurePresentation';
-import { presentManagedOneOffMachineFlow } from '@/components/settings/machines/managed/ManagedOneOffMachineFlow';
+import { presentManagedOneOffMachineFlow } from '@/components/settings/machines/managed/presentManagedOneOffMachineFlow';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';

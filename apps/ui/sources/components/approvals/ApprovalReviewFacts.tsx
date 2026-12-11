@@ -53,7 +53,11 @@ import { ActionApprovalFieldsCard } from './ActionApprovalFieldsCard';
 import { ApprovalIncludedSteps } from './ApprovalIncludedSteps';
 import { ApprovalPreviewFacts, ApprovalPreviewSummary } from './ApprovalPreviewCard';
 import { ApprovalVisualPreview } from './ApprovalVisualPreview';
-import { PetImportConfirmationCard } from './PetImportConfirmationCard';
+const LazyPetImportConfirmationCard = React.lazy(() =>
+  import('./PetImportConfirmationCard').then((module) => ({
+    default: module.PetImportConfirmationCard,
+  })),
+);
 import { readPetImportConfirmationV1 } from '@happier-dev/protocol/pets/importActionV1';
 import { ComputerActionApprovalCard, describeComputerActionApproval, type ComputerActionApproval } from './ComputerActionApprovalCard';
 import { ComputerApprovalCapture } from './ComputerApprovalCapture';
@@ -194,7 +198,9 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
     {/* A Fix approved away from the Review card (Inbox, phone) still says which reviewers its findings come from (R12 M13). */}
     {actionId === 'review.apply' ? <ReviewApplyCoverageFact actionArgs={actionArgs} serverId={serverId} testID={`${testID}.review-coverage`} /> : null}
     {petImport ? <ItemGroup><SectionContentRow testID={`${testID}.pet-import`}>
-      <PetImportConfirmationCard confirmation={petImport} serverId={serverId} testID={`${testID}.pet-import.card`} />
+      <React.Suspense fallback={null}>
+        <LazyPetImportConfirmationCard confirmation={petImport} serverId={serverId} testID={`${testID}.pet-import.card`} />
+      </React.Suspense>
     </SectionContentRow></ItemGroup> : null}
     {visual ? <ApprovalVisualPreview preview={visual} artifactId={props.artifactId ?? testID} serverId={serverId} testID={`${testID}.visual`} /> : null}
     {deployment ? <DeploymentReviewApprovalFacts approval={deployment} serverId={serverId} technicalRows={removalTechnicalRows}

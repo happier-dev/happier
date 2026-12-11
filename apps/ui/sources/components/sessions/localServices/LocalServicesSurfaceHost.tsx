@@ -38,7 +38,18 @@ import { useProjectContext } from '@/components/projects/useProjectContext';
 import { useProjectAccountWorkspaceRef } from '@/sync/domains/workspaces/projectAccountRows';
 import { readPluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
-import { LocalServiceCaptureView, type LocalServiceCaptureViewId, type LocalServiceCaptureWorktree, type LocalServiceOpenApp } from './LocalServiceCaptureView';
+import type {
+    LocalServiceCaptureViewId,
+    LocalServiceCaptureWorktree,
+    LocalServiceOpenApp,
+} from './LocalServiceCaptureView';
+import type { LocalServiceOccurrenceFault } from '@/sync/domains/local/services/serviceFailure';
+
+const LazyLocalServiceCaptureView = React.lazy(() =>
+    import('./LocalServiceCaptureView').then((module) => ({
+        default: module.LocalServiceCaptureView,
+    })),
+);
 
 type LocalServicesViewId = 'servers' | LocalServiceCaptureViewId;
 const CAPTURE_RESOURCE = { pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: DATABASE_CAPTURE_RESOURCE_REF_V1.contributionId };
@@ -187,16 +198,18 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
     ) : null;
     const showServers = React.useCallback(() => setView('servers'), []);
     const viewBody = worktree && shownView !== 'servers' ? (openApp: LocalServiceOpenApp | null) => (
-        <LocalServiceCaptureView
-            lifetime={captureLifetime}
-            worktree={worktree}
-            view={shownView}
-            active={presented}
-            machineName={machine.sentenceName ?? t('machine.thisMachineInSentence')}
-            onShowServers={showServers}
-            openApp={openApp}
-            testID={`${props.testID}-capture`}
-        />
+        <React.Suspense fallback={null}>
+            <LazyLocalServiceCaptureView
+                lifetime={captureLifetime}
+                worktree={worktree}
+                view={shownView}
+                active={presented}
+                machineName={machine.sentenceName ?? t('machine.thisMachineInSentence')}
+                onShowServers={showServers}
+                openApp={openApp}
+                testID={`${props.testID}-capture`}
+            />
+        </React.Suspense>
     ) : null;
 
     const pluginStack = (
@@ -278,8 +291,8 @@ function LocalServiceLogsCompanion({ serverId, occurrence, capture, occurrenceFa
     serverId: string;
     occurrence: LocalServiceLogOccurrence;
     capture: Readonly<{ lifetime: ServerAccountScopeLifetime; worktree: LocalServiceCaptureWorktree }> | null;
-    occurrenceFault: React.ComponentProps<typeof LocalServiceCaptureView>['occurrenceFault'];
-    restartSelectedService?: React.ComponentProps<typeof LocalServiceCaptureView>['restartSelectedService'];
+    occurrenceFault: LocalServiceOccurrenceFault | null | undefined;
+    restartSelectedService?: Readonly<{ name: string; run: () => Promise<unknown> }>;
     effectReview: React.ReactNode;
     onClose: () => void;
     testID: string;
@@ -301,16 +314,18 @@ function LocalServiceLogsCompanion({ serverId, occurrence, capture, occurrenceFa
                 active={presented}
             />
             {capture ? (
-                <LocalServiceCaptureView
-                    {...capture}
-                    view="logs"
-                    active={presented}
-                    machineName={machineName}
-                    onShowServers={onClose}
-                    occurrenceFault={occurrenceFault}
-                    restartSelectedService={restartSelectedService}
-                    testID={`${testID}-capture`}
-                />
+                <React.Suspense fallback={null}>
+                    <LazyLocalServiceCaptureView
+                        {...capture}
+                        view="logs"
+                        active={presented}
+                        machineName={machineName}
+                        onShowServers={onClose}
+                        occurrenceFault={occurrenceFault}
+                        restartSelectedService={restartSelectedService}
+                        testID={`${testID}-capture`}
+                    />
+                </React.Suspense>
             ) : null}
         </DetailCompanionPane>
     );

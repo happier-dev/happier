@@ -85,6 +85,8 @@ import { actionOperationSelectors } from '@/sync/domains/actionOperations/action
 import { refreshActionOperationSnapshot } from '@/sync/domains/actionOperations/consumeActionOperationSnapshotPush';
 import { readManagedMachinePolicyParent, readManagedMachineRebuildReview } from './managedMachinePolicyParent';
 import { useManagedMachineInventory, type ManagedMachineInventoryEntry } from './useManagedMachineInventory';
+import { useManagedEnrolledMachine, type ManagedEnrolledMachine } from './useManagedEnrolledMachine';
+export { useManagedEnrolledMachine, type ManagedEnrolledMachine };
 import { ManagedMachineReadApprovalNotice } from './ManagedMachineReadApprovalNotice';
 import { currentManagedMoveController, currentManagedMoveDestination, readManagedMachineMoveCandidate, type ManagedMachineMoveCandidate } from './managedMachineMoveCandidates';
 import { useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
@@ -1081,38 +1083,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     </ManagedReceiptColumns>;
 }
 
-const selectMachineConfirmedUnmanaged = (
-    machine: Readonly<{ managedMachineRef?: unknown; managedInputRuntime?: unknown }> | null,
-): boolean => machine?.managedMachineRef === null && !machine.managedInputRuntime;
 
-/**
- * The enrolled association, derived from the same admitted managed inventory, never a Machine-side
- * copy. A Machine page reads it once and gives it to both its header and its managed sections.
- */
-export function useManagedEnrolledMachine(props: Readonly<{ enrolledMachineId: string | undefined; serverId: string; executeAction?: Execute }>): ManagedEnrolledMachine {
-    const serverId = resolveServerProfileScopeIdForIdentifier(props.serverId) || props.serverId;
-    const confirmedUnmanaged = useServerScopedMachine(serverId, props.enrolledMachineId ?? '', selectMachineConfirmedUnmanaged);
-    const enrolledMachineId = confirmedUnmanaged ? undefined : props.enrolledMachineId;
-    const serverIds = React.useMemo(() => serverId && enrolledMachineId ? [serverId] : [], [serverId, enrolledMachineId]);
-    const inventory = useManagedMachineInventory(serverIds, undefined, props.executeAction, false, enrolledMachineId);
-    const executeAction = inventory.executeAction;
-    const entry = inventory.entries[serverId];
-    const entryRef = React.useRef(entry);
-    entryRef.current = entry;
-    const [denial, setDenial] = React.useState<ManagedMachineInventoryEntry | null>(null);
-    const found = enrolledMachineId ? inventory.machinesByEnrolledMachineIdByServerId[serverId]?.[enrolledMachineId] : undefined;
-    const machine = !found || entry?.status === 'denied' || (denial && (entry?.status !== 'ready' || denial === entry)) ? undefined : found;
-    const deny = React.useCallback(() => setDenial(entryRef.current ?? null), []);
-    return { serverId, inventory, entry, machine, executeAction, deny };
-}
-export type ManagedEnrolledMachine = {
-    serverId: string;
-    inventory: ReturnType<typeof useManagedMachineInventory>;
-    entry: ManagedMachineInventoryEntry | undefined;
-    machine: ManagedMachineReadSnapshotV1 | undefined;
-    executeAction: Execute;
-    deny: () => void;
-};
 
 export function ManagedEnrolledMachineSections(props: Readonly<{ enrolledMachineId: string; serverId: string; executeAction?: Execute }>) {
     return <ManagedEnrolledMachineSectionsView enrolled={useManagedEnrolledMachine(props)} />;
