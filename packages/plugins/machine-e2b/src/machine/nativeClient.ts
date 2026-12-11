@@ -248,9 +248,24 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
     async putFile(input: ReturnType<typeof ROLE_SCHEMAS.putFileInput.parse>): Promise<MachineProvisionerPowerResultV1> {
       try {
         const bytes = decodeBase64(input.bytesBase64);
+        const mode = (input.mode ?? 0o600).toString(8);
         return await withGuestSession(input.resource, async session => {
+          if (bytes.byteLength === 0) {
+            const result = await executeEnvd(request, signal, session, [
+              'sh', '-c', 'umask 077; mkdir -p -- "$(dirname -- "$1")" && : > "$1" && chmod "$2" -- "$1"', 'sh', input.guestPath, mode,
+            ]);
+            return result.exitCode === 0 ? { kind: 'confirmed' as const } : { kind: 'unknown' as const, code: 'e2b_file_unconfirmed' };
+          }
+          if (bytes.byteLength <= E2B_INLINE_STDIN_MAX_BYTES) {
+            const result = await executeEnvd(request, signal, session, [
+              'sh', '-c',
+              `umask 077; mkdir -p -- "$(dirname -- "$1")" && printf %s "$${E2B_INLINE_STDIN_ENV}" | base64 -d > "$1" && chmod "$2" -- "$1"`,
+              'sh', input.guestPath, mode,
+            ], { [E2B_INLINE_STDIN_ENV]: input.bytesBase64 });
+            return result.exitCode === 0 ? { kind: 'confirmed' as const } : { kind: 'unknown' as const, code: 'e2b_file_unconfirmed' };
+          }
           await upload(session, input.guestPath, bytes);
-          const result = await executeEnvd(request, signal, session, ['chmod', (input.mode ?? 0o600).toString(8), '--', input.guestPath]);
+          const result = await executeEnvd(request, signal, session, ['chmod', mode, '--', input.guestPath]);
           return result.exitCode === 0 ? { kind: 'confirmed' as const } : { kind: 'unknown' as const, code: 'e2b_file_unconfirmed' };
         });
       } catch (error) { signal.throwIfAborted(); return projectE2bNativeFailure(error, () => ({ kind: 'unknown', code: safeCode(error) })); }

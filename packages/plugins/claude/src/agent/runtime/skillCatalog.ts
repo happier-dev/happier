@@ -18,63 +18,77 @@ function missing(error: unknown) {
  */
 async function attachSourcePaths(items: readonly SkillCatalogItemV1[], request: AgentSessionOpenRequest, env: NodeJS.ProcessEnv) {
   if (items.length === 0) return [];
-  type Root = Readonly<{ path: string; prefix: string; source: 'user' | 'project' | 'plugin'; single?: boolean; confinementRoot?: string }>;
-  const roots: Root[] = [{ path: join(resolveClaudeConfigDir(env), 'skills'), prefix: '', source: 'user' }];
-  for (let directory = request.cwd;;) {
-    roots.push({ path: join(directory, '.claude', 'skills'), prefix: '', source: 'project' });
-    const parent = dirname(directory);
-    if (parent === directory) break;
-    directory = parent;
+  const deliveredByNameAndPath = new Map<string, NonNullable<AgentSessionOpenRequest['skills']>['items'][number]>();
+  for (const delivery of request.skills?.items ?? []) {
+    const key = `happier:${delivery.name}\0${join(delivery.directory, 'SKILL.md')}`;
+    if (!deliveredByNameAndPath.has(key)) deliveredByNameAndPath.set(key, delivery);
   }
-  if (request.skills) roots.push({ path: request.skills.skillsRoot, prefix: 'happier:', source: 'plugin' });
-  const home = env.HOME ?? env.USERPROFILE;
-  if (home) for (const root of await resolveClaudeNativePluginSkillRoots({ homeDirectory: home, directory: request.cwd }, env)) {
-    if (root.status !== 'ok') throw new Error('Claude plugin skill sources are unavailable');
-    roots.push({ path: root.path, prefix: `${root.pluginName}:`, source: 'plugin', single: root.layout === 'skill', confinementRoot: root.confinementRoot });
+  const itemsByName = new Map<string, SkillCatalogItemV1[]>();
+  let needsPathLookup = false;
+  for (const item of items) {
+    if (!item.path) needsPathLookup = true;
+    const list = itemsByName.get(item.name);
+    if (list) list.push(item);
+    else itemsByName.set(item.name, [item]);
   }
-  const matchesByRoot = await Promise.all(roots.map(async (root) => {
-    let directories: readonly string[];
-    try { directories = root.single ? [root.path] : (await readdir(root.path)).map(name => join(root.path, name)); }
-    catch (error) { if (missing(error)) return []; throw error; }
-    const confinementRealPath = root.confinementRoot ? await realpath(root.confinementRoot).catch((error) => {
-      if (missing(error) || (error && typeof error === 'object' && Reflect.get(error, 'code') === 'ENOTDIR')) return null;
-      throw error;
-    }) : undefined;
-    if (root.confinementRoot && confinementRealPath === null) return [];
-    const matches = await Promise.all(directories.map(async (directory) => {
-      const file = join(directory, 'SKILL.md');
-      try {
-        if (!(await stat(file)).isFile()) return null;
-        const path = await realpath(file);
-        if (confinementRealPath && !isCanonicalAbsolutePathInsideRoot(confinementRealPath, path)) return null;
-        const name = `${root.prefix}${readSkillFrontmatterV1(await readFile(file, 'utf8')).name ?? basename(directory)}`;
-        const item = items.find(item => item.name === name && (!/\((?:user|project)\)$/.test(item.description ?? '')
-          || item.description!.endsWith(`(${root.source})`)));
-        if (!item || item.path) return null;
-        return { itemId: item.id, file };
-      } catch (error) {
+  const paths = new Map<string, Set<string>>();
+  if (needsPathLookup) {
+    type Root = Readonly<{ path: string; prefix: string; source: 'user' | 'project' | 'plugin'; single?: boolean; confinementRoot?: string }>;
+    const roots: Root[] = [{ path: join(resolveClaudeConfigDir(env), 'skills'), prefix: '', source: 'user' }];
+    for (let directory = request.cwd;;) {
+      roots.push({ path: join(directory, '.claude', 'skills'), prefix: '', source: 'project' });
+      const parent = dirname(directory);
+      if (parent === directory) break;
+      directory = parent;
+    }
+    if (request.skills) roots.push({ path: request.skills.skillsRoot, prefix: 'happier:', source: 'plugin' });
+    const home = env.HOME ?? env.USERPROFILE;
+    if (home) for (const root of await resolveClaudeNativePluginSkillRoots({ homeDirectory: home, directory: request.cwd }, env)) {
+      if (root.status !== 'ok') throw new Error('Claude plugin skill sources are unavailable');
+      roots.push({ path: root.path, prefix: `${root.pluginName}:`, source: 'plugin', single: root.layout === 'skill', confinementRoot: root.confinementRoot });
+    }
+    const matchesByRoot = await Promise.all(roots.map(async (root) => {
+      let directories: readonly string[];
+      try { directories = root.single ? [root.path] : (await readdir(root.path)).map(name => join(root.path, name)); }
+      catch (error) { if (missing(error)) return []; throw error; }
+      const confinementRealPath = root.confinementRoot ? await realpath(root.confinementRoot).catch((error) => {
         if (missing(error) || (error && typeof error === 'object' && Reflect.get(error, 'code') === 'ENOTDIR')) return null;
         throw error;
-      }
+      }) : undefined;
+      if (root.confinementRoot && confinementRealPath === null) return [];
+      const matches = await Promise.all(directories.map(async (directory) => {
+        const file = join(directory, 'SKILL.md');
+        try {
+          if (!(await stat(file)).isFile()) return null;
+          const path = await realpath(file);
+          if (confinementRealPath && !isCanonicalAbsolutePathInsideRoot(confinementRealPath, path)) return null;
+          const name = `${root.prefix}${readSkillFrontmatterV1(await readFile(file, 'utf8')).name ?? basename(directory)}`;
+          const item = itemsByName.get(name)?.find(candidate => !/\((?:user|project)\)$/.test(candidate.description ?? '')
+            || candidate.description!.endsWith(`(${root.source})`));
+          if (!item || item.path) return null;
+          return { itemId: item.id, file };
+        } catch (error) {
+          if (missing(error) || (error && typeof error === 'object' && Reflect.get(error, 'code') === 'ENOTDIR')) return null;
+          throw error;
+        }
+      }));
+      return matches.filter((match): match is Readonly<{ itemId: string; file: string }> => match !== null);
     }));
-    return matches.filter((match): match is Readonly<{ itemId: string; file: string }> => match !== null);
-  }));
-  const paths = new Map<string, Set<string>>();
-  for (const matches of matchesByRoot) {
-    for (const { itemId, file } of matches) {
-      const candidates = paths.get(itemId) ?? new Set<string>();
-      // Preserve the native reference path for host-owned linked delivery trees.
-      // Installed plugin confinement above still checks the physical destination.
-      candidates.add(file);
-      paths.set(itemId, candidates);
+    for (const matches of matchesByRoot) {
+      for (const { itemId, file } of matches) {
+        const candidates = paths.get(itemId) ?? new Set<string>();
+        // Preserve the native reference path for host-owned linked delivery trees.
+        // Installed plugin confinement above still checks the physical destination.
+        candidates.add(file);
+        paths.set(itemId, candidates);
+      }
     }
   }
   return items.map(item => {
     const candidates = paths.get(item.id);
     // Native versions that omit provenance cannot disambiguate two physical sources.
     const resolved = !item.path && candidates?.size === 1 ? { ...item, path: [...candidates][0]! } : item;
-    const delivered = request.skills?.items.find(delivery => `happier:${delivery.name}` === item.name
-      && resolved.path === join(delivery.directory, 'SKILL.md'));
+    const delivered = resolved.path ? deliveredByNameAndPath.get(`${item.name}\0${resolved.path}`) : undefined;
     return delivered ? { ...resolved, id: delivered.skillId, origin: 'happier' as const } : resolved;
   });
 }
@@ -90,9 +104,12 @@ export function createClaudeSessionSkillCatalog() {
       try {
         signal?.throwIfAborted();
         const env = resolveClaudeNativeBaseLaunchEnvironment({ launchEnvironment: launch.launchEnvironment, exec: context.services.exec });
-        const values = (await context.services.settings.forScope({ kind: 'account' }).snapshot()).values;
         const command = CLAUDE_NATIVE_CATALOG_COMMAND;
-        const resolved = await context.services.exec.systemTools.resolve({ toolId: command.toolId, purpose: 'Read Claude Session skill catalog', cwd: launch.cwd, signal });
+        const [snapshot, resolved] = await Promise.all([
+          context.services.settings.forScope({ kind: 'account' }).snapshot(),
+          context.services.exec.systemTools.resolve({ toolId: command.toolId, purpose: 'Read Claude Session skill catalog', cwd: launch.cwd, signal }),
+        ]);
+        const values = snapshot.values;
         const prepared = command.prepareCommand({ accountSettings: null, environment: {}, pluginSettings: { account: values } });
         const args = resolveClaudeLaunchSettingsOverlayArgs({
           args: [...prepared.args, ...buildClaudePluginDirArgs({ skills: launch.skills })],

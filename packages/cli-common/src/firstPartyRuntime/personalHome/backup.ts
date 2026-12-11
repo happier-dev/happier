@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { mkdir, readFile, lstat, cp, opendir, readdir, writeFile, rm, stat, realpath } from 'node:fs/promises';
+import { mkdir, readFile, lstat, open, opendir, readdir, writeFile, rm, stat, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
 import { createPersonalHomeArchive, PersonalHomeArchiveError, readPersonalHomeArchiveManifestMetadata, verifyPersonalHomeArchive } from './archive.js';
 import { type PersonalHomeRuntimeLayout } from './layout.js';
@@ -32,10 +31,61 @@ export type PersonalHomeSqliteMaintenance = Readonly<{
   close: () => Promise<void>;
 }>;
 
-async function addFile(source: string, staging: string, archivePath: string, entries: PersonalHomeBackupEntry[], protect: PersonalHomePathProtection): Promise<void> {
-  const info = await lstat(source); if (!info.isFile() || info.nlink > 1) throw new Error(`Backup source is not a regular file: ${source}`);
-  const hash = createHash('sha256'); for await (const chunk of createReadStream(source)) hash.update(chunk);
-  const target = join(staging, archivePath); await mkdir(dirname(target), { recursive: true }); await protect(dirname(target), 'directory'); await cp(source, target); await protect(target, 'file'); entries.push({ path: archivePath, size: info.size, sha256: hash.digest('hex') });
+async function settleAllOrThrowFirst<T>(promises: ReadonlyArray<Promise<T>>): Promise<T[]> {
+  const settled = await Promise.allSettled(promises);
+  const values: T[] = [];
+  let firstRejection: { reason: unknown } | undefined;
+  for (const result of settled) {
+    if (result.status === 'rejected') {
+      if (!firstRejection) firstRejection = { reason: result.reason };
+    } else if (!firstRejection) {
+      values.push(result.value);
+    }
+  }
+  if (firstRejection) throw firstRejection.reason;
+  return values;
+}
+
+async function addFile(
+  source: string,
+  staging: string,
+  archivePath: string,
+  entries: PersonalHomeBackupEntry[],
+  protect: PersonalHomePathProtection,
+  options?: Readonly<{ knownStats?: Awaited<ReturnType<typeof lstat>>; parentPrepared?: boolean }>,
+): Promise<void> {
+  const info = options?.knownStats ?? await lstat(source);
+  if (!info.isFile() || info.nlink > 1) throw new Error(`Backup source is not a regular file: ${source}`);
+  const target = join(staging, archivePath);
+  if (!options?.parentPrepared) {
+    await mkdir(dirname(target), { recursive: true });
+    await protect(dirname(target), 'directory');
+  }
+  const hash = createHash('sha256');
+  const srcHandle = await open(source, 'r');
+  try {
+    const dstHandle = await open(target, 'w');
+    try {
+      const buffer = Buffer.allocUnsafe(256 * 1024);
+      while (true) {
+        const { bytesRead } = await srcHandle.read(buffer, 0, buffer.length, null);
+        if (bytesRead === 0) break;
+        const slice = bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead);
+        hash.update(slice);
+        let written = 0;
+        while (written < bytesRead) {
+          const { bytesWritten } = await dstHandle.write(buffer, written, bytesRead - written);
+          written += bytesWritten;
+        }
+      }
+    } finally {
+      await dstHandle.close();
+    }
+  } finally {
+    await srcHandle.close();
+  }
+  await protect(target, 'file');
+  entries.push({ path: archivePath, size: Number(info.size), sha256: hash.digest('hex') });
 }
 async function addFileIfPresent(source: string, staging: string, archivePath: string, entries: PersonalHomeBackupEntry[], protect: PersonalHomePathProtection): Promise<void> {
   try {
@@ -51,7 +101,29 @@ async function addTree(source: string, staging: string, prefix: string, entries:
   // directory headers. Manifest v1 remains file-only and hashes content bytes only.
   await mkdir(join(staging, prefix), { recursive: true });
   await protect(join(staging, prefix), 'directory');
-  for (const name of names.sort(comparePersonalHomeBackupArtifactNames)) { const sourcePath = join(source, name); if (excludedPath && resolve(sourcePath) === resolve(excludedPath)) continue; const info = await lstat(sourcePath); const archivePath = join(prefix, name).split('\\').join('/'); if (info.isDirectory()) await addTree(sourcePath, staging, archivePath, entries, protect, excludedPath); else await addFile(sourcePath, staging, archivePath, entries, protect); }
+  const excludedResolved = excludedPath ? resolve(excludedPath) : undefined;
+  const sortedNames = names.sort(comparePersonalHomeBackupArtifactNames);
+  const inspected = await Promise.all(sortedNames.map(async (name) => {
+    const sourcePath = join(source, name);
+    if (excludedResolved && resolve(sourcePath) === excludedResolved) return null;
+    const info = await lstat(sourcePath);
+    const archivePath = join(prefix, name).split('\\').join('/');
+    return { sourcePath, archivePath, info };
+  }));
+  const stagedEntries: PersonalHomeBackupEntry[] = [];
+  await settleAllOrThrowFirst(inspected.map(async (item) => {
+    if (!item) return;
+    if (item.info.isDirectory()) {
+      await addTree(item.sourcePath, staging, item.archivePath, stagedEntries, protect, excludedPath);
+    } else {
+      await addFile(item.sourcePath, staging, item.archivePath, stagedEntries, protect, {
+        knownStats: item.info,
+        parentPrepared: true,
+      });
+    }
+  }));
+  stagedEntries.sort((left, right) => comparePersonalHomeBackupArtifactNames(left.path, right.path));
+  entries.push(...stagedEntries);
 }
 function overlaps(left: string, right: string): boolean { const relation = relative(resolve(left), resolve(right)); return relation === '' || (!relation.startsWith('..') && !isAbsolute(relation)); }
 
@@ -162,15 +234,30 @@ export async function createPersonalHomeBackupWithLease(params: Readonly<{
       const databaseAfter = await stat(params.layout.databasePath);
       if (databaseAfter.size !== databaseBefore.size || databaseAfter.mtimeMs !== databaseBefore.mtimeMs) throw new PersonalHomeSqliteSnapshotError('sqlite_snapshot_unstable', 'SQLite database changed during backup');
       for (const suffix of ['-wal', '-shm']) { try { if ((await stat(`${params.layout.databasePath}${suffix}`)).size > 0) throw new PersonalHomeSqliteSnapshotError('sqlite_snapshot_unstable', `SQLite sidecar remains: ${suffix}`); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
-      await addTree(params.layout.publicFilesDir, staging, 'files/public', entries, protect, params.layout.privateFilesDir);
-      await addTree(params.layout.privateFilesDir, staging, 'files/private', entries, protect);
-      await addFile(params.layout.masterSecretPath, staging, 'secrets/handy-master-secret.txt', entries, protect);
-      await addFileIfPresent(params.layout.storageKeyringPath, staging, 'secrets/server-storage-keyring.json', entries, protect);
-      await addFileIfPresent(params.layout.authKeyringPath, staging, 'secrets/server-auth-keyring.json', entries, protect);
       const configBytes = Buffer.from(serializePersonalHomeRestorableConfigurationV1(
         normalizePersonalHomeRestorableConfigurationV1(params.configuration, params.homeServerIdentityId),
-      )); const configPath = join(staging, 'configuration/home.env.json'); await mkdir(dirname(configPath), { recursive: true }); await protect(dirname(configPath), 'directory'); await writeFile(configPath, configBytes, { mode: 0o600 }); await protect(configPath, 'file'); entries.push({ path: 'configuration/home.env.json', size: configBytes.byteLength, sha256: createHash('sha256').update(configBytes).digest('hex') });
-      const manifest: PersonalHomeBackupManifestV1 = { format: 'happier-personal-home-backup', version: 1, createdAt: new Date().toISOString(), happierVersion: params.happierVersion, schemaVersion: params.schemaVersion, homeServerIdentityId: params.homeServerIdentityId, masterSecretFingerprint: fingerprintMasterSecret(await readFile(params.layout.masterSecretPath)), databaseProvider: 'sqlite', filesProvider: 'local', sourcePlatform: params.layout.platform, sourceRuntimeMode: params.layout.mode, entries: entries.sort((a, b) => comparePersonalHomeBackupArtifactNames(a.path, b.path)) };
+      ));
+      const secretsDir = join(staging, 'secrets');
+      await mkdir(secretsDir, { recursive: true });
+      await protect(secretsDir, 'directory');
+      let masterSecretBytes!: Buffer;
+      await settleAllOrThrowFirst([
+        addTree(params.layout.publicFilesDir, staging, 'files/public', entries, protect, params.layout.privateFilesDir),
+        addTree(params.layout.privateFilesDir, staging, 'files/private', entries, protect),
+        addFile(params.layout.masterSecretPath, staging, 'secrets/handy-master-secret.txt', entries, protect, { parentPrepared: true }),
+        addFileIfPresent(params.layout.storageKeyringPath, staging, 'secrets/server-storage-keyring.json', entries, protect),
+        addFileIfPresent(params.layout.authKeyringPath, staging, 'secrets/server-auth-keyring.json', entries, protect),
+        (async () => {
+          const configPath = join(staging, 'configuration/home.env.json');
+          await mkdir(dirname(configPath), { recursive: true });
+          await protect(dirname(configPath), 'directory');
+          await writeFile(configPath, configBytes, { mode: 0o600 });
+          await protect(configPath, 'file');
+          entries.push({ path: 'configuration/home.env.json', size: configBytes.byteLength, sha256: createHash('sha256').update(configBytes).digest('hex') });
+        })(),
+        readFile(params.layout.masterSecretPath).then(bytes => { masterSecretBytes = bytes; }),
+      ]);
+      const manifest: PersonalHomeBackupManifestV1 = { format: 'happier-personal-home-backup', version: 1, createdAt: new Date().toISOString(), happierVersion: params.happierVersion, schemaVersion: params.schemaVersion, homeServerIdentityId: params.homeServerIdentityId, masterSecretFingerprint: fingerprintMasterSecret(masterSecretBytes), databaseProvider: 'sqlite', filesProvider: 'local', sourcePlatform: params.layout.platform, sourceRuntimeMode: params.layout.mode, entries: entries.sort((a, b) => comparePersonalHomeBackupArtifactNames(a.path, b.path)) };
       const archive = await createPersonalHomeArchive({ stagingDir: staging, outputPath: params.outputPath, manifest });
       await verifyPersonalHomeArchive(archive.path);
       backupResult = { path: archive.path, manifest, sha256: archive.sha256, archiveBytes: archive.archiveBytes };

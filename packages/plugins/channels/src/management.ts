@@ -4497,6 +4497,21 @@ export async function refreshSessionPullRequestBindingsForInvocation(input: Read
   return { connectionRow, bindingRows: input.bindingRows.map(row => refreshedBindings.get(row.rowId) ?? row) };
 }
 
+async function settleAllOrThrowFirst<T>(promises: ReadonlyArray<Promise<T>>): Promise<T[]> {
+  const settled = await Promise.allSettled(promises);
+  const values: T[] = [];
+  let firstRejection: { reason: unknown } | undefined;
+  for (const result of settled) {
+    if (result.status === 'rejected') {
+      if (!firstRejection) firstRejection = { reason: result.reason };
+    } else if (!firstRejection) {
+      values.push(result.value);
+    }
+  }
+  if (firstRejection) throw firstRejection.reason;
+  return values;
+}
+
 async function disableSessionPullRequestTriggerBindings(input: Readonly<{
   sessionId: string;
   triggerId?: string;
@@ -4506,6 +4521,7 @@ async function disableSessionPullRequestTriggerBindings(input: Readonly<{
   automationId?: string;
 }>, context: PluginInvocationContext): Promise<void> {
   let retainedPullRequestTriggers: Map<string, boolean> | undefined;
+  const targetsByConnection = new Map<string, Array<Readonly<{ row: StateRow; binding: ConversationBindingV1 }>>>();
   for (const { row, binding } of await readSessionPullRequestBindings(input.sessionId, context)) {
     if (!binding.enabled || binding.id === input.exceptBindingId || input.exceptBindingIds?.has(binding.id) || binding.target.kind !== 'automation') continue;
     const scope = binding.target.scopedTrigger;
@@ -4535,8 +4551,73 @@ async function disableSessionPullRequestTriggerBindings(input: Readonly<{
         if (!isJsonRecord(payload) || own(payload, 'automaticTriggerId') !== scope.triggerId) continue;
       }
     }
-    await setConversationBindingEnabledForInvocation({ bindingId: binding.id, expectedRevision: row.revision, enabled: false }, context);
+    const list = targetsByConnection.get(binding.connectionId);
+    if (list) list.push({ row, binding });
+    else targetsByConnection.set(binding.connectionId, [{ row, binding }]);
   }
+  if (targetsByConnection.size === 0) return;
+
+  const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
+  const maxBindingsPerBatch = Math.max(1, PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1 - 1);
+  await settleAllOrThrowFirst([...targetsByConnection.entries()].map(async ([connectionId, group]) => {
+    assertNotAborted(context.signal);
+    const connectionRow = await collection.get(connectionId, { signal: context.signal });
+    assertNotAborted(context.signal);
+    if (connectionRow === null) {
+      throw pluginError('channels_binding_set_enabled_connection_not_found', 'Binding mutation owner connection does not exist.');
+    }
+    const connection = readConversationConnectionUpdateRow({ row: connectionRow, connectionId });
+    if (connection.lifecycle.deletionState !== 'none') {
+      throw pluginError('channels_binding_set_enabled_connection_delete_in_progress', 'Binding mutation cannot change while its connection deletion is in progress.');
+    }
+    let currentConnectionRow = connectionRow;
+    for (let start = 0; start < group.length; start += maxBindingsPerBatch) {
+      const chunk = group.slice(start, start + maxBindingsPerBatch);
+      const nowMs = Date.now();
+      const mutations: ChannelStateBatchMutation[] = [];
+      let demandChanged = false;
+      for (const candidate of chunk) {
+        const current = readConversationBindingUpdateRow({ row: candidate.row, bindingId: candidate.binding.id });
+        if (current.binding.deletionState !== 'none') {
+          throw pluginError('channels_binding_set_enabled_delete_in_progress', 'Binding mutation cannot change while binding deletion cleanup is in progress.');
+        }
+        const transition = transitionConversationBinding({
+          current: current.binding,
+          requested: { ...current.binding, enabled: false },
+        });
+        assertConversationBindingMutationCanPersist(transition, connection.payload, 'channels_binding_set_enabled');
+        if (transition.kind === 'unchanged') continue;
+        if (hasConversationBindingDeliveryDemandChanged(current.binding, transition.binding)) {
+          demandChanged = true;
+        }
+        mutations.push({
+          kind: 'put',
+          value: withConversationBindingPolicy({
+            row: candidate.row,
+            current,
+            binding: transition.binding,
+            updatedAt: nowMs,
+          }),
+          expectedRevision: candidate.row.revision,
+        });
+      }
+      if (mutations.length === 0) continue;
+      mutations.unshift(
+        demandChanged
+          ? { kind: 'put', value: currentConnectionRow.value, expectedRevision: currentConnectionRow.revision }
+          : { kind: 'assert', rowId: connectionId, expectedRevision: currentConnectionRow.revision },
+      );
+      const result = await collection.batch(mutations, { signal: context.signal });
+      assertNotAborted(context.signal);
+      if (result.status === 'conflict') {
+        throw pluginError('channels_binding_set_enabled_conflict', 'Binding mutation lost its retained-row compare-and-swap.', true);
+      }
+      const nextConnRev = result.results.find(entry => entry.rowId === connectionId && !entry.deleted)?.revision;
+      if (nextConnRev !== undefined) {
+        currentConnectionRow = { ...currentConnectionRow, revision: nextConnRev };
+      }
+    }
+  }));
 }
 
 /** Optional one-shot presentation after an explicit link has already committed. */

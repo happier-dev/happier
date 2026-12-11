@@ -130,8 +130,9 @@ describe('E2B native REST leaf', () => {
     expect(result.termination.observed).toEqual({ kind: 'exit', exitCode: 17 });
     expect(h.requests.find(r => r.url.includes('/process.'))?.headers.get('x-access-token')).toBe(token);
     const upload = vendor({ processBytes: output('') });
-    expect(await upload.client.putFile({ resource, guestPath: '/tmp/private file', bytesBase64: 'AP+A', mode: 0o600 })).toEqual({ kind: 'confirmed' });
-    expect(new Uint8Array(await upload.requests.find(r => r.url.includes('/files'))!.arrayBuffer())).toEqual(new Uint8Array([0, 255, 128]));
+    const largeBytes = Uint8Array.from({ length: 49 * 1024 }, (_, i) => i % 256);
+    expect(await upload.client.putFile({ resource, guestPath: '/tmp/private file', bytesBase64: Buffer.from(largeBytes).toString('base64'), mode: 0o600 })).toEqual({ kind: 'confirmed' });
+    expect(new Uint8Array(await upload.requests.find(r => r.url.includes('/files'))!.arrayBuffer())).toEqual(largeBytes);
   });
   it('retention pauses memory and disk, passively observes the native expiry, resumes and deletes the same sandbox', async () => {
     const h = vendor();

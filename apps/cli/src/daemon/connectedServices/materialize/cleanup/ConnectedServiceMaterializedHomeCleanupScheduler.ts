@@ -254,61 +254,93 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
     identityRoots: Awaited<ReturnType<typeof listConnectedServiceMaterializedIdentityRoots>>,
   ): Promise<ReadonlyArray<MaterializedHomeCleanupTarget>> {
     const nowMs = this.#nowMs();
-    const targets: MaterializedHomeCleanupTarget[] = [];
-    const identityMtimes = await mapWithConcurrency(
-      identityRoots,
-      CLEANUP_FS_CONCURRENCY,
-      async (entry) => ({ entry, mtimeMs: await readDirectoryMtimeMs(entry.path, this.#fileOperationTimeoutMs) }),
-    );
-    for (const { entry, mtimeMs } of identityMtimes) {
-      if (mtimeMs === null || nowMs - mtimeMs < this.#orphanTtlMs) continue;
-      targets.push({ targetKind: 'identity_root', segment: entry.name, path: entry.path, mtimeMs, baseDir: this.#baseDir });
-    }
-    if (this.deps.isolationBaseDir) {
+    const listIdentityTargets = async (): Promise<MaterializedHomeCleanupTarget[]> => {
+      const identityMtimes = await mapWithConcurrency(
+        identityRoots,
+        CLEANUP_FS_CONCURRENCY,
+        async (entry) => ({ entry, mtimeMs: await readDirectoryMtimeMs(entry.path, this.#fileOperationTimeoutMs) }),
+      );
+      const result: MaterializedHomeCleanupTarget[] = [];
+      for (const { entry, mtimeMs } of identityMtimes) {
+        if (mtimeMs === null || nowMs - mtimeMs < this.#orphanTtlMs) continue;
+        result.push({ targetKind: 'identity_root', segment: entry.name, path: entry.path, mtimeMs, baseDir: this.#baseDir });
+      }
+      return result;
+    };
+
+    const listIsolationTargets = async (): Promise<MaterializedHomeCleanupTarget[]> => {
       const isolationBaseDir = this.deps.isolationBaseDir;
-      for (const agent of await readDirectoryEntries(isolationBaseDir, this.#fileOperationTimeoutMs)) {
-        // Routing ids have one segment; qualified contribution ids have plugin/local segments.
-        // Only execution_run has a producer and Run identity in this owner.
-        const agentRoots = [agent.path, ...(await readDirectoryEntries(agent.path, this.#fileOperationTimeoutMs))
-          .filter(entry => entry.name !== 'execution_run' && entry.name !== 'ephemeral_task')
-          .map(entry => entry.path)];
-        for (const agentRoot of agentRoots) {
+      if (!isolationBaseDir) return [];
+      const agents = await readDirectoryEntries(isolationBaseDir, this.#fileOperationTimeoutMs);
+      const agentRootLists = await mapWithConcurrency(
+        agents,
+        CLEANUP_FS_CONCURRENCY,
+        async (agent) => [
+          agent.path,
+          ...(await readDirectoryEntries(agent.path, this.#fileOperationTimeoutMs))
+            .filter(entry => entry.name !== 'execution_run' && entry.name !== 'ephemeral_task')
+            .map(entry => entry.path),
+        ],
+      );
+      const agentRoots = agentRootLists.flat();
+      const targetLists = await mapWithConcurrency(
+        agentRoots,
+        CLEANUP_FS_CONCURRENCY,
+        async (agentRoot): Promise<MaterializedHomeCleanupTarget[]> => {
           const runScope = join(agentRoot, 'execution_run');
-          if (!await this.#isContainedDirectory(runScope, isolationBaseDir)) continue;
+          if (!await this.#isContainedDirectory(runScope, isolationBaseDir)) return [];
           const runEntries = await readDirectoryEntries(runScope, this.#fileOperationTimeoutMs);
           const runMtimes = await mapWithConcurrency(
             runEntries,
             CLEANUP_FS_CONCURRENCY,
             async (entry) => ({ entry, mtimeMs: await readDirectoryMtimeMs(entry.path, this.#fileOperationTimeoutMs) }),
           );
+          const collected: MaterializedHomeCleanupTarget[] = [];
           for (const { entry, mtimeMs } of runMtimes) {
             if (mtimeMs === null || nowMs - mtimeMs < this.#orphanTtlMs) continue;
-            targets.push({ targetKind: 'isolation_root', segment: entry.name, path: entry.path,
-              mtimeMs, baseDir: isolationBaseDir });
+            collected.push({
+              targetKind: 'isolation_root',
+              segment: entry.name,
+              path: entry.path,
+              mtimeMs,
+              baseDir: isolationBaseDir,
+            });
           }
-        }
-      }
-    }
+          return collected;
+        },
+      );
+      return targetLists.flat();
+    };
 
-    const attemptsRoot = join(this.#baseDir, '.attempts');
-    const attemptEntries = await readDirectoryEntries(attemptsRoot, this.#fileOperationTimeoutMs);
-    const attemptMtimes = await mapWithConcurrency(
-      attemptEntries,
-      CLEANUP_FS_CONCURRENCY,
-      async (entry) => ({ entry, mtimeMs: await readDirectoryMtimeMs(entry.path, this.#fileOperationTimeoutMs) }),
-    );
-    for (const { entry, mtimeMs } of attemptMtimes) {
-      if (mtimeMs === null) continue;
-      if (nowMs - mtimeMs < this.#attemptTtlMs) continue;
-      targets.push({
-        targetKind: 'attempt_root',
-        segment: entry.name,
-        path: entry.path,
-        mtimeMs,
-        baseDir: this.#baseDir,
-      });
-    }
-    return targets;
+    const listAttemptTargets = async (): Promise<MaterializedHomeCleanupTarget[]> => {
+      const attemptsRoot = join(this.#baseDir, '.attempts');
+      const attemptEntries = await readDirectoryEntries(attemptsRoot, this.#fileOperationTimeoutMs);
+      const attemptMtimes = await mapWithConcurrency(
+        attemptEntries,
+        CLEANUP_FS_CONCURRENCY,
+        async (entry) => ({ entry, mtimeMs: await readDirectoryMtimeMs(entry.path, this.#fileOperationTimeoutMs) }),
+      );
+      const result: MaterializedHomeCleanupTarget[] = [];
+      for (const { entry, mtimeMs } of attemptMtimes) {
+        if (mtimeMs === null) continue;
+        if (nowMs - mtimeMs < this.#attemptTtlMs) continue;
+        result.push({
+          targetKind: 'attempt_root',
+          segment: entry.name,
+          path: entry.path,
+          mtimeMs,
+          baseDir: this.#baseDir,
+        });
+      }
+      return result;
+    };
+
+    const [identityTargets, isolationTargets, attemptTargets] = await Promise.all([
+      listIdentityTargets(),
+      listIsolationTargets(),
+      listAttemptTargets(),
+    ]);
+    return [...identityTargets, ...isolationTargets, ...attemptTargets];
   }
 
   /** Daemon start: a retained home with no live Session is stopped; the exit owner sanitizes later stops. */

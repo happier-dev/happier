@@ -100,6 +100,21 @@ function persistentRules(text: string): Rule[] {
 }
 
 /** Finite read-only demand; scratch holds only the host-authored exit probe. */
+async function settleAllOrThrowFirst<T>(promises: ReadonlyArray<Promise<T>>): Promise<T[]> {
+    const settled = await Promise.allSettled(promises);
+    const values: T[] = [];
+    let firstRejection: { reason: unknown } | undefined;
+    for (const result of settled) {
+        if (result.status === 'rejected') {
+            if (!firstRejection) firstRejection = { reason: result.reason };
+        } else if (!firstRejection) {
+            values.push(result.value);
+        }
+    }
+    if (firstRejection) throw firstRejection.reason;
+    return values;
+}
+
 export async function observeNativeBinfmt(check: KernelCheck, run: NativeRun): Promise<MachineSetupStepObservationV1> {
     const facts: MachineSetupStepObservationV1['facts'] = { requiredFact: check.capability };
     const result = (status: MachineSetupStepObservationV1['status'], reason?: string): MachineSetupStepObservationV1 => ({
@@ -122,53 +137,113 @@ export async function observeNativeBinfmt(check: KernelCheck, run: NativeRun): P
     const entries: Array<Record<string, string | boolean>> = [];
     facts.architectures = entries;
     let registry: Array<{ name: string; rule: Rule }> | undefined;
-    let durable: Rule[] | undefined;
+    let statusUnavailable: 'missing' | 'disabled' | undefined;
+    const staticInterpreterCache = new Map<string, Promise<boolean>>();
+    const checkStaticInterpreter = (interpreter: string): Promise<boolean> => {
+        let pending = staticInterpreterCache.get(interpreter);
+        if (!pending) {
+            pending = readFile(interpreter).then(staticElf);
+            staticInterpreterCache.set(interpreter, pending);
+        }
+        return pending;
+    };
     let drifted = false;
+    const pendingProbes: Array<{
+        index: number;
+        architecture: string;
+        bytes: Buffer;
+        interpreter: string;
+        entry: Record<string, string | boolean>;
+    }> = [];
     for (const architecture of check.architectures) {
         if (architecture === native) { entries.push({ architecture, native: true, executable: true }); continue; }
         const bytes = executable(architecture);
         if (!bytes) { facts.requiredFact = 'architectureProbe'; facts.architecture = architecture; return result('unsupported', 'required_fact_unavailable'); }
-        if (!registry) {
+        if (!registry && !statusUnavailable) {
             let enabled: string;
             try { enabled = (await readFile(`${root}/status`)).toString('utf8').trim(); }
             catch (error) {
-                if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') { entries.push({ architecture, native: false, executable: false }); drifted = true; continue; }
+                if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
+                    statusUnavailable = 'missing';
+                    entries.push({ architecture, native: false, executable: false });
+                    drifted = true;
+                    continue;
+                }
                 throw error;
             }
             if (!['enabled', 'disabled'].includes(enabled)) return result('unavailable', 'required_fact_unavailable');
-            if (enabled === 'disabled') { entries.push({ architecture, native: false, executable: false }); drifted = true; continue; }
-            registry = [];
-            for (const name of await readdir(root)) {
-                if (name === 'register' || name === 'status') continue;
-                const rule = activeRule((await readFile(join(root, name))).toString('utf8'));
-                if (rule) registry.push({ name, rule });
+            if (enabled === 'disabled') {
+                statusUnavailable = 'disabled';
+                entries.push({ architecture, native: false, executable: false });
+                drifted = true;
+                continue;
             }
+            const handlerNames = (await readdir(root)).filter(name => name !== 'register' && name !== 'status');
+            const parsedRules = await Promise.all(
+                handlerNames.map(async name => {
+                    const rule = activeRule((await readFile(join(root, name))).toString('utf8'));
+                    return rule ? { name, rule } : undefined;
+                }),
+            );
+            registry = parsedRules.filter((item): item is { name: string; rule: Rule } => item !== undefined);
+        }
+        if (statusUnavailable || !registry) {
+            entries.push({ architecture, native: false, executable: false });
+            drifted = true;
+            continue;
         }
         const matching = registry.filter(({ rule }) => matches(rule, bytes));
         const active = matching.find(({ rule }) => rule.flags.includes('F'));
         if (!active) { entries.push({ architecture, native: false, fixBinary: false, executable: false }); drifted = true; continue; }
-        const entry = { architecture, native: false, handler: active.name, fixBinary: true,
-            staticInterpreter: staticElf(await readFile(active.rule.interpreter)), executable: false };
+        const entry: Record<string, string | boolean> = { architecture, native: false, handler: active.name, fixBinary: true,
+            staticInterpreter: false, executable: false };
         entries.push(entry);
-        if (!entry.staticInterpreter) { drifted = true; continue; }
-        const scratch = await mkdtemp(join(tmpdir(), 'happier-binfmt-check-'));
-        try {
-            const path = join(scratch, architecture);
-            await writeFile(path, bytes, { flag: 'wx', mode: 0o700 });
-            const executed = await run(path, [], locale);
-            if (executed.code !== 42) return result('unavailable', 'required_fact_unavailable');
-            entry.executable = true;
-        } finally { await rm(scratch, { recursive: true, force: true }); }
-        if (check.capability === 'binfmtPersistent') {
-            if (!durable) {
-                const configuration = await run('/usr/lib/systemd/systemd-binfmt', ['--cat-config', '--no-pager'], locale);
+        pendingProbes.push({ index: entries.length - 1, architecture, bytes, interpreter: active.rule.interpreter, entry });
+    }
+    if (pendingProbes.length > 0) {
+        const staticResults = await Promise.all(pendingProbes.map(item => checkStaticInterpreter(item.interpreter)));
+        const runnableProbes: typeof pendingProbes = [];
+        for (let i = 0; i < pendingProbes.length; i++) {
+            const item = pendingProbes[i]!;
+            const isStatic = staticResults[i]!;
+            item.entry.staticInterpreter = isStatic;
+            if (!isStatic) { drifted = true; continue; }
+            runnableProbes.push(item);
+        }
+        if (runnableProbes.length > 0) {
+            const durablePromise = check.capability === 'binfmtPersistent'
+                ? run('/usr/lib/systemd/systemd-binfmt', ['--cat-config', '--no-pager'], locale)
+                    .then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }))
+                : undefined;
+            const probeCodes = await settleAllOrThrowFirst(runnableProbes.map(async item => {
+                const scratch = await mkdtemp(join(tmpdir(), 'happier-binfmt-check-'));
+                try {
+                    const path = join(scratch, item.architecture);
+                    await writeFile(path, item.bytes, { flag: 'wx', mode: 0o700 });
+                    const executed = await run(path, [], locale);
+                    return executed.code;
+                } finally { await rm(scratch, { recursive: true, force: true }); }
+            }));
+            for (let i = 0; i < runnableProbes.length; i++) {
+                if (probeCodes[i] !== 42) {
+                    if (durablePromise) await durablePromise;
+                    return result('unavailable', 'required_fact_unavailable');
+                }
+                runnableProbes[i]!.entry.executable = true;
+            }
+            if (durablePromise) {
+                const settled = await durablePromise;
+                if (!settled.ok) throw settled.error;
+                const configuration = settled.value;
                 if (configuration.errorCode === 'ENOENT') return result('unsupported', 'required_fact_unavailable');
                 if (configuration.code !== 0) return result('unavailable', 'required_fact_unavailable');
-                durable = persistentRules(configuration.stdout);
+                const durable = persistentRules(configuration.stdout);
+                for (const item of runnableProbes) {
+                    const persistent = durable.some(rule => rule.flags.includes('F') && rule.interpreter === item.interpreter && matches(rule, item.bytes));
+                    Object.assign(item.entry, { persistent });
+                    if (!persistent) drifted = true;
+                }
             }
-            const persistent = durable.some(rule => rule.flags.includes('F') && rule.interpreter === active.rule.interpreter && matches(rule, bytes));
-            Object.assign(entry, { persistent });
-            if (!persistent) drifted = true;
         }
     }
     return result(drifted ? 'drifted' : 'satisfied');

@@ -80,6 +80,23 @@ vi.mock('@/app/automations/automationChangePublisher', () => ({
     emitAutomationAssignmentUpdated: vi.fn(),
 }));
 
+vi.mock('@/app/changes/markAccountChanged', () => ({
+    markAccountProjectionChanges: vi.fn(async (_tx: unknown, _kind: string, recipientsByEntity: Map<string, readonly string[]>) => {
+        const result: Array<{ accountId: string; resolveCursor: () => number }> = [];
+        for (const entityId of [...recipientsByEntity.keys()].sort()) {
+            for (const accountId of recipientsByEntity.get(entityId) ?? []) {
+                result.push({ accountId, resolveCursor: () => 42 });
+            }
+        }
+        return result;
+    }),
+}));
+
+vi.mock('@/app/automations/automationSharedWorkflowSummaries', () => ({
+    markSharedWorkflowTriggerSummariesChangedInTx: vi.fn(async () => undefined),
+    publishAutomationMutationsBatchInTx: vi.fn(async () => undefined),
+}));
+
 vi.mock('@/app/automations/automationCrudService', () => ({
     loadAutomationTx: vi.fn(async (_tx: unknown, params: { automationId: string }) =>
         structuredClone(mockState.automationsById.get(params.automationId) ?? null),
@@ -244,8 +261,13 @@ describe('remoteAlerts & automationDeploymentController W21-C cost contracts', (
 
         const tx = {
             automation: {
-                findMany: vi.fn(async () => automationIds.map((id) => ({ id, accountId }))),
-                updateMany: vi.fn(async () => ({ count: 1 })),
+                findMany: vi.fn(async (args?: { where?: { id?: { in?: string[] } } }) => {
+                    if (args?.where?.id?.in) {
+                        return args.where.id.in.map((id) => structuredClone(mockState.automationsById.get(id)));
+                    }
+                    return automationIds.map((id) => ({ id, accountId }));
+                }),
+                updateMany: vi.fn(async (args?: { where?: { OR?: unknown[] } }) => ({ count: args?.where?.OR?.length ?? 1 })),
             },
             machine: {
                 findUnique: vi.fn(async () => ({ installationId: 'install-new' })),

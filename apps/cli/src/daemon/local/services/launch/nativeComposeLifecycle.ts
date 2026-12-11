@@ -274,6 +274,21 @@ export async function removeWitnessedContainers(input: Readonly<{ ids: readonly 
 }
 
 /** Only receipt-owned, retired generations may supply containers for non-force removal. */
+async function settleAllOrThrowFirst<T>(promises: ReadonlyArray<Promise<T>>): Promise<T[]> {
+    const settled = await Promise.allSettled(promises);
+    const values: T[] = [];
+    let firstRejection: { reason: unknown } | undefined;
+    for (const result of settled) {
+        if (result.status === 'rejected') {
+            if (!firstRejection) firstRejection = { reason: result.reason };
+        } else if (!firstRejection) {
+            values.push(result.value);
+        }
+    }
+    if (firstRejection) throw firstRejection.reason;
+    return values;
+}
+
 export async function removeNativeComposeExitedDeploymentContainers(input: Readonly<{
     projects: ReadonlySet<string>;
     run: Parameters<typeof removeWitnessedContainers>[0]['run'];
@@ -290,11 +305,10 @@ export async function removeNativeComposeExitedDeploymentContainers(input: Reado
         ids.push(id);
         witnessed.set(project, ids);
     }
-    let failure: 'container_removal_failed' | null = null;
-    for (const [project, ids] of witnessed) {
-        if (!await removeWitnessedContainers({ project, ids, exitedOnly: true, run: input.run })) failure = 'container_removal_failed';
-    }
-    return failure;
+    const outcomes = await settleAllOrThrowFirst(
+        Array.from(witnessed, ([project, ids]) => removeWitnessedContainers({ project, ids, exitedOnly: true, run: input.run })),
+    );
+    return outcomes.every(Boolean) ? null : 'container_removal_failed';
 }
 
 async function removeWitnessedProjectResources(input: Parameters<typeof removeWitnessedContainers>[0]): Promise<boolean> {

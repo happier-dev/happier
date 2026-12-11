@@ -171,6 +171,21 @@ function rewritePathRoot(
 
 type MaterializationArtifactWrite = <T>(write: () => Promise<T>) => Promise<T>;
 
+async function settleAllOrThrowFirst<T>(promises: ReadonlyArray<Promise<T>>): Promise<T[]> {
+  const settled = await Promise.allSettled(promises);
+  const values: T[] = [];
+  let firstRejection: { reason: unknown } | undefined;
+  for (const result of settled) {
+    if (result.status === 'rejected') {
+      if (!firstRejection) firstRejection = { reason: result.reason };
+    } else if (!firstRejection) {
+      values.push(result.value);
+    }
+  }
+  if (firstRejection) throw firstRejection.reason;
+  return values;
+}
+
 async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readonly<{
   agentLaunchTarget?: AgentLaunchMaterializationTarget;
   signal?: AbortSignal;
@@ -689,8 +704,10 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
           signalController.signal.throwIfAborted();
           await observeConnectedServiceMaterializationPhase(params, 'native_home_manifest',
             () => writeConnectedServiceStateSharingManifest(nativeRoot, stateSharing.manifest, undefined, existingManifest));
+          lastPreparedStateSharingManifest = stateSharing.manifest;
         };
       };
+      let lastPreparedStateSharingManifest: Awaited<ReturnType<typeof readConnectedServiceStateSharingManifest>> | undefined;
 
       const materializeNativeHome = async () => {
         const nativePurposes = (projectionOnly ? [] : snapshot?.fileMaterializationPurposes ?? [])
@@ -703,11 +720,25 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
           if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
           throw error;
         });
-        const previousManifest = await readConnectedServiceStateSharingManifest(nativeRoot);
-        const previousCredentials = existingHome ? await readConnectedServiceNativeHomeCredentialFiles({
-          targetRoot: nativeRoot,
-          declaredSecretEntries: stateSharingDescriptor.authIsolation.secretEntries,
-        }) : Object.freeze({});
+        const emptyManifest: Awaited<ReturnType<typeof readConnectedServiceStateSharingManifest>> = Object.freeze({
+          v: 1,
+          requestedStateMode: 'isolated',
+          effectiveStateMode: 'isolated',
+          lastSyncAtMs: 0,
+          configEntries: [],
+          stateEntries: [],
+          sessionFileMappings: [],
+          diagnostics: [],
+        });
+        const [previousManifest, previousCredentials] = existingHome
+          ? await Promise.all([
+              readConnectedServiceStateSharingManifest(nativeRoot),
+              readConnectedServiceNativeHomeCredentialFiles({
+                targetRoot: nativeRoot,
+                declaredSecretEntries: stateSharingDescriptor.authIsolation.secretEntries,
+              }),
+            ])
+          : [emptyManifest, Object.freeze({}) as Readonly<Record<string, Uint8Array>>];
         const restoreCredentials = async () => {
           if (durableNativeHome && !existingHome) {
             await createBestEffortCleanupDirectory(nativeRoot, undefined, { failureMode: 'reject' })();
@@ -717,9 +748,11 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
             targetRoot: nativeRoot,
             declaredSecretEntries: stateSharingDescriptor.authIsolation.secretEntries,
           });
-          for (const fileId of Object.keys(preparedFiles)) {
-            if (!Object.hasOwn(previousCredentials, fileId)) await rm(join(nativeRoot, fileId));
-          }
+          await settleAllOrThrowFirst(
+            Object.keys(preparedFiles)
+              .filter(fileId => !Object.hasOwn(previousCredentials, fileId))
+              .map(fileId => rm(join(nativeRoot, fileId))),
+          );
           await materializeConnectedServiceNativeHomeCredentials({
             targetRoot: nativeRoot,
             declaredSecretEntries: stateSharingDescriptor.authIsolation.secretEntries,
@@ -731,7 +764,8 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
         const previousObservationBinding = materializedStateObservationBinding;
         try {
           // Credential producers merge against this invocation's copied configuration.
-          const applyNativeHome = await prepareNativeHome(durableNativeHome ? previousManifest : undefined);
+          lastPreparedStateSharingManifest = undefined;
+          const applyNativeHome = await prepareNativeHome(existingHome ? (durableNativeHome ? previousManifest : undefined) : emptyManifest);
           await writeArtifacts(applyNativeHome);
           const preparedCredentialFiles: Readonly<Record<string, Uint8Array>> = nativePurposes.length > 0
             ? await readConnectedServiceNativeHomeCredentialFiles({
@@ -740,7 +774,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
             : Object.freeze({});
           const nativeHomeFiles: Record<string, Uint8Array> = Object.create(null);
           const teamCredentialDeliveries: TeamCredentialNativeHomeDelivery[] = [];
-          for (const scope of nativePurposes) {
+          const preparedScopes = nativePurposes.map(scope => {
             if (!connectedAccountsOwner) throw new Error('Connected Account launch authority is unavailable');
             const expectedAccount = expectedAccountsByPurposeKey.get(qualifiedPurposeKey(scope.purpose));
             if (!expectedAccount) {
@@ -753,7 +787,16 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
               });
               throw error;
             }
-            const materialization = await observeConnectedServiceMaterializationPhase({
+            return { scope, expectedAccount };
+          });
+          const fileRequest = Object.freeze({
+            kind: 'files' as const,
+            fileIds: Object.freeze([
+              ...stateSharingDescriptor.authIsolation.secretEntries,
+            ]),
+          });
+          const materializations = await settleAllOrThrowFirst(preparedScopes.map(({ scope, expectedAccount }) =>
+            observeConnectedServiceMaterializationPhase({
               agentId: params.agentId, materializationKey: params.materializationKey,
               service: expectedAccount.service,
             }, 'native_home_credentials', async () => materializeAccount({
@@ -769,15 +812,14 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
               existingFiles: Object.freeze(Object.fromEntries(
                 Object.entries(preparedCredentialFiles).map(([fileId, contents]) => [fileId, Buffer.from(contents)]),
               )),
-              request: Object.freeze({
-                kind: 'files' as const,
-                fileIds: Object.freeze([
-                  ...stateSharingDescriptor.authIsolation.secretEntries,
-                ]),
-              }),
+              request: fileRequest,
               signal: signalController.signal,
-            }));
-            signalController.signal.throwIfAborted();
+            })),
+          ));
+          signalController.signal.throwIfAborted();
+          for (let i = 0; i < preparedScopes.length; i += 1) {
+            const { scope } = preparedScopes[i]!;
+            const materialization = materializations[i]!;
             if (materialization.kind !== 'files') {
               throw new Error(
                 'Connected Account native-home credential returned the wrong materialization kind',
@@ -826,7 +868,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
               files: Object.freeze(nativeHomeFiles),
               existingFiles: preparedCredentialFiles,
             });
-            const manifest = await readConnectedServiceStateSharingManifest(nativeRoot);
+            const manifest = lastPreparedStateSharingManifest ?? await readConnectedServiceStateSharingManifest(nativeRoot);
             // Retire untouched Team files before dropping their delivery ownership.
             await removeConnectedServiceNativeHomeCredentials({
               targetRoot: nativeRoot,

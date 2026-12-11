@@ -22,7 +22,7 @@ import {
 import {
     validatePluginWebhookStoredEnvelopeForAccountCurrentnessV1,
 } from "./storedEnvelope";
-import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
+import { markPluginWebhookAccountChangedInTxV1, markPluginWebhookAccountsChangedBatchInTxV1 } from "./accountChange";
 import { PLUGIN_WEBHOOK_MAX_QUEUED_AGE_MS_V1 } from "./policy";
 import {
     isWorkerLeaseActive,
@@ -984,24 +984,47 @@ export async function recoverExpiredPluginWebhookClaimsV1(params: Readonly<{
         take: batchSize,
         select: { id: true, accountId: true, targetPluginId: true, revision: true, attemptCount: true, executionStartedAt: true },
     }), { singleStatementRead: true });
-    let requeued = 0;
-    let deadLettered = 0;
-    for (const group of groupWebhookMaintenanceByTarget(candidates)) {
-        const [target] = group;
-        const rows = group.map(candidate => ({ ...candidate, retryDelayMs: resolveExpiredClaimRetryDelay(candidate) }));
-        const result = await inTx(async (tx) => {
-            const result = await writeExpiredPluginWebhookClaims(tx, target, rows, now);
-            if (result.requeued + result.deadLettered > 0) {
-                await markPluginWebhookAccountChangedInTxV1(tx, {
-                    accountId: target.accountId, pluginId: target.targetPluginId,
-                });
+    if (candidates.length === 0) return { requeued: 0, deadLettered: 0 };
+    const prepared = candidates.map(candidate => ({
+        ...candidate,
+        retryDelayMs: resolveExpiredClaimRetryDelay(candidate),
+    }));
+    return await inTx(async (tx) => {
+        const { requeued, deadLettered } = await writeExpiredPluginWebhookClaimsBatch(tx, prepared, now);
+        const totalChanged = requeued + deadLettered;
+        if (totalChanged > 0) {
+            const changedPluginsByAccount = new Map<string, Set<string>>();
+            const recordTarget = (accountId: string, pluginId: string) => {
+                let plugins = changedPluginsByAccount.get(accountId);
+                if (!plugins) {
+                    plugins = new Set();
+                    changedPluginsByAccount.set(accountId, plugins);
+                }
+                plugins.add(pluginId);
+            };
+            if (totalChanged === prepared.length) {
+                for (const candidate of prepared) {
+                    recordTarget(candidate.accountId, candidate.targetPluginId);
+                }
+            } else {
+                const candidateById = new Map(prepared.map(item => [item.id, item] as const));
+                for (const ids of portableQueryChunks({ values: prepared.map(item => item.id), bindingsPerValue: 1, fixedBindings: 1 })) {
+                    const updatedRows = await tx.pluginWebhookDelivery.findMany({
+                        where: { id: { in: [...ids] } },
+                        select: { id: true, accountId: true, targetPluginId: true, revision: true, state: true },
+                    });
+                    for (const row of updatedRows) {
+                        const before = candidateById.get(row.id);
+                        if (before && row.revision > before.revision && row.state !== "claimed") {
+                            recordTarget(row.accountId, row.targetPluginId);
+                        }
+                    }
+                }
             }
-            return result;
-        });
-        requeued += result.requeued;
-        deadLettered += result.deadLettered;
-    }
-    return { requeued, deadLettered };
+            await markPluginWebhookAccountsChangedBatchInTxV1(tx, changedPluginsByAccount);
+        }
+        return { requeued, deadLettered };
+    });
 }
 
 /**
@@ -1038,6 +1061,69 @@ function groupWebhookMaintenanceByTarget<T extends WebhookMaintenanceTarget>(row
         }
     }
     return ordered;
+}
+
+async function writeExpiredPluginWebhookClaimsBatch(
+    tx: Tx,
+    rows: readonly (WebhookMaintenanceTarget & WebhookMaintenanceRow & Readonly<{ retryDelayMs: number | null }>)[],
+    now: Date,
+): Promise<Readonly<{ requeued: number; deadLettered: number }>> {
+    const retryRows: Array<WebhookMaintenanceTarget & WebhookMaintenanceRow & { nextAttemptAt: Date }> = [];
+    const terminalRows: Array<WebhookMaintenanceTarget & WebhookMaintenanceRow> = [];
+    for (const { id, accountId, targetPluginId, revision, retryDelayMs } of rows) {
+        if (retryDelayMs === null) terminalRows.push({ id, accountId, targetPluginId, revision });
+        else retryRows.push({ id, accountId, targetPluginId, revision, nextAttemptAt: new Date(now.getTime() + retryDelayMs) });
+    }
+    let deadLettered = 0;
+    for (const chunk of portableQueryChunks({ values: terminalRows, bindingsPerValue: 4, fixedBindings: 16 })) {
+        const result = await tx.pluginWebhookDelivery.updateMany({
+            where: {
+                state: "claimed",
+                leaseExpiresAt: workerLeaseExpiredWhere(now),
+                OR: chunk.map(({ id, accountId, targetPluginId, revision }) => ({
+                    id,
+                    accountId,
+                    targetPluginId,
+                    revision,
+                })),
+            },
+            data: deadLetterMutation(now, "lease_expired"),
+        });
+        deadLettered += result.count;
+    }
+
+    let requeued = 0;
+    if (retryRows.length > 0) {
+        const { sql, identifier } = storageSql();
+        const id = identifier("id");
+        const accountId = identifier("accountId");
+        const targetPluginId = identifier("targetPluginId");
+        const revision = identifier("revision");
+        const nextAttemptAt = identifier("nextAttemptAt");
+        const clearedLease = sql.join(CLEAR_LEASE_FIELD_NAMES.map(field => sql.sql`${identifier(field)} = NULL`));
+        const updatedAt = new Date();
+        for (const chunk of portableQueryChunks({ values: retryRows, bindingsPerValue: 6, fixedBindings: 2 })) {
+            const deadlines = sql.join(chunk.map(row => sql.sql`WHEN ${row.id} THEN ${row.nextAttemptAt}`), " ");
+            const leases = sql.join(
+                chunk.map(row => sql.sql`(${id} = ${row.id} AND ${accountId} = ${row.accountId} AND ${targetPluginId} = ${row.targetPluginId} AND ${revision} = ${row.revision})`),
+                " OR ",
+            );
+            requeued += await tx.$executeRaw(sql.sql`
+                UPDATE ${identifier("PluginWebhookDelivery")}
+                SET ${identifier("state")} = 'queued',
+                    ${identifier("lastErrorCode")} = CASE WHEN ${identifier("executionStartedAt")} IS NULL THEN NULL ELSE 'lease_expired' END,
+                    ${clearedLease},
+                    ${identifier("automationAdmissionUnresolved")} = NULL,
+                    ${nextAttemptAt} = CASE ${id} ${deadlines} ELSE ${nextAttemptAt} END,
+                    ${revision} = ${revision} + 1,
+                    ${identifier("updatedAt")} = ${updatedAt}
+                WHERE ${identifier("state")} = 'claimed'
+                    AND ${identifier("leaseExpiresAt")} <= ${now}
+                    AND (${leases})
+            `);
+        }
+    }
+    return { requeued, deadLettered };
 }
 
 async function writeExpiredPluginWebhookClaims(
@@ -1153,44 +1239,67 @@ export async function ageOverduePluginWebhookDeliveriesV1(params: Readonly<{
             metadataDeleteAt: true,
         },
     }), { singleStatementRead: true });
-    let deadLettered = 0;
-    for (const group of groupWebhookMaintenanceByTarget(candidates)) {
-        const [target] = group;
-        const offlineRows: typeof candidates = [];
-        const retentionRows: typeof candidates = [];
-        for (const candidate of group) {
-            const overdue = candidate.offlineSinceAt !== null && candidate.offlineSinceAt <= offlineDeadline;
-            (overdue ? offlineRows : retentionRows).push(candidate);
+    if (candidates.length === 0) return { deadLettered: 0 };
+    const offlineRows: typeof candidates = [];
+    const retentionRows: typeof candidates = [];
+    for (const candidate of candidates) {
+        const overdue = candidate.offlineSinceAt !== null && candidate.offlineSinceAt <= offlineDeadline;
+        (overdue ? offlineRows : retentionRows).push(candidate);
+    }
+    const deadLettered = await inTx(async (tx) => {
+        let count = 0;
+        for (const [code, rows] of [["target_offline", offlineRows], ["retention_expired", retentionRows]] as const) {
+            for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 6, fixedBindings: 16 })) {
+                const updated = await tx.pluginWebhookDelivery.updateMany({
+                    where: {
+                        state: "queued",
+                        payloadBytes: { gt: 0n },
+                        OR: chunk.map(({ id, accountId, targetPluginId, revision, metadataDeleteAt }) => ({
+                            id,
+                            accountId,
+                            targetPluginId,
+                            revision,
+                            metadataDeleteAt,
+                            ...(metadataDeleteAt > now ? { nextAttemptAt: { lte: now } } : {}),
+                        })),
+                    },
+                    data: deadLetterMutation(now, code),
+                });
+                count += updated.count;
+            }
         }
-        deadLettered += await inTx(async (tx) => {
-            let count = 0;
-            for (const [code, rows] of [["target_offline", offlineRows], ["retention_expired", retentionRows]] as const) {
-                for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 4, fixedBindings: 16 })) {
-                    const updated = await tx.pluginWebhookDelivery.updateMany({
-                        where: {
-                            accountId: target.accountId,
-                            targetPluginId: target.targetPluginId,
-                            state: "queued",
-                            payloadBytes: { gt: 0n },
-                            OR: chunk.map(({ id, revision, metadataDeleteAt }) => ({
-                                id,
-                                revision,
-                                metadataDeleteAt,
-                                ...(metadataDeleteAt > now ? { nextAttemptAt: { lte: now } } : {}),
-                            })),
-                        },
-                        data: deadLetterMutation(now, code),
+        if (count > 0) {
+            const changedPluginsByAccount = new Map<string, Set<string>>();
+            const recordTarget = (accountId: string, pluginId: string) => {
+                let plugins = changedPluginsByAccount.get(accountId);
+                if (!plugins) {
+                    plugins = new Set();
+                    changedPluginsByAccount.set(accountId, plugins);
+                }
+                plugins.add(pluginId);
+            };
+            if (count === candidates.length) {
+                for (const candidate of candidates) {
+                    recordTarget(candidate.accountId, candidate.targetPluginId);
+                }
+            } else {
+                const candidateById = new Map(candidates.map(item => [item.id, item] as const));
+                for (const ids of portableQueryChunks({ values: candidates.map(item => item.id), bindingsPerValue: 1, fixedBindings: 1 })) {
+                    const updatedRows = await tx.pluginWebhookDelivery.findMany({
+                        where: { id: { in: [...ids] } },
+                        select: { id: true, accountId: true, targetPluginId: true, revision: true, state: true },
                     });
-                    count += updated.count;
+                    for (const row of updatedRows) {
+                        const before = candidateById.get(row.id);
+                        if (before && row.revision > before.revision && row.state === "dead_letter") {
+                            recordTarget(row.accountId, row.targetPluginId);
+                        }
+                    }
                 }
             }
-            if (count > 0) {
-                await markPluginWebhookAccountChangedInTxV1(tx, {
-                    accountId: target.accountId, pluginId: target.targetPluginId,
-                });
-            }
-            return count;
-        });
-    }
+            await markPluginWebhookAccountsChangedBatchInTxV1(tx, changedPluginsByAccount);
+        }
+        return count;
+    });
     return { deadLettered };
 }

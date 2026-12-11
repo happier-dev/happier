@@ -105,8 +105,10 @@ export async function finishStartedConversationBinding(input: Readonly<{
   if (record.obligation.source.kind !== 'conversationStart' || record.obligation.newThread === undefined
     || record.obligation.bindingId === undefined || record.custody.endpoint === undefined) return false;
   const state = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-  const routerRow = await state.get(record.obligation.bindingId, { signal: context.signal });
-  const connectionRow = await state.get(record.obligation.connectionId, { signal: context.signal });
+  const [routerRow, connectionRow] = await Promise.all([
+    state.get(record.obligation.bindingId, { signal: context.signal }),
+    state.get(record.obligation.connectionId, { signal: context.signal }),
+  ]);
   if (routerRow === null || connectionRow === null) return false;
   const child = await createConversationThreadBindingForInvocation({
     routerBindingId: record.obligation.bindingId,

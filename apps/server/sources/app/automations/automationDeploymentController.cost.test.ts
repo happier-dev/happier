@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Tx } from '@/storage/inTx';
 
 const state = vi.hoisted(() => ({
-    loadAutomationCalls: 0,
     serverIdentityReads: 0,
     materializationLookups: 0,
-    markAutomationChangedCalls: [] as Array<{ automationId: string; current: unknown }>,
+    projectionBatchCalls: 0,
+    publishBatchCalls: [] as Array<Array<{ current?: unknown }>>,
     afterTxCallbacks: [] as Array<() => void>,
     automationsById: new Map<string, any>(),
 }));
@@ -47,35 +47,43 @@ vi.mock('./automationChangePublisher', () => ({
     emitAutomationAssignmentUpdated: vi.fn(),
 }));
 
+vi.mock('@/app/changes/markAccountChanged', () => ({
+    markAccountProjectionChanges: vi.fn(async (_tx: unknown, _kind: string, recipientsByEntity: Map<string, readonly string[]>) => {
+        state.projectionBatchCalls += 1;
+        const result: Array<{ accountId: string; resolveCursor: () => number }> = [];
+        for (const entityId of [...recipientsByEntity.keys()].sort()) {
+            for (const accountId of recipientsByEntity.get(entityId) ?? []) {
+                result.push({ accountId, resolveCursor: () => 42 });
+            }
+        }
+        return result;
+    }),
+}));
+
+vi.mock('./automationSharedWorkflowSummaries', () => ({
+    markSharedWorkflowTriggerSummariesChangedInTx: vi.fn(async () => undefined),
+    publishAutomationMutationsBatchInTx: vi.fn(async (_tx: unknown, batch: Array<{ current?: unknown }>) => {
+        state.publishBatchCalls.push(batch);
+    }),
+}));
+
 vi.mock('./automationCrudService', () => ({
-    loadAutomationTx: vi.fn(async (_tx: unknown, params: { automationId: string }) => {
-        state.loadAutomationCalls += 1;
-        const row = state.automationsById.get(params.automationId);
-        return row ? structuredClone(row) : null;
-    }),
-    markAutomationChangedTx: vi.fn(async (_tx: unknown, params: { automationId: string; publication?: { current: unknown } }) => {
-        state.markAutomationChangedCalls.push({
-            automationId: params.automationId,
-            current: params.publication?.current,
-        });
-        return { resolveCursor: () => 42 };
-    }),
     emitAutomationAssignmentMutationAfterTx: vi.fn(),
 }));
 
 import { reassignDeploymentEnvironmentAutomationsInTx } from './automationDeploymentController';
 
 afterEach(() => {
-    state.loadAutomationCalls = 0;
     state.serverIdentityReads = 0;
     state.materializationLookups = 0;
-    state.markAutomationChangedCalls = [];
+    state.projectionBatchCalls = 0;
+    state.publishBatchCalls = [];
     state.afterTxCallbacks = [];
     state.automationsById.clear();
 });
 
-describe('reassignDeploymentEnvironmentAutomationsInTx R3-4 cost contract', () => {
-    it('hoists loop-invariant Machine + ServerIdentity reads, memoizes materialization lookups, and avoids second loadAutomationTx per row', async () => {
+describe('reassignDeploymentEnvironmentAutomationsInTx R3-4 + W88-P6 cost contract', () => {
+    it('hoists loop-invariant Machine + ServerIdentity reads, memoizes materialization lookups, and batches Automation load/update/publication', async () => {
         const accountId = 'acct-1';
         const environmentId = 'env-1';
         const oldMachineId = 'machine-old';
@@ -90,6 +98,8 @@ describe('reassignDeploymentEnvironmentAutomationsInTx R3-4 cost contract', () =
                 id,
                 accountId,
                 enabled: true,
+                deletedAt: null,
+                workflowDefinitionId: null,
                 deploymentEnvironmentId: environmentId,
                 templateVersion: 1,
                 templateCiphertext: observationTemplate,
@@ -128,10 +138,21 @@ describe('reassignDeploymentEnvironmentAutomationsInTx R3-4 cost contract', () =
 
         let machineReads = 0;
         let triggerUpdates = 0;
+        let automationFindManyCalls = 0;
+        let automationUpdateManyCalls = 0;
         const tx = {
             automation: {
-                findMany: vi.fn(async () => automationIds.map((id) => ({ id, accountId }))),
-                updateMany: vi.fn(async () => ({ count: 1 })),
+                findMany: vi.fn(async (args?: { where?: { id?: { in?: string[] } } }) => {
+                    automationFindManyCalls += 1;
+                    if (args?.where?.id?.in) {
+                        return args.where.id.in.map((id) => structuredClone(state.automationsById.get(id)));
+                    }
+                    return automationIds.map((id) => ({ id, accountId }));
+                }),
+                updateMany: vi.fn(async (args?: { where?: { OR?: unknown[] } }) => {
+                    automationUpdateManyCalls += 1;
+                    return { count: args?.where?.OR?.length ?? 1 };
+                }),
             },
             machine: {
                 findUnique: vi.fn(async () => {
@@ -153,9 +174,12 @@ describe('reassignDeploymentEnvironmentAutomationsInTx R3-4 cost contract', () =
         expect(machineReads).toBe(1);
         expect(state.serverIdentityReads).toBe(1);
         expect(state.materializationLookups).toBe(1);
-        expect(state.loadAutomationCalls).toBe(automationIds.length);
-        expect(state.markAutomationChangedCalls).toHaveLength(automationIds.length);
-        for (const call of state.markAutomationChangedCalls) {
+        expect(automationFindManyCalls).toBe(2);
+        expect(automationUpdateManyCalls).toBe(1);
+        expect(state.projectionBatchCalls).toBe(1);
+        expect(state.publishBatchCalls).toHaveLength(1);
+        expect(state.publishBatchCalls[0]).toHaveLength(automationIds.length);
+        for (const call of state.publishBatchCalls[0]!) {
             const current = call.current as { triggers: Array<{ watcherMachineId: string; watcherMachineInstallationId: string }> };
             expect(current.triggers.every((t) => t.watcherMachineId === newMachineId && t.watcherMachineInstallationId === newInstallationId)).toBe(true);
         }

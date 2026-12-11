@@ -83,6 +83,21 @@ export async function readConnectedServiceNativeHomeCredentialFiles(input: Reado
  * Publishes producer-returned opaque credential bytes at their declared native-home paths.
  * The caller owns the already-private, lifecycle-scoped root and its exact cleanup.
  */
+async function settleAllOrThrowFirst<T>(promises: ReadonlyArray<Promise<T>>): Promise<T[]> {
+  const settled = await Promise.allSettled(promises);
+  const values: T[] = [];
+  let firstRejection: { reason: unknown } | undefined;
+  for (const result of settled) {
+    if (result.status === 'rejected') {
+      if (!firstRejection) firstRejection = { reason: result.reason };
+    } else if (!firstRejection) {
+      values.push(result.value);
+    }
+  }
+  if (firstRejection) throw firstRejection.reason;
+  return values;
+}
+
 export async function materializeConnectedServiceNativeHomeCredentials(input: Readonly<{
   targetRoot: string;
   declaredSecretEntries: readonly string[];
@@ -95,6 +110,7 @@ export async function materializeConnectedServiceNativeHomeCredentials(input: Re
   const existingFiles: Readonly<Record<string, Uint8Array>> = Object.keys(input.files).length === 0 ? {} : input.existingFiles
     ?? await readConnectedServiceNativeHomeCredentialFiles(input);
 
+  const validatedEntries: Array<Readonly<{ fileId: string; contents: Uint8Array; path: string }>> = [];
   for (const [fileId, contents] of Object.entries(input.files)) {
     if (!declaredEntries.has(fileId) || !isCanonicalRelativeCredentialPath(fileId)) {
       throw new Error('connected_service_native_home_credential_file_undeclared');
@@ -108,16 +124,28 @@ export async function materializeConnectedServiceNativeHomeCredentials(input: Re
     ) {
       throw new Error('connected_service_native_home_credential_path_unsafe');
     }
+    validatedEntries.push({ fileId, contents, path });
+  }
+  const ensuredParentDirs = new Map<string, Promise<void>>();
+  const ensureParentDirOnce = (parentDir: string): Promise<void> => {
+    let pending = ensuredParentDirs.get(parentDir);
+    if (!pending) {
+      pending = ensureProtectedLocalStateFileParentDirectory(parentDir);
+      ensuredParentDirs.set(parentDir, pending);
+    }
+    return pending;
+  };
+  await settleAllOrThrowFirst(validatedEntries.map(async ({ fileId, contents, path }) => {
     const existing = existingFiles[fileId];
     if (existing && Buffer.from(existing).equals(contents)) {
       try {
-        await ensureProtectedLocalStateFileParentDirectory(dirname(path));
+        await ensureParentDirOnce(dirname(path));
         await verifyProtectedLocalStatePath(path, 'file');
-        continue;
+        return;
       } catch {
         // The existing writer repairs missing/private-mode drift and rejects unsafe identities.
       }
     }
     await writeProtectedLocalStateFileAtomic(path, contents, { authority: 'owned' });
-  }
+  }));
 }
