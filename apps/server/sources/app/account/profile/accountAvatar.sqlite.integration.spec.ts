@@ -8,7 +8,6 @@ import {
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { readPublicFile } from "@/storage/blob/files";
-import { prepareUploadedImage } from "@/storage/blob/uploadImage";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { accountRoutes } from "@/app/api/routes/account/accountRoutes";
@@ -339,52 +338,4 @@ describe("Account avatar upload and removal (SQLite integration)", () => {
         });
     });
 
-    it("imports GitHub avatar URL into an Account-qualified owned blob instead of reusing another Account's blob", async () => {
-        await withAuthenticatedTestApp((app) => accountRoutes(app as any), async (app) => {
-            const ownerA = await db.account.create({ data: { publicKey: "pk-gh-import-a", username: "gh_a", name: "GH A" } });
-            const ownerB = await db.account.create({ data: { publicKey: "pk-gh-import-b", username: "gh_b", name: "GH B" } });
-            const sourceUrl = "https://avatars.githubusercontent.com/u/99999?v=4";
-            const imageBytes = Buffer.from(await pngBase64(128, 128), "base64");
-
-            const preparedA = await prepareUploadedImage(ownerA.id, "avatars", "github", sourceUrl, imageBytes);
-            await inTx(async (tx) => {
-                await preparedA.persist(tx);
-                await tx.account.update({ where: { id: ownerA.id }, data: { avatar: preparedA.image } });
-            });
-
-            const preparedB = await prepareUploadedImage(ownerB.id, "avatars", "github", sourceUrl, imageBytes);
-            await inTx(async (tx) => {
-                await preparedB.persist(tx);
-                await tx.account.update({ where: { id: ownerB.id }, data: { avatar: preparedB.image } });
-            });
-
-            expect(preparedB.image.path.startsWith(`public/users/${ownerB.id}/avatars/`)).toBe(true);
-            expect(preparedB.image.path).not.toBe(preparedA.image.path);
-            expect(await db.uploadedFile.count({ where: { accountId: ownerB.id, path: preparedB.image.path } })).toBe(1);
-
-            const publicEnv = {
-                HAPPIER_PUBLIC_SERVER_URL: "https://profiles.example.test",
-                HAPPIER_PUBLIC_PROFILE_REPORT_URL: "mailto:operator@example.test",
-            };
-            const displayB = projectAccountDisplayProfileV1(await db.account.findUniqueOrThrow({
-                where: { id: ownerB.id },
-                select: ACCOUNT_DISPLAY_PROFILE_SELECT,
-            }));
-            const publicB = await inTx((tx) => readPublicProfileContextInTx(tx, ownerB.id, publicEnv));
-            expect(displayB.avatarUrl).toContain(preparedB.image.path);
-            if (displayB.avatarUrl?.startsWith("https://")) {
-                expect(publicB.identity.avatarUrl).toBe(displayB.avatarUrl);
-            }
-
-            // Removing Account A's avatar must not remove Account B's imported avatar blob
-            const delA = await app.inject({
-                method: "DELETE",
-                url: "/v1/account/avatar",
-                headers: { "x-test-user-id": ownerA.id },
-            });
-            expect(delA.statusCode).toBe(200);
-            expect(await objectExists(preparedA.image.path)).toBe(false);
-            expect(await objectExists(preparedB.image.path)).toBe(true);
-        });
-    });
 });

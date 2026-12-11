@@ -13,6 +13,7 @@ import type { PreparedIdentityConnection } from './identityProviders/types';
 import { buildLinkedIdentityManagementProjectionInTx } from './accountLinkedIdentityManagement';
 import { isAccountIdentityEligibleForGenericPresentation } from '@/app/auth/methods/registry';
 import { changeUsernameInTx } from '@/app/social/usernameUpdate';
+import type { PreparedAccountAvatarBootstrap } from '@/app/account/profile/accountAvatar';
 
 export type IdentityManagementDeniedReason = 'required_by_team' | 'last_login_method' | 'management_unavailable';
 
@@ -61,8 +62,9 @@ export interface IdentityLinkIntent {
     presentation?: {
         username?: string | null;
         name?: string | null;
-        avatar?: Exclude<Prisma.AccountUncheckedUpdateInput['avatar'], undefined>;
     };
+    /** The Account avatar owner decides whether provider bytes may bootstrap it. */
+    avatarBootstrap?: PreparedAccountAvatarBootstrap;
     /** GitHub's existing same-subject reconnect is intentionally a no-op. */
     sameSubject?: 'unchanged';
     /** Only the authenticated provider-reset composition supplies this source. */
@@ -141,10 +143,13 @@ export async function linkIdentityInTx(tx: Tx, intent: IdentityLinkIntent): Prom
     await acquireAccountSessionOwnerMetadataFencesInTx(tx,
         [intent.accountId, ...(intent.transferFromAccountId ? [intent.transferFromAccountId] : [])], "exclusive");
     const existing = await checkLink(tx, intent);
-    if (existing?.providerUserId === intent.providerUserId && intent.sameSubject === 'unchanged') return;
+    if (existing?.providerUserId === intent.providerUserId && intent.sameSubject === 'unchanged') {
+        intent.avatarBootstrap?.discardAfterCommitInTx(tx);
+        return;
+    }
     const account = await tx.account.findUnique({
         where: { id: intent.accountId },
-        select: { username: true, name: true, avatar: true },
+        select: { username: true, name: true },
     });
     if (!account) throw new Error('account-not-found');
     let transferredVisibility = existing?.showOnProfile;
@@ -197,9 +202,9 @@ export async function linkIdentityInTx(tx: Tx, intent: IdentityLinkIntent): Prom
         }
         await tx.account.update({ where: { id: intent.accountId }, data: {
             ...(!account.name?.trim() && proposal.name?.trim() ? { name: proposal.name.trim() } : {}),
-            ...(!account.avatar && proposal.avatar ? { avatar: proposal.avatar } : {}),
         }, select: { id: true } });
     }
+    await intent.avatarBootstrap?.persistIfMissingInTx(tx);
     await publishIdentityChange(tx, intent.accountId);
 }
 

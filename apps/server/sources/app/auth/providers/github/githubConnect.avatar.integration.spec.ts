@@ -6,7 +6,9 @@ import sharp from "sharp";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Context } from "@/context";
+import { removeAccountAvatar, setAccountAvatar } from "@/app/account/profile/accountAvatar";
 import { db } from "@/storage/db";
+import { readPublicFile } from "@/storage/blob/files";
 import { logger } from "@/utils/logging/log";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
@@ -88,6 +90,72 @@ describe("githubConnect avatar import (integration)", () => {
         expect(dns.lookups).toEqual(["localhost"]);
         expect(hits).toEqual(["/avatar.png"]);
         expect(account?.avatar).not.toBeNull();
+    });
+
+    it("keeps GitHub bootstrap, explicit Account choice, and owned-avatar cleanup on the Account avatar owner", async () => {
+        harness.resetEnv({ GITHUB_API_USER_URL: `http://localhost:${port}/user` });
+        const account = await db.account.create({
+            data: { publicKey: `pk-${Date.now()}-avatar-owner` },
+            select: { id: true },
+        });
+
+        await githubConnect(
+            Context.create(account.id),
+            { id: 904, login: "bootstrap", name: "Bootstrap", avatar_url: `http://localhost:${port}/avatar.png` } as never,
+            "access-token",
+        );
+        const imported = await db.account.findUniqueOrThrow({
+            where: { id: account.id },
+            select: { avatar: true },
+        });
+        const importedPath = (imported.avatar as { path: string }).path;
+        await expect(readPublicFile(importedPath)).resolves.toBeInstanceOf(Uint8Array);
+        await expect(db.uploadedFile.count({ where: { accountId: account.id, path: importedPath } })).resolves.toBe(1);
+
+        await removeAccountAvatar({ accountId: account.id });
+        hits.length = 0;
+        await githubConnect(
+            Context.create(account.id),
+            { id: 904, login: "bootstrap", name: "Bootstrap", avatar_url: `http://localhost:${port}/avatar.png` } as never,
+            "access-token",
+        );
+        expect(hits).toEqual([]);
+        await expect(db.account.findUniqueOrThrow({ where: { id: account.id }, select: { avatar: true } })).resolves.toEqual({ avatar: null });
+        await expect(db.uploadedFile.count({ where: { accountId: account.id } })).resolves.toBe(0);
+        await expect(readPublicFile(importedPath)).rejects.toThrow();
+
+        const manual = await setAccountAvatar({
+            accountId: account.id,
+            image: {
+                mimeType: "image/png",
+                dataBase64: (await sharp({
+                    create: { width: 4, height: 4, channels: 3, background: "#cc6633" },
+                }).png().toBuffer()).toString("base64"),
+            },
+        });
+        expect(manual.ok).toBe(true);
+        if (!manual.ok || manual.response.avatar === null) throw new Error("manual avatar was not accepted");
+        const manualPath = manual.response.avatar.path;
+        expect(manualPath).not.toBe(importedPath);
+        expect(await db.uploadedFile.count({ where: { accountId: account.id } })).toBe(1);
+
+        hits.length = 0;
+        await githubConnect(
+            Context.create(account.id),
+            { id: 905, login: "replacement", name: "Replacement", avatar_url: `http://localhost:${port}/avatar.png` } as never,
+            "access-token",
+        );
+
+        expect(hits).toEqual([]);
+        await expect(db.account.findUniqueOrThrow({ where: { id: account.id }, select: { avatar: true } })).resolves.toEqual({
+            avatar: expect.objectContaining({ path: manualPath }),
+        });
+        await expect(db.uploadedFile.count({ where: { accountId: account.id } })).resolves.toBe(1);
+
+        await removeAccountAvatar({ accountId: account.id });
+        await expect(db.uploadedFile.count({ where: { accountId: account.id } })).resolves.toBe(0);
+        await expect(readPublicFile(manualPath)).rejects.toThrow();
+        await expect(db.account.findUniqueOrThrow({ where: { id: account.id }, select: { avatar: true } })).resolves.toEqual({ avatar: null });
     });
 
     it("applies the public-only GitHub policy to avatars named by the default github.com profile", async () => {

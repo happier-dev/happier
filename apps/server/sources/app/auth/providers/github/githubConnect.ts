@@ -1,7 +1,7 @@
 import { prepareIdentityLink, preflightIdentityLink } from "../accountIdentityLifecycle";
 import { Context } from "@/context";
 import { encryptString } from "@/modules/encrypt";
-import { prepareUploadedImage } from "@/storage/blob/uploadImage";
+import { canBootstrapAccountAvatar, prepareAccountAvatarBootstrap } from "@/app/account/profile/accountAvatar";
 import { type GitHubProfile } from "@/app/auth/providers/github/types";
 import { inTx } from "@/storage/inTx";
 import { shouldStoreGithubAccessToken } from "@/app/auth/providers/github/restrictions";
@@ -38,15 +38,17 @@ export async function prepareGithubConnect(
         transferFromAccountId: opts?.transferFromAccountId,
     });
 
-    // Step 3: Upload avatar to S3 (outside transaction for performance)
-    let preparedAvatar: Awaited<ReturnType<typeof prepareUploadedImage>> | null = null;
+    // Prepare remote bytes outside the identity transaction. The Account avatar
+    // owner keeps both the no-overwrite decision and the owned blob lifecycle.
+    let avatarBootstrap: Awaited<ReturnType<typeof prepareAccountAvatarBootstrap>> = null;
     try {
         const avatarUrl = githubProfile.avatar_url?.toString?.() ?? "";
-        if (!sameSubject && avatarUrl.trim()) {
+        if (!sameSubject && avatarUrl.trim() && await canBootstrapAccountAvatar(userId)) {
             const imageResponse = await fetchGitHubAvatar(process.env, avatarUrl);
             if (imageResponse.ok) {
                 const imageBuffer = await imageResponse.arrayBuffer();
-                preparedAvatar = await prepareUploadedImage(userId, "avatars", "github", avatarUrl, Buffer.from(imageBuffer));
+                avatarBootstrap = await prepareAccountAvatarBootstrap({ accountId: userId, bytes: Buffer.from(imageBuffer) });
+                if (!avatarBootstrap) reportAvatarImportFailure("invalid_image");
             } else {
                 reportAvatarImportFailure(`http_${imageResponse.status}`);
             }
@@ -56,7 +58,7 @@ export async function prepareGithubConnect(
         reportAvatarImportFailure(
             error instanceof OutboundIdentityEndpointError ? error.code : error instanceof Error ? error.name : "unknown",
         );
-        preparedAvatar = null;
+        avatarBootstrap = null;
     }
 
     const identityConnection = await prepareIdentityLink({
@@ -73,17 +75,13 @@ export async function prepareGithubConnect(
         },
         token: shouldStoreGithubAccessToken({ env: process.env })
             ? encryptString(['user', userId, 'github', 'token'], accessToken) : null,
-        presentation: { username: opts?.preferredUsername ?? githubLoginUsername, name: githubProfile.name, ...(preparedAvatar ? { avatar: preparedAvatar.image } : {}) },
+        presentation: { username: opts?.preferredUsername ?? githubLoginUsername, name: githubProfile.name },
+        ...(avatarBootstrap ? { avatarBootstrap } : {}),
         usernamePolicyEnv: opts?.usernamePolicyEnv,
         sameSubject: 'unchanged',
         transferFromAccountId: opts?.transferFromAccountId,
     });
-    return {
-        connectInTx: async (tx) => {
-            await preparedAvatar?.persist(tx);
-            await identityConnection.connectInTx(tx);
-        },
-    };
+    return identityConnection;
 }
 
 export async function githubConnect(

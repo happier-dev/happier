@@ -17,7 +17,8 @@ import {
     type ImageRef,
 } from "@/storage/blob/files";
 import { tryProcessImage } from "@/storage/blob/processImage";
-import { afterTx, inTx, transactionResult } from "@/storage/inTx";
+import { db } from "@/storage/db";
+import { afterTx, inTx, transactionResult, type Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/prisma";
 import { randomKey } from "@/utils/keys/randomKey";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
@@ -27,6 +28,15 @@ export type AccountAvatarError = AccountAvatarUpdateErrorV1["error"];
 export type AccountAvatarMutationResult =
     | Readonly<{ ok: true; response: AccountAvatarUpdateResponseV1 }>
     | Readonly<{ ok: false; error: AccountAvatarError }>;
+
+/**
+ * A provider may prepare remote avatar bytes before its identity transaction,
+ * but only this owner decides whether they become an Account avatar.
+ */
+export type PreparedAccountAvatarBootstrap = Readonly<{
+    persistIfMissingInTx: (tx: Tx) => Promise<void>;
+    discardAfterCommitInTx: (tx: Tx) => void;
+}>;
 
 /**
  * The Account-qualified public avatar prefix. The path is always derived here
@@ -55,6 +65,87 @@ async function deleteOwnedAvatarObject(accountId: string, path: string): Promise
     }
 }
 
+function discardPreparedAccountAvatarAfterCommit(tx: Tx, accountId: string, path: string): void {
+    afterTx(tx, () => {
+        void deleteOwnedAvatarObject(accountId, path);
+    });
+}
+
+function processAccountAvatar(bytes: Buffer, expectedSourceMimeType?: AccountAvatarSourceV1["mimeType"]) {
+    return tryProcessImage(bytes, {
+        fit: "cover",
+        maxEdge: ACCOUNT_AVATAR_PUBLISHED_EDGE_V1,
+        maxInputPixels: ACCOUNT_AVATAR_MAX_SOURCE_PIXELS_V1,
+        allowedSourceMimeTypes: ACCOUNT_AVATAR_ACCEPTED_MIME_TYPES_V1,
+        ...(expectedSourceMimeType ? { expectedSourceMimeType } : {}),
+    });
+}
+
+/**
+ * Checks whether an identity provider may prepare an initial avatar. A missing
+ * Account is the fresh-account admission path; the transaction rechecks this
+ * decision before persisting its bytes.
+ */
+export async function canBootstrapAccountAvatar(accountId: string): Promise<boolean> {
+    const account = await db.account.findUnique({
+        where: { id: accountId },
+        select: { avatar: true },
+    });
+    return account === null || account.avatar === null;
+}
+
+/**
+ * Re-encodes provider bytes into the Account-owned avatar namespace. The
+ * caller only composes this prepared result into its identity transaction;
+ * this owner keeps the no-overwrite decision and blob lifecycle.
+ */
+export async function prepareAccountAvatarBootstrap(input: Readonly<{
+    accountId: string;
+    bytes: Buffer;
+}>): Promise<PreparedAccountAvatarBootstrap | null> {
+    const processed = await processAccountAvatar(input.bytes);
+    if (!processed.ok) return null;
+
+    const path = `${accountAvatarObjectPrefix(input.accountId)}${randomKey("avatar")}.${processed.image.extension}`;
+    await writePublicFile(path, processed.image.bytes);
+    const avatar: ImageRef = {
+        path,
+        width: processed.image.width,
+        height: processed.image.height,
+        thumbhash: processed.image.thumbhash,
+    };
+
+    return {
+        persistIfMissingInTx: async (tx) => {
+            const current = await tx.account.findUniqueOrThrow({
+                where: { id: input.accountId },
+                select: { avatar: true },
+            });
+            if (current.avatar !== null) {
+                discardPreparedAccountAvatarAfterCommit(tx, input.accountId, path);
+                return;
+            }
+            await tx.uploadedFile.create({
+                data: {
+                    accountId: input.accountId,
+                    path,
+                    width: processed.image.width,
+                    height: processed.image.height,
+                    thumbhash: processed.image.thumbhash,
+                    storedSizeBytes: BigInt(processed.image.bytes.byteLength),
+                },
+                select: { id: true },
+            });
+            await tx.account.update({
+                where: { id: input.accountId },
+                data: { avatar },
+                select: { id: true },
+            });
+        },
+        discardAfterCommitInTx: (tx) => discardPreparedAccountAvatarAfterCommit(tx, input.accountId, path),
+    };
+}
+
 /**
  * Validates, re-encodes, and publishes a new Account avatar under the
  * authenticated Account's prefix, displacing any prior owned avatar blob and
@@ -72,13 +163,7 @@ export async function setAccountAvatar(input: Readonly<{
         };
     }
 
-    const processed = await tryProcessImage(Buffer.from(decoded.bytes), {
-        fit: "cover",
-        maxEdge: ACCOUNT_AVATAR_PUBLISHED_EDGE_V1,
-        maxInputPixels: ACCOUNT_AVATAR_MAX_SOURCE_PIXELS_V1,
-        allowedSourceMimeTypes: ACCOUNT_AVATAR_ACCEPTED_MIME_TYPES_V1,
-        expectedSourceMimeType: decoded.mimeType,
-    });
+    const processed = await processAccountAvatar(Buffer.from(decoded.bytes), decoded.mimeType);
     if (!processed.ok) {
         if (processed.reason === "unsupported_format" || processed.reason === "source_mime_mismatch") {
             return { ok: false, error: "unsupported-avatar-format" };
