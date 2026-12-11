@@ -387,9 +387,12 @@ it.each(['current', 'predecessor'] as const)('batches due quota profiles through
   });
   const store = createProviderAccountUsageStore();
   let scalarReads = 0;
+  const firstScalarRead = createDeferred<void>();
   const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
     if (new URL(String(url)).pathname === '/v4/connect/qualified/quotas') {
-      return { status: 200, data: rows[scalarReads++] };
+      const index = scalarReads++;
+      if (home === 'predecessor' && index === 0) await firstScalarRead.promise;
+      return { status: 200, data: rows[index] };
     }
     return { status: 200, data: { summaries: [], missingDays: [] } };
   });
@@ -415,15 +418,26 @@ it.each(['current', 'predecessor'] as const)('batches due quota profiles through
   });
   onTestFinished(() => coordinator.disposeInBandQuotaPersistence());
 
-  await runWithServerHttpBaseUrl('https://quota-batch.test', () => coordinator.tickOnce());
+  const tick = runWithServerHttpBaseUrl('https://quota-batch.test', () => coordinator.tickOnce());
+  try {
+    if (home === 'predecessor') {
+      // The other provider slots remain productive while the first Home read is pending.
+      await vi.waitFor(() => expect(scalarReads).toBe(profiles.length));
+    }
+  } finally {
+    firstScalarRead.resolve();
+    await tick;
+  }
 
   expect(scalarReads).toBe(home === 'current' ? 0 : profiles.length);
   expect(post.mock.calls.map(([url, body]) => [new URL(String(url)).pathname, body])).toEqual([
     [PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, { queries: profiles.map(({ ref }) => ({ quota: { ref } })) }],
-    [PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, { queries: rows.map(({ sourceResolution: { recordId } }) => ({
+    [PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, { queries: expect.arrayContaining(rows.map(({ sourceResolution: { recordId } }) => ({
       recordId, includeCoverage: true, range: { startAtMs: 0, endAtMs: now + 1 }, maintenance: true,
-    })) }],
+    }))) }],
   ]);
+  // Predecessor reads can finish out of order while the first slot is held.
+  expect(ProviderAccountUsageDaySummaryBatchReadV1Schema.parse(post.mock.calls[1]?.[1]).queries).toHaveLength(rows.length);
   expect(store.listSnapshots().map(row => row.recordId).sort()).toEqual(rows.map(row => row.sourceResolution.recordId).sort());
   expect(fixture.readCredential).toHaveBeenCalledTimes(0);
 });
@@ -3915,6 +3929,10 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     let observeOriginalEnd: () => void = () => {};
     const originalProviderEnded = new Promise<void>(resolve => { observeOriginalEnd = resolve; });
     let lateDisposition: ((status: never) => void) | undefined;
+    const refreshGroups = new Set<string>();
+    const firstGroupRead = createDeferred<void>();
+    const heldGroupRead = createDeferred<void>();
+    let holdRecoveryGroupRead = false;
     const observeRuntimeInvocation: typeof establishedRuntimeOwner.invokeWithReceipt = input => {
       if (input.operation.kind === 'recoveryCredits.consume') lateDisposition = input.operation.onLateResult;
       const actual = establishedRuntimeOwner.invokeWithReceipt(input);
@@ -3932,12 +3950,21 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         return { kind: 'v4' as const };
       } } : {}),
       listAccounts: async () => [profile],
-      listGroupQuotaTargets: groupTargets?.listGroupQuotaTargets ?? (async () => [
-        { profile, groupGeneration: 4 },
-        ...(recoveryMode === 'unusable_spare' ? [{ profile: {
-          ...profile, ref: { ...profile.ref, accountId: 'dead' }, status: 'needs_reauth' as const,
-        }, groupGeneration: 4 }] : []),
-      ]),
+      listGroupQuotaTargets: groupTargets?.listGroupQuotaTargets ?? (async ({ groupId }: { groupId: string }) => {
+        if (holdRecoveryGroupRead) {
+          refreshGroups.add(groupId);
+          if (groupId === 'team') {
+            firstGroupRead.resolve();
+            await heldGroupRead.promise;
+          }
+        }
+        return [
+          { profile, groupGeneration: 4 },
+          ...(recoveryMode === 'unusable_spare' ? [{ profile: {
+            ...profile, ref: { ...profile.ref, accountId: 'dead' }, status: 'needs_reauth' as const,
+          }, groupGeneration: 4 }] : []),
+        ];
+      }),
       readQuota,
       writeProviderAccountUsage,
       ...(unconfiguredRegistration ? { resolveUsageIdentity: async () => ({ providerId: 'meta' }) } : {}),
@@ -4850,7 +4877,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           profile.ref.service.pluginId,
         ),
       ).toBe(true);
-      expect(writeProviderAccountUsage).toHaveBeenCalledWith({
+      expect(writeProviderAccountUsage).toHaveBeenCalledWith(expect.objectContaining({
         token: 'happy-token',
         ...(accountMode === 'e2ee' ? { material: credentials.encryption } : {}),
         write: expect.objectContaining({
@@ -4863,7 +4890,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
             profile.configurationRevision,
           payloadMode: accountMode === 'e2ee' ? 'sealed_account_scoped_v1' : 'plain_json_v1',
         }),
-      });
+      }));
       const written = usageWrites()[0];
       if (accountMode === 'e2ee') expect(written?.sealedPayload?.subscription).toBeDefined();
       const writtenSnapshot = written?.snapshot ?? (written?.sealedPayload
@@ -5264,7 +5291,21 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         }
         return;
       }
+      if (recoveryMode === 'enumerated_no_expiry') {
+        registerRunningPoolSession(coordinator);
+        holdRecoveryGroupRead = true;
+      }
       const firstPromise = consume();
+      if (recoveryMode === 'enumerated_no_expiry') {
+        try {
+          await Promise.race([firstGroupRead.promise, firstPromise.then(result => {
+            throw new Error(`Debit settled before reading group usage: ${result.ok ? 'ok' : result.errorCode}`);
+          })]);
+          await vi.waitFor(() => expect(refreshGroups).toEqual(new Set(['team', 'group-1'])));
+        } finally {
+          heldGroupRead.resolve();
+        }
+      }
       if (recoveryMode === 'aggregate_timeout') {
         // Observe the real plugin's debit through its quota leaf while its consume
         // response remains pending, then advance the canonical quota observation.

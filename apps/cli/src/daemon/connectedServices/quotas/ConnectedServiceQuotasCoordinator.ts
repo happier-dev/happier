@@ -1706,17 +1706,16 @@ export class ConnectedServiceQuotasCoordinator {
             if (binding.serviceId === input.serviceId && binding.groupId) groupIds.add(binding.groupId);
           }
         }
-        const groupContexts: ConnectedServiceQuotaGroupContext[] = [];
-        if (runtime.listGroupQuotaTargets) {
-          for (const groupId of groupIds) {
-            const targets = await runtime.listGroupQuotaTargets({ service, groupId, accountIds: [profileId], signal });
-            signal.throwIfAborted();
+        const listGroupQuotaTargets = runtime.listGroupQuotaTargets;
+        const groupContexts = listGroupQuotaTargets ? (await mapWithConcurrency(
+          [...groupIds], CONNECTED_SERVICE_GROUP_QUOTA_PROBE_MAX_CONCURRENCY, async groupId => {
+            const targets = await listGroupQuotaTargets({ service, groupId, accountIds: [profileId], signal });
             const target = targets.find((candidate) => candidate.profile.ref.accountId === profileId
               && matchesQualifiedService(candidate.profile.ref.service, service)
               && candidate.profile.credentialRevision === refreshed.basis.credentialRevision);
-            if (target) groupContexts.push({ groupId, groupGeneration: target.groupGeneration });
-          }
-        }
+            return target ? { groupId, groupGeneration: target.groupGeneration } : null;
+          }, { signal },
+        )).filter(context => context !== null) : [];
         if (!refreshed.basis.isCurrent()) return { ...unavailable('stale_basis'), receipt };
         if (input.groupId && !groupContexts.some((context) => context.groupId === input.groupId)) {
           return { ...unavailable('refresh_unavailable'), receipt };
@@ -5241,12 +5240,7 @@ export class ConnectedServiceQuotasCoordinator {
       const due = runtime.readQuota ? [] : ready.filter(({ prepared }) => prepared.canRead && prepared.due);
       const readQuota = createQualifiedConnectedAccountQuotaBatchReader(due.map(({ prepared }) => prepared.profile.ref));
       const poll = ({ prepared, profileIndex }: (typeof ready)[number]) => pollProfile(prepared, profileIndex, readQuota);
-      // One Home batch can supply several waves of the existing provider concurrency limit.
-      for (let offset = 0; offset < ready.length; offset += CONNECTED_SERVICE_GROUP_QUOTA_PROBE_MAX_CONCURRENCY) {
-        const wave = ready.slice(offset, offset + CONNECTED_SERVICE_GROUP_QUOTA_PROBE_MAX_CONCURRENCY);
-        const settled = await Promise.allSettled(wave.map(poll));
-        for (const result of settled) if (result.status === 'rejected') throw result.reason;
-      }
+      await mapWithConcurrency(ready, CONNECTED_SERVICE_GROUP_QUOTA_PROBE_MAX_CONCURRENCY, poll, { signal: input.signal });
     };
     for (const [profileIndex, profile] of profiles.entries()) {
       input.signal?.throwIfAborted();
