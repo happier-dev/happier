@@ -48,7 +48,7 @@ function referencedIds(value: string): string[] {
 
 function rewriteReferences(
   value: string,
-  resolve: (id: string) => string | undefined,
+  resolve: (id: string) => string | Readonly<{ property: string; fallback: string }> | undefined,
 ): string {
   const parsed = valueParser(value);
   parsed.walk((token) => {
@@ -56,11 +56,13 @@ function rewriteReferences(
       return;
     const id = designReferenceId(token);
     const next = id === undefined ? undefined : resolve(id);
-    const target =
-      next === undefined
-        ? undefined
-        : token.nodes.find((node) => node.type !== 'space');
-    if (target) target.value = `#${next}`;
+    if (typeof next === 'string') {
+      const target = token.nodes.find((node) => node.type !== 'space');
+      if (target) target.value = `#${next}`;
+    } else if (next) {
+      token.value = 'var';
+      token.nodes = valueParser(`${next.property}, url(#${next.fallback})`).nodes;
+    }
     return false;
   });
   return parsed.toString();
@@ -213,10 +215,44 @@ function projectReferences(tree: DesignLayerTreeV1, scope: string, source: strin
     else layer.styles[reference.name] = value;
   }
   const projectedIds = (id: string) => definitions.get(id)?.map(candidate => renamed.get(candidate.layerId)!);
+  const scopedProperties = new Map<string, { property: string; fallback: string }>();
   css?.walkDecls(declaration => {
-    if (mayReference(declaration.value))
-      declaration.value = rewriteReferences(declaration.value, id => projectedIds(id)?.[0]);
+    if (!mayReference(declaration.value)) return;
+    declaration.value = rewriteReferences(declaration.value, id => {
+      const candidates = definitions.get(id);
+      if (!candidates) return undefined;
+      const fallback = renamed.get(candidates[0]!.layerId)!;
+      if (candidates.length === 1) return fallback;
+      const existing = scopedProperties.get(id);
+      if (existing) return existing;
+      // The layer chooses the definition. Keep the stylesheet's selector and cascade intact.
+      const base = `--${prefix}ref-${id}`;
+      let property = base;
+      for (let suffix = 2; source.includes(property) ||
+        order.some(layerId => {
+          const node = tree.nodes[layerId]!;
+          return node.kind === 'element' && Object.hasOwn(node.styles, property);
+        }); suffix++) property = `${base}-${suffix}`;
+      const scoped = { property, fallback };
+      scopedProperties.set(id, scoped);
+      return scoped;
+    });
   });
+  if (scopedProperties.size) {
+    const selectionRoots = new Set(selection?.roots);
+    for (const [id, { property }] of scopedProperties) {
+      const values = new Map<string, string>();
+      for (const layerId of order) {
+        if (tree.nodes[layerId]?.kind !== 'element') continue;
+        const definition = resolveFrom(layerId)(id)!;
+        const parentId = parent.get(layerId);
+        if (!parentId || values.get(parentId) !== definition || selectionRoots.has(layerId)) {
+          writable(layerId).styles[property] = `url(#${definition})`;
+        }
+        values.set(layerId, definition);
+      }
+    }
+  }
   css?.walkRules(rule => {
     if (!rule.selector.includes('#') && !rule.selector.includes('id')) return;
     let selectors: Selector[][];
@@ -237,10 +273,11 @@ function projectReferences(tree: DesignLayerTreeV1, scope: string, source: strin
     const projected = selectors.map(group => group.map(rewrite));
     if (changed) rule.selector = stringify(projected);
   });
+  const stylesheet = css?.toString() ?? source;
   return {
-    layerTree: selection ? selectWithDefinitions(selection, nodes, references, renamed, css?.toString() ?? source)
+    layerTree: selection ? selectWithDefinitions(selection, nodes, renamed, stylesheet)
       : { roots: tree.roots, nodes },
-    stylesheet: css?.toString() ?? source,
+    stylesheet,
   };
 }
 
@@ -248,18 +285,11 @@ function projectReferences(tree: DesignLayerTreeV1, scope: string, source: strin
 function selectWithDefinitions(
   selection: DesignLayerTreeV1,
   nodes: DesignLayerTreeV1['nodes'],
-  references: readonly Reference[],
   renamed: ReadonlyMap<string, string>,
   stylesheet: string,
 ): DesignLayerTreeV1 {
   const selected: DesignLayerTreeV1['nodes'] = {};
   const definitions = new Map([...renamed].map(([layerId, id]) => [id, layerId]));
-  const referencesByLayer = new Map<string, Reference[]>();
-  for (const reference of references) {
-    const list = referencesByLayer.get(reference.layerId) ?? [];
-    list.push(reference);
-    referencesByLayer.set(reference.layerId, list);
-  }
   const pending = [...Object.keys(selection.nodes)];
   const definitionRoots: string[] = [];
   const addDefinition = (id: string) => {
@@ -277,9 +307,10 @@ function selectWithDefinitions(
     selected[id] = layer;
     if (layer.kind !== 'element') continue;
     pending.push(...layer.children);
-    for (const { where, name } of referencesByLayer.get(id) ?? []) {
-      const value = (where === 'style' ? layer.styles : layer.attributes)[name]!;
-      for (const definition of referencedIds(value)) addDefinition(definition);
+    const values = [...Object.values(layer.styles),
+      ...Object.entries(layer.attributes).flatMap(([name, value]) => designSvgPresentationAttributes.has(name) ? [value] : [])];
+    for (const value of values) {
+      if (mayReference(value)) for (const definition of referencedIds(value)) addDefinition(definition);
     }
   }
   if (!definitionRoots.length) return { roots: selection.roots, nodes: selected };

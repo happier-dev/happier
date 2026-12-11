@@ -5,7 +5,7 @@ import {
   isDesignCssValue,
 } from './designMarkup.js';
 import { projectDesignReferences } from './designReferences.js';
-import { generateDesignCode, serializeDesignMarkup } from './designCode.js';
+import { generateDesignCode, projectDesignFrameReferences, serializeDesignMarkup } from './designCode.js';
 import type { DesignFrameV1 } from './designWorkV1.js';
 
 describe('SEC D16: same-document references only', () => {
@@ -210,6 +210,27 @@ const refsOf = (markup: string) =>
   );
 
 describe('one shared reference projection', () => {
+  it('resolves a shared stylesheet against each copy and keeps that reference in a selection', () => {
+    const layerTree = twoCopiesFrame();
+    const frame: DesignFrameV1 = {
+      frameId: 'cards', frameRevision: 1, layerTree, styles: {},
+      stylesheet: 'rect:hover { clip-path: url(#m) }',
+    };
+    const projected = projectDesignFrameReferences(frame, 'cards');
+    const variable = /var\((--sc-[\w-]+),/u.exec(projected.stylesheet)?.[1];
+    expect(variable).toBeDefined();
+    const localClip = (id: string) => {
+      const layer = projected.layerTree.nodes[id];
+      return layer?.kind === 'element' ? layer.styles[variable!] : undefined;
+    };
+    expect(localClip('svg1')).toBe('url(#sc-cards-mask1)');
+    expect(localClip('svg2')).toBe('url(#sc-cards-mask2)');
+
+    const selection = projectDesignFrameReferences(frame, 'cards', 'art2');
+    expect(selection.layerTree.nodes.art2).toMatchObject({ styles: { [variable!]: 'url(#sc-cards-mask2)' } });
+    expect(selection.layerTree.nodes.mask2).toMatchObject({ attributes: { id: 'sc-cards-mask2' } });
+  });
+
   it('gives two copies of the same block distinct ids, each resolving to its own definitions', () => {
     const projected = projectDesignReferences(twoCopiesFrame(), 'frame.a');
     const ids = ['mask1', 'grad1', 'mask2', 'grad2'].map(
