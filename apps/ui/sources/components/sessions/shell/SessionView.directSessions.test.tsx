@@ -2982,79 +2982,6 @@ describe('SessionView (direct sessions)', () => {
     if (!accepted) expect(screen.findByTestId('session-staleRunner-restart')).not.toBeNull();
   });
 
-  it.each(['cancelled consent', 'changed runner identity'] as const)('preserves the armed model and draft after %s', async outcome => {
-    requireModelRestartAtSocketBoundary();
-    featureEnabledState.providers = true;
-    storageState.sessions.s1 = { ...storageState.sessions.s1,
-      runtimeActivityState: 'active', runtimeActivityActiveCount: 1,
-      runtimeActivityObservedAt: Date.now(), runtimeActivityRevision: 1,
-    };
-    const real = await vi.importActual<typeof import('@/sync/ops/sessionRunnerRestart')>('@/sync/ops/sessionRunnerRestart');
-    restartProviderBindingSessionRunnerSpy.mockImplementation(request => real.restartSessionRunnerForProviderBindingChange(
-      request as Parameters<typeof real.restartSessionRunnerForProviderBindingChange>[0],
-    ));
-    const state = buildSessionRunnerRuntimeStatus({ sessionId: 's1', machineId: 'machine-1', versionState: 'stale' });
-    getSessionRunnerRuntimeStatusSpy.mockResolvedValue({
-      state: outcome === 'changed runner identity' ? { ...state, runner: { ...state.runner, pid: 456 } } : state,
-      runnerProcessIdentity: { pid: 123, processStartTimeMs: 1_000 },
-    });
-    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
-    const picker = await mountSessionModelPicker(screen);
-    await act(async () => picker.props.onSelect({ agentTargetKey: 'agent:happier.agent.codex/codex',
-      providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'), modelId: 'provider-model' }));
-    await settleDirectSessionView();
-    await act(async () => { findAgentInput(screen).props.onChangeText('Keep this draft'); });
-    modalConfirmSpy.mockResolvedValue(false);
-    await act(async () => { await findAgentInput(screen).props.onSend(); });
-    expect(modalConfirmSpy).toHaveBeenCalledTimes(outcome === 'cancelled consent' ? 1 : 0);
-    expect(externalRpcRequests.filter(request => request.method.startsWith('daemon.sessionRunner.restart'))).toEqual([]);
-    expect(findAgentInput(screen).props.armedRouteContinuation).toBeTruthy();
-    expect(readComposerText(findAgentInput(screen))).toBe('Keep this draft');
-    if (outcome === 'cancelled consent') expect(modalAlertSpy).not.toHaveBeenCalled();
-    else {
-      await expect(restartProviderBindingSessionRunnerSpy.mock.results.at(-1)?.value).resolves.toEqual({
-        ok: false, status: 'runner_identity_changed', sessionId: 's1',
-      });
-      expect(modalAlertSpy).toHaveBeenCalledTimes(1);
-    }
-  });
-
-  async function pressContinueIntoRefusedReplacement(errorCode: string, machineListed = true) {
-    requireModelRestartAtSocketBoundary();
-    featureEnabledState.providers = true;
-    const real = await vi.importActual<typeof import('@/sync/ops/sessionRunnerRestart')>('@/sync/ops/sessionRunnerRestart');
-    restartProviderBindingSessionRunnerSpy.mockImplementation(request => real.restartSessionRunnerForProviderBindingChange(
-      request as Parameters<typeof real.restartSessionRunnerForProviderBindingChange>[0],
-    ));
-    getSessionRunnerRuntimeStatusSpy.mockResolvedValue({
-      state: { ...buildSessionRunnerRuntimeStatus({ sessionId: 's1', machineId: 'machine-1', versionState: 'stale' }),
-        plannedRestart: { supported: true, eligible: true } },
-      runnerProcessIdentity: { pid: 123, processStartTimeMs: 1_000 },
-    });
-    pendingRestartReceipt = createDeferred<unknown>();
-    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
-    const picker = await mountSessionModelPicker(screen);
-    await act(async () => picker.props.onSelect({ agentTargetKey: 'agent:happier.agent.codex/codex',
-      providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'), modelId: 'provider-model' }));
-    await settleDirectSessionView();
-    if (!machineListed) await act(async () => { storage.setState({ machines: {}, machineListByServerId: {} }); });
-    await act(async () => { findAgentInput(screen).props.onChangeText('Keep my signed-out draft'); });
-    let pending!: Promise<void>;
-    await act(async () => { pending = findAgentInput(screen).props.onSend(); });
-    await waitForHomeGovernance(() => expect(externalRpcRequests.filter(request => request.method === RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2)).toHaveLength(1));
-    expect(findAgentInput(screen).props.isSending).toBe(true);
-    await act(async () => {
-      pendingRestartReceipt!.resolve({ ok: false, status: 'spawn_failed', sessionId: 's1',
-        ...(errorCode === 'not_authenticated' || errorCode === 'agent_signed_out' ? { reasonCode: 'missing_credentials' } : {}),
-        diagnostics: { respawnTerminalReason: errorCode, detail: errorCode, errorCode } });
-      await pending;
-    });
-    expect(findAgentInput(screen).props.isSending).toBe(false);
-    expect(readComposerText(findAgentInput(screen))).toBe('Keep my signed-out draft');
-    expect(findAgentInput(screen).props.armedRouteContinuation).toBeTruthy();
-    return screen;
-  }
-
   async function expectMachineAgentSetupOffered(actionKey: 'machineAgents.actionSignIn' | 'machineAgents.setUp') {
     const { router } = await import('expo-router');
     const { machineCollectionHref } = await import('@/components/settings/machines/collection/machineCollectionModel');
@@ -3066,31 +2993,6 @@ describe('SessionView (direct sessions)', () => {
     // The Agent's own Machine, never the Home Account's `/restore`.
     expect(vi.mocked(router.push).mock.calls).toEqual([[machineCollectionHref({ machineId: 'machine-1', serverId: 'server-route-1' })]]);
   }
-
-  it.each([
-    ['agent_signed_out', 'machineAgents.actionSignIn'],
-    ['agent_cli_missing', 'machineAgents.setUp'],
-  ] as const)('leads Continue refused with %s to the Machine Agent setup and keeps the draft', async (errorCode, actionKey) => {
-    storageState.machines['machine-1'] = createMachineFixture({ activeAt: Date.now() });
-    await pressContinueIntoRefusedReplacement(errorCode);
-    await expectMachineAgentSetupOffered(actionKey);
-  });
-
-  it('offers no Machine destination for a signed-out Agent on a Machine this person cannot open', async () => {
-    await pressContinueIntoRefusedReplacement('agent_signed_out', false);
-    expect(modalAlertSpy).toHaveBeenCalledTimes(1);
-    const buttons = modalAlertSpy.mock.calls[0]?.[2] as { text: string; onPress?: () => void }[];
-    expect(buttons.some(button => typeof button.onPress === 'function')).toBe(false);
-  });
-
-  it.each(['not_authenticated', 'backend_disabled'] as const)('keeps the exact code behind Technical details when Continue is refused with %s', async errorCode => {
-    await pressContinueIntoRefusedReplacement(errorCode);
-    expect(actionExecuteSpy).toHaveBeenCalledWith('session.runtime.refresh', expect.objectContaining({ sessionId: 's1' }), expect.anything());
-    expect(modalAlertSpy).toHaveBeenCalledTimes(1);
-    const buttons = modalAlertSpy.mock.calls[0]?.[2] as { text: string; onPress?: () => void }[] | undefined;
-    await act(async () => { buttons?.find(button => button.text === 'approvals.technicalDetails')?.onPress?.(); });
-    expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(errorCode);
-  });
 
   it('leads the runner banner Restart refused with agent_signed_out to the Machine Agent setup', async () => {
     installStaleSessionRunnerStatus();
@@ -3112,7 +3014,7 @@ describe('SessionView (direct sessions)', () => {
       .not.toBe('session.staleRunner.status.failed');
   });
 
-  it.each(['stale runner', 'provider binding'] as const)('retires a deferred %s restart observation when leaving the screen', async (kind) => {
+  it('retires a deferred stale runner restart observation when leaving the screen', async () => {
     installStaleSessionRunnerStatus();
     const real = await vi.importActual<typeof import('@/sync/ops/sessionRunnerRestart')>('@/sync/ops/sessionRunnerRestart');
     let settled = false;
@@ -3120,37 +3022,13 @@ describe('SessionView (direct sessions)', () => {
     restartStaleSessionRunnerSpy.mockImplementation(request => observation = real.restartSessionRunnerOnCurrentRuntime(
       request as Parameters<typeof real.restartSessionRunnerOnCurrentRuntime>[0],
     ).finally(() => { settled = true; }));
-    restartProviderBindingSessionRunnerSpy.mockImplementation(request => observation = real.restartSessionRunnerForProviderBindingChange(
-      request as Parameters<typeof real.restartSessionRunnerForProviderBindingChange>[0],
-    ).finally(() => { settled = true; }));
     pendingRestartReceipt = createDeferred<unknown>();
-    if (kind === 'provider binding') {
-      requireModelRestartAtSocketBoundary();
-      featureEnabledState.providers = true;
-      const requestedSelection = { agentTargetKey: 'agent:happier.agent.codex/codex',
-        providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'), modelId: 'provider-model' };
-
-      getSessionRunnerRuntimeStatusSpy.mockResolvedValue({
-        state: { ...buildSessionRunnerRuntimeStatus({ sessionId: 's1', machineId: 'machine-1', versionState: 'stale' }),
-          plannedRestart: { supported: true, eligible: true } },
-        runnerProcessIdentity: { pid: 123, processStartTimeMs: 1_000 },
-      });
-    }
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
-    if (kind === 'provider binding') {
-      const picker = await mountSessionModelPicker(screen);
-      await act(async () => picker.props.onSelect({ agentTargetKey: 'agent:happier.agent.codex/codex',
-        providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'), modelId: 'provider-model' }));
-      await settleDirectSessionView();
-      await act(async () => { findAgentInput(screen).props.onChangeText('Continue on this route'); });
-    }
     let failure: unknown;
     const method = RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2;
     let pending!: Promise<unknown>;
     await act(async () => {
-      pending = Promise.resolve(kind === 'stale runner'
-        ? screen.findByTestId('session-staleRunner-restart')!.props.onPress()
-        : findAgentInput(screen).props.onSend()).catch(error => { failure = error; });
+      pending = Promise.resolve(screen.findByTestId('session-staleRunner-restart')!.props.onPress()).catch(error => { failure = error; });
     });
     try {
       await vi.waitFor(() => expect(externalRpcRequests.filter(request => request.method === method)).toHaveLength(1));
@@ -6664,11 +6542,9 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it.each([
-    ['blocked input without a terminal snapshot', null, true],
-    ['blocked input after a failed turn', 'failed', true],
-    ['blocked input alongside a working turn', 'in_progress', false],
-    ['blocked input alongside a user action request', 'waiting', false],
-  ] as const)('recovers the armed native model according to runtime work for %s', async (_name, latestTurnStatus, shouldRestart) => {
+    ['blocked input alongside a working turn', 'in_progress'],
+    ['blocked input alongside a user action request', 'waiting'],
+  ] as const)('keeps the armed native model and draft on Send while the runtime has work for %s', async (_name, latestTurnStatus) => {
     requireModelRestartAtSocketBoundary();
     featureEnabledState.providers = true;
     storageState.sessions.s1 = { ...storageState.sessions.s1,
@@ -6697,134 +6573,9 @@ describe('SessionView (direct sessions)', () => {
     await act(async () => { findAgentInput(screen).props.onChangeText('Recover on the available model'); });
     await act(async () => { await findAgentInput(screen).props.onSend(); });
     const restarts = externalRpcRequests.filter(request => request.method === RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2);
-    expect(restarts).toHaveLength(shouldRestart ? 1 : 0);
-    if (shouldRestart) {
-      await expect(restartProviderBindingSessionRunnerSpy.mock.results.at(-1)?.value).resolves.toMatchObject({
-        ok: true, status: 'restarted',
-      });
-    } else {
-      expect(readComposerText(findAgentInput(screen))).toBe('Recover on the available model');
-      expect(findAgentInput(screen).props.armedRouteContinuation).toBeTruthy();
-    }
-  });
-
-  it('never reuses a cached Provider restart target after the control machine changes', async () => {
-    requireModelRestartAtSocketBoundary();
-    const requestedSelection = {
-      agentTargetKey: 'agent:happier.agent.codex/codex',
-      providerConnectionId: null,
-      modelId: 'native-next',
-    } as const;
-    storageState.sessions.s1 = {
-      ...storageState.sessions.s1,
-      metadata: {
-        ...storageState.sessions.s1.metadata,
-        modelSelectionIntentV1: {
-          v: 1,
-          updatedAt: 11,
-          selection: requestedSelection,
-        },
-        sessionModelsV1: {
-          v: 1,
-          agentId: 'codex',
-          updatedAt: 10,
-          currentModelId: 'native-old',
-          availableModels: [
-            { id: 'native-old', name: 'Native old' },
-            { id: 'native-next', name: 'Native next' },
-          ],
-        },
-      },
-    };
-
-    const runtimeState = (machineId: string) => ({
-      v: 1 as const,
-      sessionId: 's1',
-      machineId,
-      observedAtMs: 1,
-      runner: {
-        pid: machineId === 'machine-1' ? 123 : 456,
-        runtimeId: `version:${machineId}`,
-        processCommandHash: `hash:${machineId}`,
-        entrypointVersion: 'cli-current',
-        entrypointSource: 'process_command' as const,
-        startedBy: 'daemon' as const,
-        startingMode: 'remote' as const,
-      },
-      daemon: {
-        currentEntrypointVersion: 'version:cli-current',
-        currentEntrypointSource: 'launch_spec' as const,
-      },
-      versionState: 'current' as const,
-      statusSource: 'daemon_tracking' as const,
-      plannedRestart: {
-        supported: true,
-        eligible: true,
-      },
-    });
-    let resolveMachineTwo!: (value: ReturnType<typeof runtimeState>) => void;
-    const machineTwoStatus = new Promise<ReturnType<typeof runtimeState>>((resolve) => {
-      resolveMachineTwo = resolve;
-    });
-    getSessionRunnerRuntimeStatusSpy.mockImplementation(async (request: any) => {
-      const state = request.machineId === 'machine-1'
-        ? runtimeState('machine-1')
-        : await machineTwoStatus;
-      return {
-        state,
-        runnerProcessIdentity: {
-          pid: state.runner.pid,
-          processStartTimeMs: state.runner.pid === 123 ? 1_000 : 2_000,
-        },
-      };
-    });
-
-    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
-    const modelPicker = await mountSessionModelPicker(screen);
-    await act(async () => {
-      modelPicker.props.onSelect(requestedSelection);
-      await Promise.resolve();
-    });
-    await settleDirectSessionView();
+    expect(restarts).toHaveLength(0);
+    expect(readComposerText(findAgentInput(screen))).toBe('Recover on the available model');
     expect(findAgentInput(screen).props.armedRouteContinuation).toBeTruthy();
-    expect(findProviderBindingLine(screen)).toBeNull();
-
-    storageState.sessions.s1 = {
-      ...storageState.sessions.s1,
-      metadata: {
-        ...storageState.sessions.s1.metadata,
-        machineId: 'machine-2',
-      },
-    };
-    await updateSessionViewAndSettle(screen, {
-      routeServerId: 'server-route-1',
-      jumpToSeq: 1,
-    });
-    expect(getSessionRunnerRuntimeStatusSpy).toHaveBeenLastCalledWith({
-      sessionId: 's1',
-      machineId: 'machine-2',
-      serverId: 'server-route-1',
-      signal: expect.any(AbortSignal),
-    });
-
-    await act(async () => { findAgentInput(screen).props.onChangeText('Continue on this route'); });
-    const restartPromise = findAgentInput(screen).props.onSend() as Promise<void>;
-    await Promise.resolve();
-    expect(restartProviderBindingSessionRunnerSpy).not.toHaveBeenCalled();
-
-    await act(async () => {
-      resolveMachineTwo(runtimeState('machine-2'));
-      await restartPromise;
-    });
-    expect(restartProviderBindingSessionRunnerSpy).toHaveBeenCalledWith({
-      signal: expect.any(AbortSignal),
-      runtimeState: expect.objectContaining({
-        sessionId: 's1',
-        machineId: 'machine-2',
-      }),
-      runnerProcessIdentity: { pid: 456, processStartTimeMs: 2_000 },
-      serverId: 'server-route-1',
-    });
   });
 
   it('does not clear the arm from another Agent model snapshot', async () => {

@@ -106,3 +106,19 @@ it('cancels the retained observation when its original Account retires', async (
         account.dispose();
     }
 });
+
+it('never shows or acts on the previous Machine status after the Session moves to another Machine', async () => {
+    pending = false;
+    const hook = await renderHook((input: { machineId: string }) => useSessionRunnerRuntimeStatusRetention({
+        enabled: true, serverId: home.id, sessionId: 'session-one', machineId: input.machineId,
+    }), { initialProps: { machineId: 'machine-one' } });
+    await vi.waitFor(() => expect(hook.getCurrent().status?.state.sessionId).toBe('session-one'));
+    expect(hook.getCurrent().machineId).toBe('machine-one');
+
+    pending = true;
+    await hook.rerender({ machineId: 'machine-two' });
+    expect(hook.getCurrent().machineId).toBe('machine-two');
+    expect(hook.getCurrent().status).toBeNull();
+    await vi.waitFor(() => expect(boundary.requests).toHaveLength(2));
+    expect(JSON.stringify(boundary.requests.at(-1))).toContain('machine-two');
+});
