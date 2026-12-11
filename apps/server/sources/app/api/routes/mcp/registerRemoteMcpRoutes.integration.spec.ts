@@ -38,7 +38,7 @@ import { createDiscussion } from "@/app/discussions/mutations";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import {
     prepareE2eeAccountApiTokenLabel,
     preparePlainAccountApiTokenLabel,
@@ -686,17 +686,12 @@ describe("registerRemoteMcpRoutes (integration)", () => {
     });
 
     it("serves Home catalog reads for E2EE Accounts and refuses protected reads and Session effects", async () => {
-        const e2eeAccount = await db.account.create({
-            data: {
-                encryptionMode: "e2ee",
-                ...createSignedAccountContentBinding(),
-            },
-        });
+        const { accountId } = await createRotatedE2eeAccount({ seed: 36 });
         const tokenId = crypto.randomUUID();
         const pat = await auth.createApiToken({
-            accountId: e2eeAccount.id,
+            accountId,
             tokenId,
-            label: await prepareE2eeAccountApiTokenLabel(e2eeAccount.id, tokenId, "E2EE PAT"),
+            label: await prepareE2eeAccountApiTokenLabel(accountId, tokenId, "E2EE PAT"),
         });
         const dispatchSpy = vi.fn<ExternalActionDaemonDispatcher>();
         const app = createTestApp(dispatchSpy);
@@ -746,14 +741,12 @@ describe("registerRemoteMcpRoutes (integration)", () => {
     });
 
     it("preserves the native Home route's PAT authority decision for an E2EE Account", async () => {
-        const account = await db.account.create({
-            data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() },
-        });
+        const { accountId } = await createRotatedE2eeAccount({ seed: 37 });
         const tokenId = crypto.randomUUID();
         const pat = await auth.createApiToken({
-            accountId: account.id,
+            accountId,
             tokenId,
-            label: await prepareE2eeAccountApiTokenLabel(account.id, tokenId, "E2EE PAT"),
+            label: await prepareE2eeAccountApiTokenLabel(accountId, tokenId, "E2EE PAT"),
         });
         const app = createTestApp();
         registerSessionOrganizationRoutes(app);

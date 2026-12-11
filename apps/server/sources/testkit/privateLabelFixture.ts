@@ -5,10 +5,11 @@ import {
     type PrivateLabelBindingV1,
     type PrivateLabelStoredV1,
 } from "@happier-dev/protocol/crypto/privateLabelV1";
-import { prepareSavedSecretResourceRecipientEnvelopesV1 } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
+import { sealSavedSecretResourceRecipientEnvelopesV1 } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
 import tweetnacl from "tweetnacl";
 
-import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
+import { readPrivateLabelRecipientEnvelopeCensusInTx } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
+import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 
@@ -50,31 +51,40 @@ export async function prepareE2eePrivateLabelForAccount(
     accountId: string,
     binding: PrivateLabelBindingV1,
     value: string,
-    audience: Pick<Parameters<typeof readSavedSecretAudienceRecipientEnvelopeCensusInTx>[1], "accountIds" | "teamIds" | "groupIds"> = {},
+    audience: Pick<Parameters<typeof readPrivateLabelRecipientEnvelopeCensusInTx>[1], "accountIds" | "teamIds" | "groupIds"> = {},
 ): Promise<PrivateLabelStoredV1> {
-    const census = await inTx((tx) => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
-        ownerAccountId: accountId,
-        ...audience,
+    const { recipients, homeId } = await inTx(async tx => ({
+        recipients: await readPrivateLabelRecipientEnvelopeCensusInTx(tx, { ownerAccountId: accountId, ...audience }),
+        homeId: await readCurrentServerIdentityId(process.env, tx),
     }), { readOnly: true });
     const dataKey = tweetnacl.randomBytes(32);
-    return sealPrivateLabelV1({
-        mode: "e2ee",
-        binding,
-        value,
-        dataKey,
-        recipients: prepareSavedSecretResourceRecipientEnvelopesV1({
-            recipients: census.recipients,
+    try {
+        const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({
+            recipients,
             resourceDataKey: dataKey,
+            purpose: "private-label",
+            homeId,
+            actor: null,
+            freshKey: true,
             randomBytes: tweetnacl.randomBytes,
-        }).map((recipient) => ({
-            accountId: recipient.recipientAccountId,
-            envelope: {
-                encryptedDataKey: recipient.encryptedDataKey,
-                recipientContentPublicKeyFingerprint: recipient.recipientContentPublicKeyFingerprint,
-            },
-        })),
-        randomBytes: tweetnacl.randomBytes,
-    });
+        });
+        return sealPrivateLabelV1({
+            mode: "e2ee",
+            binding,
+            value,
+            dataKey,
+            recipients: prepared.map(recipient => ({
+                accountId: recipient.recipientAccountId,
+                envelope: {
+                    encryptedDataKey: recipient.encryptedDataKey,
+                    recipientContentPublicKeyFingerprint: recipient.recipientContentPublicKeyFingerprint,
+                },
+            })),
+            randomBytes: tweetnacl.randomBytes,
+        });
+    } finally {
+        dataKey.fill(0);
+    }
 }
 
 export function prepareE2eeAccountApiTokenLabel(
