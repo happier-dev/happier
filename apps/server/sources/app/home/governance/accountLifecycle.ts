@@ -27,12 +27,12 @@ export async function acquireAccountLifecycleAdmissionInTx(
     input: Readonly<{ accountId: string; additionalAccountIds?: readonly string[];
         additionalSessionIds?: readonly string[]; includeLifecyclePublications?: boolean;
         accountErasure?: true }>,
-): Promise<void> {
+): Promise<ReadonlySet<string>> {
     const [homeAudience, teamAudience] = await Promise.all([
         readHomeGovernanceChangeAccountIdsInTx(tx),
         readAccountTeamMembershipsChangeAudienceInTx(tx, { accountId: input.accountId }),
     ]);
-    await acquireSessionAccountStatusCursorLocksInTx(tx, {
+    const admittedSessionIds = await acquireSessionAccountStatusCursorLocksInTx(tx, {
         accountId: input.accountId,
         additionalAccountIds: [input.accountId, ...(input.additionalAccountIds ?? []), ...teamAudience,
             ...(input.accountErasure ? [] : homeAudience)],
@@ -52,6 +52,7 @@ export async function acquireAccountLifecycleAdmissionInTx(
     if ([...currentHomeAudience, ...currentTeamAudience].some(accountId => !captured.has(accountId))) {
         throw new TransactionReplayRequiredError("transaction-account-audience-changed");
     }
+    return admittedSessionIds;
 }
 
 export type AccountLifecycleInput = Readonly<{
@@ -78,7 +79,7 @@ export type AccountLifecycleResult =
  */
 export async function setAccountStatusInTx(tx: Tx, input: AccountLifecycleInput): Promise<AccountLifecycleResult> {
     const accountIds = [...new Set([input.actorAccountId, input.targetAccountId])].sort();
-    await acquireAccountLifecycleAdmissionInTx(tx, {
+    const admittedSessionIds = await acquireAccountLifecycleAdmissionInTx(tx, {
         accountId: input.targetAccountId,
         additionalAccountIds: accountIds,
         accountErasure: input.authority === "account_erasure" ? true : undefined,
@@ -111,6 +112,7 @@ export async function setAccountStatusInTx(tx: Tx, input: AccountLifecycleInput)
     if (ownership.status === "target_not_found") return { status: "rejected", code: "home_account_not_found" };
     const sessionAccessImpact = await captureSessionAccessAccountStatusImpactInTx(tx, {
         accountId: target.accountId,
+        admittedSessionIds,
     });
     await tx.account.update({ where: { id: target.accountId }, data: { status: input.status }, select: { id: true } });
     await applySessionAccessAccountStatusImpactInTx(tx, { impact: sessionAccessImpact });

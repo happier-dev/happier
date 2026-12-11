@@ -7,6 +7,7 @@ import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionF
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import {
+    acquireSessionAccountStatusCursorLocksInTx,
     applySessionAccessAccountStatusImpactInTx,
     captureSessionAccessAccountStatusImpactInTx,
 } from "./sessionAccessAccountStatusImpact";
@@ -126,7 +127,10 @@ describe("Account-status Session access effects (SQLite integration)", () => {
         options: Readonly<{ abort?: boolean }> = {},
     ) {
         return await inTx(async (tx) => {
-            const impact = await captureSessionAccessAccountStatusImpactInTx(tx, { accountId });
+            const admittedSessionIds = await acquireSessionAccountStatusCursorLocksInTx(tx, {
+                accountId, additionalAccountIds: [], intent: "exclusive",
+            });
+            const impact = await captureSessionAccessAccountStatusImpactInTx(tx, { accountId, admittedSessionIds });
             await tx.account.update({ where: { id: accountId }, data: { status } });
             const effects = await applySessionAccessAccountStatusImpactInTx(tx, { impact });
             if (options.abort) throw new Error("abort Account lifecycle transition");

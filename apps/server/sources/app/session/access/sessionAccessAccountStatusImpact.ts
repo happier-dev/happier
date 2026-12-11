@@ -1,4 +1,4 @@
-import type { Tx } from "@/storage/inTx";
+import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { readCollectiveSessionGrantIdsForAccountInTx } from "./sessionAccessMembershipImpact";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import {
@@ -53,20 +53,29 @@ export async function acquireSessionAccountStatusCursorLocksInTx(
     input: Readonly<{ accountId: string; additionalAccountIds: readonly string[]; intent?: AccountAdmissionIntent;
         additionalSessionIds?: readonly string[]; includeLifecyclePublications?: boolean;
         publicationOnlyAccountIds?: readonly string[] }>,
-): Promise<void> {
-    await acquireSessionAccessTransitionCursorLocksInTx(tx,
-        [...await resolveAccountStatusAffectedSessionIdsInTx(tx, input.accountId), ...(input.additionalSessionIds ?? [])],
+): Promise<ReadonlySet<string>> {
+    const sessionIds = new Set([
+        ...await resolveAccountStatusAffectedSessionIdsInTx(tx, input.accountId),
+        ...(input.additionalSessionIds ?? []),
+    ]);
+    await acquireSessionAccessTransitionCursorLocksInTx(tx, [...sessionIds],
         [input.accountId, ...input.additionalAccountIds], {
             intent: input.intent, includeLifecyclePublications: input.includeLifecyclePublications,
             publicationOnlyAccountIds: input.publicationOnlyAccountIds,
         });
+    return sessionIds;
 }
 
 export async function captureSessionAccessAccountStatusImpactInTx(
     tx: Tx,
-    input: Readonly<{ accountId: string }>,
+    input: Readonly<{ accountId: string; admittedSessionIds: ReadonlySet<string> }>,
 ): Promise<SessionAccessAccountStatusImpact> {
     const sessionIds = await resolveAccountStatusAffectedSessionIdsInTx(tx, input.accountId);
+    // A Session committed while admission was waiting must enter the complete
+    // cursor audience on replay, before any status or effect write.
+    if (sessionIds.some(sessionId => !input.admittedSessionIds.has(sessionId))) {
+        throw new TransactionReplayRequiredError("transaction-account-audience-changed");
+    }
     const access = await resolveStructuralSessionAccessForSessionsInTx(tx, {
         sessionIds,
         accountIds: [input.accountId],
@@ -117,6 +126,7 @@ export async function applySessionAccessAccountStatusImpactInTx(
             sessionId,
             before,
             after,
+            audienceFenced: true,
         });
         if (effects.changedAccountIds.includes(impact.accountId)) changedSessionIds.push(sessionId);
         if (effects.grantedAccountIds.includes(impact.accountId)) grantedSessionIds.push(sessionId);

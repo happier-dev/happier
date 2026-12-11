@@ -81,7 +81,7 @@ export async function applySessionAccessTransitionEffectsInTx(
         directGrantChangedAccountId?: string;
         /** Accounts receiving a later roster projection in this same transition. */
         additionalPublicationAccountIds?: readonly string[];
-        /** A newborn already fenced its complete audience to project the after state. */
+        /** The caller already fenced the complete access-transition audience in this transaction. */
         audienceFenced?: true;
     }>,
 ): Promise<SessionAccessTransitionEffects> {

@@ -40,7 +40,7 @@ it("indexes the Session foreign key when retirement clears retained AccountChang
     expect(result?.indexed).toBe(true);
 });
 
-it("purges the 800-Session Usage cohort without issuing a Session delete for each row", async () => {
+it("retires and purges the 800-Session Usage cohort without a cursor fence or delete for each Session", async () => {
     await withAuthenticatedTestApp(app => {
         app.decorate("disconnectAccountSockets", () => {});
         registerAccountErasureRoute(app);
@@ -71,9 +71,16 @@ it("purges the 800-Session Usage cohort without issuing a Session delete for eac
                 signIn: "new", kind: "account", authority: "present_user",
             });
             let sessionDeletes = 0;
+            let sessionCursorFences = 0;
             const stop = observePrismaRequests(db, { before: request => {
                 if (request.model === "Session" && (request.action === "deleteMany" || request.action === "deleteOne")) {
                     sessionDeletes++;
+                }
+                const query: unknown = Array.isArray(request.args) ? request.args[0]
+                    : request.args && typeof request.args === "object" && "query" in request.args
+                        ? request.args.query : undefined;
+                if (typeof query === "string" && query.includes('FROM "Session"') && query.includes("FOR NO KEY UPDATE")) {
+                    sessionCursorFences++;
                 }
             } });
             try {
@@ -83,7 +90,7 @@ it("purges the 800-Session Usage cohort without issuing a Session delete for eac
                     headers: { authorization: `Bearer ${token}` },
                     payload: { confirmation: "DELETE", storeCancellationAcknowledged: true },
                 });
-                return { accountId: account.id, observerId: observer.id, sessionIds, sessionDeletes, response };
+                return { accountId: account.id, observerId: observer.id, sessionIds, sessionDeletes, sessionCursorFences, response };
             } finally {
                 stop();
             }
@@ -92,6 +99,8 @@ it("purges the 800-Session Usage cohort without issuing a Session delete for eac
         const scale = await erase(800, 200);
         expect(control.response.statusCode).toBe(200);
         expect(AccountErasureResponseV1Schema.parse(control.response.json())).toEqual({ status: "deleted" });
+        expect(control.sessionCursorFences).toBeGreaterThan(0);
+        expect(scale.sessionCursorFences).toBe(control.sessionCursorFences);
         expect(scale.sessionDeletes).toBe(control.sessionDeletes);
         expect(scale.response.statusCode).toBe(200);
         expect(AccountErasureResponseV1Schema.parse(scale.response.json())).toEqual({ status: "deleted" });
