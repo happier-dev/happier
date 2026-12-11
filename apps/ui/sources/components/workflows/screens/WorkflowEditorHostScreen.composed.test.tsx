@@ -2534,13 +2534,13 @@ describe('WorkflowEditorHostScreen composition', () => {
         await prepareSessionDraftPersistenceStorage();
         const boundary = await serveMountedDraftActionHome();
         await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
-        await act(async () => { readBodyProps()!.onEditWithAgent!(); });
+        await act(async () => { await readBodyProps()!.onEditWithAgent!(); });
         const pending = readSideChatDraft();
         expect(pending).toBeDefined();
         await copyDirectlyFromUi();
         const copyId = boundary.creates[0]!.id;
         await act(async () => { pending.onCreated?.({ sessionId: 'original-author', serverId: boundary.scope.serverId }); });
-        await act(async () => { readBodyProps()!.onEditWithAgent!(); });
+        await act(async () => { await readBodyProps()!.onEditWithAgent!(); });
         const next = readSideChatDraft();
         expect(next).toBeDefined();
         expect(next.params.draftId).not.toBe(pending.params.draftId);
