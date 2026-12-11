@@ -515,10 +515,13 @@ test('retains the portable production reference package contract', async () => {
       { slot: 'sessionSubagents.teammateDetailsTab', surfaceId: 'review-subagent-details' },
     ],
   );
-  assert.deepEqual(manifest.contributes.ui.translations[0].messages, {
-    'review.subagents.launch.title': 'Launch review teammate',
-    'review.subagents.launch.subtitle': 'Start a focused teammate in this review Session.',
-  });
+  const english = manifest.contributes.ui.translations.find(({ locale }) => locale === 'en');
+  const translationAsset = manifest.contributes.resources.find(({ id }) => id === english?.resourceId);
+  assert.equal(translationAsset?.kind, 'asset');
+  const messages = JSON.parse(await readFile(new URL(`../${translationAsset.path}`, import.meta.url), 'utf8'));
+  const detailsTab = reviewAgent.ui.components.slots.find(({ slot }) => slot === 'sessionSubagents.teammateDetailsTab').tab;
+  assert.ok(messages[detailsTab.titleKey]?.trim());
+  assert.ok(messages[detailsTab.subtitleKey]?.trim());
   assert.deepEqual(manifest.contributes.sessionInfoSections, [{
     id: 'project-companion-status',
     resourceId: 'project-companion-dashboard-document',
