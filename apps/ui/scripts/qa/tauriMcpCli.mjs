@@ -1,6 +1,8 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, writeFile, appendFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildStdinToolArguments } from './tauriMcpStdin.mjs';
 import { resolvePnpmCommandInvocation } from '../../../../scripts/workspaces/execPnpmCommand.mjs';
 
 export function isTauriMcpCliErrorText(text) {
@@ -76,14 +78,14 @@ export function buildTauriMcpCliCommand(args) {
 
 function createTauriMcpTimeoutError(invocation, timeoutMs) {
   const error = new Error(
-    `Command timed out after ${timeoutMs}ms: ${invocation.command} ${invocation.args.join(' ')}`,
+    `Command timed out after ${timeoutMs}ms: ${invocation.command}`,
   );
   error.code = 'ETIMEDOUT';
   return error;
 }
 
 function createTauriMcpExitError(invocation, code, signal, stdout, stderr) {
-  const error = new Error(`Command failed: ${invocation.command} ${invocation.args.join(' ')}`);
+  const error = new Error(`Command failed: ${invocation.command}`);
   error.code = code;
   error.signal = signal;
   error.stdout = stdout;
@@ -118,13 +120,17 @@ export async function runTauriMcpCli(args, {
   spawnImpl = spawn,
   killProcessTree = killSpawnedProcessTree,
 } = {}) {
-  const plan = buildTauriMcpCliCommand(args);
+  const stdinPayload = args[0] === 'webview-execute-js' ? JSON.stringify(buildStdinToolArguments(args)) : null;
+  const plan = stdinPayload === null ? buildTauriMcpCliCommand(args) : {
+    args: ['--silent', 'exec', 'npx', '-y', '-p', '@hypothesi/tauri-mcp-cli',
+      process.execPath, fileURLToPath(new URL('./tauriMcpStdin.mjs', import.meta.url))],
+  };
   const invocation = resolvePnpmCommandInvocation(plan.args, { npmExecPath: (env ?? process.env).npm_execpath });
   const child = spawnImpl(invocation.command, invocation.args, {
     cwd,
     env,
     detached: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: [stdinPayload === null ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     windowsHide: true,
     ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   });
@@ -187,6 +193,11 @@ export async function runTauriMcpCli(args, {
         signal: signal ?? null,
       });
     });
+
+    if (stdinPayload !== null) {
+      child.stdin.on?.('error', () => {}); // The process error/exit owns the result, including EPIPE.
+      child.stdin.end(stdinPayload);
+    }
 
     timeoutHandle = setTimeout(() => {
       timeoutError = createTauriMcpTimeoutError(invocation, timeoutMs);
