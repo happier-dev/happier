@@ -8558,19 +8558,22 @@ describe('SessionView (direct sessions)', () => {
       expect(releases.map(request => typeof request.payload === 'object' && request.payload !== null
         && 'handle' in request.payload ? ComposerContentHandleV1Schema.parse(request.payload.handle).id : null))
         .not.toContain(mediaHandle.id);
+      // The first attempt settles as a partial delivery before the person retries.
+      await waitForHomeGovernance(() => expect(modalAlertSpy.mock.calls.map(call => call[0])).toContain('session.participants.talk.partialTitle'));
       const previousAlerts = modalAlertSpy.mock.calls.length;
       await act(async () => { findAgentInput(screen).props.onSend({ sessionMessage: { kind: 'ask', target } }); });
-      await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/actions/session.message.send').length === 4
+      // The retry skips the leaf the target already accepted and re-sends only the one it never acknowledged.
+      await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/actions/session.message.send').length === 3
         || modalAlertSpy.mock.calls.length > previousAlerts).toBe(true));
       expect(homes.requestsFor('/v1/actions/session.message.send'), JSON.stringify({ alerts: modalAlertSpy.mock.calls,
         rpc: externalRpcRequests.map(request => ({ method: request.method, payload: request.payload })),
-      })).toHaveLength(4);
+      })).toHaveLength(3);
       const localIds = homes.requestsFor('/v1/actions/session.message.send').map(request => {
         const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.input);
         return authorized.envelope.v === 1 && typeof authorized.envelope.input === 'object' && authorized.envelope.input !== null
           && 'localId' in authorized.envelope.input ? authorized.envelope.input.localId : null;
       });
-      expect(localIds).toEqual([retry!.localId, retry!.localId, retry!.localId, retry!.localId]);
+      expect(localIds).toEqual([retry!.localId, retry!.localId, retry!.localId]);
     }
     if (withLegacyRetry || withLegacyStale) {
       await waitForHomeGovernance(() => expect(findAgentInput(screen).props.isSending).toBe(false));
@@ -8615,7 +8618,7 @@ describe('SessionView (direct sessions)', () => {
       if (withLegacyStale) expect(legacyAttachmentUpload?.uploads[1]).toMatchObject({ path: '/target/note-2.txt',
         attachmentId: 'legacy-target-issued-2', messageLocalId: retry!.localId, bytes: [...new TextEncoder().encode('hello')] });
     }
-    expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(withPartial ? 4 : withLegacyRetry || withLegacyStale ? 2 : 1);
+    expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(withPartial ? 3 : withLegacyRetry || withLegacyStale ? 2 : 1);
     expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
     expect(externalRpcRequests.filter(request => request.method === RPC_METHODS.SESSION_AGENT_TRANSITION)).toHaveLength(0);
     await waitForHomeGovernance(() => {
@@ -8650,7 +8653,8 @@ describe('SessionView (direct sessions)', () => {
       expect(readSessionMessagingDraftMutationAttempt({ scope: canonicalDraftScope, sessionId: 's1' })).toBeNull();
       expect(composerMediaCaptureIds).toEqual(new Set(['target-captured', 'target-second-peer']));
       expect(draftValues.readSessionDraftValue(canonicalDraftScope, 's1', 'structuredInput.composerAttachments')).toEqual([]);
-      expect(homes.requestsFor('/v2/sessions/query').length).toBeGreaterThanOrEqual(4);
+      // One lookup per leaf of the first attempt; the retry resumes the unresolved leaf instead of resolving both again.
+      expect(homes.requestsFor('/v2/sessions/query').length).toBeGreaterThanOrEqual(2);
     }
     await clearCanonicalSessionDraft();
     } finally { canonicalDraftScope = originalDraftScope; }
