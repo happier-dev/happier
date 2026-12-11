@@ -114,7 +114,10 @@ export const DesignLayerEditV1Schema = z.discriminatedUnion('op', [
         token: DesignTokensV1Schema.keyType, value: DesignTokensV1Schema.valueType }),
     z.strictObject({ op: z.literal('restore_token_binding'), modeId: designId, token: DesignTokensV1Schema.keyType,
         value: DesignTokensV1Schema.valueType.nullable(), layers: z.record(designId, z.record(z.string(), z.string().nullable())) }),
-    ...CanvasEditOperationV1Schema.def.options.filter(operation => operation !== CanvasInsertLayersV1Schema),
+    ...CanvasEditOperationV1Schema.def.options.filter(
+        (operation): operation is Exclude<typeof operation, typeof CanvasInsertLayersV1Schema> =>
+            operation !== CanvasInsertLayersV1Schema,
+    ),
 ]);
 export type DesignLayerEditV1 = z.infer<typeof DesignLayerEditV1Schema>;
 
