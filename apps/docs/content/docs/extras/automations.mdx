@@ -212,6 +212,10 @@ cancellation, an uncertain outcome, or a step waiting for your input is not a
 definitive failure. (Frozen historical Runs recorded before this model keep
 their exact recorded `runWhen` coordinates.)
 
+In 0.3 development, use a connection’s **+** on the Canvas to add a **Group**.
+Add your work inside it, then use **+** on the Group’s **Always** branch for
+cleanup that should run when the Group finishes.
+
 For event-driven and scheduled automations, prefer **check-first** workflows
 that run a lightweight deterministic `code` step first and exit quietly with
 `no_work` when nothing needs attention, waking an Agent only when work is
@@ -314,6 +318,8 @@ MCP and Agent callers all use `workflow.run.cancel`. Cancelling keeps the Run's
 record, and you can start another Run from the recipe. It asks for approval
 only when the Action policy says **Ask first**; there is no additional destructive
 confirmation. A started Run may show cancellation requested while its work stops.
+In 0.3 development, if the Run stops before its offline Machine can carry out
+cleanup, the Run outcome says that cleanup did not run.
 
 ## One recipe, several ways to start it
 
