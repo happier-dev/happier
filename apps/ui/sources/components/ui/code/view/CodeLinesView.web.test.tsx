@@ -61,25 +61,60 @@ async function findCodeRows(tree: renderer.ReactTestRenderer) {
     return tree.root.findAllByType(CodeLineRow);
 }
 
-const createHighlighterSpy = vi.fn(async (..._args: any[]) => ({
-    loadLanguage: async () => {},
-    codeToTokens: (code: string) => ({
-        fg: '#000',
-        tokens: code.split('\n').map(text => [{ content: text, color: '#f00' }]),
-    }),
-}));
+type MockCodeLinesWorkerHandle = {
+    url: string;
+    requests: any[];
+    terminated: boolean;
+    onmessage: ((event: { data: any }) => void) | null;
+    onerror: ((event: { message?: string }) => void) | null;
+};
 
-// Shiki is the external syntax engine. The tokenizer builds its highlighter through `shiki/core`; the generated
-// grammar inventory references packaged `.json.bundle` assets, which only a bundler can load.
-vi.mock('shiki/core', () => ({
-    createBundledHighlighter: () => (...args: any[]) => createHighlighterSpy(...args),
-}));
+let mockCodeLinesWorkerHandles: MockCodeLinesWorkerHandle[] = [];
+let failNextWorkerRequest = false;
+
+class MockCodeLinesShikiWorker implements MockCodeLinesWorkerHandle {
+    url: string;
+    requests: any[] = [];
+    terminated = false;
+    onmessage: ((event: { data: any }) => void) | null = null;
+    onerror: ((event: { message?: string }) => void) | null = null;
+
+    constructor(url: string) {
+        this.url = url;
+        mockCodeLinesWorkerHandles.push(this);
+    }
+
+    postMessage(message: any) {
+        if (this.terminated) return;
+        this.requests.push(message);
+        if (message.type !== 'tokenizeLines') return;
+        if (failNextWorkerRequest) {
+            failNextWorkerRequest = false;
+            queueMicrotask(() => {
+                if (!this.terminated) this.onerror?.({ message: 'shiki_init_failed' });
+            });
+            return;
+        }
+        queueMicrotask(() => {
+            if (this.terminated) return;
+            const tokensByLine = String(message.code).split('\n').map((text) => [{ text, color: '#f00' }]);
+            this.onmessage?.({ data: { id: message.id, ok: true, type: 'tokenizeLines', fg: '#000', tokensByLine } });
+        });
+    }
+
+    terminate() {
+        this.terminated = true;
+    }
+}
+
+// The browser Worker is the external boundary; the generated grammar inventory references packaged
+// `.json.bundle` assets, which only a bundler can load.
 vi.mock('@/components/ui/code/highlighting/shiki/generatedShikiGrammarAssets', () => ({ SHIKI_LANGUAGE_ASSETS: {} }));
 
 // Vite's cold module graph is setup, not part of the first layout scenario's deadline.
 await import('./CodeLinesViewCore');
 const { VirtualizedList } = await import('@/components/ui/lists/virtualized');
-beforeEach(() => { Object.values(codeViewListRef).forEach(mock => mock.mockReset()); });
+beforeEach(() => { Object.values(codeViewListRef).forEach(mock => mock.mockReset()); mockCodeLinesWorkerHandles = []; failNextWorkerRequest = false; vi.stubGlobal('Worker', MockCodeLinesShikiWorker); });
 
 async function flushReactAsyncWork(): Promise<void> {
     // The highlighter and its regex engine load through dynamic imports; microtask
@@ -560,23 +595,26 @@ describe('CodeLinesView (web)', () => {
     });
 
     it('retries highlighter initialization after a cached failure', async () => {
-        const { clearShikiCacheForKey } = await import('../highlighting/shiki/shikiTokenize');
-        for (const [options] of createHighlighterSpy.mock.calls) {
-            const themeId = options?.themes?.[0]?.name;
-            if (typeof themeId === 'string') clearShikiCacheForKey(themeId);
-        }
-        createHighlighterSpy.mockReset();
-        createHighlighterSpy
-            .mockImplementationOnce(async () => {
-                throw new Error('shiki_init_failed');
-            })
-            .mockImplementation(async () => ({
-                loadLanguage: async () => {},
-                codeToTokens: () => ({
-                    fg: '#000',
-                    tokens: [[{ content: 'const', color: '#f00' }]],
-                }),
-            }));
+        const { clearShikiCacheForKey, readShikiWorkerDiagnostics, resetShikiWorkerDiagnosticsForTests, resolveHappierShikiThemeId } =
+            await import('../highlighting/shiki/shikiTokenize.web');
+        clearShikiCacheForKey(resolveHappierShikiThemeId({
+            isDark: false,
+            colors: {
+                surface: { base: '#fff', inset: '#fff' },
+                text: { primary: '#111', secondary: '#666' },
+                syntax: {
+                    default: '#111',
+                    keyword: '#123456',
+                    string: '#0a3069',
+                    comment: '#666',
+                    number: '#0550ae',
+                    function: '#8250df',
+                },
+            },
+        }));
+        resetShikiWorkerDiagnosticsForTests();
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+        failNextWorkerRequest = true;
 
         const { CodeLinesView } = await import('./CodeLinesView.web');
 
@@ -608,8 +646,10 @@ describe('CodeLinesView (web)', () => {
         const screen1 = await renderScreen(view);
         await flushReactAsyncWork();
 
-        // Uses Happier themes instead of generic GitHub themes.
-        expect(createHighlighterSpy.mock.calls[0]?.[0]?.themes?.[0]?.name).toMatch(/^happier-light-/);
+        // Uses Happier themes instead of generic GitHub themes and reports worker crash visibly.
+        const firstReq = mockCodeLinesWorkerHandles[0]?.requests.find((r) => r.type === 'tokenizeLines');
+        expect(firstReq?.theme?.name ?? firstReq?.themeId).toMatch(/^happier-light-/);
+        expect(readShikiWorkerDiagnostics().countsByReason.worker_error).toBe(1);
 
         const calls1 = (await findCodeRows(screen1.tree)).map((row) => row.props);
         expect(calls1.some((p: any) => Array.isArray(p.advancedTokens) && p.advancedTokens.length > 0)).toBe(false);
@@ -623,13 +663,19 @@ describe('CodeLinesView (web)', () => {
 
         const calls2 = (await findCodeRows(screen2.tree)).map((row) => row.props);
         expect(calls2.some((p: any) => Array.isArray(p.advancedTokens) && p.advancedTokens.length > 0)).toBe(true);
-        expect(createHighlighterSpy).toHaveBeenCalledTimes(2);
+        expect(mockCodeLinesWorkerHandles).toHaveLength(2);
+        logSpy.mockRestore();
 
         expect(await findCodeRows(screen2.tree)).toHaveLength(1);
+        renderer.act(() => {
+            screen2.tree.unmount();
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(mockCodeLinesWorkerHandles[1]!.terminated).toBe(true);
     });
 
     it('computes Shiki tokens when advanced syntax highlighting is enabled', async () => {
-        createHighlighterSpy.mockClear();
         const { CodeLinesView } = await import('./CodeLinesView.web');
 
         const screen = await renderScreen(<CodeLinesView

@@ -70,22 +70,78 @@ beforeEach(() => storage.setState({ settings: { ...initialSettings, experiments:
     filesDiffTokenizationMaxLines: 10_000, filesDiffTokenizationMaxLineLength: 10_000 } }));
 afterEach(() => storage.setState({ settings: initialSettings }));
 
-const createHighlighterSpy = vi.fn(async (..._args: any[]) => ({
-    loadLanguage: async () => {},
-    codeToTokens: (code: string) => ({
-        fg: '#000',
-        tokens: code.split('\n').map(line => line.startsWith('const')
-            ? [{ content: 'const', color: '#f00' }, { content: line.slice(5), color: '#000' }]
-            : [{ content: line.slice(0, 12), color: '#666' }, { content: line.slice(12), color: '#666' }]),
-    }),
-}));
+type MockWorkerHandle = {
+    url: string;
+    requests: any[];
+    terminated: boolean;
+    onmessage: ((event: { data: any }) => void) | null;
+    onerror: ((event: { message?: string }) => void) | null;
+    flushPending: () => void;
+    fail: (message: string) => void;
+};
 
-// Shiki is the external syntax engine. The tokenizer builds its highlighter through `shiki/core`.
-vi.mock('shiki/core', () => ({
-    createBundledHighlighter: () => (...args: any[]) => createHighlighterSpy(...args),
-}));
-// The generated grammar inventory references packaged `.json.bundle` assets, which only a bundler can load; the
-// faked engine above takes no grammars.
+let mockWorkerHandles: MockWorkerHandle[] = [];
+let holdWorkerReplies = false;
+
+class MockShikiBrowserWorker implements MockWorkerHandle {
+    url: string;
+    requests: any[] = [];
+    terminated = false;
+    onmessage: ((event: { data: any }) => void) | null = null;
+    onerror: ((event: { message?: string }) => void) | null = null;
+    private pendingReplies: Array<() => void> = [];
+
+    constructor(url: string) {
+        this.url = url;
+        mockWorkerHandles.push(this);
+    }
+
+    postMessage(message: any) {
+        if (this.terminated) return;
+        this.requests.push(message);
+        if (message.type !== 'tokenizeLines') return;
+        const deliver = () => {
+            if (this.terminated) return;
+            const tokensByLine = String(message.code).split('\n').map((line) => (
+                line.startsWith('const')
+                    ? [{ text: 'const', color: '#f00' }, { text: line.slice(5), color: '#000' }]
+                    : [{ text: line.slice(0, 12), color: '#666' }, { text: line.slice(12), color: '#666' }]
+            ));
+            this.onmessage?.({ data: { id: message.id, ok: true, type: 'tokenizeLines', fg: '#000', tokensByLine } });
+        };
+        if (holdWorkerReplies) {
+            this.pendingReplies.push(deliver);
+        } else {
+            queueMicrotask(deliver);
+        }
+    }
+
+    flushPending() {
+        while (this.pendingReplies.length > 0) {
+            this.pendingReplies.shift()?.();
+        }
+    }
+
+    fail(message: string) {
+        this.onerror?.({ message });
+    }
+
+    terminate() {
+        this.terminated = true;
+    }
+}
+
+beforeEach(() => {
+    mockWorkerHandles = [];
+    holdWorkerReplies = false;
+    vi.stubGlobal('Worker', MockShikiBrowserWorker);
+});
+afterEach(() => {
+    vi.unstubAllGlobals();
+});
+
+// The generated grammar inventory references packaged `.json.bundle` assets, which only a bundler can load;
+// the mock Worker boundary above returns synthetic tokens directly.
 vi.mock('@/components/ui/code/highlighting/shiki/generatedShikiGrammarAssets', () => ({ SHIKI_LANGUAGE_ASSETS: {} }));
 
 async function flushReactAsyncWork(): Promise<void> {
@@ -131,7 +187,7 @@ describe('CodeBlockView (web)', () => {
     it('uses Shiki tokens when advanced highlighting is enabled', async () => {
         // Earlier mark cases populate the real cache, while Vitest clears SDK spy history.
         // Evict that theme through its existing owner before asserting engine initialization.
-        const { clearShikiCacheForKey, resolveHappierShikiThemeId } = await import('../highlighting/shiki/shikiTokenize');
+        const { clearShikiCacheForKey, resolveHappierShikiThemeId } = await import('../highlighting/shiki/shikiTokenize.web');
         clearShikiCacheForKey(resolveHappierShikiThemeId({
             isDark: false,
             colors: createThemeFixture(themeOverrides).colors,
@@ -162,22 +218,28 @@ describe('CodeBlockView (web)', () => {
             }
         }
 
-        expect(createHighlighterSpy.mock.calls[0]?.[0]?.themes?.[0]?.name).toMatch(/^happier-light-/);
+        const tokenizeReq = mockWorkerHandles.flatMap((w) => w.requests).find((r) => r.type === 'tokenizeLines');
+        expect(tokenizeReq?.theme?.name ?? tokenizeReq?.themeId).toMatch(/^happier-light-/);
         expect(hasRed).toBe(true);
         expect(JSON.stringify(tree.toJSON())).toContain('const');
     });
 
-    it('mounts a block with its tokens once the highlighter is ready, without a plain first pass', async () => {
-        // A Session switch or a recycled transcript row mounts code blocks whose language is already loaded:
-        // they draw their colors in the commit that mounts them instead of mounting plain text and redrawing.
+    it('mounts a cached block with its tokens in one commit without a plain first pass, and avoids re-highlighting unchanged blocks on rerender', async () => {
+        // A Session switch or a recycled transcript row mounts cached code blocks directly in O(1)
+        // with their colors on mount, and subsequent rerenders issue 0 worker requests.
         const { CodeBlockView } = await import('./CodeBlockView.web');
         const warm = await renderScreen(<CodeBlockView code={'const warm = 1;'} language={'typescript'} showCopyButton={false} />);
         await flushReactAsyncWork();
         await warm.unmount();
+        await Promise.resolve();
+        await Promise.resolve();
+        // Unmounting the last mounted CodeBlockView deterministically terminates the worker (zero TTL timers).
+        expect(mockWorkerHandles.every((w) => w.terminated)).toBe(true);
 
+        const requestsBefore = mockWorkerHandles.reduce((sum, w) => sum + w.requests.length, 0);
         const commits: string[] = [];
         const screen = await renderScreen(<React.Profiler id="block" onRender={(_id, phase) => { commits.push(phase); }}>
-            <CodeBlockView code={'const fresh = 2;'} language={'typescript'} showCopyButton={false} />
+            <CodeBlockView code={'const warm = 1;'} language={'typescript'} showCopyButton={false} />
         </React.Profiler>);
         await flushReactAsyncWork();
         const red = screen.findAllByType('Text').filter((n) => {
@@ -186,7 +248,59 @@ describe('CodeBlockView (web)', () => {
         });
         expect(red.length).toBeGreaterThan(0);
         expect(commits).toEqual(['mount']);
+
+        // Rerendering with unchanged code/language/theme issues 0 additional worker requests.
+        await screen.update(<React.Profiler id="block" onRender={(_id, phase) => { commits.push(phase); }}>
+            <CodeBlockView code={'const warm = 1;'} language={'typescript'} showCopyButton={true} />
+        </React.Profiler>);
+        await flushReactAsyncWork();
+        expect(mockWorkerHandles.reduce((sum, w) => sum + w.requests.length, 0)).toBe(requestsBefore);
         await screen.unmount();
+    });
+
+    it('renders plain text with stable topology while the worker highlights off-thread, and degrades visibly to plain text when Worker is unavailable', async () => {
+        const { clearShikiCacheForKey, readShikiWorkerDiagnostics, resetShikiWorkerDiagnosticsForTests, resolveHappierShikiThemeId } =
+            await import('../highlighting/shiki/shikiTokenize.web');
+        clearShikiCacheForKey(resolveHappierShikiThemeId({
+            isDark: false,
+            colors: createThemeFixture(themeOverrides).colors,
+        }));
+        resetShikiWorkerDiagnosticsForTests();
+
+        // Hold worker replies to inspect the pending plain-text state before tokens arrive.
+        holdWorkerReplies = true;
+        const { CodeBlockView } = await import('./CodeBlockView.web');
+        const screen = await renderScreen(<CodeBlockView code={'const pendingBlock = 7;'} language={'typescript'} showHeaderRow={false} />);
+        await flushReactAsyncWork();
+        expect(screen.getTextContent()).toContain('const pendingBlock = 7;');
+        const worker = mockWorkerHandles.at(-1);
+        expect(worker?.requests.some((r) => r.type === 'tokenizeLines')).toBe(true);
+
+        // Deliver worker tokens; text stays intact and colors arrive.
+        worker!.flushPending();
+        await flushReactAsyncWork();
+        const redTokens = screen.findAllByType('Text').filter((n) => {
+            const style = n.props?.style;
+            return (Array.isArray(style) ? style.flat() : [style]).some((s: any) => s?.color === '#f00');
+        });
+        expect(redTokens.length).toBeGreaterThan(0);
+        await screen.unmount();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(worker!.terminated).toBe(true);
+
+        // When Worker is unavailable, plain text renders and the default-on diagnostic signal records the failure.
+        vi.stubGlobal('Worker', undefined);
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+        try {
+            const fallbackScreen = await renderScreen(<CodeBlockView code={'const noWorker = 9;'} language={'typescript'} showHeaderRow={false} />);
+            await flushReactAsyncWork();
+            expect(fallbackScreen.getTextContent()).toContain('const noWorker = 9;');
+            expect(readShikiWorkerDiagnostics().countsByReason.worker_unavailable).toBeGreaterThanOrEqual(1);
+            await fallbackScreen.unmount();
+        } finally {
+            logSpy.mockRestore();
+        }
     });
 
     it('mounts each Shiki token as an inherited span, not another app text component', async () => {
@@ -205,7 +319,7 @@ describe('CodeBlockView (web)', () => {
 
     it('does not invoke Shiki when highlighting is off', async () => {
         storage.setState({ settings: { ...storage.getState().settings, filesDiffSyntaxHighlightingMode: 'off' } });
-        createHighlighterSpy.mockClear();
+        mockWorkerHandles = [];
 
         const { CodeBlockView } = await import('./CodeBlockView.web');
 
@@ -217,7 +331,7 @@ describe('CodeBlockView (web)', () => {
                 />);
         await flushReactAsyncWork();
 
-        expect(createHighlighterSpy).toHaveBeenCalledTimes(0);
+        expect(mockWorkerHandles).toHaveLength(0);
         expect(screen.getTextContent()).toContain('const x = 1;');
     });
     it('wraps a plain command only between its words, so a flag never splits across lines', async () => {

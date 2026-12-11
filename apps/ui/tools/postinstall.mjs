@@ -5,6 +5,7 @@ import url from 'node:url';
 import { resolveUiPostinstallTasks } from './resolveUiPostinstallTasks.mjs';
 import { buildPasswordKdfWorker } from './password/buildPasswordKdfWorker.mjs';
 import { buildCryptoWorker } from './crypto/buildCryptoWorker.mjs';
+import { buildShikiWorker } from './shiki/buildShikiWorker.mjs';
 import { buildAtmosphereRenderers, buildNativeGlyphTypeface } from './atmosphere/buildAtmosphereRenderers.mjs';
 import { runCommandBestEffort, runCommandOrExit } from './postinstall/runCommand.mjs';
 import { verifyNativePatchCompilation } from './postinstall/verifyNativePatchCompilation.mjs';
@@ -41,6 +42,7 @@ if (wants('vendor-password-kdf-worker')) {
     await buildPasswordKdfWorker();
 }
 if (wants('vendor-crypto-worker')) await buildCryptoWorker();
+if (wants('vendor-shiki-worker')) await buildShikiWorker();
 if (wants('prepare-atmosphere-renderers')) {
     await buildAtmosphereRenderers({ web: wants('vendor-password-kdf-worker') });
     await buildNativeGlyphTypeface();

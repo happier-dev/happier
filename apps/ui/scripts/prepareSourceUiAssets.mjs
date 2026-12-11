@@ -111,6 +111,10 @@ async function readSourceWorkerSpecs() {
         const { buildCryptoWorker } = await import('../tools/crypto/buildCryptoWorker.mjs');
         specs.push({ generate: worker(buildCryptoWorker, '../tools/crypto/buildCryptoWorker.mjs'), source: SOURCE_UI_ASSET_OUTPUT_PATHS.cryptoWorker, candidate: 'happier-crypto-worker.js' });
     }
+    if (tasks.includes('vendor-shiki-worker')) {
+        const { buildShikiWorker } = await import('../tools/shiki/buildShikiWorker.mjs');
+        specs.push({ generate: worker(buildShikiWorker, '../tools/shiki/buildShikiWorker.mjs'), source: SOURCE_UI_ASSET_OUTPUT_PATHS.shikiWorker, candidate: 'happier-shiki-worker.js' });
+    }
     return specs;
 }
 

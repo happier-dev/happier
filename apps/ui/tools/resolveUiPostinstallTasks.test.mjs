@@ -25,7 +25,7 @@ test('dependency-only preparation leaves source artifact compilation to its inde
     const tasks = resolveUiPostinstallTasks({ env: { HAPPIER_UI_POSTINSTALL_DEPENDENCIES_ONLY: '1' } });
     assert.ok(!tasks.includes('patch-package'));
     assert.ok(tasks.includes('verify-patched-dependencies'));
-    for (const task of ['vendor-password-kdf-worker', 'vendor-crypto-worker', 'prepare-atmosphere-renderers',
+    for (const task of ['vendor-password-kdf-worker', 'vendor-crypto-worker', 'vendor-shiki-worker', 'prepare-atmosphere-renderers',
         'vendor-tiptap-webview-bundle', 'vendor-mermaid-webview-bundle']) assert.equal(tasks.includes(task), false);
 });
 
@@ -43,6 +43,11 @@ test('UI postinstall prepares the password worker for web and desktop assets', (
 test('UI prepares the crypto worker for web and desktop assets', () => {
     assert.ok(resolveUiPostinstallTasks({ env: {} }).includes('vendor-crypto-worker'));
     assert.ok(!resolveUiPostinstallTasks({ env: { HAPPIER_UI_VENDOR_WEB_ASSETS: '0' } }).includes('vendor-crypto-worker'));
+});
+
+test('UI prepares the Shiki web worker for web and desktop assets', () => {
+    assert.ok(resolveUiPostinstallTasks({ env: {} }).includes('vendor-shiki-worker'));
+    assert.ok(!resolveUiPostinstallTasks({ env: { HAPPIER_UI_VENDOR_WEB_ASSETS: '0' } }).includes('vendor-shiki-worker'));
 });
 
 test('UI postinstall installs enriched-markdown web WASM before verifying the patch', () => {

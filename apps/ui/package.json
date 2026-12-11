@@ -13,6 +13,7 @@
       "tools/diffs",
       "tools/password",
       "tools/crypto",
+      "tools/shiki",
       "tools/atmosphere/buildAtmosphereRenderers.mjs",
       "tools/sourceAsset.mjs",
       "tools/codemirror",

@@ -9,8 +9,13 @@ import { useGlassBackedInk } from '@/components/ui/glass/glassBackedInk';
 import { SimpleSyntaxHighlighter } from '@/components/ui/media/SimpleSyntaxHighlighter';
 import { useCodeSyntaxHighlighting } from '@/components/ui/code/highlighting/useCodeSyntaxHighlighting';
 import { evaluateCodeHighlightingBudget } from '@/components/ui/code/highlighting/evaluateCodeHighlightingBudget';
-import type { ShikiInlineToken } from '@/components/ui/code/highlighting/shiki/shikiTokenize';
-import { readShikiTokenizedLines, shikiTokenizeLines } from '@/components/ui/code/highlighting/shiki/shikiTokenize';
+import type { ShikiInlineToken } from '@/components/ui/code/highlighting/shiki/shikiTokenize.web';
+import {
+    readShikiTokenizedLines,
+    resolveHappierShikiThemeId,
+    retainShikiWorker,
+    shikiTokenizeLines,
+} from '@/components/ui/code/highlighting/shiki/shikiTokenize.web';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveCodeMonoFontFamily } from '../codeTypography';
 import { FindHighlightedText, sliceFindRanges } from '@/components/ui/text/FindHighlightedText';
@@ -71,15 +76,33 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
         && Boolean(syntax.language)
         && budget.withinBudget;
 
-    const [loadedTokensByLine, setTokensByLine] = React.useState<readonly (readonly ShikiInlineToken[])[] | null>(null);
+    const [loadedTokensState, setLoadedTokensState] = React.useState<Readonly<{
+        key: string;
+        tokensByLine: readonly (readonly ShikiInlineToken[])[];
+    }> | null>(null);
 
     const lines = budget.lines;
-    // With the highlighter and grammar already loaded (any block after the first), the block mounts with its
-    // colors: no plain first pass, no redraw of the frame, no row re-measure.
+    const themeId = React.useMemo(
+        () => (shikiEnabled ? resolveHappierShikiThemeId({ isDark, colors: theme.colors }) : null),
+        [isDark, shikiEnabled, theme.colors],
+    );
+    const shikiRequestKey = shikiEnabled && lines && syntax.language && themeId
+        ? `${themeId}\u0000${syntax.language}\u0000${code}`
+        : null;
+    // Cached blocks mount directly with their colors in O(1) without a plain first pass;
+    // uncached blocks render plain text immediately with identical typography/wrapping while the worker highlights off-thread.
     const readyTokensByLine = React.useMemo(() => shikiEnabled && lines && syntax.language
         ? readShikiTokenizedLines({ isDark, language: syntax.language, lines, colors: theme.colors })?.tokensByLine ?? null
         : null, [isDark, lines, shikiEnabled, syntax.language, theme.colors]);
+    const loadedTokensByLine = shikiRequestKey && loadedTokensState?.key === shikiRequestKey
+        ? loadedTokensState.tokensByLine
+        : null;
     const tokensByLine = readyTokensByLine ?? loadedTokensByLine;
+
+    React.useEffect(() => {
+        if (!shikiEnabled) return;
+        return retainShikiWorker();
+    }, [shikiEnabled]);
     const hasFindRanges = Boolean(findRanges?.length);
     // Shiki consumes normalized lines; Find's ranges retain the original UTF-16 source offsets.
     const sourceLineOffsets = React.useMemo(() => {
@@ -93,18 +116,13 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
     }, [code, shikiEnabled, hasFindRanges]);
 
     React.useEffect(() => {
-        if (!shikiEnabled) {
-            setTokensByLine(null);
+        if (!shikiEnabled || !shikiRequestKey) {
+            setLoadedTokensState(null);
             return;
         }
         const lang = syntax.language;
-        if (!lang) {
-            setTokensByLine(null);
-            return;
-        }
-
-        if (!lines) {
-            setTokensByLine(null);
+        if (!lang || !lines) {
+            setLoadedTokensState(null);
             return;
         }
         if (readyTokensByLine) return;
@@ -114,17 +132,17 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
             try {
                 const { tokensByLine: out } = await shikiTokenizeLines({ isDark, language: lang, lines, colors: theme.colors });
                 if (cancelled) return;
-                setTokensByLine(out);
+                setLoadedTokensState({ key: shikiRequestKey, tokensByLine: out });
             } catch {
                 if (cancelled) return;
-                setTokensByLine(null);
+                setLoadedTokensState((prev) => (prev?.key === shikiRequestKey ? null : prev));
             }
         })());
 
         return () => {
             cancelled = true;
         };
-    }, [isDark, lines, readyTokensByLine, shikiEnabled, syntax.language, theme.colors]);
+    }, [isDark, lines, readyTokensByLine, shikiEnabled, shikiRequestKey, syntax.language, theme.colors]);
 
     const webWhitespaceStyle: TextStyle | null = React.useMemo(() => {
         // React Native Web supports CSS `white-space` and `word-break`, but React Native's `TextStyle` typing does not.
@@ -175,6 +193,23 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
             wrap={wrap}
             findRanges={findRanges}
         />
+    ) : shikiEnabled ? (
+        <View collapsable={false}>
+            <Text
+                selectable={selectable}
+                style={[
+                    {
+                        fontFamily: resolveCodeMonoFontFamily(),
+                        fontSize: 14,
+                        lineHeight: CODE_BLOCK_LINE_HEIGHT,
+                        color: theme.colors.text.primary,
+                    },
+                    webWhitespaceStyle,
+                ]}
+            >
+                {findRanges?.length ? <FindHighlightedText text={code} ranges={findRanges} selectable={selectable} /> : code}
+            </Text>
+        </View>
     ) : (
         <Text
             selectable={selectable}

@@ -30,6 +30,7 @@ export function resolveUiPostinstallTasks({ env }) {
             'vendor-pierre-diffs-worker',
             'vendor-password-kdf-worker',
             'vendor-crypto-worker',
+            'vendor-shiki-worker',
             'vendor-codemirror-webview-bundle',
             'vendor-xterm-webview-bundle',
             'vendor-tiptap-webview-bundle',
@@ -49,7 +50,7 @@ export function resolveUiPostinstallTasks({ env }) {
     // Dependency refresh verifies installed packages. Source compilers own
     // their output freshness and last-green reuse at UI preparation instead.
     const active = env?.HAPPIER_UI_POSTINSTALL_DEPENDENCIES_ONLY === '1'
-        ? tasks.filter(task => !['prepare-atmosphere-renderers', 'vendor-password-kdf-worker', 'vendor-crypto-worker',
+        ? tasks.filter(task => !['prepare-atmosphere-renderers', 'vendor-password-kdf-worker', 'vendor-crypto-worker', 'vendor-shiki-worker',
             'vendor-tiptap-webview-bundle', 'vendor-mermaid-webview-bundle', 'vendor-pdfjs-webview-bundle'].includes(task))
         : tasks
     if (env?.HAPPIER_UI_POSTINSTALL_TASKS == null) return active
@@ -68,8 +69,9 @@ const taskInputOwners = {
     'tools/diffs': ['vendor-pierre-diffs-worker'],
     'tools/password': ['vendor-password-kdf-worker'],
     'tools/crypto': ['vendor-crypto-worker'],
+    'tools/shiki': ['vendor-shiki-worker'],
     'tools/atmosphere': ['prepare-atmosphere-renderers'],
-    'tools/sourceAsset.mjs': ['vendor-password-kdf-worker', 'vendor-crypto-worker', 'prepare-atmosphere-renderers'],
+    'tools/sourceAsset.mjs': ['vendor-password-kdf-worker', 'vendor-crypto-worker', 'vendor-shiki-worker', 'prepare-atmosphere-renderers'],
     'tools/codemirror': ['vendor-codemirror-webview-bundle'],
     'tools/xterm': ['vendor-xterm-webview-bundle'],
     'tools/tiptap': ['vendor-tiptap-webview-bundle'],

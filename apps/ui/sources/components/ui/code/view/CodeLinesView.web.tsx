@@ -7,8 +7,8 @@ import type { CodeLine } from '@/components/ui/code/model/codeLineTypes';
 import { CodeLinesViewCore, type CodeLinesViewProps } from './CodeLinesViewCore';
 import { resolveEffectiveSyntaxHighlighting } from './resolveEffectiveSyntaxHighlighting';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import type { ShikiInlineToken } from '@/components/ui/code/highlighting/shiki/shikiTokenize';
-import { readShikiTokenizedLines, shikiTokenizeLines } from '@/components/ui/code/highlighting/shiki/shikiTokenize';
+import type { ShikiInlineToken } from '@/components/ui/code/highlighting/shiki/shikiTokenize.web';
+import { readShikiTokenizedLines, retainShikiWorker, shikiTokenizeLines } from '@/components/ui/code/highlighting/shiki/shikiTokenize.web';
 
 export function CodeLinesView(props: CodeLinesViewProps) {
     const { theme } = useUnistyles();
@@ -55,6 +55,11 @@ export function CodeLinesView(props: CodeLinesViewProps) {
         const ready = readShikiTokenizedLines({ isDark, language: syntaxLanguage, lines: codeLinesForShiki, colors: theme.colors });
         return ready ? indexTokensByLine(ready.tokensByLine) : null;
     }, [codeLinesForShiki, effectiveSyntaxHighlighting.language, indexTokensByLine, isDark, shikiEnabled, theme.colors]);
+
+    React.useEffect(() => {
+        if (!shikiEnabled) return;
+        return retainShikiWorker();
+    }, [shikiEnabled]);
 
     React.useEffect(() => {
         if (!shikiEnabled) {
