@@ -87,7 +87,7 @@ export function createSavedProjectPlacementSection(params: Readonly<{
             }, rows);
             const candidates = page.items.flatMap((item): PluginUiSessionPlacementCandidateV1[] => item.machineId === undefined ? [] : [{
                 projectKey: item.projectKey, serverId: item.serverId, machineId: item.machineId, rootPath: item.rootPath,
-                ...(item.label === undefined ? {} : { label: item.label }), reachable: item.reachable === true, worktrees: item.worktrees,
+                ...(typeof item.label === 'string' ? { label: item.label } : {}), reachable: item.reachable === true, worktrees: item.worktrees,
             }]);
             const options = createNewSessionPlacementCandidatesSection({
                 rows: readSessionPlacementCandidateRows(candidates), onSelect: params.onSelect,
