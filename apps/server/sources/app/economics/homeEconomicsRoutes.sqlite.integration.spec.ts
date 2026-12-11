@@ -1,17 +1,63 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { HomeEconomicsOverviewV1Schema, HomeEconomicsPeriodV1Schema, HomeEconomicsRatesV1Schema } from '@happier-dev/protocol/home/economics';
+import { HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1 } from '@happier-dev/protocol/home/governance';
 
+import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
+import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { registerHomeEconomicsRoutes } from './homeEconomicsRoutes';
 
 describe('owner Economics period read on SQLite', () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     beforeAll(async () => {
-        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-economics-route-', initAuth: false, initEncrypt: true });
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-economics-route-', initAuth: true, initEncrypt: true });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('serves account-period and rate reads to an admitted Home owner through MCP', async () => {
+        const owner = await db.account.create({ data: {
+            publicKey: randomUUID(), encryptionMode: 'plain', homeRole: 'owner',
+        } });
+        const token = await auth.createApiToken({
+            accountId: owner.id, tokenId: randomUUID(), label: plainPrivateLabel('Economics reads'),
+            grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [
+                HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, 'home.economics.period.read', 'home.economics.rates.read',
+            ] } },
+        });
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        registerHomeEconomicsRoutes(app, { HAPPIER_PLANS__CONFIG: 'cloud' });
+        registerRemoteMcpRoutes(app);
+        const mcp = async (id: ActionId, input: object) => {
+            const response = await app.inject({ method: 'POST', url: '/mcp',
+                headers: { authorization: `Bearer ${token.token}` }, payload: {
+                    jsonrpc: '2.0', id: 1, method: 'tools/call',
+                    params: { name: getActionSpec(id).bindings?.mcpToolName, arguments: input },
+                },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            return JSON.parse(response.json().result.content[0].text);
+        };
+        try {
+            const dates = { fromDay: '2026-02-01', toDay: '2026-02-02' };
+            const overview = await mcp(HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, dates);
+            expect(HomeEconomicsOverviewV1Schema.safeParse(overview).success, JSON.stringify(overview)).toBe(true);
+            const period = await mcp('home.economics.period.read', { ...dates, accountId: owner.id });
+            const rates = await mcp('home.economics.rates.read', {});
+            expect([period, rates]).toEqual([
+                expect.objectContaining({ revenue: [], costs: [], fixedCosts: [] }),
+                expect.objectContaining({ versions: [] }),
+            ]);
+            HomeEconomicsPeriodV1Schema.parse(period);
+            HomeEconomicsRatesV1Schema.parse(rates);
+        } finally { await app.close(); }
+    });
 
     it('admits only an active Home owner and returns complete period totals without operator rates', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'owner' } });

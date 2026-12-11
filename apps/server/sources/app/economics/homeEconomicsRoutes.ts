@@ -36,13 +36,14 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         })).status !== 'rejected', { singleStatementRead: true });
         if (!authorized) return { status: 403, error: 'home_governance_forbidden' } as const;
         const effectiveEnv = await readHomeEffectiveEnv({ env, request });
-        if (!isServerFeatureEnabledForRequest('plans', effectiveEnv)) return { status: 404, error: 'not_found' } as const;
+        if (!isServerFeatureEnabledForRequest('plans.paid', effectiveEnv)) return { status: 404, error: 'not_found' } as const;
         return { status: 200, env: effectiveEnv } as const;
     }
     app.post(homeDomainActionPathForMethod('home.economics.period.read', 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
         schema: { body: HomeEconomicsPeriodInputV1Schema,
-            response: { 200: HomeEconomicsPeriodV1Schema, ...responses } }, config,
+            response: { 200: HomeEconomicsPeriodV1Schema, ...responses } },
+        config: { ...config, allowAdmittedRemoteMcpAction: true },
     }, async (request, reply) => {
         if (request.validationError || request.body.toDay <= request.body.fromDay) {
             return await reply.code(400).send({ error: 'invalid_home_input' });
@@ -83,7 +84,8 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
     app.post(homeDomainActionPathForMethod('home.economics.rates.read', 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
         schema: { body: HomeEconomicsRatesReadInputV1Schema,
-            response: { 200: HomeEconomicsRatesV1Schema, ...responses } }, config,
+            response: { 200: HomeEconomicsRatesV1Schema, ...responses } },
+        config: { ...config, allowAdmittedRemoteMcpAction: true },
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' });
         const access = await readAuthorizedEnv(request);
@@ -97,7 +99,7 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' });
         const effectiveEnv = await readHomeEffectiveEnv({ env, request });
-        if (!isServerFeatureEnabledForRequest('plans', effectiveEnv)) return await reply.code(404).send({ error: 'not_found' });
+        if (!isServerFeatureEnabledForRequest('plans.paid', effectiveEnv)) return await reply.code(404).send({ error: 'not_found' });
         const outcome = await applyOperatorCostRates(request.userId, request.body);
         if (outcome.status === 'forbidden') return await reply.code(403).send({ error: 'home_governance_forbidden' });
         if (outcome.status === 'conflict') return await reply.code(409).send({ error: 'operator_cost_rate_version_conflict' });
@@ -120,7 +122,7 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' });
         const effectiveEnv = await readHomeEffectiveEnv({ env, request });
-        if (!isServerFeatureEnabledForRequest('plans', effectiveEnv)) return await reply.code(404).send({ error: 'not_found' });
+        if (!isServerFeatureEnabledForRequest('plans.paid', effectiveEnv)) return await reply.code(404).send({ error: 'not_found' });
         const outcome = await applyOperatorFixedCost(request.userId, request.body);
         if (outcome.status === 'forbidden') return await reply.code(403).send({ error: 'home_governance_forbidden' });
         return await reply.send({ changed: outcome.changed });

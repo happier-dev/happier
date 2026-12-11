@@ -46,7 +46,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' as const });
         const env = await readRequestHomeEnv(request);
-        if (!isServerFeatureEnabledForRequest('plans', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
+        if (!isServerFeatureEnabledForRequest('plans.paid', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
         const outcome = await inReadSnapshot((tx) => listHomeBillingQueueInTx(tx, {
             actorAccountId: request.userId, env, now: new Date(), ...request.body,
         }));
@@ -70,7 +70,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' as const });
         const env = await readRequestHomeEnv(request);
-        if (!isServerFeatureEnabledForRequest('plans', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
+        if (!isServerFeatureEnabledForRequest('plans.paid', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
         const outcome = await inTx((tx) => adjustHomeBillingCreditsInTx(tx, {
             actorAccountId: request.userId, ...request.body,
         }));
@@ -94,7 +94,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' as const });
         const env = await readRequestHomeEnv(request);
-        if (!isServerFeatureEnabledForRequest('plans', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
+        if (!isServerFeatureEnabledForRequest('plans.paid', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
         const authorized = await inReadSnapshot((tx) => authorizeHomeBillingPersonInTx(tx, {
             actorAccountId: request.userId, accountId: request.body.accountId,
         }));
@@ -135,7 +135,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' as const });
         const env = await readRequestHomeEnv(request);
-        if (!isServerFeatureEnabledForRequest('plans', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
+        if (!isServerFeatureEnabledForRequest('plans.paid', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
         const outcome = await inReadSnapshot((tx) => readHomeBillingPersonInTx(tx, {
             actorAccountId: request.userId, accountId: request.body.accountId, env, now: new Date(),
         }));
@@ -159,7 +159,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' as const });
         const env = await readRequestHomeEnv(request);
-        if (!isServerFeatureEnabledForRequest('plans', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
+        if (!isServerFeatureEnabledForRequest('plans.paid', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
         const outcome = await applyHomeBillingBulk({ actorAccountId: request.userId,
             filter: request.body.filter, meter: request.body.grant.meter,
             amount: request.body.grant.amount, note: request.body.note,
@@ -187,7 +187,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' as const });
         const env = await readRequestHomeEnv(request);
-        if (!isServerFeatureEnabledForRequest('plans', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
+        if (!isServerFeatureEnabledForRequest('plans.paid', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
         const outcome = await inTx((tx) => prepareHomeBillingPlanCancellationInTx(tx, {
             actorAccountId: request.userId, ...request.body, env, now: new Date(),
         }));
@@ -256,7 +256,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' as const });
         const env = await readRequestHomeEnv(request);
-        if (!isServerFeatureEnabledForRequest('plans', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
+        if (!isServerFeatureEnabledForRequest('plans.paid', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
         const now = new Date();
         const outcome = await inTx((tx) => setHomeBillingPlanGrantInTx(tx, {
             actorAccountId: request.userId, ...request.body, env, now,
@@ -326,7 +326,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' as const });
         const env = await readRequestHomeEnv(request);
-        if (!isServerFeatureEnabledForRequest('plans', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
+        if (!isServerFeatureEnabledForRequest('plans.paid', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
         const outcome = await inReadSnapshot((tx) => previewHomeBillingBulkInTx(tx, {
             actorAccountId: request.userId, filter: request.body.filter, meter: request.body.grant.meter,
             env, now: new Date(),
@@ -351,7 +351,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' as const });
         const env = await readRequestHomeEnv(request);
-        if (!isServerFeatureEnabledForRequest('plans', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
+        if (!isServerFeatureEnabledForRequest('plans.paid', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
         const outcome = await inTx((tx) => grantHomeBillingResetInTx(tx, {
             actorAccountId: request.userId, ...request.body, env, now: new Date(),
         }));
@@ -376,7 +376,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' as const });
         const env = await readRequestHomeEnv(request);
-        if (!isServerFeatureEnabledForRequest('plans', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
+        if (!isServerFeatureEnabledForRequest('plans.paid', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
         const outcome = await inReadSnapshot((tx) => listHomeBillingPeopleInTx(tx, {
             actorAccountId: request.userId,
             filter: request.body.filter,

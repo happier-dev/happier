@@ -1,9 +1,12 @@
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
+import { HomeBillingQueueListResultV1Schema } from "@happier-dev/protocol/home/governance";
+import { HomeEconomicsOverviewV1Schema } from "@happier-dev/protocol/home/economics";
 
 import { auth } from "@/app/auth/auth";
+import { registerHomeEconomicsRoutes } from "@/app/economics/homeEconomicsRoutes";
 import { writeProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
 import { formatUtcUsagePeriod } from "@/app/plans/hostedUsageBucket";
 import { db } from "@/storage/db";
@@ -33,6 +36,44 @@ beforeAll(async () => {
 afterAll(async () => { if (harness) await harness.close(); });
 
 describe("Home Billing People route", () => {
+    it("hides Home Billing and Economics when the Home only has base limits", async () => {
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        registerHomeEconomicsRoutes(typed);
+        const owner = await db.account.create({ data: {
+            publicKey: "billing-base-limits-owner", homeRole: "owner", encryptionMode: "plain",
+        } });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
+            kind: "account", authority: "present_user",
+            authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+        });
+        const billing = () => app.inject({ method: "POST", url: "/v1/home/billing/queue/list",
+            headers: { authorization: `Bearer ${token}` }, payload: { issuesOnly: false, limit: 1 } });
+        const issueResetToken = () => app.inject({ method: "POST", url: "/v1/home/billing/reset/token/issue",
+            headers: { authorization: `Bearer ${token}` }, payload: { accountId: owner.id, meter: "voice_seconds", amount: 1 } });
+        const economics = () => app.inject({ method: "POST", url: "/v1/home/economics/overview",
+            headers: { authorization: `Bearer ${token}` }, payload: { fromDay: "2026-02-01", toDay: "2026-02-02" } });
+        try {
+            vi.stubEnv("HAPPIER_PLANS__CONFIG", "cloud");
+            HomeBillingQueueListResultV1Schema.parse((await billing()).json());
+            HomeEconomicsOverviewV1Schema.parse((await economics()).json());
+            vi.stubEnv("HAPPIER_SESSION_PINS__MAX", "20");
+            vi.stubEnv("HAPPIER_PLANS__CONFIG", JSON.stringify({ v: 1, graceDays: 0, plans: [], teams: null, supporter: null }));
+            const results = await Promise.all([billing(), issueResetToken(), economics()]);
+            expect(results.map(response => response.statusCode)).toEqual([404, 404, 404]);
+            expect(results.map(response => response.json())).toEqual([
+                { error: "home_plans_unavailable" }, { error: "home_plans_unavailable" }, { error: "not_found" },
+            ]);
+        } finally {
+            vi.unstubAllEnvs();
+            await app.close();
+        }
+    });
+
     it("shows a seated Team member's effective plan in People, detail, and queue", async () => {
         const app = Fastify({ logger: false });
         app.setValidatorCompiler(validatorCompiler);

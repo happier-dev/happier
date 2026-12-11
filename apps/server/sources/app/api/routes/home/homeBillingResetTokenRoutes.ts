@@ -32,7 +32,7 @@ export function registerHomeBillingResetTokenRoutes(app: Fastify): void {
             return await reply.code(400).send({ error: 'invalid_home_input' as const });
         }
         const env = await readRequestHomeEnv(request);
-        if (!isServerFeatureEnabledForRequest('plans', env)) {
+        if (!isServerFeatureEnabledForRequest('plans.paid', env)) {
             return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
         }
         const { accountId, amount, reason } = request.body;
