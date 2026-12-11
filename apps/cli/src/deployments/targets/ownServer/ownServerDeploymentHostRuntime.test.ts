@@ -228,7 +228,7 @@ beforeEach(async () => {
         homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: 'srv_runtime_home',
             canonicalServerUrl: 'https://home.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.test' }] }),
     };
-    vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...settings, servers: { home: profile } });
+    vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ ...settings, servers: { home: profile } });
 });
 
 describe('own-server installed host acquisition', () => {
@@ -270,7 +270,16 @@ describe('own-server installed host acquisition', () => {
         } finally { try { await rm(root, { recursive: true, force: true }); } finally { await mounted.dispose(); } }
     });
 
-    it('refuses a provider-built repository source before staging native content', async () => {
+    it('refuses a provider-built repository source before staging native content', async ({ onTestFinished }) => {
+        const mounted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
+        onTestFinished(() => mounted.dispose());
+        const checkout = await mkdtemp(join(tmpdir(), 'happier-provider-built-source-'));
+        onTestFinished(() => rm(checkout, { recursive: true, force: true }));
+        const git = (args: string[]) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8' }).trim();
+        git(['init', '--quiet']);
+        git(['-c', 'user.name=Host Source Fixture', '-c', 'user.email=host-source@example.test', 'commit', '--quiet', '--allow-empty', '-m', 'Reviewed source']);
+        const sha = git(['rev-parse', 'HEAD']);
         const keys = nacl.sign.keyPair();
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'installation', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
@@ -278,7 +287,7 @@ describe('own-server installed host acquisition', () => {
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const sourceRequester = physicalOwnerSourceRequester();
         mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow({ id: 'checkout', serverId: 'home',
-            machineId: 'machine', rootPath: '/provider-built-source', source: { sourceId: 'source', revision: 1 }, createdAtMs: 1 })]);
+            machineId: 'machine', rootPath: checkout, source: { sourceId: 'source', revision: 1 }, createdAtMs: 1 })]);
         vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { ok: true, canManage: true,
             source: { id: 'source', revision: 1, name: 'Source', audience: [], createdByAccountId: 'owner',
                 repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
@@ -292,7 +301,7 @@ describe('own-server installed host acquisition', () => {
             resolveRequesterIdentity: sourceRequester.resolveRequesterIdentity,
             async acquirePluginRuntimeRegistryLease() { throw new Error('Native runtime must not be acquired'); } });
         await expect(runtime.acquireCandidate!({ environmentId: 'environment', targetLinkId: 'link',
-            sha: 'a'.repeat(40), stageContent, context: sourceRequester.context }, platformEnvironment))
+            sha, stageContent, context: sourceRequester.context }, platformEnvironment))
             .rejects.toMatchObject({ code: 'deployment_invalid' });
         expect(stageContent).not.toHaveBeenCalled();
     });
@@ -349,7 +358,7 @@ describe('own-server installed host acquisition', () => {
                 canonicalServerUrl: fixture.serverHttpBaseUrl, revision: 1,
                 endpoints: [{ kind: 'https', url: fixture.serverHttpBaseUrl }] }),
         };
-        vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...settings, servers: { [fixture.profileId]: profile } });
+        vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ ...settings, servers: { [fixture.profileId]: profile } });
         let prepared: Awaited<ReturnType<typeof fixture.prepare>> | undefined;
         let mounted: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
         let root: string | undefined;
@@ -893,7 +902,7 @@ describe('own-server installed host acquisition', () => {
                 emitWithAck(event, payload) {
                     expect(event).toBe('rpc-call');
                     expect(payload).toMatchObject({ method: 'remote:machines.services.list',
-                        params: { environmentId: 'data', machineId: 'remote', serverId: 'home' } });
+                        params: { environmentId: 'data', machineId: 'remote', serverId: homeServerIdentityId } });
                     return { ok: true, result: { kind: 'snapshot', services: [mounted.lease.registry.projectManagedServices.machineServiceRows.read(service)] } };
                 },
             }));
@@ -1169,7 +1178,8 @@ describe('own-server installed host acquisition', () => {
 
     it.each([false, true])('resolves the admitted Source checkout and borrows its owner with PR selector %s', async pullRequest => {
         const sourceRequester = physicalOwnerSourceRequester();
-        const mounted = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [] } });
+        const mounted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
         const sourceRoot = await mkdtemp(join(tmpdir(), 'happier-host-pr-source-'));
         try {
         const checkout = join(sourceRoot, 'checkout');
