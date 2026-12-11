@@ -15,7 +15,7 @@ import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountS
 import { sessionModelSelectionKey, type SessionModelPickerOptionValue } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { modelProjectionScopeKey } from './modelProjectionScopeKey';
 import { useProviderModelQueryRetention } from './useProviderModelQueryRetention';
-import { beginProviderModelProjectionRead, getProviderModelProjectionSnapshot, subscribeProviderModelProjectionSnapshot, type ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
+import { beginProviderModelProjectionRead, getProviderCatalogSnapshot, getProviderModelProjectionSnapshot, subscribeProviderModelProjectionSnapshot, type ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
 import {
     captureActiveServerAccountScopeLifetime,
@@ -150,7 +150,7 @@ export function useProviderModelProjection(input: Readonly<{
         return () => registration?.dispose();
     }, [accountLifetime]);
 
-    const refreshWithResult = React.useCallback(async (forceRefresh: boolean = true) => {
+    const startRead = React.useCallback(async (forceRefresh: boolean = true) => {
         if (!activeRef.current) return null;
         const requestGeneration = ++generation.current;
         if (!input.enabled || !input.agentTargetKey) {
@@ -248,13 +248,30 @@ export function useProviderModelProjection(input: Readonly<{
         effectiveSelectionKey,
     ]);
 
+    // The newest read, with the catalog content it began after: a content-change reread it already covers joins it.
+    const latestRead = React.useRef<{ scopeKey: string; content: unknown; upstream: unknown; result: ReturnType<typeof startRead> } | null>(null);
+    const readKeyRef = React.useRef(readKey);
+    readKeyRef.current = readKey;
+    const refreshWithResult = React.useCallback((forceRefresh: boolean = true) => {
+        const result = startRead(forceRefresh);
+        latestRead.current = { scopeKey, result, upstream: readKeyRef.current.upstream,
+            content: selectCatalogContent(getProviderCatalogSnapshot(binding?.scope ?? null)) };
+        return result;
+    }, [binding, scopeKey, startRead]);
+
     const refresh = React.useCallback(async (): Promise<void> => {
         await refreshWithResult();
     }, [refreshWithResult]);
 
-    const readOnOpen = React.useCallback(async () => (await refreshWithResult(false))?.status === 'success', [refreshWithResult]);
+    const readOnOpen = React.useCallback(async () => {
+        const latest = latestRead.current;
+        const covering = latest?.scopeKey === scopeKey && latest.content === readKeyRef.current.catalogContent
+            && latest.upstream === readKeyRef.current.upstream ? latest.result : null;
+        return (await (covering ?? refreshWithResult(false)))?.status === 'success';
+    }, [refreshWithResult, scopeKey]);
     const cancelRead = React.useCallback(() => {
         generation.current += 1;
+        latestRead.current = null;
         const interrupted = pendingRead.current !== null;
         pendingRead.current?.abort();
         pendingRead.current = null;
