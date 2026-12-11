@@ -15,8 +15,19 @@ import { dispatchDesktopCaptureWindowAction } from '@/utils/platform/desktopWind
 import type { DesktopWindowActionRequest } from '@/utils/platform/desktopWindowActionBridge';
 import { useRecordingMedia } from '../recording/useRecordingMedia';
 
-// Expo asset resolution is the packaged-media boundary; playback stays at browser Audio.
-vi.mock('expo-asset', () => ({ Asset: { fromModule: (asset: string) => ({ uri: asset }) } }));
+// Platform audio output is the boundary; the real cue, library and player gate stay in the path.
+const playedAudio = vi.hoisted(() => [] as string[]);
+vi.mock('@/activity/notifications/sounds/notificationSoundAudio', async importOriginal => ({
+    ...(await importOriginal<typeof import('@/activity/notifications/sounds/notificationSoundAudio')>()),
+    playNotificationAudio: async (source: number | ArrayBuffer) => { playedAudio.push(String(source)); },
+}));
+// Bundled clips are bundler assets; each resolves to a stable stand-in module id here.
+vi.mock('@/activity/notifications/sounds/notificationSoundLibrary', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/activity/notifications/sounds/notificationSoundLibrary')>();
+    const assets = Object.fromEntries(Object.keys(actual.BUNDLED_NOTIFICATION_SOUND_ASSETS)
+        .map((id, index) => [id, () => 1000 + index])) as typeof actual.BUNDLED_NOTIFICATION_SOUND_ASSETS;
+    return { ...actual, BUNDLED_NOTIFICATION_SOUND_ASSETS: assets };
+});
 
 const events = vi.hoisted(() => ({ listeners: new Map<string, (event: { payload: unknown }) => void>() }));
 // Tauri's event SDK is the process boundary; nativeCapture/desktopHost stay real.
@@ -77,8 +88,8 @@ describe('Capture window native source and prepared export', () => {
     it('keeps exactly one start wake listener hidden, performs no idle work, and subscribes before each native replay', async () => {
         const counts = createRenderCommitCounter();
         const raster = installImageAnnotationCanvasBoundary();
-        const played: string[] = [];
-        vi.stubGlobal('Audio', class { constructor(readonly src: string) {} async play() { played.push(this.src); } });
+        const played = playedAudio;
+        played.length = 0;
         let snapshot: NativeCaptureSnapshot = { status: 'idle' };
         const calls: string[] = [];
         let completeSource: ((bytes: number[]) => void) | undefined;
@@ -354,11 +365,8 @@ describe('Capture window native source and prepared export', () => {
     });
     it.each([true, false])('plays once at open start with capture sound enabled=%s, never on mount or replay', async enabled => {
         getPersistenceStorage().set('local-settings', JSON.stringify({ screenCaptureSound: enabled }));
-        const played: string[] = [];
-        vi.stubGlobal('Audio', class {
-            constructor(readonly src: string) {}
-            async play() { played.push(this.src); }
-        });
+        const played = playedAudio;
+        played.length = 0;
         installImageAnnotationCanvasBoundary();
         let reportReady: () => void = () => {};
         const ready = new Promise<void>(resolve => { reportReady = resolve; });
@@ -383,11 +391,15 @@ describe('Capture window native source and prepared export', () => {
         await publish('first');
         await act(async () => { hook.getCurrent().onOpenStart(); });
         await hook.rerender();
-        expect(played).toHaveLength(enabled ? 1 : 0);
+        // The sound owner loads its playback chunk at the person's operation, so playback lands after the press settles.
+        await vi.waitFor(() => expect(played).toHaveLength(enabled ? 1 : 0));
         await publish('second');
         await act(async () => { hook.getCurrent().onOpenStart(); });
-        expect(played).toHaveLength(enabled ? 2 : 0);
-        if (enabled) expect(played[0]).toContain('happier_soft.wav');
+        await vi.waitFor(() => expect(played).toHaveLength(enabled ? 2 : 0));
+        if (enabled) {
+            const { BUNDLED_NOTIFICATION_SOUND_ASSETS } = await import('@/activity/notifications/sounds/notificationSoundLibrary');
+            expect(played[0]).toBe(String(BUNDLED_NOTIFICATION_SOUND_ASSETS.soft()));
+        }
         await hook.unmount();
     });
     it('projects pushed recording timing without an elapsed clock, source reads or status polling', async () => {

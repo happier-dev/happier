@@ -214,7 +214,9 @@ function presentCurrentTarget(
     const row = pickerRows.find((entry) => machineAdministrationTargetsEqual(entry.candidate.target, candidate.target));
     const homeRows = row ? pickerRows.filter((entry) => entry.serverId === row.serverId).map((entry) => entry.machine) : [];
     const machineName = row && readMachineAdministrationCandidateName(candidate) !== null && candidate.availability !== 'locked'
-        ? getMachineDisplayName(row.machine, homeRows)
+        // A lone row (a consumer reading only its selected Machine) has no peers to tell it apart, so it is named against
+        // its Home's Machine lists, exactly as the Machine list names it.
+        ? getMachineDisplayName(row.machine, homeRows.length > 1 ? homeRows : undefined)
         : undefined;
     return {
         title: presentation?.title
