@@ -31,6 +31,8 @@ export type ShareSheetAdapter<TRow extends ShareGrantRowModel = ShareGrantRowMod
     levels: Readonly<Partial<Record<ShareAccessLevel, ShareLevelPresentation>>>;
     /** The domain's sharing rules, one sentence each. */
     notes?: readonly string[];
+    /** What the rules row names ("How agents join"); the generic Details when the domain names none. */
+    helpLabel?: string;
     /** The in-app route Copy link copies; absent when the thing has no link yet. */
     linkPath?: string;
     /** The common public-link row; each domain supplies its current state and its existing editor. */
@@ -39,9 +41,23 @@ export type ShareSheetAdapter<TRow extends ShareGrantRowModel = ShareGrantRowMod
         stateLabel: string;
         onOpen?: () => void;
         renderContent?: (context: ShareSheetSectionContext) => ReactNode;
+        /**
+         * `tab`: the sheet opens on People and Link tabs, and `renderContent` is the Link tab's whole body (a
+         * full or compact sheet; an inline sheet keeps the row). Absent, the link is one disclosure row in the roster.
+         */
+        placement?: 'row' | 'tab';
+        /** With `tab`: a short state the Link tab carries at a glance (On), absent when there is nothing to say. */
+        tabDetail?: string;
     }>;
+    /**
+     * What the people with access get, one short fact each, closing the People tab of a tabbed sheet in place of
+     * the leading description. The adapter derives each fact from its own owner; the sheet only draws them.
+     */
+    summary?: readonly Readonly<{ icon: 'users' | 'info' | 'link'; text: string }>[];
     /** Hands the person a copy instead of access. */
     sendCopy?: () => void;
+    /** Opens the owner's public Store publication review. */
+    publishToStore?: Readonly<{ label: string; onOpen: () => void; /** The row's consequence line in a tabbed sheet. */ description?: string }>;
     /** Extra subtitle words for a principal (for example "Responsible"). */
     principalTags?: (principal: SharePrincipalPresentation, row?: TRow) => readonly string[];
     /** Whether the row's level is locked by a policy the person can't change here. */

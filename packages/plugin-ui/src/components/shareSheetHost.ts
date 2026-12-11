@@ -5,7 +5,7 @@ import type { HappierShareSheetButtonProps } from '../presentation/sharing/Share
 import type { SharePrincipalPresentation } from './shareGrantModels.js';
 import type { SelectionListStep, SelectionListPagination, SelectionListHeightBehavior } from './shareSelectionListTypes.js';
 
-export type ShareSheetTextKey = 'common.add' | 'common.details' | 'common.done' | 'common.error' | 'common.loading' | 'common.noMatches' | 'common.retry' | 'friends.findFriends' | 'session.sharing.publicLink' | 'shareSheet.addPlaceholder' | 'shareSheet.allLoaded' | 'shareSheet.browseAll' | 'shareSheet.browseGroups' | 'shareSheet.browsePeople' | 'shareSheet.browseTeams' | 'shareSheet.cantAdd' | 'shareSheet.copyLink' | 'shareSheet.copyLinkFailed' | 'shareSheet.group' | 'shareSheet.linkCopied' | 'shareSheet.membersOnlyLink' | 'shareSheet.noConnectedPeople' | 'shareSheet.owner' | 'shareSheet.remove' | 'shareSheet.sendCopy' | 'shareSheet.team' | 'shareSheet.whoHasAccess' | 'shareSheet.whoHasAccessStale';
+export type ShareSheetTextKey = 'common.add' | 'common.details' | 'common.done' | 'common.error' | 'common.loading' | 'common.noMatches' | 'common.retry' | 'friends.findFriends' | 'session.sharing.publicLink' | 'shareSheet.addPlaceholder' | 'shareSheet.allLoaded' | 'shareSheet.browseAll' | 'shareSheet.browseGroups' | 'shareSheet.browsePeople' | 'shareSheet.browseTeams' | 'shareSheet.cantAdd' | 'shareSheet.copyLink' | 'shareSheet.copyLinkFailed' | 'shareSheet.group' | 'shareSheet.linkCopied' | 'shareSheet.membersOnlyLink' | 'shareSheet.noConnectedPeople' | 'shareSheet.owner' | 'shareSheet.remove' | 'shareSheet.sendCopy' | 'shareSheet.tabs.link' | 'shareSheet.tabs.people' | 'shareSheet.team' | 'shareSheet.whoHasAccess' | 'shareSheet.whoHasAccessStale';
 export type ShareSheetListRequest = Readonly<{
     rootStep: SelectionListStep; syncActiveStep?: SelectionListStep;
     onActiveStepChange(step: SelectionListStep): void;
@@ -30,6 +30,13 @@ export type ShareSheetHost = Readonly<{
     Description: React.ComponentType<Readonly<{ children: React.ReactNode }>>;
     /** The public link's state beside its row; `opens`: the row leads to its own page, so it ends in a chevron. */
     PublicLinkState: React.ComponentType<Readonly<{ stateLabel: string; opens?: boolean }>>;
+    /** The sheet's People and Link switch (a tabbed sheet): the host's segmented tab bar. */
+    Tabs: React.ComponentType<Readonly<{
+        tabs: readonly Readonly<{ key: string; label: string; testID: string; /** A short state after the name, announced with it. */ detail?: string }>[];
+        value: string; onChange(key: string): void; accessibilityLabel: string;
+    }>>;
+    /** A row that opens another surface (Publish to Store), with its glyph, consequence line and chevron. */
+    NavigationRow: React.ComponentType<Readonly<{ title: string; subtitle?: string; icon: 'store'; testID: string; onPress(): void }>>;
     Button: React.ComponentType<HappierShareSheetButtonProps & Readonly<{ loading?: boolean }>>;
     List: React.ComponentType<ShareSheetListRequest>;
     ConnectedPeoplePrompt: React.ComponentType<Readonly<{ testID: string; title: string; actionLabel: string }>>;

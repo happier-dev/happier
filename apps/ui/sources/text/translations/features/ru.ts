@@ -18038,6 +18038,7 @@ const shareSheetTranslations = { ru: {
         suggestions: ({ kind }: Readonly<{ kind: string }>) => `Предложения: ${kind}`,
         profileAgentsMore: ({ count }: Readonly<{ count: number }>) => `ещё ${count}`,
         whoHasAccess: 'У кого есть доступ',
+        tabs: { people: 'Люди', link: 'Ссылка' },
         whoHasAccessStale: 'У кого есть доступ · может быть неактуально',
         owner: 'Владелец',
         you: 'Вы',
@@ -18136,6 +18137,9 @@ const shareSheetTranslations = { ru: {
         documents: {
             title: 'Общий доступ',
             shareTitle: ({ name }) => `Поделиться: ${name}`,
+            footnote: 'Изменения применяются сразу.',
+            publishDescription: 'Публичная копия, которую любой может найти, использовать и переработать',
+            audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'человек' : 'человек'}`; const tl = `${teams} ${teams === 1 ? 'команда' : 'команды'}`; if (teams === 0 && people <= 1) return 'Открыть можете только вы.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `Открыть могут: ${pl} и ${tl}.` : `Открыть могут: ${only}.`; },
             shareMenu: "Поделиться…",
             levels: { canUse: 'Может использовать', canRead: 'Может читать', canEdit: 'Может редактировать', admin: 'Управление' },
             help: {

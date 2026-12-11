@@ -17875,6 +17875,7 @@ const shareSheetTranslations = { 'zh-Hans': {
         suggestions: ({ kind }: Readonly<{ kind: string }>) => `建议：${kind}`,
         profileAgentsMore: ({ count }: Readonly<{ count: number }>) => `另有 ${count} 个`,
         whoHasAccess: '谁有访问权限',
+        tabs: { people: '成员', link: '链接' },
         whoHasAccessStale: '谁有访问权限 · 可能不是最新',
         owner: '所有者',
         you: '你',
@@ -17973,6 +17974,9 @@ const shareSheetTranslations = { 'zh-Hans': {
         documents: {
             title: '共享',
             shareTitle: ({ name }) => `共享 ${name}`,
+            footnote: '更改即时生效。',
+            publishDescription: '任何人都能找到、使用和改编的公开副本',
+            audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? '人' : '人'}`; const tl = `${teams} ${teams === 1 ? '个团队' : '个团队'}`; if (teams === 0 && people <= 1) return '只有你能打开。'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl}和${tl}可以打开。` : `${only}可以打开。`; },
             shareMenu: "共享…",
             levels: { canUse: '可使用', canRead: '可查看', canEdit: '可编辑', admin: '管理' },
             help: {

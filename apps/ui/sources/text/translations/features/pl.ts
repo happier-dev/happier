@@ -18027,6 +18027,7 @@ const shareSheetTranslations = { pl: {
         suggestions: ({ kind }: Readonly<{ kind: string }>) => `Sugestie: ${kind}`,
         profileAgentsMore: ({ count }: Readonly<{ count: number }>) => `+${count} więcej`,
         whoHasAccess: 'Kto ma dostęp',
+        tabs: { people: 'Osoby', link: 'Link' },
         whoHasAccessStale: 'Kto ma dostęp · może być nieaktualne',
         owner: 'Właściciel',
         you: 'Ty',
@@ -18125,6 +18126,9 @@ const shareSheetTranslations = { pl: {
         documents: {
             title: 'Udostępnianie',
             shareTitle: ({ name }) => `Udostępnij: ${name}`,
+            footnote: 'Zmiany działają od razu.',
+            publishDescription: 'Publiczna kopia, którą każdy może znaleźć, użyć i przerobić',
+            audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'osoba' : 'osoby'}`; const tl = `${teams} ${teams === 1 ? 'zespół' : 'zespoły'}`; if (teams === 0 && people <= 1) return 'Tylko ty możesz to otworzyć.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl} i ${tl} mogą to otworzyć.` : `${only} mogą to otworzyć.`; },
             shareMenu: "Udostępnij…",
             levels: { canUse: 'Może używać', canRead: 'Może czytać', canEdit: 'Może edytować', admin: 'Zarządzanie' },
             help: {

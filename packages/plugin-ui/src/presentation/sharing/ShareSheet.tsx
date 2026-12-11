@@ -6,6 +6,7 @@ import { HappierPressable } from '../interaction/Pressable.js';
 import { resolveHappierButtonChrome, useHappierButtonMaterial } from '../interaction/buttonChrome.js';
 import { useOptionalHappierUiTheme } from '../../environment/context.js';
 import { HappierText } from '../text/Text.js';
+import { HAPPIER_TYPE_SCALE } from '../text/typeScale.js';
 import { useHappierShareHost, type HappierShareAction, type HappierShareHost } from './ShareGrantRow.js';
 
 export type HappierShareSheetButtonProps = HappierShareAction & Readonly<{
@@ -66,6 +67,26 @@ export function HappierShareSheet(props: HappierShareSheetProps) {
   </View>;
 }
 
+export type HappierShareSummaryProps = Readonly<{
+  /** One short fact each, already worded by the sharing domain. */
+  facts: readonly Readonly<{ text: string; icon?: ReactNode }>[];
+  host?: HappierShareHost;
+  testID?: string;
+}>;
+
+/** What the people with access get: a quiet block of facts closing a tabbed sheet's People pane (lab `ss-sum`). */
+export function HappierShareSummary(props: HappierShareSummaryProps) {
+  const host = useHappierShareHost(props.host);
+  const { Text } = host;
+  if (!props.facts.length) return null;
+  return <View testID={props.testID} style={[styles.summary, { backgroundColor: host.noteColor }]}>
+    {props.facts.map((fact, index) => <View key={index} style={styles.summaryFact}>
+      {fact.icon ? <View style={styles.summaryGlyph}>{fact.icon}</View> : null}
+      <View style={{ flex: 1, minWidth: 0 }}><Text tone="secondary" variant="meta">{fact.text}</Text></View>
+    </View>)}
+  </View>;
+}
+
 export type HappierShareHelpProps = Readonly<{
   levels: readonly Readonly<{ label: string; text: string }>[];
   note?: string;
@@ -104,6 +125,12 @@ const styles = StyleSheet.create({
   phoneHandoffs: { alignSelf: 'stretch', justifyContent: 'space-between', flexWrap: 'nowrap' },
   // Hand-offs keep their own width on a phone, so a longer label stays on one line beside a short one.
   phoneAction: { flexShrink: 1, minWidth: 0 }, phoneDone: { alignSelf: 'stretch' },
+  summary: { marginHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx, marginTop: HAPPIER_PAGE_METRICS.groupHeadingGapPx,
+    marginBottom: HAPPIER_PAGE_METRICS.groupSeparatorGapPx, paddingHorizontal: HAPPIER_PAGE_METRICS.groupSeparatorGapPx,
+    paddingVertical: HAPPIER_PAGE_METRICS.groupHeadingGapPx, borderRadius: HAPPIER_PAGE_METRICS.sheetRadiusPx, gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx },
+  summaryFact: { flexDirection: 'row', alignItems: 'flex-start', gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx },
+  // The glyph sits on the fact's first line (a 16 pt meta line).
+  summaryGlyph: { height: HAPPIER_TYPE_SCALE.meta.lineHeight, justifyContent: 'center' },
   help: { paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx, paddingVertical: HAPPIER_PAGE_METRICS.groupSeparatorGapPx,
     gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx },
   levels: { flexDirection: 'column' },

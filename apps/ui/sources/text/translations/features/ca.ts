@@ -18013,6 +18013,7 @@ const shareSheetTranslations = { ca: {
         suggestions: ({ kind }: Readonly<{ kind: string }>) => `Suggeriments: ${kind}`,
         profileAgentsMore: ({ count }: Readonly<{ count: number }>) => `+${count} més`,
         whoHasAccess: 'Qui hi té accés',
+        tabs: { people: 'Persones', link: 'Enllaç' },
         whoHasAccessStale: 'Qui hi té accés · pot estar desactualitzat',
         owner: 'Propietari',
         you: 'Tu',
@@ -18111,6 +18112,9 @@ const shareSheetTranslations = { ca: {
         documents: {
             title: 'Compartició',
             shareTitle: ({ name }) => `Comparteix ${name}`,
+            footnote: 'Els canvis s’apliquen a mesura que els fas.',
+            publishDescription: 'Una còpia pública que tothom pot trobar, fer servir i remesclar',
+            audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'persona' : 'persones'}`; const tl = `${teams} ${teams === 1 ? 'equip' : 'equips'}`; if (teams === 0 && people <= 1) return 'Només tu ho pots obrir.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl} i ${tl} ho poden obrir.` : `${only} ho poden obrir.`; },
             shareMenu: "Comparteix…",
             levels: { canUse: 'Pot fer servir', canRead: 'Pot llegir', canEdit: 'Pot editar', admin: 'Administrar' },
             help: {

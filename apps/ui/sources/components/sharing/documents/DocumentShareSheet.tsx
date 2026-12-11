@@ -55,6 +55,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         [canPublishToStore, props.artifactId, props.kind, props.scope.accountId, props.scope.serverId]);
     const publishToStore = canPublishToStore ? {
             label: t('capabilities.store.community.publish.entry'),
+            description: t('shareSheet.documents.publishDescription'),
             onOpen: async () => {
                 if (freezeRequest.current) return;
                 const request = new AbortController();
@@ -138,10 +139,24 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         readOnly: !controller.loading && !controller.issue && !controller.model.editable,
         retryContent: controller.retryContent,
     });
+    // Who can open it: the owner and every direct grant, people and Teams (a Team group counts with the Teams).
+    const teamGrants = controller.model.grants.filter(row => row.principal.ref.kind !== 'account').length;
+    const audienceFact = t('shareSheet.documents.audience', {
+        people: (controller.model.owner ? 1 : 0) + controller.model.grants.length - teamGrants, teams: teamGrants });
     const adapter = {
         ...baseAdapter,
         ...(publishToStore ? { publishToStore } : {}),
+        // A sheet with a link to manage opens on People and Link tabs; grants apply as they are made.
+        ...(canManagePublicLink ? {
+            footnote: t('shareSheet.documents.footnote'),
+            summary: [
+                ...(props.description ? [{ icon: 'info' as const, text: props.description }] : []),
+                ...(controller.loading || controller.issue ? [] : [{ icon: 'users' as const, text: audienceFact }]),
+            ],
+        } : {}),
         ...(canManagePublicLink ? { publicLink: {
+            placement: 'tab' as const,
+            ...(publicLink.loaded && !publicLink.error && publicLink.publication ? { tabDetail: t('common.on') } : {}),
             ...(audience === 'signed_in' ? { label: t('botTemplates.signedInLink') } : {}),
             stateLabel: publicLinkState,
             renderContent: (context: Parameters<NonNullable<typeof baseAdapter.sections>>[0]) => audience === 'signed_in'

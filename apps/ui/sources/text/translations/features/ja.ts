@@ -17935,6 +17935,7 @@ const shareSheetTranslations = { ja: {
         suggestions: ({ kind }: Readonly<{ kind: string }>) => `候補: ${kind}`,
         profileAgentsMore: ({ count }: Readonly<{ count: number }>) => `ほか${count}件`,
         whoHasAccess: 'アクセスできるユーザー',
+        tabs: { people: 'ユーザー', link: 'リンク' },
         whoHasAccessStale: 'アクセスできるユーザー · 最新でない可能性があります',
         owner: 'オーナー',
         you: 'あなた',
@@ -18033,6 +18034,9 @@ const shareSheetTranslations = { ja: {
         documents: {
             title: '共有',
             shareTitle: ({ name }) => `${name} を共有`,
+            footnote: '変更はすぐに反映されます。',
+            publishDescription: '誰でも見つけて使い、リミックスできる公開コピー',
+            audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? '人' : '人'}`; const tl = `${teams} ${teams === 1 ? 'チーム' : 'チーム'}`; if (teams === 0 && people <= 1) return 'あなただけが開けます。'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl}と${tl}が開けます。` : `${only}が開けます。`; },
             shareMenu: "共有…",
             levels: { canUse: '使用可', canRead: '閲覧可', canEdit: '編集可', admin: '管理' },
             help: {

@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { HappierShareSheet } from '../presentation/sharing/ShareSheet.js';
+import { ScrollView, View } from 'react-native';
+import { HappierShareSheet, HappierShareSummary } from '../presentation/sharing/ShareSheet.js';
 import { buildShareSheetSelectionStep, ShareHelp, shareSheetStepId } from './buildShareSheetSelectionStep.js';
 import { useShareSheetHost } from './useShareSheetHost.js';
 import type { ShareSheetHost } from './shareSheetHost.js';
@@ -84,43 +85,86 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
         },
     } : undefined;
     const idPrefix = testID === `${adapter.namespace}-editor` ? '' : `${testID}:`;
-    const input = { host, model, actions, adapter, presentation, onExpand: setExpanded, expandedKey: expanded, idPrefix, revealSuggestions,
+    // A tabbed sheet (People | Link): the link editor is the Link tab's body, the summary closes People and Publish to
+    // Store is one row under both. Both panes stay mounted once opened, so a half-made link survives a look at People.
+    const linkTab = presentation !== 'inline' && adapter.publicLink?.placement === 'tab' && adapter.publicLink.renderContent
+        ? adapter.publicLink.renderContent : null;
+    const [tab, setTab] = React.useState<'people' | 'link'>('people');
+    const [linkOpened, setLinkOpened] = React.useState(false);
+    const rosterAdapter = React.useMemo(() => linkTab ? { ...adapter, publicLink: undefined, publishToStore: undefined, description: undefined }
+        : adapter, [adapter, linkTab]);
+    const input = { host, model, actions, adapter: rosterAdapter, presentation, onExpand: setExpanded, expandedKey: expanded, idPrefix, revealSuggestions,
         ...(copyLink ? { copyLink } : {}) };
     const rootStep = buildShareSheetSelectionStep(input);
     const source = directoryKind && model.directory.sections.find((section) => section.kind === directoryKind);
     const activeStep = directoryKind ? buildShareSheetSelectionStep({ ...input, directoryKind }) : null;
+    const done = onRequestClose ? { testID: `${idPrefix}${adapter.namespace}-done`, label: host.text('common.done'), onPress: onRequestClose } : undefined;
+    const sectionContext = { idPrefix, editable: model.editable, onExpand: setExpanded, revealSuggestions };
+    const list = <host.List rootStep={rootStep} syncActiveStep={activeStep ?? undefined}
+        onActiveStepChange={(step) => {
+            setDirectoryKind(model.directory.sections.find((section) => step.id === shareSheetStepId(adapter.namespace, section.kind))?.kind);
+        }}
+        inputValue={model.directory.query} onChangeInputValue={actions.setQuery}
+        onInputFocus={() => setAddingStarted(true)}
+        selectedOptionId={expanded} onSelect={noop} onRequestClose={onRequestClose ?? noop}
+        optionsHostInlineControls
+        selectionMark="none"
+        listAccessibilityLabel={adapter.title} testID={`${testID}:list`}
+        inputTestID={idPrefix ? `${testID}:${adapter.namespace}-search` : `${adapter.namespace}-search`}
+        autoFocusInputOnWeb={presentation === 'compact'} autoFocusInputOnNative={false}
+        surface={presentation === 'inline' ? 'none' : undefined}
+        bodyFooter={presentation === 'inline' && !directoryKind ? <ShareHelp host={host} adapter={adapter} testID={`${idPrefix}${adapter.namespace}-help`} /> : undefined}
+        fillAvailableSpace={presentation === 'full'}
+        {...(props.maxHeight === undefined ? { heightBehavior: presentation === 'full' ? 'content' as const : 'stabilizedContentHeight' as const }
+            : { maxHeight: props.maxHeight, heightBehavior: 'fixedToMaxHeight' as const })}
+        pagination={source ? { hasMore: source.hasMore, loadingMore: source.loadingMore, requestKey: source.cursor,
+            error: source.error?.message, onEndReached: () => actions.loadMore(source.kind),
+            ...(source.error?.retryable === false ? {} : { onRetry: () => actions.retryDirectory(source.kind) }),
+            loadingLabel: host.text('common.loading'), moreLabel: host.text('shareSheet.browseAll'), retryLabel: host.text('common.retry'),
+            endReachedLabel: source.candidates.length === 0 ? '' : host.text('shareSheet.allLoaded') } : undefined} />;
+    const handoffs = [
+        ...(copyLink ? [{ testID: `${idPrefix}${adapter.namespace}-copy-link`, label: host.text(copyLink.copied ? 'shareSheet.linkCopied' : 'shareSheet.copyLink'),
+            leading: <host.Icon name="link" />, onPress: copyLink.onCopy }] : []),
+        ...(adapter.sendCopy ? [{ testID: `${idPrefix}${adapter.namespace}-send-copy`, label: host.text('shareSheet.sendCopy'),
+            leading: <host.Icon name="copy" />, onPress: adapter.sendCopy }] : []),
+        ...(adapter.publishToStore ? [{ testID: `${idPrefix}${adapter.namespace}-publish-to-store`,
+            label: adapter.publishToStore.label, onPress: adapter.publishToStore.onOpen }] : []),
+    ];
+    const publish = linkTab ? adapter.publishToStore : undefined;
+    // A full sheet's pane takes the room the list would; a popover's pane is as tall as what it holds.
+    const paneShown = presentation === 'full' ? PANE_FILL : PANE_FIT;
     return <HappierShareSheet testID={testID} presentation={presentation} phone={phone} host={presentationHost} Button={host.Button}
-        handoffs={[
-            ...(copyLink ? [{ testID: `${idPrefix}${adapter.namespace}-copy-link`, label: host.text(copyLink.copied ? 'shareSheet.linkCopied' : 'shareSheet.copyLink'),
-                leading: <host.Icon name="link" />, onPress: copyLink.onCopy }] : []),
-            ...(adapter.sendCopy ? [{ testID: `${idPrefix}${adapter.namespace}-send-copy`, label: host.text('shareSheet.sendCopy'),
-                leading: <host.Icon name="copy" />, onPress: adapter.sendCopy }] : []),
-        ]}
+        handoffs={linkTab ? handoffs.filter(action => action.testID !== `${idPrefix}${adapter.namespace}-publish-to-store`) : handoffs}
         note={presentation === 'full' ? adapter.footnote : undefined}
-        primary={props.primaryAction}
-        done={onRequestClose ? { testID: `${idPrefix}${adapter.namespace}-done`, label: host.text('common.done'), onPress: onRequestClose } : undefined}>
-        {adapter.description ? <host.Description>{adapter.description}</host.Description> : null}
-        <host.List rootStep={rootStep} syncActiveStep={activeStep ?? undefined}
-            onActiveStepChange={(step) => {
-                setDirectoryKind(model.directory.sections.find((section) => step.id === shareSheetStepId(adapter.namespace, section.kind))?.kind);
-            }}
-            inputValue={model.directory.query} onChangeInputValue={actions.setQuery}
-            onInputFocus={() => setAddingStarted(true)}
-            selectedOptionId={expanded} onSelect={noop} onRequestClose={onRequestClose ?? noop}
-            optionsHostInlineControls
-            selectionMark="none"
-            listAccessibilityLabel={adapter.title} testID={`${testID}:list`}
-            inputTestID={idPrefix ? `${testID}:${adapter.namespace}-search` : `${adapter.namespace}-search`}
-            autoFocusInputOnWeb={presentation === 'compact'} autoFocusInputOnNative={false}
-            surface={presentation === 'inline' ? 'none' : undefined}
-            bodyFooter={presentation === 'inline' && !directoryKind ? <ShareHelp host={host} adapter={adapter} testID={`${idPrefix}${adapter.namespace}-help`} /> : undefined}
-            fillAvailableSpace={presentation === 'full'}
-            {...(props.maxHeight === undefined ? { heightBehavior: presentation === 'full' ? 'content' as const : 'stabilizedContentHeight' as const }
-                : { maxHeight: props.maxHeight, heightBehavior: 'fixedToMaxHeight' as const })}
-            pagination={source ? { hasMore: source.hasMore, loadingMore: source.loadingMore, requestKey: source.cursor,
-                error: source.error?.message, onEndReached: () => actions.loadMore(source.kind),
-                ...(source.error?.retryable === false ? {} : { onRetry: () => actions.retryDirectory(source.kind) }),
-                loadingLabel: host.text('common.loading'), moreLabel: host.text('shareSheet.browseAll'), retryLabel: host.text('common.retry'),
-                endReachedLabel: source.candidates.length === 0 ? '' : host.text('shareSheet.allLoaded') } : undefined} />
+        // A tabbed sheet applies each change as it is made, so finishing is its one primary.
+        primary={props.primaryAction ?? (linkTab ? done : undefined)}
+        done={linkTab && !props.primaryAction ? undefined : done}>
+        {linkTab ? <host.Tabs accessibilityLabel={adapter.title} value={tab}
+            tabs={[{ key: 'people', label: host.text('shareSheet.tabs.people'), testID: `${idPrefix}${adapter.namespace}-tab:people` },
+                // The Link tab keeps the link row's id, so every entry that opened the link still opens it.
+                { key: 'link', label: host.text('shareSheet.tabs.link'), testID: `${idPrefix}${adapter.namespace}-public-link`,
+                    ...(adapter.publicLink?.tabDetail ? { detail: adapter.publicLink.tabDetail } : {}) }]}
+            onChange={(key) => {
+                if (key === 'link') setLinkOpened(true);
+                setTab(key === 'link' ? 'link' : 'people');
+            }} /> : adapter.description ? <host.Description>{adapter.description}</host.Description> : null}
+        {linkTab ? <>
+            <View style={tab === 'people' ? paneShown : PANE_HIDDEN} testID={`${idPrefix}${adapter.namespace}-pane:people`}>
+                {list}
+                {!directoryKind && adapter.summary?.length ? <HappierShareSummary host={presentationHost}
+                    testID={`${idPrefix}${adapter.namespace}-summary`}
+                    facts={adapter.summary.map(fact => ({ text: fact.text, icon: <host.Icon name={fact.icon} /> }))} /> : null}
+            </View>
+            {linkOpened || tab === 'link' ? <ScrollView style={tab === 'link' ? paneShown : PANE_HIDDEN}
+                testID={`${idPrefix}${adapter.namespace}-pane:link`} keyboardShouldPersistTaps="handled">
+                {linkTab(sectionContext)}
+            </ScrollView> : null}
+            {publish ? <host.NavigationRow icon="store" title={publish.label} subtitle={publish.description}
+                testID={`${idPrefix}${adapter.namespace}-publish-to-store`} onPress={publish.onOpen} /> : null}
+        </> : list}
     </HappierShareSheet>;
 }
+
+const PANE_FILL = { flex: 1, minHeight: 0 } as const;
+const PANE_FIT = { flexShrink: 1, minHeight: 0 } as const;
+const PANE_HIDDEN = { display: 'none' } as const;

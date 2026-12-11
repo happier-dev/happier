@@ -1647,15 +1647,14 @@ describe('DocumentShareSheet', () => {
         expect(host.publicRequests).toEqual([]);
     });
 
-    it('offers the owner a public-link row inside the existing share sheet', async () => {
+    it('offers the owner link creation in the existing share sheet', async () => {
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         await settle();
 
-        expect(screen.findByTestId('document-share-public-link')?.props.accessibilityLabel).toContain('Off');
         expect(host.publicRequests).toEqual([{ method: 'GET' }]);
         await screen.pressByTestIdAsync('document-share-public-link');
         await settle();
-        expect(screen.findByTestId('document-share-public-link-controls')).not.toBeNull();
+        expect(screen.findByTestId('session-public-link-create')).not.toBeNull();
     });
 
     it('shows an existing public link as on before the owner opens its controls', async () => {
@@ -1666,6 +1665,27 @@ describe('DocumentShareSheet', () => {
         await settle();
         expect(screen.findByTestId('document-share-public-link')?.props.accessibilityLabel).toContain('On');
         expect(screen.findByTestId('document-share-public-link-controls')).toBeNull();
+    });
+
+    it('opens on People with who can open it, and keeps the link controls on the Link tab', async () => {
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        await settle();
+
+        expect(screen.findByTestId('document-share-tab:people')).not.toBeNull();
+        expect(screen.findByTestId('document-share-grant-account:ana')).not.toBeNull();
+        expect(screen.findByTestId('document-share-summary')).not.toBeNull();
+        expect(screen.findByTestId('document-share-pane:link')).toBeNull();
+        expect(screen.findByTestId('session-public-link-create')).toBeNull();
+
+        await screen.pressByTestIdAsync('document-share-public-link');
+        await settle();
+        expect(screen.findByTestId('session-public-link-create')).not.toBeNull();
+
+        await screen.pressByTestIdAsync('document-share-tab:people');
+        await settle();
+        expect(screen.findByTestId('document-share-grant-account:ana')).not.toBeNull();
+        // The Link pane stays mounted while People shows, so its state survives the switch.
+        expect(screen.findByTestId('document-share-pane:link')).not.toBeNull();
     });
 
     // The Home's public-share routes answer codes outside the Artifact access producer set; only the
@@ -1823,7 +1843,6 @@ describe('DocumentShareSheet', () => {
         expect(screen.findByTestId('session-public-link-options')).toBeNull();
         expect(screen.findByTestId('session-public-link-options-create')).toBeNull();
         expect(screen.findByTestId('session-public-link-create')).toBeNull();
-        expect(screen.findByTestId('document-share-public-link')?.props.accessibilityLabel).toContain('Off');
         expect(host.publicShare).toBeNull();
         expect(modal.alert).not.toHaveBeenCalled();
         expect(screen.getTextContent()).toContain(t('session.collaboration.pane.linkUnavailable'));
@@ -1898,8 +1917,8 @@ describe('DocumentShareSheet', () => {
         expect(confirmAction).not.toHaveBeenCalled();
         await waitForHomeGovernance(() => expect(host.publicShare).toBeNull());
         await settle();
-        expect(screen.findByTestId('document-share-public-link')?.props.accessibilityLabel).toContain('Off');
         expect(screen.findByTestId('session-public-link-url')).toBeNull();
+        expect(screen.findByTestId('session-public-link-create')).not.toBeNull();
         expect(host.publicRequests.some(request => request.method === 'DELETE')).toBe(true);
     });
 
@@ -1974,8 +1993,9 @@ describe('DocumentShareSheet', () => {
         host.binaryHtml = true;
         host.blobUnavailable = true;
         const screen = await renderScreen(<DocumentShareSheet artifactId="visual" kind="html" />);
-        await vi.waitFor(() => expect(screen.findByTestId('document-share-public-link')?.props.accessibilityLabel).toContain(t('common.error')));
+        await settle();
         await screen.pressByTestIdAsync('document-share-public-link');
+        await vi.waitFor(() => expect(screen.findByTestId('session-public-link-retry')).not.toBeNull());
         expect(screen.findByTestId('session-public-link-create')).toBeNull();
         expect(host.publicRequests.some(request => request.method === 'POST')).toBe(false);
         expect(host.documentUpdates).toEqual([]);

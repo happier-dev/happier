@@ -6,6 +6,7 @@ export type ShareSheetTranslations = Readonly<{
     profileAgentsMore: (params: Readonly<{ count: number }>) => string;
     whoHasAccess: string;
     whoHasAccessStale: string;
+    tabs: Readonly<{ people: string; link: string }>;
     owner: string;
     you: string;
     addPlaceholder: string;
@@ -95,6 +96,11 @@ export type ShareSheetTranslations = Readonly<{
     documents: Readonly<{
         title: string;
         shareTitle: (params: Readonly<{ name: string }>) => string;
+        /** The tabbed sheet's footer line: grants apply as they are made. */
+        footnote: string;
+        publishDescription: string;
+        /** Who can open it, counting the owner among the people. */
+        audience: (params: Readonly<{ people: number; teams: number }>) => string;
         shareMenu: string;
         levels: Readonly<{ canUse: string; canRead: string; canEdit: string; admin: string }>;
         help: Readonly<{
@@ -132,6 +138,7 @@ export const shareSheetTranslationsEnglish = { en: {
         suggestions: ({ kind }: Readonly<{ kind: string }>) => `Suggested ${kind}`,
         profileAgentsMore: ({ count }: Readonly<{ count: number }>) => `+${count} more`,
         whoHasAccess: 'Who has access',
+        tabs: { people: 'People', link: 'Link' },
         whoHasAccessStale: 'Who has access · may be out of date',
         owner: 'Owner',
         you: 'You',
@@ -230,6 +237,9 @@ export const shareSheetTranslationsEnglish = { en: {
         documents: {
             title: 'Sharing',
             shareTitle: ({ name }) => `Share ${name}`,
+            footnote: 'Changes apply as you make them.',
+            publishDescription: 'A public copy anyone can find, use and remix',
+            audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'person' : 'people'}`; const tl = `${teams} ${teams === 1 ? 'Team' : 'Teams'}`; if (teams === 0 && people <= 1) return 'Only you can open it.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl} and ${tl} can open it.` : `${only} can open it.`; },
             shareMenu: 'Share…',
             levels: { canUse: 'Can use', canRead: 'Can read', canEdit: 'Can edit', admin: 'Admin' },
             help: {

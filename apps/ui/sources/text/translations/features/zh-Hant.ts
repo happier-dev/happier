@@ -17895,6 +17895,7 @@ const shareSheetTranslations = { 'zh-Hant': {
         suggestions: ({ kind }: Readonly<{ kind: string }>) => `建議：${kind}`,
         profileAgentsMore: ({ count }: Readonly<{ count: number }>) => `另有 ${count} 個`,
         whoHasAccess: '誰有存取權',
+        tabs: { people: '成員', link: '連結' },
         whoHasAccessStale: '誰有存取權 · 可能不是最新',
         owner: '擁有者',
         you: '你',
@@ -17993,6 +17994,9 @@ const shareSheetTranslations = { 'zh-Hant': {
         documents: {
             title: '共享',
             shareTitle: ({ name }) => `共享 ${name}`,
+            footnote: '變更即時生效。',
+            publishDescription: '任何人都能找到、使用和改編的公開副本',
+            audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? '人' : '人'}`; const tl = `${teams} ${teams === 1 ? '個團隊' : '個團隊'}`; if (teams === 0 && people <= 1) return '只有你能開啟。'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl}和${tl}可以開啟。` : `${only}可以開啟。`; },
             shareMenu: "共享…",
             levels: { canUse: '可使用', canRead: '可檢視', canEdit: '可編輯', admin: '管理' },
             help: {

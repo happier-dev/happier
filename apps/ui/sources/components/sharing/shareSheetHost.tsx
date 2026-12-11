@@ -9,6 +9,8 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { Item } from '@/components/ui/lists/Item';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { resolvePublicShareApplicationBaseUrl } from '@/components/sessions/sharing/publicShareApplicationUrl';
@@ -19,7 +21,25 @@ import { useSharePresentationHost, useShareGrantRowPresentation, ShareSheetButto
 const styles = StyleSheet.create(theme => ({
     helpLine: { color: theme.colors.text.secondary },
     description: { color: theme.colors.text.secondary, paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s16 },
+    // The tabs sit under the sheet's title on the rows' edge, one step above the add field.
+    tabs: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s12 },
+    // The navigation row under both panes, parted from them by the sheet's hairline.
+    navigationRow: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.subtle },
 }));
+function ShareSheetTabs(props: React.ComponentProps<ShareSheetHost['Tabs']>) {
+    return <View style={styles.tabs}>
+        <SegmentedTabBar accessibilityLabel={props.accessibilityLabel} activeTabId={props.value} segmentSizing="equal"
+            tabs={props.tabs.map(tab => ({ id: tab.key, label: tab.label, testID: tab.testID, ...(tab.detail ? { count: tab.detail } : {}) }))}
+            onSelectTab={props.onChange} />
+    </View>;
+}
+function ShareSheetNavigationRow(props: React.ComponentProps<ShareSheetHost['NavigationRow']>) {
+    const { theme } = useUnistyles();
+    return <View style={styles.navigationRow}>
+        <Item testID={props.testID} title={props.title} subtitle={props.subtitle} onPress={props.onPress}
+            icon={<Icon name="storefront" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />} />
+    </View>;
+}
 function SharePrincipalVisual(props: Readonly<{ principal: SharePrincipalPresentation; testID: string; size?: number }>): React.ReactElement {
     const { principal } = props;
     const { theme } = useUnistyles();
@@ -87,6 +107,8 @@ export const SHARE_SHEET_HOST: ShareSheetHost = {
     SecondaryText: props => <Text style={styles.helpLine}>{props.children}</Text>,
     Description: props => <Text variant="body" style={styles.description}>{props.children}</Text>,
     PublicLinkState: SharePublicLinkState,
+    Tabs: ShareSheetTabs,
+    NavigationRow: ShareSheetNavigationRow,
     Button: ShareSheetButton,
     List: ShareSheetList,
     ConnectedPeoplePrompt,

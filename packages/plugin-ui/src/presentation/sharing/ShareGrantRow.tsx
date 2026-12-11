@@ -9,6 +9,8 @@ import { HappierSegmentedChoice } from '../form/SegmentedChoice.js';
 export type HappierShareTextProps = Readonly<{
   children: ReactNode;
   tone?: 'primary' | 'secondary' | 'selected' | 'strong' | 'destructive';
+  /** `meta`: a fact line's smaller step (the share summary); the row step otherwise. */
+  variant?: 'meta';
   testID?: string;
   accessibilityLiveRegion?: 'polite';
 }>;
@@ -39,8 +41,8 @@ export function useHappierShareHost(host: HappierShareHost | undefined): Happier
   return { Text: DefaultText, focusColor: theme.colors.focus, borderColor: theme.colors.divider, noteColor: theme.colors.surface };
 }
 
-function DefaultText({ tone = 'primary', ...props }: HappierShareTextProps) {
-  return <HappierText {...props} variant="label" tone={tone === 'secondary' ? 'secondary' : tone === 'selected' ? 'accent'
+function DefaultText({ tone = 'primary', variant, ...props }: HappierShareTextProps) {
+  return <HappierText {...props} variant={variant ?? 'label'} tone={tone === 'secondary' ? 'secondary' : tone === 'selected' ? 'accent'
     : tone === 'destructive' ? 'danger' : 'neutral'} style={tone === 'strong' ? { fontWeight: '600' } : undefined} />;
 }
 
