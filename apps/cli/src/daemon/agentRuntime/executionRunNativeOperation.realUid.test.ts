@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
 import { expect, it } from 'vitest';
@@ -13,7 +12,8 @@ import { createExecutionRunNativeOperationOwner, type ExecutionRunNativeOperatio
 
 it.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_REAL_UID_INTEGRATION !== '1')(
   'uses the captured member operation for Agent invocation services while retaining requester selection', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'happier-native-run-uid-'));
+    // The target UID must traverse the parent, including on runners with a private TMPDIR.
+    const root = await mkdtemp('/tmp/happier-native-run-uid-');
     await chmod(root, 0o755);
     const home = join(root, 'member');
     const executable = join(root, 'fixture-agent');
