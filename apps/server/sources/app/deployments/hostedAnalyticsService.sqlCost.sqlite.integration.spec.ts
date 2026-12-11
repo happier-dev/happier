@@ -7,7 +7,7 @@ import * as artifactStoredContent from '@/app/artifacts/artifactStoredContent';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { createHostedAnalyticsService } from './hostedAnalyticsService';
 
@@ -15,6 +15,7 @@ const serverId = `srv_${'b'.repeat(32)}`;
 const origin = 'https://analytics-cost.example.test';
 const env = {
     HAPPIER_SQL_TELEMETRY: '1',
+    HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1',
     HAPPIER_SERVER_IDENTITY_ID: serverId,
     HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: 'http://clickhouse.test:8123',
     HAPPIER_PLANS__CONFIG: JSON.stringify({
@@ -41,10 +42,10 @@ const env = {
 };
 
 describe('Hosted analytics SQL transaction and cross-replica lock cost contracts', () => {
-    let harness: LightSqliteHarness;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-analytics-cost-', initAuth: true, initFiles: false });
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'hosted-analytics-cost-', initAuth: true, env });
     });
 
     beforeEach(() => {
@@ -244,7 +245,7 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
         expect(response.body).toEqual({ ok: true, accepted: 20 });
     });
 
-    it('verifies non-legacy plain domains without re-opening Artifact blobs and meters ingest in one write transaction', async () => {
+    it('verifies plain domains and releases submitted claims without a separate transaction', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro' } });
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
             serverId,
@@ -398,13 +399,17 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
                 preflightOrmCount: warmPreflight.summary?.ormCount,
                 ingestBlobOpens,
                 ingestTxCount: warmIngest.summary?.txCount,
+                ingestClaimDeletes: warmIngest.summary?.sqlFingerprints
+                    ?.filter(statement => statement.table === 'SimpleCache' && statement.verb === 'DELETE')
+                    .reduce((count, statement) => count + statement.count, 0),
             }).toEqual({
                 preflightBlobOpens: 0,
                 preflightTxCount: 1,
                 preflightOrmCount: 2,
                 ingestBlobOpens: 0,
-                // Public admission, event claims, atomic usage and submission, then claim cleanup.
-                ingestTxCount: 4,
+                // Public admission, event claims, and atomic usage and submission.
+                ingestTxCount: 3,
+                ingestClaimDeletes: 1,
             });
         } finally {
             openSpy.mockRestore();

@@ -266,14 +266,13 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             const prepaidClaims = new Map(previousClaims.filter(({ value }) => quiescent?.has(value))
                 .map(claim => [claim.key, claim] as const));
             const unchargedKeys = claimKeys.filter(key => !prepaidClaims.has(key));
-            if (unchargedKeys.length) {
-                for (const keyChunk of portableQueryChunks({ values: unchargedKeys, bindingsPerValue: 1, fixedBindings: 2 })) {
-                    await tx.simpleCache.deleteMany({ where: { key: { in: [...keyChunk] }, value: { startsWith: preparedInsertPrefix } } });
-                }
-                for (const keyChunk of portableQueryChunks({ values: unchargedKeys, bindingsPerValue: 3, fixedBindings: 1 })) {
-                    // Keep the reservation clock across replays, including a retry in a later billing period.
-                    await tx.simpleCache.createMany({ data: keyChunk.map(key => ({ key, value: prepared, createdAt: now })) });
-                }
+            const superseded = previousClaims.filter(({ value }) => value.startsWith(preparedInsertPrefix)).map(({ key }) => key);
+            for (const keyChunk of portableQueryChunks({ values: superseded, bindingsPerValue: 1, fixedBindings: 2 })) {
+                await tx.simpleCache.deleteMany({ where: { key: { in: [...keyChunk] }, value: { startsWith: preparedInsertPrefix } } });
+            }
+            for (const keyChunk of portableQueryChunks({ values: unchargedKeys, bindingsPerValue: 3, fixedBindings: 1 })) {
+                // Keep the reservation clock across replays, including a retry in a later billing period.
+                await tx.simpleCache.createMany({ data: keyChunk.map(key => ({ key, value: prepared, createdAt: now })) });
             }
             return { prepaidClaims } as const;
         }, usageTx);
@@ -302,7 +301,8 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             return [...groups].map(([value, keys]) => ({ key: { in: keys }, value }));
         };
 
-        const cleanup = [{ key: { in: claimKeys }, value: prepared }];
+        const cleanup: ReturnType<typeof submittedClaims> = [];
+        let preparedCleanupKeys = claimKeys;
         try {
             let existing: ReadonlySet<string>;
             try {
@@ -310,9 +310,8 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             } catch {
                 return storeUnavailable;
             }
-            if (prepaidClaims.size) {
-                cleanup.push(...submittedClaims(claims.filter(claim => existing.has(claim.event.id)).map(claim => claim.key)));
-            }
+            const duplicateKeys = claims.filter(claim => existing.has(claim.event.id)).map(claim => claim.key);
+            if (prepaidClaims.size) cleanup.push(...submittedClaims(duplicateKeys));
             const fresh = claims.filter(claim => !existing.has(claim.event.id));
             if (!fresh.length) return { status: 200, body: { ok: true, accepted: 0 } };
             const delta = fresh.length;
@@ -373,6 +372,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
                 throw error;
             });
             if (charged) return charged;
+            preparedCleanupKeys = duplicateKeys;
 
             const refund = async (chargeKeys: string[]) => {
                 if (!chargeKeys.length) return;
@@ -427,23 +427,20 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
         } finally {
             try {
                 const cleanupClauses: Array<Readonly<{ keys: readonly string[]; value: string }>> = [];
-                for (const entry of cleanup) {
+                for (const entry of [...cleanup, { key: { in: preparedCleanupKeys }, value: prepared }]) {
                     for (const chunk of portableQueryChunks({ values: entry.key.in, bindingsPerValue: 1, fixedBindings: 4 })) {
                         cleanupClauses.push({ keys: chunk, value: entry.value });
                     }
                 }
-                if (cleanupClauses.length > 0) {
-                    await inTx(async (tx) => {
-                        for (const clauseBatch of portableQueryChunks({
-                            values: cleanupClauses,
-                            bindingsPerValue: (entry) => entry.keys.length + 1,
-                            fixedBindings: 2,
-                        })) {
-                            await tx.simpleCache.deleteMany({
-                                where: { OR: clauseBatch.map((entry) => ({ key: { in: [...entry.keys] }, value: entry.value })) },
-                            });
-                        }
-                    }, usageTx);
+                // Cleanup is independent for each claim and only removes the value this attempt owned.
+                for (const clauseBatch of portableQueryChunks({
+                    values: cleanupClauses,
+                    bindingsPerValue: (entry) => entry.keys.length + 1,
+                    fixedBindings: 2,
+                })) {
+                    await db.simpleCache.deleteMany({
+                        where: { OR: clauseBatch.map((entry) => ({ key: { in: [...entry.keys] }, value: entry.value })) },
+                    });
                 }
             } catch {
                 log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_inflight_release_failed' });
