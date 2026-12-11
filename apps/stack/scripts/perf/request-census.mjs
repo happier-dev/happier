@@ -17,6 +17,7 @@ import { compactRequestOriginFrame, encodeRequestOrigin, readRequestOrigin, REQU
 import { readSqlStatementFingerprints } from './justification.mjs';
 import { browserJourneyNames, browserJourneyPath, controlledIdleWindowMs, journeys, readJourneyDefinition, registeredBudgets } from './journeys/registry.mjs';
 import { bindJourneyBrowser, runBrowserJourneyStep } from './journeys/browser-steps.mjs';
+import { howYouWorkEvidenceRoute, summarizeHowYouWorkEvidenceRequest } from './journeys/usage.mjs';
 import { networkRouteClass, requestFingerprint, safeUrl, socketFrameClassification } from './analysis.mjs';
 
 // Route classes that materialize collections, including paged reads.
@@ -60,6 +61,9 @@ function summarizeProbe(probe) {
 export function summarizeCensusFlow({ flow = 'unspecified', requests = [], frames = [], probe = null, preflights = [], assets = [],
   pushWindows = [], rpcCalls = [], usableAt = null, includeRequests = false, wholeFlow = false }) {
   const routes = {}, routeClasses = {}, socket = {}, wakeKinds = {}, routeBytes = {}, socketBytes = {}, routeFields = {}, socketFields = {};
+  const usageEvidence = flow === 'usageHowYouWork' ? {
+    discovery: 0, exact: 0, transcriptSessions: 0, distinctTranscriptSessions: 0, unclassified: 0, sessionPatches: 0,
+  } : null;
   const bytes = { up: 0, httpEncoded: 0, httpDecoded: 0, preflights: preflights.length, preflightEncoded: 0,
     assets: assets.length, assetsCached: 0, assetEncoded: 0, assetDecoded: 0, wsUp: 0, wsDown: 0, wsFramesUp: 0, wsFramesDown: 0, wsDownMaxFrame: 0, wsDownFramesOver1KiB: 0,
     repeatedResponses: 0, repeatedEncoded: 0 };
@@ -70,6 +74,21 @@ export function summarizeCensusFlow({ flow = 'unspecified', requests = [], frame
   for (const request of requests) {
     const key = censusRouteKey(request.method, request.url);
     routes[key] = (routes[key] ?? 0) + 1;
+    if (usageEvidence) {
+      if (key === howYouWorkEvidenceRoute) {
+        const demand = request.usageEvidence;
+        if (demand?.kind === 'discovery') usageEvidence.discovery++;
+        else if (demand?.kind === 'exact') {
+          usageEvidence.exact++;
+          if (request.status === 200 && request.decodedBytes > 0) {
+            usageEvidence.transcriptSessions += demand.sessions;
+            usageEvidence.distinctTranscriptSessions += demand.distinctSessions;
+          }
+        } else usageEvidence.unclassified++;
+      } else if (key.startsWith('PATCH /v2/sessions/') || key.startsWith('PATCH /v1/sessions/')) {
+        usageEvidence.sessionPatches++;
+      }
+    }
     // Bytes: request body up, response wire (headers + compressed body) and decoded body down.
     if (request.fieldWeights) {
       const weights = routeFields[key] ??= {};
@@ -134,7 +153,7 @@ export function summarizeCensusFlow({ flow = 'unspecified', requests = [], frame
   }
   const repeatReadsAfterSocket = repeatedReadsAfter(requests, firstSocketEventAt);
   const { attribution, requestDetails } = summarizeRequestAttribution({ flow, requests, frames, rpcCalls, pushWindows, usableAt, includeRequests });
-  return { requests: requests.length, socketEvents, snapshotReads, routes, routeClasses, socket, wakeKinds, bytes, routeBytes, socketBytes, repeatReadsAfterSocket, attribution, ...(includeRequests ? { requestDetails } : {}), ...(Object.keys(routeFields).length ? { routeFields } : {}), ...(Object.keys(socketFields).length ? { socketFields } : {}), ...summarizeProbe(probe) };
+  return { requests: requests.length, socketEvents, snapshotReads, routes, routeClasses, socket, wakeKinds, bytes, routeBytes, socketBytes, repeatReadsAfterSocket, attribution, ...(usageEvidence ? { usageEvidence } : {}), ...(includeRequests ? { requestDetails } : {}), ...(Object.keys(routeFields).length ? { routeFields } : {}), ...(Object.keys(socketFields).length ? { socketFields } : {}), ...summarizeProbe(probe) };
 }
 
 const knownRpcMethods = new Set(Object.values(RPC_METHODS));
@@ -327,12 +346,20 @@ export function checkCensusBudgets(run, budgets) {
       continue;
     }
     if (budget.repeatReadsAfterSocket && !observed.repeatReadsAfterSocket) { notRun.push(flow); continue; }
+    if (budget.usageEvidence && observed.usageEvidence) {
+      for (const [field, expected] of Object.entries(budget.usageEvidence)) {
+        const actual = observed.usageEvidence[field];
+        if (actual !== expected) failures.push({ flow, metric: `usageEvidence:${field}`, budget: expected, observed: actual, exact: true });
+      }
+    }
+    const excludedRoutes = new Set(budget.responseByteExcludedRoutes ?? []);
+    const measuredRoutes = Object.keys(observed.routes ?? {}).filter(route => !excludedRoutes.has(route));
     const byteMetrics = Object.keys(budget.bytes ?? {});
     if (byteMetrics.some(metric => {
       const field = responseByteField(metric);
       if (!isByteCount(budget.bytes[metric])) throw new Error(`Invalid ${flow} ${metric} budget`);
-      return !isByteCount(observed.bytes?.[metric]) ||
-        Object.keys(observed.routes ?? {}).some(route => !isByteCount(observed.routeBytes?.[route]?.[field]));
+      return (!excludedRoutes.size && !isByteCount(observed.bytes?.[metric])) ||
+        measuredRoutes.some(route => !isByteCount(observed.routeBytes?.[route]?.[field]));
     })) {
       notRun.push(flow);
       continue;
@@ -350,16 +377,20 @@ export function checkCensusBudgets(run, budgets) {
     }
     for (const metric of byteMetrics) {
       const field = responseByteField(metric);
-      compare(`bytes:${metric}`, observed.bytes[metric], budget.bytes[metric]);
-      for (const route of new Set([...Object.keys(budget.routeBytes ?? {}), ...Object.keys(observed.routes ?? {})])) {
+      const actual = excludedRoutes.size
+        ? measuredRoutes.reduce((sum, route) => sum + observed.routeBytes[route][field], 0) : observed.bytes[metric];
+      compare(`bytes:${metric}`, actual, budget.bytes[metric]);
+      for (const route of new Set([...Object.keys(budget.routeBytes ?? {}), ...measuredRoutes])) {
         compare(`routeBytes:${route}:${field}`, observed.routeBytes?.[route]?.[field], budget.routeBytes?.[route]?.[field]);
       }
     }
+    if (budget.usageEvidence && !observed.usageEvidence) notRun.push(flow);
   }
   return { ok: failures.length === 0 && notRun.length === 0, failures, decreases, notRun };
 }
 
-export function formatCensusBudgetBreach({ flow, metric, observed, budget }, commitRange) {
+export function formatCensusBudgetBreach({ flow, metric, observed, budget, exact }, commitRange) {
+  if (exact) return `${commitRange ? `RED ${commitRange}` : 'SHAPE MISMATCH'} ${flow} ${metric}: ${observed} != ${budget}`;
   return commitRange
     ? `RED ${commitRange} ${flow} ${metric}: ${observed} > ${budget} (+${observed - budget})`
     : `OVER BUDGET ${flow} ${metric}: ${observed} > ${budget}`;
@@ -515,6 +546,14 @@ function recorder(cdp, serverOrigin, { shapes = false, includeRequests = false, 
       row.fingerprint = event.request.hasPostData && postData === undefined
         ? undefined : requestFingerprint(event.request, window.salt, identityHeaders);
       row.readOnly = !isPolling(url) && (readOnlyMethods.has(method) || /^(?:POST \/v2\/sessions\/read-batch|POST \/v1\/(?:machines\/read-batch|artifacts\/read))$/u.test(censusRouteKey(method, url)));
+      if (window.flow === 'usageHowYouWork' && censusRouteKey(method, url) === howYouWorkEvidenceRoute) {
+        if (postData !== undefined) row.usageEvidence = summarizeHowYouWorkEvidenceRequest(postData);
+        else if (event.request.hasPostData) {
+          window.pending.push(cdp.send('Network.getRequestPostData', { requestId: event.requestId })
+            .then(({ postData }) => { row.usageEvidence = summarizeHowYouWorkEvidenceRequest(postData); })
+            .catch(() => {}));
+        }
+      }
       if (!row.origin?.callSite && (includeRequests || (untagged++ & 15) === 0)) {
         const callSite = event.initiator?.stack?.callFrames?.map(frame =>
           compactRequestOriginFrame(`${frame.url}:${frame.lineNumber + 1}:${frame.columnNumber + 1}`)).find(Boolean);
@@ -725,9 +764,9 @@ async function runAttached(options, cdp) {
       console.error(`FAILED (${flows[flow].reason})`);
     }
   };
-  const settle = async () => {
+  const settle = async (options) => {
     rec.setPhase('settle');
-    return { quiet: await rec.quiet(quietMs, maxMs) };
+    return { quiet: await rec.quiet(quietMs, maxMs, options) };
   };
   const load = async () => {
     await cdp.send('Page.navigate', { url: appUrl });
@@ -904,7 +943,8 @@ async function runAttached(options, cdp) {
         const painted = await waitForPaint(cdp, paintMark('true', maxMs), maxMs);
         if (painted === null) throw new Error('Journey data did not reach a paint opportunity');
         const end = await evaluate(cdp, 'performance.timeOrigin') + painted;
-        return { readyMs: end - start, adeSample: { [ade.start]: start, [ade.end]: end }, ...(await settle()) };
+        const drain = flow === 'usageHowYouWork' && options.fixture === 'large-unconverted';
+        return { readyMs: end - start, adeSample: { [ade.start]: start, [ade.end]: end }, ...(await settle({ drain })) };
       });
     }
   }

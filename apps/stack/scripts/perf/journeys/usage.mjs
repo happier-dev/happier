@@ -182,16 +182,47 @@ const definitions = {
   }],
 };
 
+export const howYouWorkEvidenceRoute = 'POST /v2/usage/session-evidence';
+
+export function summarizeHowYouWorkEvidenceRequest(postData) {
+  if (typeof postData !== 'string') return;
+  try {
+    const body = JSON.parse(postData);
+    if (!Array.isArray(body?.requests) || body.requests.length !== 1) return;
+    const { query, sessionIds, candidateSessionIds } = body.requests[0];
+    if (body.readWorkFacts === true && sessionIds === undefined && candidateSessionIds === undefined) {
+      return { kind: 'discovery' };
+    }
+    if (body.readWorkFacts !== undefined || query?.includeSessionEvidence !== true || query.includeTranscriptEvidence !== true
+      || !Array.isArray(sessionIds)
+      || !sessionIds.every(id => typeof id === 'string' && id.length > 0)) return;
+    return { kind: 'exact', sessions: sessionIds.length, distinctSessions: new Set(sessionIds).size };
+  } catch {
+    // Missing or malformed data is counted as an unclassified evidence POST.
+  }
+}
+
 function howYouWorkFixtureBudgets(retained) {
-  // Cold Work discovery identifies which encrypted Sessions still need transcripts.
-  const unconverted = Object.fromEntries(Object.entries(retained).map(([fixture, budget]) => [
-    `${fixture}-unconverted`,
-    {
+  const warmShape = { discovery: 1, exact: 0, transcriptSessions: 0, distinctTranscriptSessions: 0,
+    unclassified: 0, sessionPatches: 0 };
+  const unconverted = Object.fromEntries(Object.entries(retained).map(([fixture, budget]) => {
+    const route = howYouWorkEvidenceRoute;
+    const { [route]: _retainedEvidence, ...routeBytes } = budget.routeBytes;
+    return [`${fixture}-unconverted`, {
       ...budget,
-      routes: { ...budget.routes, 'POST /v2/usage/session-evidence': 2 },
-    },
-  ]));
-  return { ...retained, ...unconverted };
+      requests: budget.requests + 1,
+      routes: { ...budget.routes, [route]: 2 },
+      routeBytes,
+      // Apply the aggregate ceiling to the measured routes. The retained route's
+      // individual encoded ceiling can already exceed that aggregate ceiling.
+      responseByteExcludedRoutes: [route],
+      // The large fixture's one-time backfill used 4,012,816 decoded B across 800
+      // encrypted transcripts and reached the chart in 18.995 s on cut 322. The
+      // chart shows loading, and the next open uses the retained byte budget.
+      ...(fixture === 'large' ? { usageEvidence: { ...warmShape, exact: 1, transcriptSessions: 800, distinctTranscriptSessions: 800 } } : {}),
+    }];
+  }));
+  return { ...retained, large: { ...retained.large, usageEvidence: warmShape }, ...unconverted };
 }
 
 // Cut 91 (466a68ba197). Each budget is the maximum across two quiet captures
@@ -1782,7 +1813,7 @@ const measuredBudgets = {
         "GET /v3/automations/runs": { encoded: 56, decoded: 29 },
         "GET /v1/discussions/attention": { encoded: 82, decoded: 55 },
         "POST /v2/usage/query-batch": { encoded: 98750, decoded: 2644061 },
-        // Cold 800-Session retained fixture: 823,311 unique ciphertext bytes plus
+        // Retained 800-Session fixture: 823,311 unique ciphertext bytes plus
         // 84,000 unique key-envelope bytes. The exact mounted demand with revisions
         // adds 165,954 bytes of selection, identity, revisions and frame lengths.
         // Allow identity transfer plus the measured 317 transfer uplift (971,021

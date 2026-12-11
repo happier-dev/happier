@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { runNodeCapture } from '../../testkit/core/run_node_capture.mjs';
-import { buildUsageJourney } from './usage.mjs';
+import { buildUsageJourney, summarizeHowYouWorkEvidenceRequest } from './usage.mjs';
 import { runBrowserJourneyStep } from './browser-steps.mjs';
 import { journeys, registeredBudgets } from './registry.mjs';
 import { checkJustifications } from '../justification.mjs';
@@ -81,6 +81,41 @@ test('the large Work budget admits the signed encrypted batch and still flags an
     { flow, metric: `routeBytes:${route}:encoded`, budget: 123_907, observed: 161_627 },
     { flow, metric: `routeBytes:${route}:decoded`, budget: 123_907, observed: 420_987 },
   ]);
+});
+
+test('large How You Work gates cold transcript reads by exact demand and keeps the retained byte cap', () => {
+  const flow = 'usageHowYouWork';
+  const route = 'POST /v2/usage/session-evidence';
+  const evidence = { method: 'POST', url: 'https://home.test/v2/usage/session-evidence', status: 200 };
+  const query = { includeSessionEvidence: true, includeTranscriptEvidence: false };
+  const sessionIds = Array.from({ length: 800 }, (_, n) => `fixture-session-${n}`);
+  const exactDemand = ids => summarizeHowYouWorkEvidenceRequest(JSON.stringify({ requests: [
+    { query: { ...query, includeTranscriptEvidence: true }, sessionIds: ids },
+  ] }));
+  const discovery = { ...evidence, encodedBytes: 150_000, decodedBytes: 582_386,
+    usageEvidence: summarizeHowYouWorkEvidenceRequest(JSON.stringify({ readWorkFacts: true, requests: [{ query }] })) };
+  const exact = { ...evidence, encodedBytes: 900_000, decodedBytes: 4_012_816,
+    usageEvidence: exactDemand(sessionIds) };
+  const check = (fixture, requests) => checkCensusBudgets({ flows: {
+    [flow]: { status: 'ok', ...summarizeCensusFlow({ flow, requests }) },
+  } }, registeredBudgets(fixture, [flow]));
+  const cold = (...requests) => check('large-unconverted', requests);
+
+  assert.deepEqual(cold(discovery, exact).failures, []);
+  assert.equal(cold(discovery, exact).ok, true);
+  assert.equal(cold(exact).ok, false);
+  assert.equal(cold(discovery, discovery).ok, false);
+  assert.equal(cold(discovery, { ...exact, usageEvidence: exactDemand([sessionIds[1], ...sessionIds.slice(1)]) }).ok, false);
+  assert.equal(cold(discovery, { ...exact, usageEvidence: undefined }).ok, false);
+  assert.equal(cold(discovery, { ...exact, status: 503 }).ok, false);
+  assert.equal(cold(discovery, { ...exact, decodedBytes: undefined }).ok, false);
+  assert.equal(cold(discovery, exact, { ...evidence, method: 'PATCH', url: 'https://home.test/v2/sessions/session1234567890' }).ok, false);
+  assert.ok(cold(discovery, exact, { method: 'GET', url: 'https://home.test/v1/features',
+    encodedBytes: 1, decodedBytes: 18_473 }).failures.some(failure => failure.metric === 'routeBytes:GET /v1/features:decoded'));
+  assert.ok(check('large', [{ ...discovery, decodedBytes: 1_073_266 }]).failures.some(failure =>
+    failure.metric === `routeBytes:${route}:decoded` && failure.budget === 1_073_265));
+  assert.equal(check('large', [discovery]).ok, true);
+  assert.equal(check('large', [exact]).ok, false);
 });
 
 const ready = (steps, elements, layout = 'plans') => runInNewContext(steps.at(-1).args[2], {
