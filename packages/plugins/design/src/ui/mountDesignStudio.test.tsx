@@ -378,10 +378,14 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
   expect(writes).toHaveLength(3);
 });
 
-it('shows unsupported markup locations and waits for confirmation before writing the rendered frame', async () => {
+it('edits a clean repo frame and confirms just one affected file in the stripped preview', async () => {
   const writes: unknown[] = [];
-  const head = repoOpen(repoWork('Safe preview', 19), '4', [
-    { code: 'unsupported_markup', file: FILE, line: 12, message: 'This element is not supported.' },
+  const work = repoWork('Safe preview', 19);
+  work.frames.checkout!.layerTree = importDesignHtml('<div data-node-id="checkout-title">Checkout</div>');
+  const other = 'frames/onboarding.html';
+  const head = repoOpen(work, '4', [
+    { code: 'unsupported_markup', frameId: FRAME, file: FILE, line: 12, message: 'This element is not supported.' },
+    { code: 'unsupported_markup', frameId: 'onboarding', file: other, line: 6, message: 'This element is not supported.' },
   ]);
   const studio = await mountStudio({ subPath: REPO_PATH, async workAction(id, value) {
     if (id === DESIGN_ACTION_IDS.read) return head;
@@ -394,9 +398,21 @@ it('shows unsupported markup locations and waits for confirmation before writing
   await act(async () => layer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true })));
   expect(layer.hasAttribute('contenteditable')).toBe(false);
   expect(writes).toHaveLength(0);
-  await act(async () => button(studio.root, 'Edit stripped preview').click());
+  const clean = studio.root.querySelector('[data-dce-placement^="checkout:"]')?.shadowRoot?.querySelector<HTMLElement>('[data-sc-layer]');
+  expect(clean).toBeDefined();
+  await act(async () => {
+    clean!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+    expect(clean!.getAttribute('contenteditable')).toBe('plaintext-only');
+    clean!.textContent = 'Clean edit';
+    clean!.dispatchEvent(new FocusEvent('blur'));
+  });
+  expect(writes[0]).toMatchObject({ ref: REPO, frameId: 'checkout', repoSaveBasis: repoBasis('4') });
+  expect(writes[0]).not.toHaveProperty('confirmUnsupportedMarkup');
+  const confirm = (file: string) => studio.root.querySelector<HTMLButtonElement>(`[aria-label="Edit stripped preview for ${file}"]`);
+  await act(async () => confirm(FILE)!.click());
   await setRepoHeadline(studio.root, 'Confirmed edit');
-  expect(writes).toEqual([expect.objectContaining({ ref: REPO, repoSaveBasis: repoBasis('4'), confirmUnsupportedMarkup: true })]);
+  expect(writes[1]).toMatchObject({ ref: REPO, frameId: FRAME, repoSaveBasis: repoBasis('5'), confirmUnsupportedMarkup: [FILE] });
+  expect(confirm(other)).not.toBeNull();
 });
 
 it('keeps the repo draft available to copy when checkout write admission refuses editing', async () => {

@@ -38,8 +38,10 @@ export type DesignRepoSaveBasis = z.infer<typeof DesignRepoSaveBasisSchema>;
 export const DesignRepoAssetDemandSchema = z.union([z.boolean(), z.literal('scene')]);
 export type DesignRepoAssetDemand = z.infer<typeof DesignRepoAssetDemandSchema>;
 
+export const DesignRepoMarkupConfirmationSchema = z.union([z.boolean(), z.array(operandPath)]);
+export type DesignRepoMarkupConfirmation = z.infer<typeof DesignRepoMarkupConfirmationSchema>;
 export const DesignRepoMarkupDiagnosticSchema = z.strictObject({
-    code: z.literal('unsupported_markup'), file: operandPath, line: z.number().int().positive(), message: z.string(),
+    code: z.literal('unsupported_markup'), file: operandPath, frameId: z.optional(designId), line: z.number().int().positive(), message: z.string(),
 });
 export type DesignRepoMarkupDiagnostic = z.infer<typeof DesignRepoMarkupDiagnosticSchema>;
 

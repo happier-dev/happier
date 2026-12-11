@@ -8,7 +8,7 @@ import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { designActionJsonSchema, designArtifactRef, openDesignWorkContent } from './designActions.js';
 import {
     decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
-    DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema,
+    DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema, DesignRepoMarkupConfirmationSchema,
     DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
     encodeDesignRepoActionMediaForEnvelope,
 } from './designRepoContracts.js';
@@ -39,7 +39,7 @@ const readInput = z.strictObject({ ref: DesignRepoRefSchema, includeAssets: Desi
     assetChunk: DesignRepoAssetChunkRequestSchema.optional() });
 const saveInput = z.strictObject({
     ...repoWorkInput, before: DesignWorkV1Schema, title: z.string().optional(), repoSaveBasis: DesignRepoSaveBasisSchema,
-    confirmUnsupportedMarkup: z.boolean().optional(),
+    confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional(),
 });
 const copyInput = z.union([
     z.strictObject({ ref: DesignRepoRefSchema, source: designArtifactRef, title: z.string().optional() }),

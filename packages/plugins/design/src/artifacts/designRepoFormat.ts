@@ -170,14 +170,14 @@ export function decodeDesignRepoFrame(entry: FrameEntry, html: Uint8Array, css?:
     const layerTree = importDesignHtml(markup.source, { repo: {
         issue(offset, message) {
             sourceLine ??= sourceLineAt(markup.source);
-            diagnostics.push({ code: 'unsupported_markup', file: entry.file, line: sourceLine(offset), message });
+            diagnostics.push({ code: 'unsupported_markup', file: entry.file, frameId: entry.id, line: sourceLine(offset), message });
         },
         frameStyles(value) { styles = value; },
     } });
     const cssPath = entry.stylesheetFile;
     const stylesheetFile = css && cssPath ? readText(cssPath, css) : undefined;
     const stylesheet = stylesheetFile && cssPath ? readDesignRepoStylesheet(stylesheetFile.source, (line, message) => {
-        diagnostics.push({ code: 'unsupported_markup', file: cssPath, line, message });
+        diagnostics.push({ code: 'unsupported_markup', file: cssPath, frameId: entry.id, line, message });
     }) : '';
     const frame: DesignFrameV1 = { frameId: entry.id, frameRevision: computeRepoFrameRevision(html, css),
         ...(entry.viewportId === undefined ? {} : { viewportId: entry.viewportId }),

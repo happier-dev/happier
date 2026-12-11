@@ -14,8 +14,8 @@ import {
     encodeDesignRepoActionMedia, fitDesignRepoActionMediaForEnvelope, resolveDesignRepoActionMedia,
     DesignRepoActionMediaSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
     DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema,
-    DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
-    type DesignRepoRef, type DesignRepoSaveBasis,
+    DesignRepoMarkupConfirmationSchema, DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
+    type DesignRepoMarkupConfirmation, type DesignRepoRef, type DesignRepoSaveBasis,
 } from './designRepoContracts.js';
 import { DesignPreferencesSchema, readOpenedDesignBreakpoints } from './designWorkBreakpoints.js';
 import { designId } from '../artifacts/designMarkup.js';
@@ -50,7 +50,7 @@ const ref = designWorkRef;
 const revision = designArtifactRevision;
 const artifactMutation = { ref: designArtifactRef, expectedRevision: revision };
 export const designWorkMutation = { ref, expectedRevision: revision.optional(), repoSaveBasis: designRepoSaveBasis.optional(),
-    confirmUnsupportedMarkup: z.boolean().optional() };
+    confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional() };
 const mutation = designWorkMutation;
 const frameAddress = { ref, frameId: designId };
 export const designCodeFrameAddress = { ...frameAddress, revision: z.optional(revision),
@@ -199,7 +199,7 @@ export function conflict(expected: z.infer<typeof revision>, actual: z.infer<typ
     });
 }
 
-type RepoMutationBasis = OpenRepoWork & Readonly<{ expectedRepoSaveBasis: DesignRepoSaveBasis; confirmUnsupportedMarkup?: boolean }>;
+type RepoMutationBasis = OpenRepoWork & Readonly<{ expectedRepoSaveBasis: DesignRepoSaveBasis; confirmUnsupportedMarkup?: DesignRepoMarkupConfirmation }>;
 type WorkMutationBasis = OpenArtifactWork | RepoMutationBasis;
 
 function encodeRepoMedia(media: DesignParameterMedia) {
@@ -211,7 +211,7 @@ async function saveRepo(context: PluginAccountActionContext, basis: RepoMutation
     const result = DesignRepoSaveResultSchema.parse(await executeRepoAction(context, ids.repoSave, basis.ref.machineId, {
         ref: basis.ref, repoSaveBasis: basis.expectedRepoSaveBasis, before: basis.work, work,
         ...(title === undefined ? {} : { title }),
-        ...(basis.confirmUnsupportedMarkup ? { confirmUnsupportedMarkup: true } : {}),
+        ...(basis.confirmUnsupportedMarkup ? { confirmUnsupportedMarkup: basis.confirmUnsupportedMarkup } : {}),
         ...(media ? { media: encodeRepoMedia(media) } : {}),
     }));
     const frames = Object.fromEntries(Object.entries(work.frames).map(([id, frame]) =>
@@ -623,9 +623,10 @@ export const designActions = {
     }),
     [ids.templateApply]: action(ids.templateApply, 'Apply Design template', DesignParameterBatchInputSchema.extend({
         ref, revision: revision.optional(), repoSaveBasis: designRepoSaveBasis.optional(), title: z.string().min(1),
+        confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional(),
         projectKey: z.optional(designId), projectSourceId: z.optional(designId),
-    }), true, async ({ ref, revision, repoSaveBasis, title, projectKey, projectSourceId, ...batch }, context) => {
-        const basis = ref.kind === 'repo' ? await readMutation(context, { ref, repoSaveBasis, expectedRevision: revision }, { includeAssets: true })
+    }), true, async ({ ref, revision, repoSaveBasis, confirmUnsupportedMarkup, title, projectKey, projectSourceId, ...batch }, context) => {
+        const basis = ref.kind === 'repo' ? await readMutation(context, { ref, repoSaveBasis, confirmUnsupportedMarkup, expectedRevision: revision }, { includeAssets: true })
             : revision ? await openDesignWorkRevision(context, ref, revision) : await openWork(context, ref);
         const { work, media } = basis;
         const results = applyDesignParameters(work, media, batch);

@@ -222,7 +222,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     ref: opened.ref,
     basis: opened.repoSaveBasis,
     diagnostics: opened.diagnostics,
-    confirmed: false,
+    confirmedFiles: new Set<string>(),
     failure: undefined as string | undefined,
     pendingEdits: new Set<DesignLayerHistoryEntry>(),
     refreshing: false,
@@ -260,8 +260,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let bgRemovalAbort: AbortController | null = null;
   const layerHistory = createDesignLayerHistory();
   const canWrite = () => !repo || !repo.failure && !repo.refreshing;
-  const editable = () => canEdit && !input.readOnly && !input.frozenPreview &&
-    (!repo || !repo.refreshing && Boolean(repo.failure || !repo.diagnostics.length || repo.confirmed));
+  const editable = () => canEdit && !input.readOnly && !input.frozenPreview && !repo?.refreshing;
   const presence = createDesignPresenceStore();
   const observationLifetime = new AbortController();
   const observationSignal = AbortSignal.any([input.signal, observationLifetime.signal]);
@@ -822,7 +821,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   function mutationBasis(): Record<string, JsonValue> {
     if (repo) return {
       ref: repo.ref, repoSaveBasis: repo.basis,
-      ...(repo.confirmed ? { confirmUnsupportedMarkup: true } : {}),
+      ...(repo.confirmedFiles.size ? { confirmUnsupportedMarkup: [...repo.confirmedFiles] } : {}),
     };
     const { ref, revision } = artifactBasis();
     return { ref, expectedRevision: revision };
@@ -1242,6 +1241,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   };
 
   function render() {
+    const unconfirmedMarkup = repo?.diagnostics.filter(item => !repo.confirmedFiles.has(item.file)) ?? [];
+    const framesWithMarkup = unconfirmedMarkup.length
+      ? new Set(unconfirmedMarkup.flatMap(item => item.frameId === undefined ? [] : [item.frameId])) : undefined;
     if (displayBasis !== work || displayRepoTokenModes !== repoTokenModes) {
       displayBasis = work;
       displayRepoTokenModes = repoTokenModes;
@@ -1306,16 +1308,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             {...(repo && input.openSourceControl && canWrite() ? {
               onCommitCheckout: reportOperation(commitCheckout, 'Could not open Source Control for this checkout.'),
             } : {})}
-            {...(repo && !repo.failure && (repo.confirmed || !repo.diagnostics.length) ? {
+            {...(repo && !repo.failure && !unconfirmedMarkup.length ? {
               checkoutRefresh: { pending: repo.refreshing || writes > 0, onRefresh: () => { void refreshRepo(); } },
             } : {})}
             {...(repo ? { collaboration: false as const, notice: <RepoDesignEditorNotice
-              diagnostics={repo.confirmed ? undefined : repo.diagnostics}
+              diagnostics={unconfirmedMarkup}
               failure={repo.failure}
               refreshing={repo.refreshing}
               copying={copyingToHome}
               onRefresh={() => { void refreshRepo(); }}
-              onConfirmMarkup={canEdit && !repo.refreshing ? () => { repo.confirmed = true; render(); } : undefined}
+              onConfirmMarkup={canEdit && !repo.refreshing ? file => { repo.confirmedFiles.add(file); render(); } : undefined}
               onCopy={reportOperation(copyRepoToHome)}
             /> } : input.copyToRepo && copyingToRepo ? { notice: <CopyToRepoForm
               checkout={input.copyToRepo.checkout}
@@ -1323,7 +1325,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               onCancel={() => { copyingToRepo = undefined; render(); }}
               onCopy={target => reportOperation(() => copyArtifactToRepo(target))()}
             /> } : {})}
-            canEdit={editable()}
+            canEdit={editable() && (Boolean(repo?.failure) || unconfirmedMarkup.every(item => item.frameId !== undefined))}
+            readOnlyFrameIds={repo?.failure ? undefined : framesWithMarkup}
             sideChatDocked={input.appearanceSource ? input.appearanceSource.current().sideChatDocked : Boolean(input.sideChatDocked)}
             {...((artifact || (repo && editable() && canWrite())) && !input.readOnly && !input.frozenPreview ? { fill: fillControls() } : {})}
             {...(artifact && editable() && canWrite() ? {
@@ -1463,7 +1466,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     committed = current.work;
     repo.basis = current.repoSaveBasis;
     repo.diagnostics = current.diagnostics;
-    repo.confirmed = false;
+    repo.confirmedFiles.clear();
     repo.failure = undefined;
     canEdit = current.canEdit;
     title = current.title;

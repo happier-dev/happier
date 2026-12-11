@@ -410,23 +410,39 @@ it.each(['image default', 'font face'] as const)('guards the existing media newl
     expect(await readFile(join(root, ref.path))).not.toEqual(original);
 });
 
-it('lists manifest metadata only and requires explicit confirmation before overwriting stripped markup', async () => {
+it('preserves unconfirmed repo operands while saving clean edits and the explicitly confirmed frame', async () => {
     const io = await checkout();
     const manifest = await seed(io.port);
     const framePath = folder + manifest.frames.Frame!.file;
     const raw = await readFile(join(root, framePath));
     await writeFile(join(root, framePath), Buffer.concat([raw, utf8.encode('<script>untrusted()</script>\n')]));
+    const otherFile = manifest.frames.frame!.file;
+    const otherPath = join(root, folder + otherFile);
+    const otherDirty = Buffer.concat([await readFile(otherPath), utf8.encode('<script>other()</script>\n')]);
+    await writeFile(otherPath, otherDirty);
     io.reads.length = io.writes.length = 0;
     expect(await listDesignRepoWorks(io.port, { workspaceId: ref.workspaceId, machineId: ref.machineId })).toEqual([{ ref, title: 'Launch' }]);
     expect(io.reads).toEqual([[ref.path]]);
     const opened = await openDesignRepoWork(io.port, ref);
-    expect(opened.diagnostics).toEqual([expect.objectContaining({ code: 'unsupported_markup', file: manifest.frames.Frame!.file,
-        line: decode.decode(raw).split('\n').length })]);
+    expect(opened.diagnostics).toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: 'unsupported_markup', file: manifest.frames.Frame!.file, line: decode.decode(raw).split('\n').length }),
+        expect.objectContaining({ code: 'unsupported_markup', file: otherFile }),
+    ]));
     const input = { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work, work: edit(opened.work, 'Confirmed') };
     await expect(saveDesignRepoWork(io.port, input)).rejects.toMatchObject({ code: 'design_repo_markup_confirmation_required' });
+    await expect(saveDesignRepoWork(io.port, { ...input, confirmUnsupportedMarkup: [otherFile] }))
+        .rejects.toMatchObject({ code: 'design_repo_markup_confirmation_required' });
     expect(io.writes).toEqual([]);
-    await saveDesignRepoWork(io.port, { ...input, confirmUnsupportedMarkup: true });
+    const clean = opened.work.frames.CON!;
+    const cleanEdited = { ...opened.work, frames: { ...opened.work.frames, CON: { ...clean,
+        layerTree: { ...clean.layerTree, nodes: { ...clean.layerTree.nodes, title: { kind: 'text' as const, text: 'Still editable' } } },
+    } } };
+    const cleanSave = await saveDesignRepoWork(io.port, { ...input, work: cleanEdited });
+    expect(decode.decode(await readFile(join(root, folder + manifest.frames.CON!.file)))).toContain('Still editable');
+    await saveDesignRepoWork(io.port, { ...input, repoSaveBasis: cleanSave.repoSaveBasis, before: cleanEdited,
+        work: edit(cleanEdited, 'Confirmed'), confirmUnsupportedMarkup: [manifest.frames.Frame!.file] });
     expect(decode.decode(await readFile(join(root, framePath)))).not.toContain('<script>');
+    expect(await readFile(otherPath)).toEqual(otherDirty);
 });
 
 it('opens the exact admitted checkout through the daemon Action and preserves typed write refusal', async () => {

@@ -12249,6 +12249,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the private Design repository Actions return the frame ID
+alongside each markup diagnostic. Studio sends confirmed operand paths in
+`confirmUnsupportedMarkup`. Existing callers can still use the boolean form.
+The checkout writer checks the paths against the observed save basis before
+rewriting an affected file. Studio and the bundled Action readers need
+matching 0.3 builds for the new fields. Repository files keep their formats.
+
 In unreleased 0.3, a plugin Agent's `runtime` declaration can identify an ACP
 `readOnlyPermissionModeConfigOptionId`. Draft catalogs and running Sessions
 use the same admitted declaration. A vendor preset remains visible on running

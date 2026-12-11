@@ -260,6 +260,7 @@ export type DesignCanvasEditorProps = Readonly<{
   onDecideProposal?: (proposal: DesignProposalReviewItem, decision: 'accept' | 'decline') => void;
   /** The viewer can edit this work (accepts proposals); viewers comment and ask agents only. */
   canEdit?: boolean;
+  readOnlyFrameIds?: ReadonlySet<string>;
   /** A frozen public preview: read-only, outside the live room (no presence, no comments). */
   frozenPreview?: Readonly<{ revision: number }> | null;
   /** Repository Works use Git review and do not have a live Work room. */
@@ -493,12 +494,11 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const { work, chrome } = props;
   // A frozen public preview is outside the live room and read-only: decided once here, consumed by every piece below.
   const live = !props.frozenPreview;
-  const editable = live && props.canEdit !== false;
+  const canEditWork = live && props.canEdit !== false;
   const collaboration = live && props.collaboration !== false;
   const editorScope = useRef<HTMLDivElement>(null);
   const agent = live ? (props.agent ?? null) : null;
   const linkedSession = live ? (props.linkedSession ?? null) : null;
-  const tools = editable ? collaboration ? null : REPO_TOOLS : collaboration ? VIEWER_TOOLS : FROZEN_TOOLS;
   const store = useMemo(() => {
     const created = createDesignCanvasStore({
       camera: props.initialCamera ?? { x: 48, y: 120, zoom: 0.28 },
@@ -515,12 +515,6 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   );
   // A page that is gone (or a fresh work's first page) falls back to the work's first page.
   const pageId = work.nodes[chosenPageId] ? chosenPageId : (work.roots[0] ?? '');
-  // The owner resolves with the page it added once the Work shows it: the editor opens that page.
-  const createPage = props.onCreatePage && editable ? () => {
-    void Promise.resolve(props.onCreatePage?.()).then((added) => {
-      if (added) setPageId(added);
-    });
-  } : undefined;
   const canvasCommands = useRef<CanvasCommands>(NO_COMMANDS);
   // Frame and Text presses: assigned once `select` exists below, read when a press arrives.
   const createFrame = useRef<() => void>(() => undefined);
@@ -628,6 +622,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const activeInspectorTab = inspectorTab === 'auto' ? (selectedId ? 'style' : 'tokens') : inspectorTab;
   // The result's level bar reads the frame in view; "All" shows every variant of the screen.
   const navFrameId = activeFrameId ?? placements[0]?.frameId ?? null;
+  const { readOnlyFrameIds } = props;
+  const editable = canEditWork && (navFrameId === null || !readOnlyFrameIds?.has(navFrameId));
+  const tools = editable ? collaboration ? null : REPO_TOOLS : collaboration ? VIEWER_TOOLS : FROZEN_TOOLS;
+  // The owner resolves with the page it added once the Work shows it: the editor opens that page.
+  const createPage = props.onCreatePage && editable ? () => {
+    void Promise.resolve(props.onCreatePage?.()).then((added) => {
+      if (added) setPageId(added);
+    });
+  } : undefined;
   const { currentUiContext } = props;
   const contextRecordId = currentUiContext?.recordId;
   const contextWorkRef = currentUiContext?.workRef;
@@ -687,11 +690,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const sendEdit = useRef(props.onEdit);
   sendEdit.current = props.onEdit;
   const countedEdit = useCallback((frameId: string, operations: DesignLayerEditV1[], options?: DesignEditOptions) => {
+    if (readOnlyFrameIds?.has(frameId)) return;
     setEditCount((count) => count + 1);
     if (options) sendEdit.current(frameId, operations, options);
     else sendEdit.current(frameId, operations);
-  }, []);
-  const onEdit = editable ? countedEdit : NO_EDIT;
+  }, [readOnlyFrameIds]);
+  const onEdit = canEditWork ? countedEdit : NO_EDIT;
   const makeToken = useCallback((frameId: string, layerId: string, value: string, name: string) => {
     if (modeId === null) return;
     onEdit(frameId, [{ op: 'make_token', nodeId: layerId, modeId, token: `--sc-${name}`, value }]);
@@ -1476,7 +1480,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           onFrameMenu={setFrameMenu}
           onSelect={select}
           onEdit={onEdit}
-          readOnly={!editable}
+          readOnly={!canEditWork}
+          readOnlyFrameIds={readOnlyFrameIds}
           mixParts={mix?.parts ?? []}
           onPress={onPress}
           comments={comments}
@@ -1798,7 +1803,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           onFrameMenu={setFrameMenu}
           onSelect={select}
           onEdit={onEdit}
-          readOnly={!editable || playing}
+          readOnly={!canEditWork || playing}
+          readOnlyFrameIds={readOnlyFrameIds}
           mixParts={mix?.parts ?? []}
           onPress={onPress}
           comments={playing ? NO_COMMENTS : comments}
@@ -2238,6 +2244,7 @@ type CanvasProps = {
   tools: ReadonlySet<DesignCanvasTool> | null;
   /** Nothing on the canvas changes the work: no handles, no inline text editing. */
   readOnly: boolean;
+  readOnlyFrameIds?: ReadonlySet<string>;
   /** Chrome floating over the canvas, in viewport pixels; frames fit and the selection pans clear of it. */
   insets: DesignCanvasInsets;
   /** The share of the canvas height a phone sheet covers (0 when none is open). */
@@ -2757,7 +2764,7 @@ function Canvas(props: CanvasProps) {
     };
     const beginTextEdit = (key: string, layerId: string, selectAll: boolean) => {
       const current = entry(key);
-      if (latest.current.readOnly || !current) return false;
+      if (latest.current.readOnly || !current || latest.current.readOnlyFrameIds?.has(current.placement.frameId)) return false;
       const frame = latest.current.work.frames[current.placement.frameId];
       const layer = frame?.layerTree.nodes[layerId];
       if (

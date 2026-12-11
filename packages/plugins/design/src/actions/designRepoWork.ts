@@ -15,7 +15,7 @@ import { readDeclaredDesignTokens } from '../sources/extractDesignEvidence.js';
 import {
     DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoRefSchema,
     type DesignRepoAssetChunkRequest, type DesignRepoAssetChunkResult, type DesignRepoAssetDemand,
-    type DesignRepoRef, type DesignRepoSaveBasis, type DesignRepoSaveResult,
+    type DesignRepoMarkupConfirmation, type DesignRepoRef, type DesignRepoSaveBasis, type DesignRepoSaveResult,
 } from './designRepoContracts.js';
 
 type AdmitCheckout = NonNullable<NonNullable<PluginInvocationContext['services']['worktreeEnvironment']>['admitCheckout']>;
@@ -29,7 +29,7 @@ type CheckoutAddress = Pick<DesignRepoRef, 'workspaceId' | 'machineId'>;
 type RepoMedia = Readonly<{ assets: readonly DesignPackageAssetV1[]; fontFaces?: readonly DesignPackageFontFaceV1[] }>;
 type CopyInput = Readonly<{ ref: DesignRepoRef; title: string; work: DesignWorkV1; media?: RepoMedia }>;
 type SaveInput = Omit<CopyInput, 'title'> & Readonly<{
-    repoSaveBasis: DesignRepoSaveBasis; before: DesignWorkV1; title?: string; confirmUnsupportedMarkup?: boolean;
+    repoSaveBasis: DesignRepoSaveBasis; before: DesignWorkV1; title?: string; confirmUnsupportedMarkup?: DesignRepoMarkupConfirmation;
 }>;
 
 function fail(code: string, message: string, details?: JsonValue): never {
@@ -477,9 +477,11 @@ export async function saveDesignRepoWork(checkout: DesignRepoCheckout, input: Sa
                 writes.push({ frame, field: 'stylesheetFile', bytes: encoded.css, replace: entry?.stylesheetFile !== undefined });
             }
         }
-        const diagnostics = decoded?.diagnostics.filter(diagnostic => html && diagnostic.file === entry?.file
-            || css && diagnostic.file === entry?.stylesheetFile);
-        if (diagnostics?.length && !input.confirmUnsupportedMarkup) {
+        const confirmation = input.confirmUnsupportedMarkup;
+        const diagnostics = decoded?.diagnostics.filter(diagnostic => (html && diagnostic.file === entry?.file
+            || css && diagnostic.file === entry?.stylesheetFile)
+            && confirmation !== true && !(Array.isArray(confirmation) && confirmation.includes(diagnostic.file)));
+        if (diagnostics?.length) {
             return fail('design_repo_markup_confirmation_required', 'Confirm the stripped preview before editing this Design frame.', { diagnostics });
         }
         frameRevisions[next.frameId] = computeRepoFrameRevision(html ? encoded.html : oldHtml!, css ? encoded.css : oldCss);

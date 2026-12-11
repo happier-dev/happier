@@ -47,7 +47,7 @@ export function RepoDesignEditorNotice(props: Readonly<{
   refreshing?: boolean;
   copying?: boolean;
   onRefresh(): void;
-  onConfirmMarkup?(): void;
+  onConfirmMarkup?(file: string): void;
   onCopy?(): void;
 }>) {
   if (props.failure) return <aside className="dce-repo-notice">
@@ -76,7 +76,10 @@ export function RepoDesignEditorNotice(props: Readonly<{
       </details>
     </div>
     <div className="dce-repo-notice-actions">
-      {props.onConfirmMarkup ? <button className="dce-btn secondary" type="button" onClick={props.onConfirmMarkup}>Edit stripped preview</button> : null}
+      {props.onConfirmMarkup ? [...new Set(props.diagnostics.map(item => item.file))].map(file => (
+        <button key={file} className="dce-btn secondary" type="button" aria-label={`Edit stripped preview for ${file}`}
+          onClick={() => props.onConfirmMarkup?.(file)}>Edit stripped preview{` (${file})`}</button>
+      )) : null}
       <button className="dce-btn ghost" type="button" disabled={props.refreshing} onClick={props.onRefresh}>
         {props.refreshing ? 'Refreshing…' : 'Refresh'}
       </button>
