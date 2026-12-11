@@ -24,6 +24,7 @@ export type MessagingActionInputById = {
             sourceRevisionOrEpoch: string;
             remoteApprovalMaxScope: 'off' | 'request' | 'session';
             requestedPermissionCeiling: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo';
+            approvalProfileId?: null | string | undefined;
             displayNameSnapshot?: string | undefined;
             externalActor?: ActionDtoShape_bc50603e61d049f0;
             contentProvenance?: 'forwarded' | 'original' | 'viaBot' | undefined;
