@@ -118,9 +118,10 @@ describe('command-palette contributed Actions', () => {
         }).find((candidate) => candidate.id === 'plugin-action:acme.commands/sync-notes');
         expect(command).toMatchObject({ title: 'Sync notes', subtitle: 'Synchronize the current notes', icon: 'magic-wand', category: 'Acme commands', shortcut: 'Ctrl+Shift+Y' });
         await command?.action();
+        // The containing Session rides in Home's sealed requester context, never in the Action wrapper.
         expect(executeAtHome).toHaveBeenCalledWith(expect.objectContaining({
             action: { pluginId: 'acme.commands', localId: 'sync-notes' }, expectedContributorOccurrenceId: 'commands-occurrence-a',
-            sessionId: 'session-command-palette', input: {},
+            input: {},
         }), expect.objectContaining({ target: { kind: 'machine', machineId: 'machine-command-palette' } }));
         expect(machineRpc).not.toHaveBeenCalled();
 

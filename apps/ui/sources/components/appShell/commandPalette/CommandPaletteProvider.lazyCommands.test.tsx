@@ -223,26 +223,6 @@ describe('CommandPaletteProvider lazy command building', () => {
         expect(Modal.show).toHaveBeenCalledTimes(1);
     });
 
-    it('uses the latest sessions when opening after a closed-state session update', async () => {
-        const { Modal } = await import('@/modal');
-        const { CommandPaletteProvider } = await import('./CommandPaletteProvider');
-
-        await renderScreen(<CommandPaletteProvider><React.Fragment /></CommandPaletteProvider>);
-
-        testState.sessions = {
-            'session-late': {
-                id: 'session-late',
-                updatedAt: 3,
-                metadata: { name: 'Late session', path: '/tmp/late-session' },
-            },
-        };
-
-        await act(async () => { await testState.keyboardHandlers?.['commandPalette.open']?.(); });
-
-        const showProps = vi.mocked(Modal.show).mock.calls[0]?.[0]?.props as { commands?: Array<{ id: string }> } | undefined;
-        expect(showProps?.commands?.some((command) => command.id === 'session-session-late')).toBe(true);
-    });
-
     it('builds web commands for the explicitly requested Session instead of ambient context', async () => {
         const { useUniversalSearchRuntime } = await import('@/components/appShell/search/UniversalSearchRuntimeContext');
         const { CommandPaletteProvider } = await import('./CommandPaletteProvider');

@@ -58,6 +58,14 @@ const { settingsDefaults } = await import('@/sync/domains/settings/settings');
 // as the former static import did. The owner graph test independently proves that
 // this body is absent from startup; these journeys exercise its real lazy opening.
 await import('@/components/appShell/search/UniversalSearchModal');
+
+// A drawing surface names the Project rows it reads; these journeys wait on the rows before one mounts.
+async function demandProjectRows(): Promise<() => void> {
+    const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
+    const sync = getSyncSingleton();
+    await sync.awaitBootstrapForegroundAcquisition();
+    return sync.acquireAccountInventories(['projectRows']);
+}
 const [{ WorkspaceProvider }, { AppPaneProvider }, { resolveCompactAppDestinations },
     { useUniversalSearchRuntime }, { invokeWorkspaceAction }, { recordRecentWorkspaceFile },
     { tryBuildWorkspaceCacheKey }] = await Promise.all([
@@ -271,8 +279,10 @@ it.each(['checkout', 'idle', 'focus'] as const)('opens Text in files from the pr
     const root = createRoot(container);
     const initial = storage.getState();
     let disconnect: (() => Promise<unknown>) | undefined;
+    let releaseProjectRows: (() => void) | undefined;
     try {
         disconnect = await homes.restoreActiveConnection();
+        releaseProjectRows = await demandProjectRows();
         const account = captureActiveServerAccountScopeLifetime()!;
         await vi.waitFor(() => expect(storage.getState().projectAccountRows!.status).toBe('ready'));
         const checkout = storage.getState().projectAccountRows!.workspaceRefs.find(ref => ref.id === 'search-project')!;
@@ -301,6 +311,7 @@ it.each(['checkout', 'idle', 'focus'] as const)('opens Text in files from the pr
     } finally {
         await act(async () => root.unmount());
         container.remove();
+        releaseProjectRows?.();
         try { await disconnect?.(); }
         finally { await homes.dispose(); restoreLocks(); storage.setState(initial, true); }
     }
@@ -361,12 +372,14 @@ it('keeps the canonical file opener when Search renders in the global modal outs
                 serverId: 'srv_search_portal', machineId: 'studio', rootPath: '/repo', label: null, createdAtMs: 1 }] }))
             : undefined });
     let disconnect: (() => Promise<unknown>) | undefined;
+    let releaseProjectRows: (() => void) | undefined;
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
     const initial = storage.getState();
     try {
         disconnect = await homes.restoreActiveConnection();
+        releaseProjectRows = await demandProjectRows();
         const scope = storage.getState().profileScope!;
         const workspace = { serverId: scope.serverId, machineId: 'studio', rootPath: '/repo' };
         const workspaceKey = tryBuildWorkspaceCacheKey(workspace)!;
@@ -408,6 +421,7 @@ it('keeps the canonical file opener when Search renders in the global modal outs
         await act(async () => root.unmount());
         route.pathname = '/'; route.params = {};
         container.remove();
+        releaseProjectRows?.();
         try { await disconnect?.(); }
         finally { await homes.dispose(); restoreLocks(); storage.setState(initial, true); }
     }
@@ -473,6 +487,7 @@ it('uses the presented File page for global quick open and symbols without focus
     const { resolveKeyboardPlatform } = await import('@/keyboard/runtime');
     const { t } = await import('@/text');
     let disconnect: (() => Promise<unknown>) | undefined;
+    let releaseProjectRows: (() => void) | undefined;
     let release: (() => void) | undefined;
     const container = document.createElement('div');
     document.body.append(container);
@@ -480,6 +495,7 @@ it('uses the presented File page for global quick open and symbols without focus
     const initial = storage.getState();
     try {
         disconnect = await homes.restoreActiveConnection();
+        releaseProjectRows = await demandProjectRows();
         const account = storage.getState().profileScope!;
         const workspace = { serverId: account.serverId, machineId: 'studio', rootPath: '/repo' };
         const searchScope = { ...workspace, accountId: account.accountId, sessionId: null };
@@ -537,6 +553,7 @@ it('uses the presented File page for global quick open and symbols without focus
         await act(async () => root.unmount());
         route.pathname = '/'; route.params = {};
         container.remove();
+        releaseProjectRows?.();
         try { await disconnect?.(); }
         finally { await homes.dispose(); restoreLocks(); storage.setState(initial, true); }
     }
