@@ -5,7 +5,7 @@ import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { configuration } from '@/configuration';
-import { encodeStoredCredentials, updateSettings } from '@/persistence';
+import { encodeStoredCredentials, readStoredCredentialsForServerId, updateSettings } from '@/persistence';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -60,7 +60,7 @@ it.each([
     } }),
   });
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
-    credentials, accountActionCredentials: credentials, requesterCredentials: credentials,
+    requesterCredentials: credentials,
     externalActionAccountId: 'requester', ordinaryAccountSession: true, homeServerIdentityId: homeId,
     machineRpcMethods: [RPC_METHODS.CAPABILITIES_DETECT],
     agentIsolationEnabled: false, machineAccess: { custodianAccountId: 'requester', role: 'manage' },
@@ -69,6 +69,8 @@ it.each([
   });
   machine = h.machine;
   const serverId = configuration.activeServerId;
+  const installedCredentials = await readStoredCredentialsForServerId(serverId);
+  if (!installedCredentials) throw new Error('Missing installed Machine credentials');
   await updateSettings(settings => ({ ...settings, servers: { ...settings.servers, [serverId]: {
     ...settings.servers?.[serverId], id: serverId, name: 'Session Home', serverUrl, webappUrl: serverUrl,
     createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact',
@@ -153,7 +155,7 @@ it.each([
       return { status: 200, data: { sessions: [] } };
     }
     if (path === '/v1/machines/presets/get') {
-      const asCustodian = args[2]?.headers?.Authorization === `Bearer ${credentials.token}`;
+      const asCustodian = args[2]?.headers?.Authorization === `Bearer ${installedCredentials.token}`;
       selectedPresets.push({ input: args[1], asCustodian });
       if (!asCustodian || role === 'manage') {
         return { status: 404, data: { kind: 'refused', code: 'preset_not_found' } };
