@@ -1,7 +1,7 @@
 import type { ManagedMachinePresetLaunchNameOverrideV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { z } from 'zod/mini';
 import type { MachineProvisionerOptionsResultV1, MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
-import { ValidatedLaunchSnapshotV1Schema, readManagedCredentialSelectionValueV1, type ManagedControllerV1, type ValidatedLaunchSnapshotV1, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ValidatedLaunchSnapshotV1Schema, createManagedCredentialSelectionV1, readManagedCredentialSelectionValueV1, type ManagedControllerV1, type ValidatedLaunchSnapshotV1, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { buildManagedConfigurationFactsV1, type ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import type { ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -10,7 +10,9 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
-import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { ConnectedAccountActionFormSelectionV1Schema, qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { isConnectedAccountSignedOut, parseDisplayableCredentialHealthStatus } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 import type { MachineRetentionDefaultsV1, MachineRetentionOverrideV1 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
 import type { MachineProvisionerCheckResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { isMachineProvisionerCredentialPurposeRequiredV1, readMachineProvisionerPrerequisitesV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -252,6 +254,34 @@ export function managedConfiguratorCredentialSelections(draft: Pick<ManagedConfi
         return selected ? [selected] : [];
     });
 }
+type ManagedCredentialPurposeEntry = NonNullable<ManagedConfiguratorDraft['provisioner']['credentialPurposes']>[number];
+
+/**
+ * The one account a purpose can use without asking: its only option, a valid selection, and not signed out.
+ * Step one's availability check and step two's preselection both read this; with several accounts, or a signed-out one,
+ * the person chooses. `accounts` carries each account's status (the Account's connected-account profile read).
+ */
+export function managedConfiguratorSoleUsableCredential(entry: ManagedCredentialPurposeEntry,
+    accounts: ReadonlyArray<Readonly<{ ref: QualifiedConnectedAccountRef; status?: unknown }>>) {
+    if (entry.options.length !== 1) return undefined;
+    const value = entry.options[0]!.value;
+    const ref = 'accountId' in value ? value as QualifiedConnectedAccountRef : null;
+    const account = ref ? accounts.find(candidate => sameQualifiedConnectedAccountRef(candidate.ref, ref)) : undefined;
+    const status = parseDisplayableCredentialHealthStatus(account?.status);
+    const parsed = ConnectedAccountActionFormSelectionV1Schema.safeParse(value);
+    if (!parsed.success || status !== null && isConnectedAccountSignedOut(status)) return undefined;
+    return createManagedCredentialSelectionV1(entry.purpose, parsed.data);
+}
+
+/** Every required purpose's sole usable account, or undefined while any required purpose needs the person's choice. */
+export function managedConfiguratorSoleUsableCredentials(provisioner: Pick<CatalogProvisioner, 'descriptor' | 'credentialPurposes'>,
+    accounts: Parameters<typeof managedConfiguratorSoleUsableCredential>[1]) {
+    const required = (provisioner.credentialPurposes ?? []).filter(({ purpose }) =>
+        isMachineProvisionerCredentialPurposeRequiredV1(provisioner.descriptor, purpose.purpose, undefined));
+    const picks = required.map(entry => managedConfiguratorSoleUsableCredential(entry, accounts));
+    return required.length > 0 && picks.every(pick => pick !== undefined) ? picks.filter(pick => pick !== undefined) : undefined;
+}
+
 /** Credential edits preserve the launch while retiring the previous native review. */
 export function setManagedConfiguratorCredentials(draft: ManagedConfiguratorDraft,
     credentials: ManagedConfiguratorDraft['credentials']): ManagedConfiguratorDraft {

@@ -22,7 +22,7 @@ import { resolveEffectiveActionInputFields } from '@happier-dev/protocol/actions
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { PLUGIN as HETZNER_PLUGIN, MACHINE_PROVISIONER as HETZNER_MACHINE_PROVISIONER } from '../../../../../../../packages/plugins/machine-hetzner/src/index';
 import { createManagedConfiguratorDraft, type ManagedConfiguratorDraft, refreshManagedConfiguratorOptions, refreshManagedConfiguratorProvisioner, selectManagedConfiguratorDimension, managedConfiguratorDimensionSelection, managedConfiguratorDimensionChoices, managedConfiguratorFacts, managedConfiguratorAcquireInput, managedConfiguratorOptionsSelectors, setManagedConfiguratorOptionsSelectors, managedConfiguratorCredentialSelections, managedConfiguratorCapabilities, managedConfiguratorEnrollmentDefault, managedConfiguratorChoiceOwnsField, resolveManagedConfiguratorAcquireDraft } from './managedConfiguratorModel';
-import { managedConfiguratorReadiness } from './managedConfiguratorModel';
+import { managedConfiguratorReadiness, managedConfiguratorSoleUsableCredential, managedConfiguratorSoleUsableCredentials } from './managedConfiguratorModel';
 
 const descriptor = MachineProvisionerContributionV1Schema.parse({
     id: 'vm', title: 'Virtual machine', icon: 'server', resourceKind: 'VM', schemaVersion: 1,
@@ -737,5 +737,27 @@ describe('managed configurator draft owner', () => {
         expect(managedConfiguratorAcquireInput(invalid, 'home')).toBeNull();
         expect(managedConfiguratorAcquireInput(refreshManagedConfiguratorOptions(fresh(), { dimensions: emptyDimensions() }), 'home')).toBeNull();
         expect(managedConfiguratorAcquireInput({ ...small(), check: { available: false } }, 'home')).toBeNull();
+    });
+});
+
+describe('the one account a credential purpose can use without asking (REREVIEW-H F1)', () => {
+    const purpose = { consumer: { pluginId: 'custom.compute', localId: 'vm' }, purpose: 'cloud-account' };
+    const only = { service: { pluginId: 'custom.compute', localId: 'account' }, accountId: 'only' };
+    const other = { ...only, accountId: 'other' };
+    const entry = (...accounts: Array<typeof only>) => ({ purpose, options: accounts.map(account => ({ label: account.accountId, value: account })) });
+
+    it('selects a sole account that is connected, and asks about a signed-out, an unknown or a second one', () => {
+        expect(managedConfiguratorSoleUsableCredential(entry(only), [{ ref: only, status: 'connected' }])).toMatchObject({ purpose });
+        // Account names not read for this account yet: not signed out as far as anyone knows (step two's rule).
+        expect(managedConfiguratorSoleUsableCredential(entry(only), [])).toMatchObject({ purpose });
+        expect(managedConfiguratorSoleUsableCredential(entry(only), [{ ref: only, status: 'needs_reauth' }])).toBeUndefined();
+        expect(managedConfiguratorSoleUsableCredential(entry(only, other), [{ ref: only, status: 'connected' }])).toBeUndefined();
+    });
+
+    it('offers a kind its accounts only when every required purpose has one usable account', () => {
+        const kind = { descriptor, credentialPurposes: [entry(only)] };
+        expect(managedConfiguratorSoleUsableCredentials(kind, [{ ref: only, status: 'connected' }])).toHaveLength(1);
+        expect(managedConfiguratorSoleUsableCredentials(kind, [{ ref: only, status: 'needs_reauth' }])).toBeUndefined();
+        expect(managedConfiguratorSoleUsableCredentials({ descriptor, credentialPurposes: [] }, [])).toBeUndefined();
     });
 });

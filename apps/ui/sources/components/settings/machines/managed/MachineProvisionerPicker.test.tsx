@@ -608,7 +608,11 @@ describe('provisioner picker demand', () => {
       expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(0);
     } finally { await screen.unmount(); }
   });
-  it('checks a card with its one connected account, so a kind that still lacks setup reads as needing it (REREVIEW-H P2-4)', async () => {
+  it.each([
+    { status: 'connected', checkedWith: [[expect.objectContaining({ purpose: { consumer: { pluginId: 'third.party.compute', localId: 'needs-project' }, purpose: 'cloud-account' } })]], label: 'needsSetup' },
+    // Step two selects nothing for a signed-out account and asks the person to sign in again; step one reads it the same way (REREVIEW-H F1).
+    { status: 'needs_reauth', checkedWith: [undefined], label: 'ready' },
+  ] as const)('checks a card with its one $status connected account as step two selects it (REREVIEW-H P2-4)', async ({ status, checkedWith: expectedChecks, label }) => {
     const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
     const serverId = await harness.addHome({ name: 'Sole account', serverUrl: 'https://sole-account-picker.example.test',
       serverIdentityId: 'srv_sole_account_picker', accountId: 'owner', currentAccount: true });

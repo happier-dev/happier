@@ -108,7 +108,7 @@ import { formatProviderAmount, formatPriceUnit, presentManagedCost } from '@/com
 import { ManagedImagePreview, useManagedImagePreviews } from './useManagedImagePreviews';
 import { refreshManagedProvisionerAvailability } from './managedProvisionerAvailability';
 import { ManagedSizeTable, ManagedImageTiles, ManagedLocationGroup, ManagedNetworkGroup } from './ManagedChoiceSections';
-import { managedConfiguratorChoiceOwnsField, managedConfiguratorDimensionChoices, managedConfiguratorDimensionSelection, managedConfiguratorEnrollmentDefault, selectManagedConfiguratorDimension } from './managedConfiguratorModel';
+import { managedConfiguratorChoiceOwnsField, managedConfiguratorDimensionChoices, managedConfiguratorDimensionSelection, managedConfiguratorEnrollmentDefault, selectManagedConfiguratorDimension, managedConfiguratorSoleUsableCredential } from './managedConfiguratorModel';
 import { createManagedMachineSelectionDraft, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import type { ManagedMachineUse } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import type { ManagedPrerequisiteV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -790,12 +790,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             const key = qualifiedPurposeKey(entry.purpose);
             if (entry.options.length !== 1 || preselectedPurposes.current.has(key)
                 || draft.credentials?.some(credential => qualifiedPurposeKey(credential.purpose) === key)) return [];
-            const value = entry.options[0]!.value;
-            const ref = 'accountId' in value ? value as QualifiedConnectedAccountRef : null;
-            const account = ref ? credentialAccounts.accounts.find(candidate => sameQualifiedConnectedAccountRef(candidate.ref, ref)) : undefined;
-            const status = parseDisplayableCredentialHealthStatus(account?.status);
-            const parsed = ConnectedAccountActionFormSelectionV1Schema.safeParse(value);
-            if (!parsed.success || status !== null && isConnectedAccountSignedOut(status)) return [];
+            const pick = managedConfiguratorSoleUsableCredential(entry, credentialAccounts.accounts);
+            if (!pick) return [];
             preselectedPurposes.current.add(key);
             return [createManagedCredentialSelectionV1(entry.purpose, parsed.data)];
         });
