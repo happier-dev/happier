@@ -1,5 +1,3 @@
-import { createInterface } from 'node:readline';
-import { Readable } from 'node:stream';
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { fetchWithinOrigin, type FetchLike, type Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import {
@@ -7,66 +5,20 @@ import {
   type JSONRPCMessage, type JSONRPCRequest, type RequestId,
 } from '@modelcontextprotocol/sdk/types.js';
 import {
-  MCP_PROTOCOL_VERSION_2026_07_28,
+  createMcp2026HttpRequestHeadersV1,
   McpServerDiscoverRequestSchema,
+  readMcpHttpEventStream,
 } from '@happier-dev/protocol/mcp/protocol2026V1';
 
 import { createOutboundMcpTransport, type OutboundMcpPeer, type OutboundMcpTransport } from './outboundMcpTransport';
 
 type HttpOptions = Readonly<{ headers?: HeadersInit; fetch?: FetchLike }>;
 
-/** Streamable HTTP uses SSE framing for a single POST and ends on the response for that POST. */
-async function* readSseMessages(body: ReadableStream<Uint8Array>): AsyncGenerator<JSONRPCMessage> {
-  const reader = body.getReader();
-  async function* chunks() {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) return;
-      yield value;
-    }
-  }
-  const input = Readable.from(chunks(), { objectMode: false });
-  const lines = createInterface({ input, crlfDelay: Infinity });
-  try {
-    let data: string[] = [];
-    let event = '';
-    for await (const line of lines) {
-      if (line === '') {
-        if (data.length && (!event || event === 'message')) {
-          yield JSONRPCMessageSchema.parse(JSON.parse(data.join('\n')));
-        }
-        data = [];
-        event = '';
-      } else if (line.startsWith('data:')) {
-        data.push(line.slice(5).replace(/^ /u, ''));
-      } else if (line.startsWith('event:')) {
-        event = line.slice(6).replace(/^ /u, '');
-      } else if (line === 'data') {
-        data.push('');
-      } else if (line === 'event') {
-        event = '';
-      }
-    }
-  } finally {
-    lines.close();
-    input.destroy();
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
-  }
-}
-
 function requestHeaders(message: JSONRPCRequest, configured?: HeadersInit): Headers {
-  const headers = new Headers(configured);
-  headers.set('accept', 'application/json, text/event-stream');
-  headers.set('content-type', 'application/json');
-  headers.set('mcp-protocol-version', MCP_PROTOCOL_VERSION_2026_07_28);
-  headers.set('mcp-method', message.method);
-  headers.delete('mcp-session-id');
-  headers.delete('last-event-id');
+  const headers = createMcp2026HttpRequestHeadersV1(message.method, configured);
   const name = message.method === 'resources/read' ? message.params?.uri
     : message.method === 'tools/call' || message.method === 'prompts/get' ? message.params?.name
       : undefined;
-  headers.delete('mcp-name');
   if (typeof name === 'string') {
     const unsafe = !/^[\x09\x20-\x7e]*$/u.test(name) || name.trim() !== name
       || (name.startsWith('=?base64?') && name.endsWith('?='));
@@ -141,8 +93,8 @@ function createModernHttpTransport(url: URL, options: HttpOptions): Transport {
           return;
         }
         if (mediaType === 'text/event-stream' && response.body) {
-          for await (const notificationOrReply of readSseMessages(response.body)) {
-            if (onResponse(message, notificationOrReply)) return;
+          for await (const notificationOrReply of readMcpHttpEventStream(response.body)) {
+            if (onResponse(message, JSONRPCMessageSchema.parse(notificationOrReply))) return;
           }
           throw new McpError(ErrorCode.ConnectionClosed, 'MCP response stream closed');
         }

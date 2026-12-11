@@ -8,7 +8,7 @@ import {
 import {
   MCP_PROTOCOL_VERSION_2025_11_25,
   MCP_PROTOCOL_VERSION_2026_07_28,
-  MCP_PROTOCOL_VERSION_META_KEY,
+  createMcp2026RequestMetadataV1,
   MCP_SERVER_INFO_META_KEY,
   MCP_SUBSCRIPTION_ID_META_KEY,
   McpServerDiscoverRequestSchema,
@@ -38,14 +38,6 @@ function isLegacyDiscoveryRejection({ code, message }: JSONRPCErrorResponse['err
       message === 'Bad Request: Server not initialized'
       || message.startsWith(`Bad Request: Unsupported protocol version: ${MODERN_VERSION} (supported versions: `)
     ));
-}
-
-function modernRequestMetadata(peer: OutboundMcpPeer) {
-  return {
-    [MCP_PROTOCOL_VERSION_META_KEY]: MODERN_VERSION,
-    'io.modelcontextprotocol/clientInfo': peer.clientInfo,
-    'io.modelcontextprotocol/clientCapabilities': peer.capabilities,
-  };
 }
 
 function readDiscovery(response: DiscoverResponse): McpServerDiscoverResult | undefined {
@@ -80,7 +72,7 @@ export function createOutboundMcpTransport(
   legacy: Transport,
   peer: OutboundMcpPeer,
 ): OutboundMcpTransport {
-  const metadata = modernRequestMetadata(peer);
+  const metadata = createMcp2026RequestMetadataV1(peer.clientInfo, peer.capabilities);
   let active = modern;
   let discovery: McpServerDiscoverResult | undefined;
   let protocolVersion: string | undefined;

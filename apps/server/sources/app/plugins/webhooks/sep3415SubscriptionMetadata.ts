@@ -3,6 +3,7 @@ import { AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1 } from "@happier-dev/prot
 export type Sep3415StoredSubscriptionMetadataV1 = Readonly<{
     v: 1;
     subscriptionId: string;
+    serverId?: string;
     eventName: string;
     callbackUrl: string;
     mcpEndpointUrl?: string;
@@ -39,6 +40,7 @@ export function readStoredSep3415SubscriptionMetadata(routingPolicy: unknown): S
     return {
         v: 1,
         subscriptionId: record.subscriptionId,
+        ...(typeof record.serverId === "string" && record.serverId.trim() ? { serverId: record.serverId } : {}),
         eventName: record.eventName,
         callbackUrl: record.callbackUrl,
         ...(typeof record.mcpEndpointUrl === "string" ? { mcpEndpointUrl: record.mcpEndpointUrl } : {}),

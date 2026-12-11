@@ -77,7 +77,8 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
                                 signingSecret: request.signingSecret,
                             }, signal);
                             return subscription ? { kind: 'subscribedSep3415', subscription,
-                                requiresMachineOnlySecret: connection.requiresMachineOnlySecret } : unavailable;
+                                requiresMachineOnlySecret: connection.requiresMachineOnlySecret,
+                                ...(connection.homeRenewalUrl ? { homeRenewalUrl: connection.homeRenewalUrl } : {}) } : unavailable;
                         } finally {
                             await connection.close().catch(() => logger.debug('MCP webhook connection cleanup failed'));
                         }

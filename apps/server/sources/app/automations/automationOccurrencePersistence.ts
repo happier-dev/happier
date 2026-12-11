@@ -1,6 +1,10 @@
 import { AutomationOccurrenceEvidenceV1Schema, type AutomationOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import {
+    McpUntrustedExternalEventEnvelopeV1Schema,
+    SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
+} from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { Prisma } from "@prisma/client";
 
 import type { Tx } from "@/storage/inTx";
@@ -27,6 +31,18 @@ export function encodePlainAutomationOccurrenceEvidence(
     }));
 }
 
+function immutableOccurrenceEvidence(evidence: AutomationOccurrenceEvidenceV1): unknown {
+    if (evidence.kind !== "pluginEvent" || evidence.eventRef.pluginId !== SEP3415_MCP_EVENTS_PLUGIN_ID_V1) {
+        return evidence;
+    }
+    const parsed = McpUntrustedExternalEventEnvelopeV1Schema.safeParse(evidence.payload);
+    if (!parsed.success) return evidence;
+
+    // Cursor and receipt time belong to the transport delivering this provider event.
+    const { cursor, receivedAtMs, ...event } = parsed.data;
+    return { ...evidence, payload: event };
+}
+
 /**
  * Decodes one retained plain occurrence envelope and compares its immutable
  * evidence. Callers retain their cause-specific row and handoff checks.
@@ -46,8 +62,8 @@ export function classifyPlainAutomationOccurrenceEvidence(params: Readonly<{
     const retained = AutomationOccurrenceEvidenceV1Schema.safeParse(outer.envelope.v);
     if (!retained.success) return "unavailable";
 
-    return createCanonicalJsonSigningInput(retained.data)
-        === createCanonicalJsonSigningInput(params.expectedEvidence)
+    return createCanonicalJsonSigningInput(immutableOccurrenceEvidence(retained.data))
+        === createCanonicalJsonSigningInput(immutableOccurrenceEvidence(params.expectedEvidence))
         ? "match"
         : "mismatch";
 }

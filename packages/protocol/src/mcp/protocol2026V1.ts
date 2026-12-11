@@ -15,6 +15,74 @@ export const MCP_PROTOCOL_VERSION_META_KEY = 'io.modelcontextprotocol/protocolVe
 export const MCP_SERVER_INFO_META_KEY = 'io.modelcontextprotocol/serverInfo' as const;
 export const MCP_RESULT_TYPE_COMPLETE = 'complete' as const;
 export const MCP_RESULT_TYPE_INPUT_REQUIRED = 'input_required' as const;
+export const HAPPIER_REMOTE_MCP_CLIENT_INFO_V1 = { name: 'happier-remote-bridge', version: '1.0.0' } as const;
+
+export function createMcp2026RequestMetadataV1(clientInfo: object, capabilities: object) {
+  return {
+    [MCP_PROTOCOL_VERSION_META_KEY]: MCP_PROTOCOL_VERSION_2026_07_28,
+    'io.modelcontextprotocol/clientInfo': clientInfo,
+    'io.modelcontextprotocol/clientCapabilities': capabilities,
+  };
+}
+
+/** A declared remote URL eligible to move from a Machine to Home for webhook renewal. */
+export function readSep3415HomeRenewalUrlV1(candidate: string | undefined): string | undefined {
+  if (!candidate) return undefined;
+  try {
+    const url = new URL(candidate);
+    return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash
+      ? url.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function createMcp2026HttpRequestHeadersV1(method: string, configured?: HeadersInit): Headers {
+  const headers = new Headers(configured);
+  headers.set('accept', 'application/json, text/event-stream');
+  headers.set('content-type', 'application/json');
+  headers.set('mcp-protocol-version', MCP_PROTOCOL_VERSION_2026_07_28);
+  headers.set('mcp-method', method);
+  headers.delete('mcp-session-id');
+  headers.delete('last-event-id');
+  headers.delete('mcp-name');
+  return headers;
+}
+
+/** Reads the JSON messages in a Streamable HTTP POST's SSE response. */
+export async function* readMcpHttpEventStream(body: ReadableStream<Uint8Array>): AsyncGenerator<unknown> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let pending = '';
+  let data: string[] = [];
+  let event = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      pending += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      // Keep a trailing CR for the next chunk so a split CRLF remains one terminator.
+      const lines = pending.split(done ? /\r\n|\r|\n/u : /\r\n|\r(?!$)|\n/u);
+      pending = lines.pop() ?? '';
+      for (const line of lines) {
+        if (line === '') {
+          if (data.length && (!event || event === 'message')) yield JSON.parse(data.join('\n'));
+          data = [];
+          event = '';
+          continue;
+        }
+        const separator = line.indexOf(':');
+        const name = separator < 0 ? line : line.slice(0, separator);
+        const value = separator < 0 ? '' : line.slice(separator + 1).replace(/^ /u, '');
+        if (name === 'data') data.push(value);
+        if (name === 'event') event = value;
+      }
+      if (done) return;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
 
 export const McpResultTypeV1Schema = z.enum([
   MCP_RESULT_TYPE_COMPLETE,

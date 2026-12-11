@@ -1,6 +1,6 @@
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
-import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { buildSep3415EventSourceIdentityV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { ExecutionTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { PluginWebhookRoutingPolicyV1Schema, type PluginWebhookRoutingPolicyV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { randomBytes } from 'node:crypto';
@@ -11,6 +11,7 @@ import type { Tx } from "@/storage/inTx";
 import { createInitialPluginWebhookCredentialTxV1 } from "./credentialStore";
 import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMaterial";
 import { isManagedSep3415EndpointKey } from "./endpointStore";
+import { readStoredSep3415SubscriptionMetadata } from "./sep3415SubscriptionMetadata";
 import {
     DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1,
     isEndpointSetupCompatibleWithRoutingKindV1,
@@ -43,6 +44,7 @@ export type ActivePluginWebhookEndpointV1 = Readonly<{
     targetMachineInstallationId: string;
     targetPluginVersion: string;
     sep3415SetupPending?: true;
+    sep3415SourceIdentity?: string;
 }>;
 
 const ENDPOINT_ROUTE_SELECT_V1 = {
@@ -221,6 +223,10 @@ function projectActiveEndpointV1(
         : PluginWebhookRoutingPolicyV1Schema.safeParse(endpoint.routingPolicy);
     if (storedPolicy && !storedPolicy.success) return null;
     const routingPolicy = storedPolicy?.data;
+    const subscription = isSep3415SubscriptionPolicy ? readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy) : null;
+    const sep3415SourceIdentity = subscription?.serverId ? buildSep3415EventSourceIdentityV1({
+        serverId: subscription.serverId, eventName: subscription.eventName, input: subscription.inputArgs,
+    }) : undefined;
     const storedTarget = endpoint.executionTarget == null ? undefined : ExecutionTargetV1Schema.safeParse(endpoint.executionTarget);
     if (storedTarget && !storedTarget.success) return null;
     if (!isPluginWebhookRoutingPolicyCompatibleV1({
@@ -240,6 +246,7 @@ function projectActiveEndpointV1(
         routingKind,
         providerInstallationId: endpoint.providerInstallationId,
         ...(routingPolicy ? { routingPolicy } : {}),
+        ...(sep3415SourceIdentity ? { sep3415SourceIdentity } : {}),
         targetMaterialization: {
             machineId: endpoint.targetMachineId ?? "",
             materializationId: endpoint.targetMaterializationId ?? "",

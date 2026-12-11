@@ -45,7 +45,8 @@ export const ManagedPluginWebhookRequestV1Schema = lazyZodSchema(() => z.discrim
 export type ManagedPluginWebhookRequestV1 = z.infer<typeof ManagedPluginWebhookRequestV1Schema>;
 export const ManagedPluginWebhookResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('registered'), hookId: githubWebhookId() }),
-  z.strictObject({ kind: z.literal('subscribedSep3415'), subscription: McpEventsSubscribeResultSchema, requiresMachineOnlySecret: z.boolean() }),
+  z.strictObject({ kind: z.literal('subscribedSep3415'), subscription: McpEventsSubscribeResultSchema, requiresMachineOnlySecret: z.boolean(),
+    homeRenewalUrl: z.optional(z.url()) }),
   z.strictObject({ kind: z.literal('removed') }),
   z.strictObject({ kind: z.literal('unavailable'), code: z.string().check(z.regex(/^[a-z][a-z0-9_]*$/u)) }),
 ]));

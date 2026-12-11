@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -9,14 +9,20 @@ import {
 } from "@happier-dev/protocol";
 import type { AutomationEventFilterV1 } from "@happier-dev/protocol/automations/automationEventFilterV1";
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
-import { buildSep3415EventDedupeKeyV1, McpUntrustedExternalEventEnvelopeV1Schema } from "@happier-dev/protocol/mcp/protocol2026V1";
+import { formatPluginWebhookEndpointIdV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
+import {
+    buildSep3415EventDedupeKeyV1,
+    MCP_PROTOCOL_VERSION_2026_07_28,
+    MCP_PROTOCOL_VERSION_META_KEY,
+    McpUntrustedExternalEventEnvelopeV1Schema,
+} from "@happier-dev/protocol/mcp/protocol2026V1";
 
 import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
 import { readRetentionPolicyFromEnv } from "@/app/retention/config/readRetentionPolicyFromEnv";
 import { runRetentionDryRun } from "@/app/retention/runtime/runRetentionDryRun";
 import { runRetentionSweep } from "@/app/retention/runtime/runRetentionSweep";
 import { db } from "@/storage/db";
-import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import {
     chargePluginWebhookWorkingBytesV1,
     createPluginWebhookProcessAdmissionV1,
@@ -31,14 +37,19 @@ import {
     sweepSep3415WebhookSubscriptionRenewalsV1,
 } from "./sep3415WebhookIngress";
 
+vi.mock("@/app/net/outboundIdentityFetch", async (importOriginal) => ({
+    ...await importOriginal<typeof import("@/app/net/outboundIdentityFetch")>(),
+    createOutboundFetch: (await import("@/testkit/outboundFetchViaGlobalFetch")).createOutboundFetch,
+}));
+
 const SERVER_IDENTITY_ID = "srv_sep3415WebhookIngress1";
 const SIGNING_KEY_BYTES = Buffer.from("sep3415-test-signing-key-32bytes", "utf8");
 const SIGNING_SECRET = `whsec_${SIGNING_KEY_BYTES.toString("base64")}`;
 
-let harness: LightSqliteHarness;
+let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 
 beforeAll(async () => {
-    harness = await createLightSqliteHarness({
+    harness = await createDatabaseIntegrationHarness({
         tempDirPrefix: "happier-sep3415-webhook-",
         initAuth: false,
         initEncrypt: true,
@@ -532,7 +543,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             inputArgs: { team: "ENG" },
         });
         const opaqueRouteId = `opaque_sep3415_${randomUUID()}`;
-        const endpointId = `wh_ep_${randomUUID()}`;
+        const endpointId = formatPluginWebhookEndpointIdV1(randomBytes(16));
         const route = await db.pluginWebhookRoute.create({
             data: {
                 opaqueRouteId,
@@ -640,6 +651,10 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             expect(replaySameId.statusCode).toBe(202);
             const replayNewWebhookId = await postSigned("msg_http_1_retry");
             expect(replayNewWebhookId.statusCode).toBe(202);
+            const deliveryFromAnotherCheckpoint = Buffer.from(JSON.stringify({ ...JSON.parse(rawBody.toString()), cursor: "alternate-cursor" }));
+            expect((await postSigned("msg_http_1_retry_at_new_cursor", deliveryFromAnotherCheckpoint)).statusCode).toBe(202);
+            const conflictingProviderEvent = Buffer.from(JSON.stringify({ ...JSON.parse(rawBody.toString()), data: { issueId: "OTHER" } }));
+            expect((await postSigned("msg_http_1_retry_with_different_event", conflictingProviderEvent)).statusCode).toBe(503);
             const runsAfterReplays = await db.automationRun.findMany({ where: { automationId: fixture.automation.id } });
             expect(runsAfterReplays).toHaveLength(1);
 
@@ -705,7 +720,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 eventName: "issues.opened",
             });
             const opaqueRouteId = `opaque_sep3415_r3_${randomUUID()}`;
-            const endpointId = `wh_ep_${randomUUID()}`;
+            const endpointId = formatPluginWebhookEndpointIdV1(randomBytes(16));
             const route = await db.pluginWebhookRoute.create({
                 data: {
                     opaqueRouteId,
@@ -953,6 +968,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             triggerRevision: 1,
             serverId: "linear-server",
             eventName: "issues.opened",
+            inputArgs: { label: "automation-test-label-".repeat(10) },
             publicBaseUrl: "https://home.happier.example",
             ttlMs: 3_600_000,
             subscribe: async (req) => {
@@ -962,6 +978,8 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             },
         });
         expect(homeSub.subscriptionId).toBe("sub_home_renew_1");
+        const storedSource = await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: homeSub.endpointId }, select: { sourceInstanceId: true } });
+        expect(storedSource.sourceInstanceId).toMatch(/^[A-Za-z0-9_-]{43}$/u);
         expect(capturedSecret.startsWith("whsec_")).toBe(true);
 
         const machineSub = await setupSep3415WebhookSubscriptionV1({
@@ -1060,25 +1078,33 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             eventName: "issues.updated",
             inputArgs: { team: "ENG" },
             publicBaseUrl: "https://home.happier.example",
-            mcpEndpointUrl: "https://mcp.linear.example/mcp",
             ttlMs: 3_600_000,
             subscribe: async (req) => {
                 capturedSigningSecret = req.signingSecret;
-                return { subscription: { id: "sub_intrinsic_renew_1", refreshBefore: soonExpiresAt }, requiresMachineOnlySecret: false };
+                return {
+                    subscription: { id: "sub_intrinsic_renew_1", refreshBefore: soonExpiresAt },
+                    requiresMachineOnlySecret: false,
+                    homeRenewalUrl: "https://mcp.linear.example/mcp",
+                };
             },
         });
 
         const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
             expect(String(url)).toBe("https://mcp.linear.example/mcp");
+            expect(new Headers(init?.headers).get("mcp-protocol-version")).toBe(MCP_PROTOCOL_VERSION_2026_07_28);
+            expect(new Headers(init?.headers).get("mcp-method")).toBe("events/subscribe");
             const payload = JSON.parse(String(init?.body ?? "{}")) as {
+                id: string;
                 method?: string;
                 params?: {
+                    _meta?: Record<string, unknown>;
                     name?: string;
                     arguments?: Record<string, unknown>;
                     delivery?: { mode?: string; url?: string; secret?: string };
                 };
             };
             expect(payload.method).toBe("events/subscribe");
+            expect(payload.params?._meta?.[MCP_PROTOCOL_VERSION_META_KEY]).toBe(MCP_PROTOCOL_VERSION_2026_07_28);
             expect(payload.params?.name).toBe("issues.updated");
             expect(payload.params?.arguments).toEqual({ team: "ENG" });
             expect(payload.params?.delivery).toEqual({
@@ -1086,14 +1112,13 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 url: setup.callbackUrl,
                 secret: capturedSigningSecret,
             });
-            return new Response(
-                JSON.stringify({
-                    jsonrpc: "2.0",
-                    id: "renew",
-                    result: { id: "sub_intrinsic_renew_1", refreshBefore: extendedExpiresAt },
-                }),
-                { status: 200, headers: { "content-type": "application/json" } },
-            );
+            const response = {
+                jsonrpc: "2.0", id: payload.id,
+                result: { resultType: "complete", id: "sub_intrinsic_renew_2", refreshBefore: extendedExpiresAt },
+            };
+            return _label === "the default policy"
+                ? Response.json(response)
+                : new Response(`data: ${JSON.stringify(response)}\n\n`, { headers: { "content-type": "text/event-stream" } });
         });
 
         try {
@@ -1109,7 +1134,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             });
             expect(updated?.routingPolicy).toMatchObject({
                 sep3415Subscription: {
-                    subscriptionId: "sub_intrinsic_renew_1",
+                    subscriptionId: "sub_intrinsic_renew_2",
                     expiresAt: extendedExpiresAt,
                     renewedAt: now.toISOString(),
                 },

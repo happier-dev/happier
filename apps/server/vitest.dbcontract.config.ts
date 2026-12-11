@@ -50,6 +50,7 @@ export default defineConfig({
                 'sources/app/api/routes/connect/connectRoutes.externalAuthParams.core.integration.spec.ts',
                 'sources/app/deployments/deploymentChildAuthorization.sqlite.composed.integration.spec.ts',
                 'sources/app/automations/automationActionAdmission.composed.integration.spec.ts',
+                'sources/app/plugins/webhooks/sep3415WebhookIngress.integration.spec.ts',
                 'sources/app/api/routes/auth/authRoutes.signOutEverywhere.integration.spec.ts',
                 'sources/app/automations/automationScheduleOccurrenceProjection.integration.spec.ts',
                 'sources/app/automations/automationClaimService.integration.spec.ts',

@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import { HAPPIER_REMOTE_MCP_CLIENT_INFO_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
@@ -147,7 +148,7 @@ export async function connectRemoteMcpClient(
   signal?: AbortSignal,
   capabilities: ClientCapabilities = {},
 ): Promise<Client> {
-  const clientInfo = { name: 'happier-remote-bridge', version: '1.0.0' };
+  const clientInfo = HAPPIER_REMOTE_MCP_CLIENT_INFO_V1;
   const client = new Client(clientInfo, { capabilities });
 
   const url = new URL(config.url);

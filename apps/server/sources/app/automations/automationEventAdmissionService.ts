@@ -1440,7 +1440,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             item.occurrenceKey,
         )) ?? null;
         if (existing !== null) {
-            let disposition = existingEvidenceDisposition({
+            const disposition = existingEvidenceDisposition({
                 row: existing,
                 automationId: item.trigger.automationId,
                 triggerId: item.triggerId,
@@ -1448,35 +1448,6 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
                 sourceSelectorId: item.sourceSelectorId,
                 evidence: item.evidence,
             });
-            if (disposition === "mismatch" && existing.triggerEvidenceEnvelope) {
-                // Webhook retries arrive at a later wall-clock `receivedAtMs` with identical
-                // provider event fields; re-verify equality using the original `receivedAtMs`.
-                try {
-                    const storedEnvelope = JSON.parse(existing.triggerEvidenceEnvelope) as {
-                        v?: { payload?: { receivedAtMs?: unknown } };
-                    };
-                    const storedReceivedAtMs = storedEnvelope?.v?.payload?.receivedAtMs;
-                    if (typeof storedReceivedAtMs === "number") {
-                        const normalizedEvidence = buildAutomationPluginEventOccurrenceEvidenceV1({
-                            eventRef: item.eventRef,
-                            sourceSelectorId: item.sourceSelectorId,
-                            occurrenceId,
-                            occurredAt: event.occurredAt,
-                            payload: { ...event.payload, receivedAtMs: storedReceivedAtMs },
-                        });
-                        disposition = existingEvidenceDisposition({
-                            row: existing,
-                            automationId: item.trigger.automationId,
-                            triggerId: item.triggerId,
-                            occurrenceKey: item.occurrenceKey,
-                            sourceSelectorId: item.sourceSelectorId,
-                            evidence: normalizedEvidence,
-                        });
-                    }
-                } catch {
-                    // Keep mismatch disposition if stored envelope cannot be parsed.
-                }
-            }
             if (disposition !== "match") {
                 return { kind: "refused", reason: disposition === "mismatch" ? "occurrenceConflict" : "accountUnavailable" };
             }

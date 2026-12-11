@@ -3,12 +3,14 @@ import { homedir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import type { McpServersSettingsV1 } from '@happier-dev/protocol';
 import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
+import { isMcpProtocol2026OrNewer, readSep3415HomeRenewalUrlV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { listMcpServerCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { readMachineMcpServerEventsObservationV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { IssueMcpTestRequestAuth } from '@/daemon/connectedServices/requestAuth/createDaemonMcpRequestAuthForTest';
 import { connectRemoteMcpClient, createRemoteMcpOutputRedaction } from '@/mcp/bridges/connectRemoteMcpClient';
+import type { OutboundMcpTransport } from '@/mcp/bridges/outboundMcpTransport';
 import { MCP_APP_CLIENT_CAPABILITIES } from '@/mcp/mcpAppClientCapabilities';
 import { materializeMcpServerConfigRecord } from '@/mcp/servers/materializeMcpServerConfigRecord';
 import { readMcpServersSettingsFromAccountSettings } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
@@ -82,8 +84,11 @@ export async function connectMachineMcpEventServer(input: Readonly<{
             await close();
             return null;
         }
-        return { client, close, transport: createMcpClientSep3415Transport(client, redaction),
-            requiresMachineOnlySecret: config.auth !== undefined || Object.keys(config.headers).length > 0 || config.redactionValues.length > 0 };
+        const requiresMachineOnlySecret = config.auth !== undefined || Object.keys(config.headers).length > 0 || config.redactionValues.length > 0;
+        const negotiated = client.transport as OutboundMcpTransport | undefined;
+        const homeRenewalUrl = !requiresMachineOnlySecret && config.transport === 'http' && config.url === remote.url
+            && isMcpProtocol2026OrNewer(negotiated?.protocolVersion) ? readSep3415HomeRenewalUrlV1(remote.url) : undefined;
+        return { client, close, transport: createMcpClientSep3415Transport(client, redaction), requiresMachineOnlySecret, homeRenewalUrl };
     } catch (error) {
         await close().catch(() => undefined);
         throw error;
