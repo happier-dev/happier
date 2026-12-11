@@ -25,6 +25,7 @@ import { AccountPqEnrollmentMutationRequestV1Schema, AccountPqEnrollmentMutation
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { type Fastify } from "../../types";
+import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 import { updateAccountEncryptionMode } from "./updateAccountEncryptionMode";
 import {
     admitAccountPqEnrollmentInTx,
@@ -49,6 +50,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
             schema: {
                 response: {
                     200: AccountEncryptionModeResponseSchema,
+                    304: z.undefined(),
                     400: z.object({
                         error: z.enum([
                             "migration-required",
@@ -87,7 +89,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                             : "migration-required",
                     });
                 }
-                return reply.send({
+                return sendJsonWithHttpEntityTag(request, reply, {
                     mode: currentness.currentness.encryptionMode,
                     updatedAt: user.encryptionModeUpdatedAt.getTime(),
                 });
@@ -107,6 +109,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
             schema: {
                 response: {
                     200: AccountEncryptionCurrentnessResponseSchema,
+                    304: z.undefined(),
                     400: AccountEncryptionCurrentnessErrorResponseSchema,
                     500: z.object({ error: z.literal("internal") }),
                 },
@@ -141,7 +144,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                         recipientEnvelopeReadiness,
                     }));
                 }
-                return reply.send(recipient ? {
+                return sendJsonWithHttpEntityTag(request, reply, recipient ? {
                     ...currentness,
                     signedXWingRecipient: recipient.signedXWingRecipient,
                     recipientEd25519Pk: recipient.recipientEd25519Pk,

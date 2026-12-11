@@ -1,4 +1,6 @@
+import { createHash, type Hash } from 'node:crypto';
 import { ContentPublicKeyFingerprintSchema } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { matchesHttpIfNoneMatch, sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
 import { projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
 import { createArtifactHttpMutation, updateArtifactHintsBatchHttpMutation, updateArtifactHttpMutation } from '@/app/artifacts/artifactMutationHttpResponse';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
@@ -101,6 +103,113 @@ const artifactListItemSchema = z.object({
 });
 
 const artifactInventoryItemSchema = z.union([artifactListItemSchema, ArtifactHttpLockedListItemV1Schema]);
+
+
+function updateHashBytes(hash: Hash, bytes: Uint8Array | null | undefined) {
+    if (bytes === undefined) {
+        hash.update('u;');
+        return;
+    }
+    if (bytes === null) {
+        hash.update('n;');
+        return;
+    }
+    hash.update(`b${bytes.byteLength}:`);
+    hash.update(bytes);
+    hash.update(';');
+}
+
+function updateHashArtifactMeta(hash: Hash, artifact: ArtifactInventoryItemForCaller & { storedSizeBytes?: number }) {
+    hash.update(JSON.stringify([
+        artifact.id,
+        artifact.kind,
+        artifact.kindHint ?? null,
+        artifact.ownerAccountId,
+        artifact.ownerDisplayName ?? null,
+        artifact.access,
+        artifact.publicAudience,
+        artifact.sharedTeamIds ?? null,
+        artifact.sharedWithTeamScope ?? null,
+        artifact.encryptionMode ?? null,
+        artifact.headerVersion,
+        artifact.bodyVersion,
+        artifact.seq,
+        artifact.createdAt.getTime(),
+        artifact.updatedAt.getTime(),
+        artifact.storedSizeBytes ?? null,
+        'availability' in artifact ? artifact.availability : null,
+    ]));
+    hash.update('|');
+    if (!('availability' in artifact)) {
+        updateHashBytes(hash, artifact.header);
+        updateHashBytes(hash, artifact.body);
+        updateHashBytes(hash, artifact.provenance);
+        updateHashBytes(hash, artifact.provenanceDataEncryptionKey);
+        updateHashBytes(hash, artifact.dataEncryptionKey);
+    }
+}
+
+function computeArtifactListPageEtag(
+    page: Readonly<{ items: readonly (ArtifactInventoryItemForCaller & { storedSizeBytes?: number })[]; hasUnclassified: boolean; coverage?: unknown }>,
+    wrapped: boolean,
+    includeCoverage: boolean,
+): string {
+    const hash = createHash('sha256');
+    hash.update(wrapped ? 'w1|' : 'w0|');
+    if (wrapped) {
+        hash.update(page.hasUnclassified ? 'u1|' : 'u0|');
+        if (includeCoverage) {
+            hash.update(JSON.stringify(page.coverage ?? null));
+            hash.update('|');
+        }
+    }
+    hash.update(`n${page.items.length}|`);
+    for (const item of page.items) {
+        updateHashArtifactMeta(hash, item);
+    }
+    return `"${hash.digest('hex')}"`;
+}
+
+function computeArtifactReadEtag(artifact: Parameters<typeof projectArtifactHttpRead>[0]): string {
+    const hash = createHash('sha256');
+    hash.update(JSON.stringify([
+        artifact.id,
+        artifact.kind,
+        artifact.kindHint ?? null,
+        artifact.ownerAccountId,
+        artifact.ownerDisplayName ?? null,
+        artifact.access,
+        artifact.publicAudience,
+        artifact.sharedTeamIds ?? null,
+        artifact.encryptionMode,
+        artifact.headerVersion,
+        artifact.bodyVersion,
+        artifact.seq,
+        artifact.createdAt.getTime(),
+        artifact.updatedAt.getTime(),
+    ]));
+    hash.update('|');
+    updateHashBytes(hash, artifact.header);
+    updateHashBytes(hash, artifact.body);
+    updateHashBytes(hash, artifact.provenance);
+    updateHashBytes(hash, artifact.provenanceDataEncryptionKey);
+    updateHashBytes(hash, artifact.dataEncryptionKey);
+    return `"${hash.digest('hex')}"`;
+}
+
+function computeArtifactRevisionsEtag(
+    retentionCount: number,
+    revisions: readonly Readonly<{ bodyVersion: number; body: Uint8Array; provenance: Uint8Array | null; createdAt: Date; sizeBytes: number }>[],
+): string {
+    const hash = createHash('sha256');
+    hash.update(`r${retentionCount}:${revisions.length}|`);
+    for (const rev of revisions) {
+        hash.update(`${rev.bodyVersion}:${rev.createdAt.getTime()}:${rev.sizeBytes}|`);
+        updateHashBytes(hash, rev.body);
+        updateHashBytes(hash, rev.provenance);
+    }
+    return `"${hash.digest('hex')}"`;
+}
 
 function projectArtifactReadableListItem(artifact: ArtifactListItemForCaller) {
     return {
@@ -229,6 +338,7 @@ export function artifactsRoutes(app: Fastify) {
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "artifacts") },
         schema: { params: z.object({ id: z.string() }), querystring: z.strictObject({ projection: z.optional(z.literal('headers')) }), response: {
             200: z.union([ArtifactRevisionListResponseV1Schema, ArtifactRevisionHeadersResponseV1Schema]),
+            304: z.undefined(),
             404: z.object({ error: z.literal('Artifact not found') }),
             503: z.object({ error: z.literal('artifact_content_unavailable') }),
         } },
@@ -238,12 +348,15 @@ export function artifactsRoutes(app: Fastify) {
             if (!result.ok) return result.error === 'artifact_not_found'
                 ? reply.code(404).send({ error: 'Artifact not found' })
                 : reply.code(503).send({ error: 'artifact_content_unavailable' });
-            return reply.send({ retentionCount: result.retentionCount, revisions: result.revisions });
+            return sendJsonWithHttpEntityTag(request, reply, { retentionCount: result.retentionCount, revisions: result.revisions });
         }
         const result = await listArtifactBodyRevisions({ actorAccountId: request.userId, artifactId: request.params.id });
         if (!result.ok) return result.error === 'artifact_not_found'
             ? reply.code(404).send({ error: 'Artifact not found' })
             : reply.code(503).send({ error: 'artifact_content_unavailable' });
+        const etag = computeArtifactRevisionsEtag(result.retentionCount, result.revisions);
+        reply.header('etag', etag);
+        if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) return reply.code(304).send(undefined);
         return reply.send({ retentionCount: result.retentionCount, revisions: result.revisions.map(projectRevision) });
     });
 
@@ -252,6 +365,7 @@ export function artifactsRoutes(app: Fastify) {
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "artifacts") },
         schema: { params: revisionParams, response: {
             200: ArtifactStoredBodyRevisionV1Schema,
+            304: z.undefined(),
             404: z.object({ error: z.literal('Artifact not found') }),
             503: z.object({ error: z.literal('artifact_content_unavailable') }),
         } },
@@ -261,7 +375,11 @@ export function artifactsRoutes(app: Fastify) {
         if (!result.ok && result.error !== 'artifact_not_found')
             return reply.code(503).send({ error: 'artifact_content_unavailable' });
         const revision = result.ok ? result.revisions[0] : undefined;
-        return revision ? reply.send(projectRevision(revision)) : reply.code(404).send({ error: 'Artifact not found' });
+        if (!revision) return reply.code(404).send({ error: 'Artifact not found' });
+        const etag = computeArtifactRevisionsEtag(1, [revision]);
+        reply.header('etag', etag);
+        if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) return reply.code(304).send(undefined);
+        return reply.send(projectRevision(revision));
     });
 
     app.delete('/v1/artifacts/:id/revisions', {
@@ -361,6 +479,7 @@ export function artifactsRoutes(app: Fastify) {
             response: {
                 200: z.union([z.array(artifactInventoryItemSchema), z.object({ items: z.array(artifactInventoryItemSchema), hasUnclassified: z.boolean(),
                     coverage: z.optional(ArtifactKindCoverageV1Schema) })]),
+                304: z.undefined(),
                 400: z.object({ error: z.literal('Failed to get artifacts') }),
                 503: z.object({ error: z.literal('artifact_content_unavailable') }),
             }
@@ -418,14 +537,21 @@ export function artifactsRoutes(app: Fastify) {
             });
         if (page === null) return reply.code(503).send({ error: 'artifact_content_unavailable' });
 
-        const projected = page.items.map(projectArtifactListItem);
-        if (query.kind === undefined && kinds === undefined && query.browserListed === undefined && query.unclassified === undefined
+        const bareArray = query.kind === undefined && kinds === undefined && query.browserListed === undefined && query.unclassified === undefined
             && approvalStates === undefined && approvalSessionIds === undefined && query.audience === undefined
-            && query.sharedWithTeamId === undefined) return reply.send(projected);
+            && query.sharedWithTeamId === undefined;
+        const includeCoverage = !bareArray && (kinds !== undefined || query.browserListed !== undefined || query.unclassified !== undefined
+            || approvalStates !== undefined || approvalSessionIds !== undefined || query.audience !== undefined
+            || query.sharedWithTeamId !== undefined);
+        const etag = computeArtifactListPageEtag(page, !bareArray, includeCoverage);
+        reply.header('etag', etag);
+        if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) {
+            return reply.code(304).send(undefined);
+        }
+        const projected = page.items.map(projectArtifactListItem);
+        if (bareArray) return reply.send(projected);
         return reply.send({ items: projected, hasUnclassified: page.hasUnclassified,
-            ...(kinds !== undefined || query.browserListed !== undefined || query.unclassified !== undefined
-                || approvalStates !== undefined || approvalSessionIds !== undefined || query.audience !== undefined
-                || query.sharedWithTeamId !== undefined ? { coverage: page.coverage } : {}) });
+            ...(includeCoverage ? { coverage: page.coverage } : {}) });
     });
 
     createServerFeatureGatedRouteApp(app, 'artifacts.queryHints').post('/v1/artifacts/query-hints/batch', {
@@ -491,6 +617,7 @@ export function artifactsRoutes(app: Fastify) {
             querystring: z.strictObject({ projectSourceId: z.optional(z.string().check(z.minLength(1))) }),
             response: {
                 200: ArtifactHttpReadV1Schema,
+                304: z.undefined(),
                 404: z.object({
                     error: z.literal('Artifact not found')
                 }),
@@ -517,6 +644,11 @@ export function artifactsRoutes(app: Fastify) {
             }
             return reply.code(refusal.status).send({ error: refusal.error });
         }
+        const etag = computeArtifactReadEtag(read.artifact);
+        reply.header('etag', etag);
+        if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) {
+            return reply.code(304).send(undefined);
+        }
         return reply.send(projectArtifactHttpRead(read.artifact));
     });
 
@@ -541,11 +673,11 @@ export function artifactsRoutes(app: Fastify) {
             requestedAudience: z.optional(z.pipe(z.pipe(z.string(), z.transform(value => {
                 try { return JSON.parse(value) as unknown; } catch { return value; }
             })), z.array(PrincipalRefV1Schema))),
-        }), response: { 200: ArtifactAccessGrantsListResponseV1Schema, ...accessErrors } },
+        }), response: { 200: ArtifactAccessGrantsListResponseV1Schema, 304: z.undefined(), ...accessErrors } },
     }, async (request, reply) => {
         const result = await listArtifactAccessGrants({ actorAccountId: request.userId, artifactId: request.params.id,
             ...(request.query.requestedAudience === undefined ? {} : { requestedAudience: request.query.requestedAudience }) });
-        return result.ok ? reply.send(result.value) : reply.code(accessErrorStatus(result.error)).send({ error: result.error });
+        return result.ok ? sendJsonWithHttpEntityTag(request, reply, result.value) : reply.code(accessErrorStatus(result.error)).send({ error: result.error });
     });
     app.put('/v1/artifacts/:id/access/grants', {
         preHandler: app.authenticate,
