@@ -857,7 +857,8 @@ describe('useProviderAccountUsageSnapshots', () => {
             await installFeatures();
             boundary.usageRead.mockImplementation(async () => Response.json(quotaTestProviderUsageResponse(updated)));
         });
-        expect(getActiveServerSnapshot().generation).not.toBe(oldBasis.generation);
+        // An equal selection keeps the healthy focused generation (6cc1f1de730); only a real Home switch advances it.
+        if (!sameHome) expect(getActiveServerSnapshot().generation).not.toBe(oldBasis.generation);
         await hook.rerender(); await flushHookEffects({ cycles: 8, turns: 8 });
         expect(hook.getCurrent().snapshotsByRecordId[snapshot.recordId]?.meters[0]?.used).toBe(50);
         await act(async () => { finishOld(); }); await flushHookEffects({ cycles: 8, turns: 8 });
