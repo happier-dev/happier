@@ -793,9 +793,15 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             throw new Error(`Unexpected Machine method ${request.method}`);
         });
     }
-    const contracts = [declaration, ...(accountGithub ? [BUNDLED_PLUGIN_UI_APP_DECLARATIONS[2]!] : [])].flatMap(owner =>
-        owner.presentationManifest!.contributes.accountCollections.map(contribution =>
-            normalizePluginAccountCollectionContractV1({ pluginId: owner.pluginId, contribution })));
+    const collectionOwners = await Promise.all(
+        [declaration, ...(accountGithub ? [BUNDLED_PLUGIN_UI_APP_DECLARATIONS[2]!] : [])]
+            .map(async owner => await owner.loadDeclaration?.() ?? owner),
+    );
+    const contracts = collectionOwners.flatMap(owner => {
+        if (!owner.normalizedManifest) throw new Error(`Missing full collection declaration for ${owner.pluginId}`);
+        return owner.normalizedManifest.contributes.accountCollections.map(contribution =>
+            normalizePluginAccountCollectionContractV1({ pluginId: owner.pluginId, contribution }));
+    });
     const rows = new Map<string, ReturnType<typeof PluginCollectionRowV1Schema.parse>>();
     // Personal tasks are built in; only external connections need a persisted
     // source fixture produced through the canonical writer and wire codec.
