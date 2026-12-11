@@ -75,8 +75,9 @@ export function resolveRoundButtonPaint(theme: Pick<Theme, 'colors'>, input: Rea
     const destructive = display === 'destructive' || display === 'quietDestructive';
     const outlined = display === 'secondary' || display === 'destructive';
     // A raised bordered control and the quiet ghost take the hover ink IconButton hovers with, laid over their fill
-    // (`hoverWash`). A bare text button has no fill to move.
-    const hoverWash = input.hovered === true && !input.disabled && (outlined || display === 'ghost')
+    // (`hoverWash`), named whenever the display takes one so the renderer keeps that layer mounted and fades it in and
+    // out under the pointer. A bare text button has no fill to move.
+    const hoverWash = !input.disabled && (outlined || display === 'ghost')
         ? fixedThemePaint(theme.colors.surface.selected) : undefined;
     return {
         background: outlined ? input.secondaryFill : fixedThemePaint('transparent'),

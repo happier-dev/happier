@@ -25,7 +25,8 @@ describe('RoundButton hover paint', () => {
             for (const display of INK_DISPLAYS) {
                 const rest = paintOf(theme, display);
                 const hovered = paintOf(theme, display, { hovered: true });
-                expect(rest.hoverWash, `${display} at rest`).toBeUndefined();
+                // The owner names the ink whenever the display takes one; the renderer shows it under the pointer only.
+                expect(rest.hoverWash?.color, `${display} at rest`).toBe(theme.colors.surface.selected);
                 // The fill stays; the wash is an authored translucent ink, which a material plane lets through.
                 expect(hovered.background.color, `${display} fill`).toBe(rest.background.color);
                 expect(hovered.hoverWash?.color, `${display} wash`).toBe(theme.colors.surface.selected);

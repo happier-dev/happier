@@ -53,9 +53,10 @@ it('paints a real pointer entering and leaving each enabled display on the paint
     if (!pill) throw new Error(`No painted pill under ${id}`);
     return pill;
   };
-    // The hover ink as a click-through child of the pill, painted as authored: a plain rgba, never the plane's mix.
-    const washOf = (id: string) => Array.from(pillOf(id).children).filter(child => /^rgba\(\d+, \d+, \d+, 0\.\d+\)$/.test((child as HTMLElement).style.backgroundColor)
-        && child.className.includes('pointerEvents'));
+    // The hover ink: the click-through child of the pill. It stays mounted for an enabled bordered or ghost display, so
+    // leaving can fade it back out; it is painted as authored (a plain rgba), never as the plane's mix.
+    const layerOf = (id: string) => Array.from(pillOf(id).children).filter(child => child.className.includes('pointerEvents')) as HTMLElement[];
+    const isInk = (layer: HTMLElement) => /^rgba\(\d+, \d+, \d+, 0\.\d+\)$/.test(layer.style.backgroundColor);
   const fillOf = (id: string) =>
     `${pillOf(id).style.backgroundColor}|${pillOf(id).style.backgroundImage}`;
   try {
@@ -92,22 +93,25 @@ it('paints a real pointer entering and leaving each enabled display on the paint
       const id = `on-${display}`;
       const host = container.querySelector(`[data-testid="${id}"]`)!;
       const rest = fillOf(id);
-      expect(washOf(id), `${display} at rest`).toHaveLength(0);
+      const inked = display !== 'default';
+      const layer = layerOf(id)[0];
+      expect(layerOf(id), `${display} at rest`).toHaveLength(inked ? 1 : 0);
+      if (inked) expect(isInk(layer!), `${display} at rest`).toBe(false);
       await act(async () => {
         hover(host, true);
       });
-      if (display === 'default')
-        expect(fillOf(id), 'default hovered').not.toBe(rest);
-      else
-        expect(
-          washOf(id),
-          `${display} hovered`,
-        ).toHaveLength(1);
+      if (inked) {
+        expect(layerOf(id)[0], `${display} hovered keeps its layer`).toBe(layer);
+        expect(isInk(layer!), `${display} hovered`).toBe(true);
+        // The same fade every control takes out of hover, on the layer that changes.
+        expect(layer!.style.transitionProperty, `${display} fade`).toContain('background-color');
+      } else expect(fillOf(id), 'default hovered').not.toBe(rest);
       await act(async () => {
         hover(host, false);
       });
       expect(fillOf(id), `${display} left`).toBe(rest);
-      expect(washOf(id), `${display} left`).toHaveLength(0);
+      expect(layerOf(id)[0], `${display} left keeps its layer`).toBe(layer);
+      if (inked) expect(isInk(layer!), `${display} left`).toBe(false);
 
       const off = `off-${display}`;
       const offRest = fillOf(off);
@@ -115,7 +119,7 @@ it('paints a real pointer entering and leaving each enabled display on the paint
         hover(container.querySelector(`[data-testid="${off}"]`)!, true);
       });
       expect(fillOf(off), `${display} disabled`).toBe(offRest);
-      expect(washOf(off), `${display} disabled`).toHaveLength(0);
+      expect(layerOf(off).filter(isInk), `${display} disabled`).toHaveLength(0);
     }
   } finally {
     await act(async () => {
