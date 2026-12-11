@@ -124,7 +124,8 @@ describe('createApiTokenSettingsController', () => {
         expect(harness.controller.getState()).toMatchObject({
             phase: 'ready', tokens: [TOKEN_A], reveal: { token, apiToken: TOKEN_A, acknowledged: false },
         });
-        expect(harness.requests).toEqual([]);
+        // Opening the adopted row's private label resolves the Account's encryption mode; nothing else reaches the Home (no mint, no list).
+        expect(harness.requests.filter(request => request.path !== '/v1/account/encryption/currentness')).toEqual([]);
         await expect(harness.controller.requestRevealDismiss(async () => false, 'shared')).resolves.toBe(false);
         harness.controller.acknowledgeReveal();
         await expect(harness.controller.requestRevealDismiss(async () => false, 'action')).resolves.toBe(true);
