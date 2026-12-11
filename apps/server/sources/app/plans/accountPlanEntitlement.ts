@@ -220,9 +220,13 @@ export async function readAccountLimitsInTx(tx: Tx, accountId: string, env: Node
 const MANAGED_SERVER_ENROLLMENT_PREFIX = 'deployment.managed-server-enrollment.v1:';
 const managedServerEnrollmentPrefix = (accountId: string) => `${MANAGED_SERVER_ENROLLMENT_PREFIX}${accountId}:`;
 
+export function managedServerEnrollmentKey(accountId: string, machineId: string): string {
+    return `${managedServerEnrollmentPrefix(accountId)}${machineId}`;
+}
+
 export async function hasManagedServerEnrollmentInTx(tx: Tx, accountId: string, machineId: string): Promise<boolean> {
     const enrolled = await tx.simpleCache.findUnique({
-        where: { key: managedServerEnrollmentPrefix(accountId) + machineId }, select: { key: true },
+        where: { key: managedServerEnrollmentKey(accountId, machineId) }, select: { key: true },
     });
     return enrolled !== null && await tx.machine.count({ where: {
         id: machineId, accountId, kind: 'persistent', revokedAt: null, replacedByMachineId: null,

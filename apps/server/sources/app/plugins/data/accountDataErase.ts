@@ -16,6 +16,8 @@ import { withdrawHostedEscrowArmsInTx } from '@/app/automations/automationArming
 import { eraseCommunityIndexAccountInTx } from '@/app/communityIndex/erase';
 import { eraseAccountSupporterProfileInTx } from '@/app/supporter/supporterPerks';
 import { releaseErasedAccountCloudGrowthUsageInTx } from '@/app/automations/automationCloudGrowthUsage';
+import { eraseMachineRecoveryNoticeRequestsForAccountInTx } from '@/app/activity/remoteAlerts/submitMachineRemoteAlerts';
+import { clearBillingReconcileEpochInTx } from '@/app/billing/reconcileBilling';
 import { clearAccountPlanAddOnsInTx } from '@/app/plans/accountPlanAddOns';
 import { clearProviderPlanCandidatesInTx } from '@/app/billing/providerPlanCandidates';
 import { finishHostedAccountErasure } from '@/app/account/erasure/hostedAccountErasureRegistry';
@@ -1185,7 +1187,9 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             });
             await clearAccountPlanAddOnsInTx(publicationTx, deletedAccountId);
             await clearProviderPlanCandidatesInTx(publicationTx, deletedAccountId);
+            await clearBillingReconcileEpochInTx(publicationTx, deletedAccountId);
             await clearManagedServerEnrollmentsInTx(publicationTx, deletedAccountId);
+            await eraseMachineRecoveryNoticeRequestsForAccountInTx(publicationTx, deletedAccountId);
             await releaseErasedAccountCloudGrowthUsageInTx(publicationTx, deletedAccountId);
             await publicationTx.hostedUsageBucket.deleteMany({ where: { ownerKind: 'account', ownerId: deletedAccountId } });
             await anonymizeAccountDailyCostsInTx(publicationTx, deletedAccountId);

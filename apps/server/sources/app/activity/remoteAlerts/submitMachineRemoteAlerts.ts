@@ -16,6 +16,15 @@ import { sendAccountExpoPushMessages, type AccountPushDelivery } from '../accoun
 const recoveryRequestPrefix = (accountId: string) => `machine-remote-alert:recovery:${JSON.stringify(accountId)}:`;
 const recoveryRequestKey = (accountId: string, machineId: string) => `${recoveryRequestPrefix(accountId)}${JSON.stringify(machineId)}`;
 
+export function machineRecoveryNoticeRequestKey(accountId: string, machineId: string): string {
+    return recoveryRequestKey(accountId, machineId);
+}
+
+/** Clears all Machine recovery notice markers owned by an erased Account. */
+export async function eraseMachineRecoveryNoticeRequestsForAccountInTx(tx: Tx, accountId: string): Promise<void> {
+    await tx.simpleCache.deleteMany({ where: { key: { startsWith: recoveryRequestPrefix(accountId) } } });
+}
+
 /** The settings CAS remembers only new enrollment while offline, for both UI and agent Actions. */
 export async function reconcileMachineRecoveryNoticeRequestsInTx(params: Readonly<{
     tx: Tx;

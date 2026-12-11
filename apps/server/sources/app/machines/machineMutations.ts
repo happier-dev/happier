@@ -41,7 +41,9 @@ import {
 import { MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { computeContentPublicKeyFingerprint, matchesMachineInstallationIdentity, verifyMachineInstallationBindingForRegistration, type VerifiedMachineInstallationIdentity } from "./installationProof";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
-import { admitRegisteredPersistentMachineInTx } from "@/app/plans/accountPlanEntitlement";
+import { machineRecoveryNoticeRequestKey } from "@/app/activity/remoteAlerts/submitMachineRemoteAlerts";
+import { consumedMaintenanceOccurrenceKey } from "./machineMaintenancePolicy";
+import { admitRegisteredPersistentMachineInTx, managedServerEnrollmentKey } from "@/app/plans/accountPlanEntitlement";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { readInstallationReplacementPublicationAccountIdsInTx, resolveMachineContentPublicKeyFingerprintForStorage } from "./installationIdentityUpdate";
 
@@ -500,6 +502,17 @@ export async function revokeMachineInTx(
             });
             deletedAccessKeys = deleted.count;
             await deleteMachineSessionSecretGrantsInTx(fencedTx, params.machineId);
+            await fencedTx.simpleCache.deleteMany({
+                where: {
+                    key: {
+                        in: [
+                            machineRecoveryNoticeRequestKey(params.accountId, params.machineId),
+                            managedServerEnrollmentKey(params.accountId, params.machineId),
+                            consumedMaintenanceOccurrenceKey(params.accountId, params.machineId),
+                        ],
+                    },
+                },
+            });
         },
     });
 

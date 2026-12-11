@@ -80,6 +80,11 @@ async function writeReconcileEpochInTx(tx: Tx, ref: string, issued: number, appl
     await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
 }
 
+/** Removes the Account-scoped reconciliation epoch marker during Account erasure. */
+export async function clearBillingReconcileEpochInTx(tx: Tx, accountId: string): Promise<void> {
+    await tx.simpleCache.deleteMany({ where: { key: `${RECONCILE_EPOCH_PREFIX}${accountId}` } });
+}
+
 /** Apply a provider-confirmed decrease and supersede any older provider snapshot. */
 export async function applyConfirmedPolarAddOnDecreaseInTx(tx: Tx, input: Readonly<{
     accountId: string;

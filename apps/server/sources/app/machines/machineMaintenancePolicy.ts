@@ -185,6 +185,10 @@ const CONSUMED_OCCURRENCE_KEY_PREFIX = 'machine.maintenance.consumed.v1:';
 const consumedOccurrencePrefix = (accountId: string) => `${CONSUMED_OCCURRENCE_KEY_PREFIX}${accountId}:`;
 const consumedOccurrenceKey = (accountId: string, machineId: string) => `${consumedOccurrencePrefix(accountId)}${machineId}`;
 
+export function consumedMaintenanceOccurrenceKey(accountId: string, machineId: string): string {
+    return consumedOccurrenceKey(accountId, machineId);
+}
+
 /** Reads the persisted maintenance window occurrence start dates already consumed for a Machine. */
 export async function readConsumedMaintenanceOccurrencesInTx(
     tx: Tx,
