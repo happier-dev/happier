@@ -10,15 +10,21 @@ export type AccountApiTokensActionInputById = {
     readonly "account.apiTokens.create": {
         label: ActionDtoShape_16750b5f9f229571;
         tokenId: string;
+        expiresAt?: null | string | undefined;
         encryption?: undefined | {
             access: {
                 v: 1;
                 serverIdentityId: string;
                 contentPublicKey: string;
                 wrappedContentPrivateKey: string;
+            } | {
+                v: 2;
+                serverIdentityId: string;
+                contentPublicKey: string;
+                accountXWingPublicKey: string;
+                wrappedContentMaterial: string;
             };
         };
-        expiresAt?: null | string | undefined;
         authorizeUnattendedTeamAccess?: boolean | undefined;
         grant?: ActionDtoShape_f62f0ea395646d96;
         embedConfig?: undefined | ActionDtoShape_8ec259e641a9baf1;

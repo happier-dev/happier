@@ -8129,6 +8129,7 @@ export type WorkflowAcceptedAuthorizationV1 = {
             registryAppUpdateAdmission?: ActionDtoShape_58dd2bf70966ee30;
             projectSessionDefaultsAdmission?: ActionDtoShape_654a3d7077e1bf9d;
             projectSourceCheckoutId?: string | undefined;
+            inPlaceWorkspaceId?: string | undefined;
             gitHubAppCloneSelection?: ActionDtoShape_207c1b2fca02e434;
             terminalSession?: undefined | {
                 terminalId: string;
@@ -8198,6 +8199,7 @@ export type WorkflowAcceptedAuthorizationV1 = {
             registryAppUpdateAdmission?: ActionDtoShape_58dd2bf70966ee30;
             projectSessionDefaultsAdmission?: ActionDtoShape_654a3d7077e1bf9d;
             projectSourceCheckoutId?: string | undefined;
+            inPlaceWorkspaceId?: string | undefined;
             gitHubAppCloneSelection?: ActionDtoShape_207c1b2fca02e434;
             terminalSession?: undefined | {
                 terminalId: string;
@@ -8310,6 +8312,7 @@ export type WorkflowAcceptedAuthorizationV1 = {
             registryAppUpdateAdmission?: ActionDtoShape_58dd2bf70966ee30;
             projectSessionDefaultsAdmission?: ActionDtoShape_654a3d7077e1bf9d;
             projectSourceCheckoutId?: string | undefined;
+            inPlaceWorkspaceId?: string | undefined;
             gitHubAppCloneSelection?: ActionDtoShape_207c1b2fca02e434;
             terminalSession?: undefined | {
                 terminalId: string;

@@ -11,6 +11,7 @@ export type MachineAccessActionInputById = {
         serverId: string;
         machineId: string;
         includeAccessClass?: true | undefined;
+        includeGrantAccessClass?: true | undefined;
     };
     readonly "machines.access.grant.set": {
         principal: ActionDtoShape_b72d4ec032684819;
