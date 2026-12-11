@@ -1,7 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
@@ -164,7 +164,7 @@ function service() {
 beforeEach(async () => {
   vi.clearAllMocks();
   vi.mocked(readFile).mockImplementation((await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')).readFile);
-  root = await mkdtemp(join(tmpdir(), 'happier-review-comments-'));
+  root = await realpath(await mkdtemp(join(tmpdir(), 'happier-review-comments-')));
   environment.homeDir = root;
   await writeFile(join(root, 'a.ts'), 'input();\n', 'utf8');
 });
