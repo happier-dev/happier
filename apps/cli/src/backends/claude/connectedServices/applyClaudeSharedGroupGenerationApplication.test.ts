@@ -1,4 +1,4 @@
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -83,10 +83,11 @@ describe('applyClaudeSharedGroupGenerationApplication', () => {
         tokenType: 'Bearer',
         providerAccountId: 'provider-account',
         providerEmail: 'work@example.test',
+        raw: { claudeAiOauth: { organizationUuid: 'shared-organization' } },
       },
     });
 
-    await expect(applyClaudeSharedGroupGenerationApplication({
+    const applyGeneration = () => applyClaudeSharedGroupGenerationApplication({
       activeServerDir,
       serviceId: 'claude-subscription',
       groupId: 'team',
@@ -95,7 +96,8 @@ describe('applyClaudeSharedGroupGenerationApplication', () => {
       credentialRevision,
       record,
       validateCurrentBeforeMutation: async () => ({ current: true }),
-    })).resolves.toMatchObject({
+    });
+    await expect(applyGeneration()).resolves.toMatchObject({
       status: 'verified',
       source: 'claude_shared_group_home_provenance',
       sharedAuthSurfaceId: 'team',
@@ -134,6 +136,25 @@ describe('applyClaudeSharedGroupGenerationApplication', () => {
         groupId: 'team',
         activeProfileId: 'work',
       },
+    });
+
+    const rootConfigPath = join(claudeConfigDir!, '.claude.json');
+    const projects = { '/repo': { hasTrustDialogAccepted: true } };
+    await writeFile(rootConfigPath, JSON.stringify({
+      oauthAccount: { accountUuid: 'other-account', organizationUuid: 'shared-organization' },
+      modelAccessCache: ['other-account-model'],
+      projects,
+    }));
+
+    await expect(applyGeneration()).resolves.toMatchObject({ status: 'verified' });
+    expect(JSON.parse(await readFile(rootConfigPath, 'utf8'))).toEqual({
+      hasCompletedOnboarding: true,
+      oauthAccount: {
+        accountUuid: 'provider-account',
+        emailAddress: 'work@example.test',
+        organizationUuid: 'shared-organization',
+      },
+      projects,
     });
   });
 

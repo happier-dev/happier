@@ -710,9 +710,12 @@ Claude pool sessions can proactively switch accounts during a turn through the
 shared `CLAUDE_CONFIG_DIR` home. The catalog's provider-owned auth descriptor
 declares in-turn application; the shared generation writer and verifier prove
 the selected profile, generation and native auth using that account's current
-credential. Credential revisions fence token writes; a missing committed revision
-or a refresh after commit does not reject application to the same account. The current
-request finishes on the old account and the next request reads the new credentials
+credential. Spawn and shared generation application use the same Claude config
+reconciler to repair an account or organization mismatch and clear stale account
+caches while preserving workspace trust. Credential revisions fence token writes.
+A missing committed revision or a refresh after commit does not reject
+application to the same account. The current request finishes on the old account
+and the next request reads the new credentials
 (maintainer live proof, 2026-07-08). External token injection, such as Codex, still
 requires exact runtime identity and refresh-selection resync. The shared predictive
 policy retains suppression or turn-boundary deferral for descriptors that do not
