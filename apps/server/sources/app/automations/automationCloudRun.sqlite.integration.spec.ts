@@ -24,7 +24,7 @@ import { MCP_PROTOCOL_VERSION_2026_07_28 } from '@happier-dev/protocol/mcp/proto
 
 import { runAutomationScheduleWorkerPass } from './automationScheduleWorker';
 import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudAutomationRun, startCloudAutomationRun,
-    settleCloudAutomationRun } from './automationCloudClaimService';
+    retainCloudSocialPublicationReceipt, settleCloudAutomationRun } from './automationCloudClaimService';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
@@ -370,7 +370,7 @@ describe('Cloud Automation occurrence', () => {
             header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(), bodyVersion } });
     }
 
-    it('disables a queued Cloud Social occurrence through the partial Workflow update without losing its target', async () => {
+    it('disables future Cloud Social scheduling through the partial Workflow update while preserving the admitted Run', async () => {
         harness.resetEnv({ HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) });
         const now = new Date();
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
@@ -430,9 +430,11 @@ describe('Cloud Automation occurrence', () => {
         expect(await db.automation.findUniqueOrThrow({ where: { id: automation.id }, select: {
             enabled: true, cloudSiteId: true, cloudScheduledPostId: true,
         } })).toEqual({ enabled: false, cloudSiteId: siteId, cloudScheduledPostId: scheduledPostId });
-        expect(await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, select: { state: true } }))
-            .toEqual({ state: 'failed' });
-        expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, select: { id: true, state: true } });
+        expect(run.state).toBe('queued');
+        expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toMatchObject({
+            runId: run.id, jobKind: 'social_publish', siteId, scheduledPostId, attempt: 1,
+        });
     });
 
     it.each(['now', 'rest', 'unknown', 'no_receipt', 'partial'] as const)('settles a manual Cloud Social Post %s Run before its scheduled time without a Machine', async mode => {
@@ -1030,15 +1032,20 @@ describe('Cloud Automation occurrence', () => {
         const claim = await claimNextCloudAutomationRun({ workerId });
         if (claim?.jobKind !== 'social_publish') throw new Error('Expected Social claim');
         expect(claim.scheduledPostId).toBe(scheduledPostId);
-        expect(await startCloudAutomationRun({ runId: claim!.runId, workerId, attempt: claim!.attempt })).toBe(true);
+        expect(await startCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt })).toBe(true);
         expect(await store.putScheduledSocialPost({ ...saved,
-            outcome: { status: 'published', posts: [], publishedAt: Date.now() } }, 1)).toMatchObject({ ok: true });
+            outcome: { status: 'outcome_unknown', code: 'publish_in_progress' } }, 1)).toMatchObject({ ok: true });
+        const publication = { status: 'published', posts: [{ id: 'tweet-1', url: 'https://x.com/pub-1/status/tweet-1' }] };
+        expect(await retainCloudSocialPublicationReceipt({ runId: claim.runId, workerId, attempt: claim.attempt,
+            publication: { ...publication, historyError: { code: 'social_storage_unavailable' } },
+        })).toBe(true);
         await db.automationRun.update({ where: { id: claim!.runId },
             data: { leaseExpiresAt: new Date(Date.now() - 1) } });
         expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: claim!.runId },
             select: { state: true, errorCode: true, attempt: true } }))
             .toEqual({ state: 'succeeded', errorCode: null, attempt: 1 });
+        expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).toMatchObject(publication);
     });
 
     it('reclaims a checkpointed Social effect for one provider lookup without readmitting a send', async () => {
@@ -1063,11 +1070,12 @@ describe('Cloud Automation occurrence', () => {
         await runAutomationScheduleWorkerPass({ now });
         const workerId = randomUUID();
         const claim = await claimNextCloudAutomationRun({ workerId });
-        if (claim?.jobKind !== 'social_publish') throw new Error('Expected Social claim');
+        if (claim?.jobKind !== 'social_publish' || claim.triggerRevision === undefined) throw new Error('Expected scheduled Social claim');
         expect(claim.scheduledPostId).toBe(scheduledPostId);
-        expect(await startCloudAutomationRun({ runId: claim!.runId, workerId, attempt: claim!.attempt })).toBe(true);
-        expect(await store.putScheduledSocialPost({ ...saved,
-            outcome: { status: 'outcome_unknown', code: 'publish_in_progress', container: { id: 'video-1', createdAt: now.getTime() } } }, 1)).toMatchObject({ ok: true });
+        expect(await startCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt })).toBe(true);
+        expect(await store.putScheduledSocialPost({ ...saved, activeDraftRevision: claim.triggerRevision,
+            outcome: { status: 'outcome_unknown', code: 'publish_in_progress',
+                container: { id: 'video-1', createdAt: now.getTime() } } }, 1)).toMatchObject({ ok: true });
         await db.automationRun.update({ where: { id: claim!.runId },
             data: { leaseExpiresAt: new Date(Date.now() - 1) } });
         const recoveryWorker = randomUUID();
@@ -1118,7 +1126,7 @@ describe('Cloud Automation occurrence', () => {
         expect(lease.map(row => row.detail).join(' ')).toMatch(/USING (COVERING )?INDEX/);
     });
 
-    it('atomically invalidates a claimed occurrence when the Cloud schedule and target are edited', async () => {
+    it('preserves a claimed Cloud Social target when the future schedule and target are edited', async () => {
         const now = new Date();
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const siteId = randomUUID();
@@ -1155,8 +1163,8 @@ describe('Cloud Automation occurrence', () => {
         } });
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: claim!.runId },
             select: { state: true, cloudScheduledPostId: true } }))
-            .toEqual({ state: 'failed', cloudScheduledPostId: firstPostId });
-        expect(await startCloudAutomationRun({ runId: claim!.runId, workerId, attempt: claim!.attempt })).toBe(false);
+            .toEqual({ state: 'claimed', cloudScheduledPostId: firstPostId });
+        expect(await startCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt })).toBe(true);
         expect(await db.automation.findUniqueOrThrow({ where: { id: automation.id },
             select: { cloudScheduledPostId: true } })).toEqual({ cloudScheduledPostId: nextPostId });
     });

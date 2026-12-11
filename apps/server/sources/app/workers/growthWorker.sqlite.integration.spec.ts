@@ -37,8 +37,10 @@ import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensiti
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { db } from '@/storage/db';
 import { openHostedDataViewRunProjection } from '@/app/dataViews/hostedDataViewRunProjection';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { isVerifiedCloudGrowthJobKind, selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
 import { runAutomationNow } from '@/app/automations/automationCrudService';
@@ -375,6 +377,7 @@ describe('Growth worker SQLite execution', () => {
     });
 
     it('admits a manual Cloud SEO run and rejoins it on repeated run-now', async () => {
+        await worker.stop();
         const owner = await account('pro');
         const other = await account('pro');
         const { siteId } = await cloudSite(owner.id);
@@ -392,17 +395,21 @@ describe('Growth worker SQLite execution', () => {
             expect((await start(other.id)).statusCode).toBe(404);
             const first = await start(owner.id);
             expect(first.statusCode, first.body).toBe(200);
-            const repeat = await start(owner.id);
-            expect(repeat.statusCode, repeat.body).toBe(200);
             const runId = first.json().run.id;
-            expect(repeat.json().run.id).toBe(runId);
-            expect(first.json().workflowRun).toBeUndefined();
-            expect(await db.automationRun.findMany({ where: { automationId: automation.id }, select: {
-                id: true, accountId: true, causeKind: true, originKind: true, cloudSiteId: true, cloudJobKind: true,
-            } })).toEqual([{
-                id: runId, accountId: owner.id, causeKind: 'manual', originKind: 'automation',
-                cloudSiteId: siteId, cloudJobKind: 'seo_crawl',
-            }]);
+            try {
+                const repeat = await start(owner.id);
+                expect(repeat.statusCode, repeat.body).toBe(200);
+                expect(repeat.json().run.id).toBe(runId);
+                expect(first.json().workflowRun).toBeUndefined();
+                expect(await db.automationRun.findMany({ where: { automationId: automation.id }, select: {
+                    id: true, accountId: true, causeKind: true, originKind: true, cloudSiteId: true, cloudJobKind: true,
+                } })).toEqual([{
+                    id: runId, accountId: owner.id, causeKind: 'manual', originKind: 'automation',
+                    cloudSiteId: siteId, cloudJobKind: 'seo_crawl',
+                }]);
+            } finally {
+                await cancelAutomationRun({ accountId: owner.id, runId });
+            }
         });
     });
 
@@ -911,7 +918,6 @@ describe('Growth worker SQLite execution', () => {
 
     it.each(['e2ee', 'plain'] as const)('publishes admitted %s Artifact media through one Cloud occurrence and revokes its delivery URL', async encryptionMode => {
         await worker.stop();
-        const ownerKeys = tweetnacl.box.keyPair();
         const workerKeys = tweetnacl.box.keyPair();
         const seed = tweetnacl.randomBytes(32);
         const xWingWorker = await createXWingDraft11Recipient(seed);
@@ -928,7 +934,11 @@ describe('Growth worker SQLite execution', () => {
         }
         const recipient = encryptionMode === 'e2ee' ? readConfiguredGrowthWorkerRecipientPublic()! : undefined;
         const owner = await db.account.create({ data: { plan: 'pro', encryptionMode,
-            ...createSignedAccountContentBinding(ownerKeys.publicKey) } });
+            ...createSignedAccountContentBinding() } });
+        const rotated = encryptionMode === 'e2ee' ? await createRotatedE2eeAccount({ existingAccountId: owner.id }) : null;
+        const currentRecipient = rotated && (await inReadSnapshot(tx =>
+            readCurrentAccountResourceRecipientsInTx(tx, [owner.id]))).get(owner.id);
+        if (rotated && !currentRecipient) throw new Error('Expected the enrolled Artifact owner recipient');
         const { store, siteId } = await cloudSite(owner.id);
         const scheduledPostId = randomUUID();
         const artifactId = randomUUID();
@@ -944,10 +954,11 @@ describe('Growth worker SQLite execution', () => {
             body: encryptionMode === 'plain'
                 ? Buffer.from(encodePlainArtifactStoredContent({ body: { blobId, mime: 'image/jpeg',
                     sizeBytes: image.length, sha256 } }), 'base64') : Uint8Array.of(2, 0, 4),
-            dataEncryptionKey: encryptionMode === 'plain'
-                ? Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64')
-                : sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key,
-                    recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes }),
+            ...(currentRecipient ? { expectedOwnerContentPublicKeyFingerprint: currentRecipient.recipient.bindingFingerprint } : {}),
+            dataEncryptionKey: rotated
+                ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'self', dataKey: key,
+                    contentRoot: rotated.rotatedRoot, randomBytes: tweetnacl.randomBytes })
+                : Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
             blob: { blobId, content: encryptionMode === 'plain'
                 ? { t: 'plain', v: encodeBase64(image) } : { t: 'encrypted', c: encodeBase64(encrypted) } },
         })).toMatchObject({ ok: true });

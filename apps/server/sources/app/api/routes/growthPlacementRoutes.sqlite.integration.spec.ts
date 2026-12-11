@@ -29,7 +29,10 @@ import { startRetentionWorker } from '@/app/retention/runtime/startRetentionWork
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { startGrowthWorker } from '@/app/workers/growthWorker';
 import { db } from '@/storage/db';
+import { inReadSnapshot } from '@/storage/inTx';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 let harness: LightSqliteHarness;
@@ -574,7 +577,10 @@ it('enrolls an absent Machine site, transfers Cloud history by revisioned pages,
 
 it('serves admitted encrypted media through the DB-backed ingress and refuses revoked or expired capabilities', async () => {
     expect(app.hasRoute({ method: 'GET', url: GROWTH_MEDIA_DELIVERY_PATH })).toBe(true);
-    const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+    const { accountId: ownerId, rotatedRoot } = await createRotatedE2eeAccount();
+    const currentRecipient = (await inReadSnapshot(tx =>
+        readCurrentAccountResourceRecipientsInTx(tx, [ownerId]))).get(ownerId);
+    if (!currentRecipient) throw new Error('Expected the enrolled Artifact owner recipient');
     const key = randomBytes(32);
     const plaintext = Buffer.from('scheduled media');
     const ciphertext = frameSessionDataKeyBundleV0(await sealAesGcmPayloadWebCrypto(plaintext, key));
@@ -582,24 +588,25 @@ it('serves admitted encrypted media through the DB-backed ingress and refuses re
     const blobId = randomUUID();
     const sha256 = createHash('sha256').update(plaintext).digest('hex');
     const written = await createArtifact({
-        actorUserId: owner.id, artifactId, header: Uint8Array.of(2, 0, 3), body: Uint8Array.of(2, 0, 4),
+        actorUserId: ownerId, artifactId, header: Uint8Array.of(2, 0, 3), body: Uint8Array.of(2, 0, 4),
+        expectedOwnerContentPublicKeyFingerprint: currentRecipient.recipient.bindingFingerprint,
         dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({
             purpose: 'artifact',
-            suite: 'legacy',
-            dataKey: key, recipientPublicKey: owner.contentPublicKey!, randomBytes,
+            suite: 'self',
+            dataKey: key, contentRoot: rotatedRoot, randomBytes,
         }),
         blob: { blobId, content: { t: 'encrypted', c: encodeBase64(ciphertext) } },
     });
     expect(written).toMatchObject({ ok: true });
 
     const automation = await db.automation.create({ data: {
-        accountId: owner.id, name: 'Scheduled Social post', templateCiphertext: 'sealed',
+        accountId: ownerId, name: 'Scheduled Social post', templateCiphertext: 'sealed',
     } });
     const trigger = await db.automationTrigger.create({ data: {
         automationId: automation.id, kind: 'schedule', scheduleKind: 'once', revision: 1,
         nextRunAt: new Date(), scheduledAt: new Date(),
     } });
-    const admittedBinding = async (accountId = owner.id) => {
+    const admittedBinding = async (accountId = ownerId) => {
         const dueAt = new Date();
         const occurrenceKey = randomUUID();
         const run = await db.automationRun.create({ data: {
@@ -608,7 +615,7 @@ it('serves admitted encrypted media through the DB-backed ingress and refuses re
             causeOccurredAt: dueAt, causeScheduledFor: dueAt, occurrenceKey,
             scheduledAt: dueAt, dueAt, claimedAt: dueAt, leaseExpiresAt: new Date(Date.now() + 60_000),
         } });
-        return { requesterAccountId: accountId, ownerAccountId: owner.id, teamId: null, occurrenceId: occurrenceKey,
+        return { requesterAccountId: accountId, ownerAccountId: ownerId, teamId: null, occurrenceId: occurrenceKey,
             jobId: run.id, attempt: 1, artifactId, revision: 1, blobId,
             recipientKeyId: 'growth-worker', provider: 'instagram' } as const;
     };
