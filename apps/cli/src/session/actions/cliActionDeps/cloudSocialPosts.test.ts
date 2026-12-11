@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
+import { requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createCliCloudSocialPostAction } from './cloudSocialPosts';
 
 describe('CLI Cloud Social post Action host', () => {
@@ -32,5 +34,25 @@ describe('CLI Cloud Social post Action host', () => {
     expect(result).toEqual({ scheduledPostId: 'post-1', revision: 1 });
     expect(fetchImpl).toHaveBeenCalledOnce();
     expect(JSON.stringify(result)).not.toContain('private');
+  });
+
+  it('reads the Cloud post for cancellation with admitted requester headers and no local custody symbol on the wire', async () => {
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      const request = new Request(url, init);
+      expect(request.method).toBe('GET');
+      expect(request.headers.get('authorization')).toBe('Bearer requester');
+      return new Response(JSON.stringify({ error: 'scheduled_post_not_found' }), { status: 404 });
+    });
+    const execute = createCliCloudSocialPostAction({ home: 'https://home.example',
+      admit: async () => null,
+      resolveHeaders: async () => ({ Authorization: 'Bearer requester', [requesterAccountEncryptionMode]: 'plain' }),
+      fetchImpl });
+
+    const opened = vi.fn();
+    await expect(execute({ actionId: SOCIAL_SCHEDULED_POST_ACTION_V1.get,
+      input: { scheduledPostId: 'qa-no-such-post' }, context: { cloudSocialPost: { opened } },
+    } as never)).resolves.toEqual({ found: false });
+    expect(opened).toHaveBeenCalledWith(null);
+    expect(fetchImpl).toHaveBeenCalledOnce();
   });
 });

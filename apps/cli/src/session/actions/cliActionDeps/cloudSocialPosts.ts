@@ -22,7 +22,8 @@ export function createCliCloudSocialPostAction(deps: Readonly<{
         if (headers === null) throw createExternalActionHeaderRefusalError();
         const response = await deps.fetchImpl(new URL(request.path, deps.home).toString(), {
           method: request.method,
-          headers: { ...headers, ...(request.body ? { 'Content-Type': 'application/json' } : {}) },
+          headers: { ...Object.fromEntries(Object.entries(headers)),
+            ...(request.body ? { 'Content-Type': 'application/json' } : {}) },
           ...(request.body ? { body: JSON.stringify(request.body) } : {}),
           ...(args.signal ? { signal: args.signal } : {}),
         });
