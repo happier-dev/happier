@@ -177,6 +177,7 @@
     "@happier-dev/plugins-kilo",
     "@happier-dev/plugins-kimi",
     "@happier-dev/plugins-kiro",
+    "@happier-dev/plugins-klipy",
     "@happier-dev/plugins-lang-markdown",
     "@happier-dev/plugins-lang-typescript",
     "@happier-dev/plugins-lang-web",
@@ -487,7 +488,8 @@
     "@happier-dev/plugins-seo": "0.0.0",
     "@happier-dev/plugins-seo-dataforseo": "0.0.0",
     "@happier-dev/plugins-social": "0.0.0",
-    "@happier-dev/plugins-analytics-views": "0.0.0"
+    "@happier-dev/plugins-analytics-views": "0.0.0",
+    "@happier-dev/plugins-klipy": "0.0.0"
   },
   "devDependencies": {
     "@huggingface/transformers": "4.3.2",

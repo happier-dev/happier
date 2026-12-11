@@ -1,0 +1,87 @@
+import {
+    definePlugin,
+    PluginMediaSourceAcquireInputV1Schema,
+    PluginMediaSourceAcquireResultV1Schema,
+    PluginMediaSourceSearchInputV1Schema,
+    PluginMediaSourceSearchResultV1Schema,
+    type DefinedPluginManifest,
+    type PluginAccountApi,
+    type PluginApi,
+    type PluginCleanup,
+} from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+
+import { KLIPY_ACTION_IDS } from './klipyActionIds.js';
+import { acquireKlipyGif, searchKlipyGifs } from './klipyGifs.js';
+
+const APP_KEY_SETTING = 'app-key';
+const accountExecution = {
+    target: 'account',
+    account: { artifactId: 'account-runtime', exportName: 'activateAccount' },
+} as const;
+
+async function readAppKey(context: PluginAccountActionContext): Promise<string> {
+    const key = await context.services.settings.forScope({ kind: 'account' }).get<string>(APP_KEY_SETTING, { signal: context.signal });
+    return key?.trim() ?? '';
+}
+
+const plugin = definePlugin({
+    id: 'happier.klipy',
+    version: '0.0.0',
+    displayName: 'KLIPY',
+    description: 'Find and share linked GIFs from KLIPY.',
+    entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
+    mediaSource: {
+        klipy: { kinds: ['gif'], search: KLIPY_ACTION_IDS.search, acquire: KLIPY_ACTION_IDS.acquire },
+    },
+    settings: {
+        service: {
+            version: 1,
+            title: 'KLIPY',
+            target: { kind: 'plugin' },
+            scope: 'account',
+            fields: [{
+                id: APP_KEY_SETTING,
+                title: 'Application key',
+                description: 'Set a KLIPY application key configured for family-safe GIFs. Clear it to disable KLIPY for this account.',
+                schema: { type: 'string' },
+            }],
+        },
+    },
+    actions: {
+        [KLIPY_ACTION_IDS.search]: {
+            title: 'Search KLIPY',
+            scopes: ['global'],
+            surfaces: ['ui'],
+            placementBindings: [],
+            dangerLevel: 'safe',
+            execution: accountExecution,
+            inputSchema: PluginMediaSourceSearchInputV1Schema,
+            resultSchema: PluginMediaSourceSearchResultV1Schema,
+            async run(input, context) {
+                const appKey = await readAppKey(context);
+                return appKey ? searchKlipyGifs(input, appKey, context) : { kind: 'refused', code: 'klipy_not_configured' };
+            },
+        },
+        [KLIPY_ACTION_IDS.acquire]: {
+            title: 'Load KLIPY GIF',
+            scopes: ['global'],
+            surfaces: ['ui'],
+            placementBindings: [],
+            dangerLevel: 'safe',
+            execution: accountExecution,
+            inputSchema: PluginMediaSourceAcquireInputV1Schema,
+            resultSchema: PluginMediaSourceAcquireResultV1Schema,
+            async run(input, context) {
+                const appKey = await readAppKey(context);
+                return appKey ? acquireKlipyGif(input.itemRef, appKey, context) : { kind: 'refused', code: 'klipy_not_configured' };
+            },
+        },
+    },
+});
+
+export const PLUGIN_MANIFEST: DefinedPluginManifest = plugin.manifest;
+export const manifest: DefinedPluginManifest = PLUGIN_MANIFEST;
+export const activate: (api: PluginApi) => void | PluginCleanup | Promise<void | PluginCleanup> = plugin.activate;
+export const activateAccount = (api: PluginAccountApi): void | PluginCleanup | Promise<void | PluginCleanup> =>
+    plugin.activateAccount(api, accountExecution.account);

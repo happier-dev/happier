@@ -1232,6 +1232,7 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES: readonly string[] = Objec
   "@happier-dev/plugins-kilo",
   "@happier-dev/plugins-kimi",
   "@happier-dev/plugins-kiro",
+  "@happier-dev/plugins-klipy",
   "@happier-dev/plugins-lang-markdown",
   "@happier-dev/plugins-lang-typescript",
   "@happier-dev/plugins-lang-web",
@@ -1446,6 +1447,10 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION: Readonly<Record<string, Re
   "happier.agent.kiro": Object.freeze({
   "description": "Kiro coding agent.",
   "displayName": "Kiro"
+}),
+  "happier.klipy": Object.freeze({
+  "description": "Find and share linked GIFs from KLIPY.",
+  "displayName": "KLIPY"
 }),
   "happier.language.markdown": Object.freeze({
   "description": "Markdown links, headings, references and diagnostics on the workspace Machine.",
