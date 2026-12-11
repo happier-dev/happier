@@ -27,24 +27,41 @@ export function resolveHappierModalCardFooterNoteLines(
   return compact && lines.length > 1 ? [lines.join(' · ')] : lines;
 }
 
+/** One footer action as the footer counts it: the node and the stable key its row slot carries. */
+export type HappierModalCardFooterAction = Readonly<{ key: string; action: React.ReactNode }>;
+
+/**
+ * The footer's actions one by one. This is the single decision of what counts as one action: a Fragment a caller groups
+ * actions in is no action of its own, so grouped and separately supplied actions are counted, ordered and shrunk
+ * identically (`Children.toArray` alone leaves a Fragment as one item). Keys are composed through nested Fragments.
+ */
+export function flattenHappierModalCardFooterActions(node: React.ReactNode, keyPrefix = ''): readonly HappierModalCardFooterAction[] {
+  return React.Children.toArray(node).flatMap((child, index) => {
+    const key = `${keyPrefix}${React.isValidElement(child) && child.key !== null ? child.key : index}`;
+    return React.isValidElement<{ children?: React.ReactNode }>(child) && child.type === React.Fragment
+      ? flattenHappierModalCardFooterActions(child.props.children, `${key}/`)
+      : [{ key, action: child }];
+  });
+}
+
 /** One short-form footer: quiet dismissal first, primary last; phone sheets keep only full-width actions. */
 export function HappierModalCardFooterActions(props: HappierModalCardFooterActionsProps) {
   const surfaceBinding = useThemeSurfaceBinding({ surface: 'dialog', part: 'footer' });
-  const actions = React.Children.toArray(props.children);
+  const actions = flattenHappierModalCardFooterActions(props.children);
   if (props.phoneSheet) {
     // Callers declare the primary last for wide footers; a phone pair stacks primary first.
     const stacked = actions.length > 1;
-    if (actions.length === 2) actions.reverse();
+    const ordered = actions.length === 2 ? [...actions].reverse() : actions;
     return <View {...{ dataSet: surfaceBinding.dataSet }} style={[stacked ? styles.phoneStack : styles.phoneRow, { gap: props.gap }, surfaceBinding.style]}>
-      {actions.map((child, index) => <View key={index}
-        style={stacked ? null : styles.phoneAction}>{child}</View>)}
+      {ordered.map(({ key, action }) => <View key={key}
+        style={stacked ? null : styles.phoneAction}>{action}</View>)}
     </View>;
   }
   return <View {...{ dataSet: surfaceBinding.dataSet }} style={[styles.row, { gap: props.gap }, surfaceBinding.style]}>
     <View style={styles.lead}>{props.note}</View>
     {props.cancel ? <View style={styles.fixedAction}>{props.cancel}</View> : null}
-    {actions.map((action, index) => (
-      <View key={React.isValidElement(action) ? action.key : index}
+    {actions.map(({ key, action }, index) => (
+      <View key={key}
         style={index === actions.length - 1 ? styles.primaryAction : styles.fixedAction}>{action}</View>
     ))}
   </View>;

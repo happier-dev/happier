@@ -1794,7 +1794,9 @@ export { HappierPageLoadingRows, type HappierPageLoadingRowsProps } from './layo
 export { HappierPageHeaderPlaceholder, type HappierPageHeaderPlaceholderProps } from './layout/PageHeaderPlaceholder.js';
 export {
   HappierModalCardFooterActions,
+  flattenHappierModalCardFooterActions,
   resolveHappierModalCardFooterNoteLines,
+  type HappierModalCardFooterAction,
   type HappierModalCardFooterActionsProps,
   type HappierModalCardFooterNote,
 } from './interaction/ModalCardFooterActions.js';

@@ -1,3 +1,4 @@
+import { Fragment } from 'react';
 import { View } from 'react-native';
 import { describe, expect, it } from 'vitest';
 
@@ -30,5 +31,18 @@ describe('HappierModalCardFooterActions on a phone sheet', () => {
     const row = primary.parentElement!.parentElement!;
     expect(row.firstElementChild).toBe(primary.parentElement);
     expect(getComputedStyle(row).alignItems).toBe('stretch');
+  });
+
+  // UISYS-FOOTER-FRAGMENT-1211: what counts as one footer action is decided here. A pair a plugin groups in a Fragment is
+  // two actions, stacked with the primary first, exactly as when it supplies them separately.
+  it('counts actions grouped in a Fragment one by one', () => {
+    const view = mountThroughReactNativeWeb(<HappierModalCardFooterActions phoneSheet gap={8}>
+      <Fragment>{null}<Fragment><View testID="secondary" />{false}</Fragment><View testID="primary" /></Fragment>
+    </HappierModalCardFooterActions>);
+    const primary = view.container.querySelector<HTMLElement>('[data-testid="primary"]')!;
+    const row = primary.parentElement!.parentElement!;
+    expect(getComputedStyle(row).flexDirection).toBe('column');
+    expect(row.children).toHaveLength(2);
+    expect(row.firstElementChild).toBe(primary.parentElement);
   });
 });

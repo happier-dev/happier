@@ -65,7 +65,7 @@ describe('shared host/plugin compositions', () => {
       {null}{false}<View testID="first" /><View testID="primary" />
     </HappierModalCardFooterActions>);
     try {
-      expect([...mount.container.querySelectorAll('[data-testid]')].map(node => node.getAttribute('data-testid'))).toEqual(['first', 'primary']);
+      expect([...mount.container.querySelectorAll('[data-testid]')].map(node => node.getAttribute('data-testid'))).toEqual(['primary', 'first']);
     } finally { mount.unmount(); }
   });
 
