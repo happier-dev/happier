@@ -65,6 +65,7 @@ import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUT
     type ProviderConnectionsRowMutationV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { parseToken } from '@/utils/auth/parseToken';
 import { listServerProfiles, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
+import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 
 /** Stateful Home HTTP leaf; Account semantics, encryption, CAS and receipt classification stay real. */
 export function installProviderConnectionsCatalogHttpBoundary(input: Readonly<{
@@ -557,7 +558,7 @@ function configureProviderSettingsSocket(socket: Socket, serverUrl: string | und
             || typeof payload.method !== 'string' || !('params' in payload)) throw new Error('Malformed Provider Socket RPC');
         const current = installedProviderSettingsHarness.current;
         if (!current) throw new Error('Provider settings test harness is not installed');
-        const profile = listServerProfiles().find(candidate => candidate.serverUrl === serverUrl);
+        const profile = listServerProfiles().find(candidate => canonicalizeServerUrl(candidate.serverUrl) === canonicalizeServerUrl(serverUrl ?? ''));
         const auth = socket.auth;
         if (!profile || !auth || typeof auth !== 'object' || typeof auth.token !== 'string') throw new Error('Provider Socket has no credentialed Home');
         const separator = payload.method.indexOf(':');

@@ -1,9 +1,8 @@
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -15,6 +14,8 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 const scopedAccount = createProviderSettingsAccountHarness();
 const harness = scopedAccount.home;
@@ -28,13 +29,15 @@ providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, () 
 providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_PROBE, () => machineRpc());
 // Socket transport is the boundary; scoped routing, Action admission and Inbox execution stay real.
 await loadSyncSingletonForTests();
+// Warm the real Action and in-place review graphs before the first press.
+const restoreActionExecutorLoader = await (await import('@/dev/testkit/harness/actionHomesHttpHarness')).installRealActionExecutorModuleLoader();
+await import('@/components/approvals/ActionConfirmationReview');
+afterAll(restoreActionExecutorLoader);
 const { useProviderConnectionMutation } = await import('./useProviderConnectionMutation');
 const { useProviderEndpointConfiguration } = await import('./useProviderEndpointConfiguration');
 const { useProviderGatewayConfiguration } = await import('./useProviderGatewayConfiguration');
 const { mutateProviderConnection } = await import('@/providers/actions/client');
 const { useProviderActionClient } = await import('@/providers/actions/useProviderActionClient');
-const { useActionApprovalContinuation } = await import('@/components/approvals/useActionApprovalContinuation');
-const { useServerCredentialAccountScopeResolution } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 const { useProviderConnectionModelsSection } = await import('@/components/settings/providers/models/useProviderConnectionModelsSection');
 
 beforeEach(async () => {
@@ -58,19 +61,6 @@ function installWritableCatalog(serverId: string, respondAfter?: PromiseLike<voi
     return installProviderConnectionsCatalogHttpBoundary({ home: harness, serverId, catalog,
         reply: mutation => ({ respondAfter, body: { status: 'updated', revision: Number(mutation.expectedRevision) + 1, cursor: Number(mutation.expectedRevision) + 1 } }),
     });
-}
-
-/** Observe retained href entries without adding a production-only inspection API. */
-function observeApprovalHrefMaps() {
-    const maps = new Map<string, Map<unknown, unknown>>();
-    const originalSet = Map.prototype.set;
-    const spy = vi.spyOn(Map.prototype, 'set').mockImplementation(function (this: Map<unknown, unknown>, key: unknown, value: unknown) {
-        if (typeof key === 'string' && typeof value === 'string' && value.startsWith('/inbox/approvals/')) {
-            originalSet.call(maps, key, this);
-        }
-        return originalSet.call(this, key, value);
-    });
-    return { maps, restore: () => spy.mockRestore() };
 }
 
 describe('Provider mutation deferred approval', () => {
@@ -130,44 +120,65 @@ describe('Provider mutation deferred approval', () => {
         expect(navigation.spies.push).not.toHaveBeenCalled();
     });
 
-    it.each(['settlement', 'Account retirement', 'unmount'] as const)(
-        'releases approval href custody at %s', async ending => {
-            const { serverId } = await scopedAccount.restore({ accountId: 'account-href', catalog: connectionCatalog() });
-            await harness.requireUiApproval(serverId, 'providers.probe');
-            const hook = await renderHook(() => useProviderActionClient(serverId));
-            let observed: ReturnType<typeof observeApprovalHrefMaps> | undefined;
-            let execution: Promise<unknown> | undefined;
-            try {
-                await waitForHomeGovernance(() => expect(hook.getCurrent().ready).toBe(true));
-                observed = observeApprovalHrefMaps();
-                await act(async () => {
-                    execution = hook.getCurrent().probeProviderConnection({ serverId,
-                        machineId: 'machine-a', connectionId: 'pc_a',
-                    }).then(value => ({ value }), failure => ({ failure }));
-                });
-                await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(1));
-                const artifactId = harness.artifacts(serverId).list()[0]!.id;
-                const href = `/inbox/approvals/${artifactId}?serverId=${encodeURIComponent(serverId)}`;
-                await waitForHomeGovernance(() => expect(hook.getCurrent().pendingApproval).toEqual({ artifactId, href }));
-                expect(hook.getCurrent().pendingApproval).toEqual({ artifactId, href });
-                const entries = observed.maps.get(artifactId);
-                expect(entries?.get(artifactId)).toBe(href);
-                if (ending === 'settlement') await decideApprovalAsInbox(serverId, artifactId, 'reject');
-                else if (ending === 'Account retirement') await act(async () => { await harness.switchAccount(serverId, 'account-next'); });
-                else await hook.unmount();
-                await act(async () => { await execution; });
-                expect(entries?.has(artifactId)).toBe(false);
-                if (ending !== 'unmount') expect(hook.getCurrent().pendingApproval).toBeNull();
-                expect(machineRpc).not.toHaveBeenCalled();
-            } finally {
-                await hook.unmount();
-                await execution;
-                observed?.restore();
-            }
-        },
-    );
+    /** The person's own press answers an Ask policy in the native review: no approval Artifact exists to follow. */
+    async function pressWithNativeReview<T>(press: () => Promise<T>, decision: 'approve' | 'reject' | 'pending') {
+        const { Modal } = await import('@/modal');
+        let decide!: (approved: boolean) => void;
+        const confirm = vi.spyOn(Modal, 'confirm').mockImplementationOnce(decision === 'pending'
+            ? () => new Promise<boolean>(resolve => { decide = resolve; }) : async () => decision === 'approve');
+        return { confirm, decide: (approved: boolean) => decide(approved), start: async () => {
+            let pending!: Promise<Readonly<{ value: T } | { failure: unknown }>>;
+            await act(async () => {
+                // Settled at once: a rejection is the outcome under test, never an unhandled one.
+                pending = press().then(value => ({ value }), failure => ({ failure }));
+                await Promise.resolve();
+            });
+            // Wrapped so awaiting `start` never awaits the press itself.
+            return { done: pending };
+        } };
+    }
 
-    it('projects a manual-model approval from the real Models page hook and keeps its draft after rejection', async () => {
+    it('settles a rejected native review as the person\'s decision, not a failure to present', async () => {
+        const { serverId } = await scopedAccount.restore({ accountId: 'account-a', catalog: connectionCatalog(), machines: [] });
+        const catalog = installWritableCatalog(serverId);
+        await harness.requireUiApproval(serverId, 'providers.connections.delete');
+        const resolveTarget = () => ({ machineId: 'machine-a', serverId });
+        const hook = await renderHook(() => useProviderConnectionMutation({ serverId, resolveTarget, refresh: async () => {} }));
+        const review = await pressWithNativeReview(async () => hook.getCurrent().run({ action: 'delete', connectionId: 'pc_a' }), 'reject');
+        const { done } = await review.start();
+        let execution: unknown;
+        await act(async () => { const settled = await done; execution = 'value' in settled ? settled.value : undefined; });
+        expect(review.confirm).toHaveBeenCalledOnce();
+        expect(execution).toBeNull();
+        expect(hook.getCurrent().error).toBeNull();
+        expect(hook.getCurrent().isPending('delete:pc_a')).toBe(false);
+        expect(catalog.writes).toBe(0);
+        expect(harness.artifacts(serverId).list()).toEqual([]);
+        expect(machineRpc).not.toHaveBeenCalled();
+    });
+
+    it('holds the mutation at its native review and runs it once after the person confirms', async () => {
+        const { serverId } = await scopedAccount.restore({ accountId: 'account-a', catalog: connectionCatalog(), machines: [] });
+        const catalog = installWritableCatalog(serverId);
+        await harness.requireUiApproval(serverId, 'providers.connections.delete');
+        const resolveTarget = () => ({ machineId: 'machine-a', serverId });
+        const hook = await renderHook(() => useProviderConnectionMutation({ serverId, resolveTarget, refresh: async () => {} }));
+        const review = await pressWithNativeReview(async () => hook.getCurrent().run({ action: 'delete', connectionId: 'pc_a' }), 'pending');
+        const { done: execution } = await review.start();
+        await waitForHomeGovernance(() => expect(review.confirm).toHaveBeenCalledOnce());
+        expect(hook.getCurrent().isPending('delete:pc_a')).toBe(true);
+        expect(catalog.writes).toBe(0);
+        expect(harness.artifacts(serverId).list()).toEqual([]);
+        await act(async () => { review.decide(true); await expect(execution).resolves.toMatchObject({ value: { status: 'success', action: 'delete' } }); });
+        expect(hook.getCurrent().error).toBeNull();
+        expect(hook.getCurrent().isPending('delete:pc_a')).toBe(false);
+        expect(catalog.catalog.connections).toEqual([]);
+        expect(catalog.writes).toBe(1);
+        expect(review.confirm).toHaveBeenCalledOnce();
+        expect(machineRpc).not.toHaveBeenCalled();
+    });
+
+    it('keeps a manual model draft and writes nothing when the person rejects its native review', async () => {
         const { serverId } = await scopedAccount.restore({ accountId: 'account-model-review', catalog: connectionCatalog(), machines: [] });
         const catalog = installWritableCatalog(serverId);
         await harness.requireUiApproval(serverId, 'providers.models.manual.add');
@@ -177,156 +188,74 @@ describe('Provider mutation deferred approval', () => {
             enabled: true, machineId: null, serverId, resolveCurrentTarget }));
         await waitForHomeGovernance(() => expect(hook.getCurrent().initialLoading).toBe(false));
         await act(async () => { hook.getCurrent().onManualModelTextChange('manual-review-model'); });
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
         await act(async () => { hook.getCurrent().onSaveManualEditor(); });
-        await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(1));
-        const artifactId = harness.artifacts(serverId).list()[0]!.id;
-        // This public page projection must retain the client/continuation's exact Review destination.
-        expect(hook.getCurrent()).toMatchObject({ pendingApproval: { artifactId,
-            href: `/inbox/approvals/${artifactId}?serverId=${encodeURIComponent(serverId)}` } });
-        expect(catalog.writes).toBe(0);
-        await decideApprovalAsInbox(serverId, artifactId, 'reject');
+        await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledOnce());
         await waitForHomeGovernance(() => expect(hook.getCurrent().savingManualModels).toBe(false));
         expect(hook.getCurrent()).toMatchObject({ pendingApproval: null, manualModelText: 'manual-review-model' });
+        expect(harness.artifacts(serverId).list()).toEqual([]);
         expect(catalog.writes).toBe(0);
         expect(machineRpc).not.toHaveBeenCalled();
     });
 
     it.each(['saved probe', 'draft probe', 'legacy preparation'] as const)(
-        'keeps %s approval in place and settles rejection without a machine effect', async kind => {
+        'settles a rejected native review of a %s without a machine effect', async kind => {
             const { serverId } = await scopedAccount.restore({ accountId: 'account-a', catalog: connectionCatalog() });
             const actionId = kind === 'legacy preparation' ? 'providers.legacy.prepare' : 'providers.probe';
             await harness.requireUiApproval(serverId, actionId);
             const hook = await renderHook(() => useProviderActionClient(serverId));
             await waitForHomeGovernance(() => expect(hook.getCurrent().ready).toBe(true));
+            const client = hook.getCurrent();
+            const press = () => kind === 'legacy preparation'
+                ? client.prepareLegacyProfileMigrationSource({ serverId,
+                    request: { machineId: 'machine-a', expectedSettingsVersion: 0 } })
+                : kind === 'draft probe'
+                    ? client.probeProviderDraft({ serverId, machineId: 'machine-a', draftConnectionId: 'pc_draft',
+                        template: buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
+                            name: 'Draft approval source', baseUrl: 'https://models.example.test/v1', requiresApiKey: false }),
+                        savedSecretId: null })
+                    : client.probeProviderConnection({ serverId, machineId: 'machine-a', connectionId: 'pc_a' });
+            const review = await pressWithNativeReview(press, 'reject');
             let failure: unknown;
-            let execution: Promise<void> | undefined;
-            await act(async () => {
-                const client = hook.getCurrent();
-                const pending = kind === 'legacy preparation'
-                    ? client.prepareLegacyProfileMigrationSource({ serverId,
-                        request: { machineId: 'machine-a', expectedSettingsVersion: 0 } })
-                    : kind === 'draft probe'
-                        ? client.probeProviderDraft({ serverId, machineId: 'machine-a', draftConnectionId: 'pc_draft',
-                            template: buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
-                                name: 'Draft approval source', baseUrl: 'https://models.example.test/v1', requiresApiKey: false }),
-                            savedSecretId: null })
-                        : client.probeProviderConnection({ serverId, machineId: 'machine-a', connectionId: 'pc_a' });
-                execution = pending.then(() => { throw new Error('Rejected Provider action executed'); }, caught => { failure = caught; });
-            });
-            await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(1));
-            const artifactId = harness.artifacts(serverId).list()[0]!.id;
-            expect(hook.getCurrent().pendingApproval).toEqual({ artifactId,
-                href: `/inbox/approvals/${encodeURIComponent(artifactId)}?serverId=${encodeURIComponent(serverId)}` });
-            expect(navigation.spies.push).not.toHaveBeenCalled();
-            expect(failure).toBeUndefined();
-            expect(machineRpc).not.toHaveBeenCalled();
-            await expect(decideApprovalAsInbox(serverId, artifactId, 'reject')).resolves.toMatchObject({ ok: true });
-            await act(async () => { await execution; });
+            const { done } = await review.start();
+            await act(async () => { const settled = await done; failure = 'failure' in settled ? settled.failure : undefined; });
+            expect(review.confirm).toHaveBeenCalledOnce();
             expect(failure).toBeDefined();
             expect(hook.getCurrent().pendingApproval).toBeNull();
+            expect(harness.artifacts(serverId).list()).toEqual([]);
+            expect(navigation.spies.push).not.toHaveBeenCalled();
             expect(machineRpc).not.toHaveBeenCalled();
         },
     );
 
-    it('never reads the original result Artifact through a replacement Account on the same Home', async () => {
-        const serverId = await harness.addHome({ name: 'Provider captured Artifact', serverUrl: 'https://provider-captured-artifact.test', accountId: 'account-a' });
-        await harness.requireUiApproval(serverId, 'providers.connections.delete');
-        const onExecuted = () => {};
-        const hook = await renderHook(() => ({
-            follower: useActionApprovalContinuation({ scopeKey: 'provider-original-account', serverId, onExecuted }),
-            resolution: useServerCredentialAccountScopeResolution(serverId),
-        }));
+    it('ends a pending native review on Account retirement even when the explicit caller signal stays live', async () => {
+        const serverId = await harness.addHome({ name: 'Provider load approval', serverUrl: 'https://provider-load-approval.test', accountId: 'account-a' });
+        await harness.requireUiApproval(serverId, 'providers.models.load');
+        const hook = await renderHook(() => useProviderActionClient(serverId));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().ready).toBe(true));
         const caller = new AbortController();
-        let execution: Promise<void> | undefined;
         let settlement: unknown = 'pending';
+        const review = await pressWithNativeReview(() => hook.getCurrent().loadProviderModel({ serverId, machineId: 'machine-a', connectionId: 'pc_a',
+            modelId: 'model-a', signal: caller.signal,
+        }).then(value => { settlement = { value }; }, failure => { settlement = { failure }; }), 'pending');
+        let execution: Promise<unknown> | undefined;
         try {
-            await act(async () => {
-                execution = mutateProviderConnection({ serverId,
-                    request: { action: 'delete', machineId: 'machine-a', connectionId: 'pc_a' },
-                }, { scope: { serverId, accountId: 'account-a' }, signal: caller.signal,
-                    onApprovalPending: hook.getCurrent().follower.requestApproval,
-                }).then(value => { settlement = { value }; }, failure => { settlement = { failure }; });
-            });
-            await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(1));
-            const artifactId = harness.artifacts(serverId).list()[0]!.id;
-            const path = `/v1/artifacts/${artifactId}`;
-            await waitForHomeGovernance(() => expect(harness.requestsFor(path)).not.toHaveLength(0));
-            const originalToken = harness.requestsFor(path)[0]!.token;
-            expect(originalToken).toBeTruthy();
+            execution = (await review.start()).done;
+            await waitForHomeGovernance(() => expect(review.confirm).toHaveBeenCalledOnce());
             expect(settlement).toBe('pending');
-            // Account B does not own A's Artifact. Its server refuses it, but the original
-            // mounted follower must not address that result through B's credential at all.
-            harness.answer(serverId, path, { status: 404, body: { error: 'not_found' } });
             await act(async () => { await harness.switchAccount(serverId, 'account-b'); });
-            await waitForHomeGovernance(() => expect(hook.getCurrent().resolution).toMatchObject({
-                kind: 'bound', scope: { serverId, accountId: 'account-b' },
-            }));
             await flushHookEffects();
-            expect(harness.requestsFor(path).filter(request => request.token !== originalToken)).toEqual([]);
-            expect(machineRpc).not.toHaveBeenCalled();
+            expect(settlement).toMatchObject({ failure: { code: 'cancelled' } });
             expect(caller.signal.aborted).toBe(false);
+            expect(harness.artifacts(serverId).list()).toEqual([]);
+            expect(machineRpc).not.toHaveBeenCalled();
         } finally {
+            review.decide(false);
             await act(async () => { caller.abort(); await execution; });
         }
     });
-    it('follows each queued result-bearing approval on its captured Home when two Homes share one mounted registrar', async () => {
-        const { serverId: homeA } = await scopedAccount.restore({ accountId: 'account-a', catalog: connectionCatalog(), machines: [] });
-        const home = scopedAccount.home;
-        const homeB = await scopedAccount.addHome({ name: 'Provider multi B', serverUrl: 'https://provider-multi-b.test', accountId: 'account-b', active: false });
-        const catalogA = installWritableCatalog(homeA);
-        const catalogB = installWritableCatalog(homeB);
-        await home.requireUiApproval(homeB, 'providers.connections.delete');
-        // The real Sync Home and both live Account scopes stay on A; B has its own
-        // persisted policy and may not publish its Artifact into A's projection.
-        await home.requireUiApproval(homeA, 'providers.connections.delete');
-        const hook = await renderHook(() => useProviderActionClient([homeA, homeB]));
-        let observed: ReturnType<typeof observeApprovalHrefMaps> | undefined;
-        const settlements = new Map<string, unknown>();
-        const executions: Promise<void>[] = [];
-        try {
-            await waitForHomeGovernance(() => expect(hook.getCurrent().ready).toBe(true));
-            observed = observeApprovalHrefMaps();
-            const request = async (serverId: string) => {
-                await act(async () => {
-                    executions.push(hook.getCurrent().mutateProviderConnection({ serverId,
-                        request: { action: 'delete', connectionId: 'pc_a' },
-                    }).then(value => { settlements.set(serverId, { value }); }, failure => { settlements.set(serverId, { failure }); }));
-                });
-                await waitForHomeGovernance(() => expect(home.artifacts(serverId).list()).toHaveLength(1));
-            };
-            await request(homeA);
-            const artifactA = home.artifacts(homeA).list()[0]!.id;
-            await waitForHomeGovernance(() => expect(hook.getCurrent().pendingApproval).toEqual({ artifactId: artifactA,
-                href: `/inbox/approvals/${artifactA}?serverId=${encodeURIComponent(homeA)}` }));
-            await request(homeB);
-            const artifactB = home.artifacts(homeB).list()[0]!.id;
-            const entriesA = observed.maps.get(artifactA);
-            const entriesB = observed.maps.get(artifactB);
-            expect(entriesA?.get(artifactA)).toBe(`/inbox/approvals/${artifactA}?serverId=${encodeURIComponent(homeA)}`);
-            expect(entriesB?.get(artifactB)).toBe(`/inbox/approvals/${artifactB}?serverId=${encodeURIComponent(homeB)}`);
-            expect(machineRpc).not.toHaveBeenCalled();
-            // The second result may settle durably before the first queue head.
-            await expect(decideApprovalAsInbox(homeB, artifactB, 'approve')).resolves.toMatchObject({ ok: true });
-            await expect(decideApprovalAsInbox(homeA, artifactA, 'approve')).resolves.toMatchObject({ ok: true });
-            await waitForHomeGovernance(() => expect(settlements.get(homeA)).toMatchObject({ value: { status: 'success', action: 'delete' } }));
-            await waitForHomeGovernance(() => expect(home.requestsFor(`/v1/artifacts/${artifactB}`)).not.toHaveLength(0));
-            // Assert the outward wrong-Home request before waiting for the result it cannot return.
-            expect([...new Set(home.requestsFor(`/v1/artifacts/${artifactB}`).map(request => request.serverId))]).toEqual([homeB]);
-            await waitForHomeGovernance(() => expect(settlements.size).toBe(2));
-            expect(settlements.get(homeB)).toMatchObject({ value: { status: 'success', action: 'delete' } });
-            expect(entriesA?.has(artifactA)).toBe(false);
-            expect(entriesB?.has(artifactB)).toBe(false);
-            expect(catalogA.catalog.connections).toEqual([]);
-            expect(catalogB.catalog.connections).toEqual([]);
-            expect([catalogA.writes, catalogB.writes]).toEqual([1, 1]);
-            expect(machineRpc).not.toHaveBeenCalled();
-        } finally {
-            await hook.unmount();
-            await Promise.all(executions);
-            observed?.restore();
-            await scopedAccount.reset();
-        }
-    });
+
     it('retains a committed Account mutation with an unknown outcome when retirement aborts its receipt', async () => {
         const { serverId } = await scopedAccount.restore({ accountId: 'account-a', catalog: connectionCatalog(), machines: [],
             waivedActions: ['providers.connections.delete'] });
@@ -357,82 +286,4 @@ describe('Provider mutation deferred approval', () => {
         expect(machineRpc).not.toHaveBeenCalled();
     });
 
-    it('settles a rejected approval as the person\'s decision, not a failure to present', async () => {
-        const { serverId } = await scopedAccount.restore({ accountId: 'account-a', catalog: connectionCatalog(), machines: [] });
-        const catalog = installWritableCatalog(serverId);
-        await harness.requireUiApproval(serverId, 'providers.connections.delete');
-        const resolveTarget = () => ({ machineId: 'machine-a', serverId });
-        const hook = await renderHook(() => useProviderConnectionMutation({ serverId, resolveTarget, refresh: async () => {} }));
-        let execution: ReturnType<ReturnType<typeof useProviderConnectionMutation>['run']> | undefined;
-        await act(async () => { execution = hook.getCurrent().run({ action: 'delete', connectionId: 'pc_a' }); });
-        await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(1));
-        const artifactId = harness.artifacts(serverId).list()[0]!.id;
-        await expect(decideApprovalAsInbox(serverId, artifactId, 'reject')).resolves.toMatchObject({ ok: true });
-        await act(async () => { await expect(execution).resolves.toBeNull(); });
-        expect(hook.getCurrent().error).toBeNull();
-        expect(hook.getCurrent().isPending('delete:pc_a')).toBe(false);
-        expect(catalog.writes).toBe(0);
-    });
-
-    it('keeps approval in place and consumes its typed terminal result without replaying the mutation', async () => {
-        const { serverId } = await scopedAccount.restore({ accountId: 'account-a', catalog: connectionCatalog(), machines: [] });
-        const catalog = installWritableCatalog(serverId);
-        await harness.requireUiApproval(serverId, 'providers.connections.delete');
-        const refresh = async () => {};
-        const resolveTarget = () => ({ machineId: 'machine-a', serverId });
-        const hook = await renderHook((input: { resolveTarget: typeof resolveTarget; refresh: () => Promise<void> }) =>
-            useProviderConnectionMutation({ serverId, ...input }), { initialProps: { resolveTarget, refresh } });
-        let execution: ReturnType<ReturnType<typeof useProviderConnectionMutation>['run']> | undefined;
-        await act(async () => {
-            execution = hook.getCurrent().run({ action: 'delete', connectionId: 'pc_a' });
-        });
-        await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(1));
-        const artifactId = harness.artifacts(serverId).list()[0]!.id;
-        expect(hook.getCurrent().error).toBeNull();
-        expect(hook.getCurrent().isPending('delete:pc_a')).toBe(true);
-        expect(machineRpc).not.toHaveBeenCalled();
-        expect(hook.getCurrent().pendingApproval).toEqual({ artifactId,
-            href: `/inbox/approvals/${encodeURIComponent(artifactId)}?serverId=${encodeURIComponent(serverId)}` });
-        expect(navigation.spies.push).not.toHaveBeenCalled();
-        // Neither a new refresh callback nor another machine retires this Account's approval.
-        await hook.rerender({ refresh: async () => {}, resolveTarget: () => ({ machineId: 'machine-b', serverId }) });
-        const retainedPending = hook.getCurrent().isPending('delete:pc_a');
-        await expect(decideApprovalAsInbox(serverId, artifactId, 'approve')).resolves.toMatchObject({ ok: true, result: { status: 'executed' } });
-        await act(async () => { await expect(execution).resolves.toMatchObject({ status: 'success', action: 'delete' }); });
-        expect(retainedPending).toBe(true);
-        expect(hook.getCurrent().error).toBeNull();
-        expect(hook.getCurrent().isPending('delete:pc_a')).toBe(false);
-        expect(catalog.catalog.connections).toEqual([]);
-        expect(catalog.writes).toBe(1);
-        expect(machineRpc).not.toHaveBeenCalled();
-    });
-
-    it('ends pending local interest on Account retirement even when the explicit caller signal stays live', async () => {
-        const serverId = await harness.addHome({ name: 'Provider load approval', serverUrl: 'https://provider-load-approval.test', accountId: 'account-a' });
-        await harness.requireUiApproval(serverId, 'providers.models.load');
-        const hook = await renderHook(() => useProviderActionClient(serverId));
-        await waitForHomeGovernance(() => expect(hook.getCurrent().ready).toBe(true));
-        const caller = new AbortController();
-        let settlement: unknown = 'pending';
-        let execution: Promise<void> | undefined;
-        try {
-            await act(async () => {
-                execution = hook.getCurrent().loadProviderModel({ serverId, machineId: 'machine-a', connectionId: 'pc_a',
-                    modelId: 'model-a', signal: caller.signal,
-                }).then(value => { settlement = { value }; }, failure => { settlement = { failure }; });
-            });
-            await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(1));
-            expect(settlement).toBe('pending');
-            expect(hook.getCurrent().pendingApproval).toBeTruthy();
-            expect(navigation.spies.push).not.toHaveBeenCalled();
-            await act(async () => { await harness.switchAccount(serverId, 'account-b'); });
-            await flushHookEffects();
-            expect(settlement).toMatchObject({ failure: { code: 'action_account_scope_changed' } });
-            expect(caller.signal.aborted).toBe(false);
-            expect(machineRpc).not.toHaveBeenCalled();
-        } finally {
-            // Dispose the test's explicit interest even when the missing lifetime merge fails.
-            await act(async () => { caller.abort(); await execution; });
-        }
-    });
 });
