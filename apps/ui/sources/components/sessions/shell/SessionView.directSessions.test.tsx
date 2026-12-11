@@ -5095,7 +5095,7 @@ describe('SessionView (direct sessions)', () => {
     }
   });
 
-  it('keeps bodyless approval headers indexed without exposing an unhydrated request to AgentInput', async () => {
+  it('does not index or expose a bodyless approval header to AgentInput before its body is hydrated', async () => {
     const artifactSnapshot = createDeferred<void>();
     homes.answer('server-route-1', 'GET /v1/artifacts', { body: [], respondAfter: artifactSnapshot.promise });
     const approval = StoredApprovalRequestSchema.parse({
@@ -5124,9 +5124,8 @@ describe('SessionView (direct sessions)', () => {
       const agentInput = findAgentInput(screen);
       expect(agentInput.props.approvalRequests).toEqual([]);
       const { collectOpenApprovalSessionReferences } = await import('@/sync/domains/artifacts/approvalArtifacts');
-      expect(collectOpenApprovalSessionReferences(Object.values(storage.getState().artifacts))).toEqual([
-        { kind: 'exact', address: { serverId: 'server-route-1', sessionId: 's1' } },
-      ]);
+      // A bodyless header is not admitted: it is neither indexed nor offered until its authoritative body is hydrated.
+      expect(collectOpenApprovalSessionReferences(Object.values(storage.getState().artifacts))).toEqual([]);
     } finally {
       artifactSnapshot.resolve();
     }
