@@ -478,6 +478,25 @@ describe('finite natural tree settlement', () => {
   });
 });
 
+it('settles an interactive holder terminal when its presenter exits during Stop', async () => {
+  const pty = Object.assign(new FakePty(5001), {
+    terminateTree: async () => {
+      pty.emitExit({ exitCode: 0 });
+      return false;
+    },
+  });
+  const manager = createTerminalPtySessionManager({ ptyProvider: { spawn: () => pty },
+    platform: 'linux', config: defaultConfig(), env: BASH_ENV });
+  try {
+    const terminal = await manager.ensure({ terminalKey: 'provider-presentation', cwd: '/fixture' });
+    if (!terminal.ok) throw new Error(terminal.errorCode);
+    const exit = manager.waitForExit({ terminalId: terminal.terminalId });
+
+    expect(await manager.requestStop({ terminalId: terminal.terminalId })).toEqual({ kind: 'exited' });
+    await expect(exit).resolves.toMatchObject({ kind: 'exited', exit: { exitCode: 0 }, terminationCause: 'stop_requested' });
+  } finally { manager.dispose(); }
+});
+
 type ByteReadResult =
   | Readonly<{
       ok: true;

@@ -1483,25 +1483,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
       notifyLiveWorkChanged();
       return { kind: 'exited' };
     }
-    if (pty.terminateTree) {
-      session.stopRequested = true;
-      session.stopPending = true;
-      notifyLiveWorkChanged();
-      try {
-        await pty.terminateTree();
-        // The target reports PTY closure, not descendant-group absence.
-        session.stopUnconfirmed = true;
-        return { kind: 'unconfirmed' };
-      } catch {
-        session.stopUnconfirmed = true;
-        return { kind: 'unconfirmed' };
-      } finally {
-        session.stopPending = false;
-        settleEndedSession(session);
-        notifyLiveWorkChanged();
-      }
-    }
-    if (!pty.pid) {
+    if (!pty.terminateTree && !pty.pid) {
       session.stopUnconfirmed = true;
       notifyLiveWorkChanged();
       return { kind: 'unconfirmed' };
@@ -1510,7 +1492,15 @@ export function createTerminalPtySessionManager(params: Readonly<{
     session.stopPending = true;
     notifyLiveWorkChanged();
     try {
-      if (ownedGroup) {
+      if (pty.terminateTree) {
+        await pty.terminateTree();
+        // A terminal exit settles an interactive presentation. Finite runs and
+        // managed services retain custody until their descendant group is proved absent.
+        if (session.finiteRun || session.serviceOwned) {
+          session.stopUnconfirmed = true;
+          return { kind: 'unconfirmed' };
+        }
+      } else if (ownedGroup) {
         await stopProcessTree({ pid: groupId, ...(session.exit ? { exitCode: session.exit.exitCode } : {}) },
           { ownedProcessGroup: true });
       } else {
