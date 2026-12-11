@@ -1,7 +1,7 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -102,9 +102,12 @@ test('Light database copy to PostgreSQL derives generated values and commits all
       INSERT INTO "Account" ("id", "publicKey", "updatedAt") VALUES ('other-account', 'other-key', now());
     `, otherDir);
     const keyPath = join(temp, 'master-secret');
-    const recovery = secret => ({
-      masterSecret: { secret, path: keyPath },
-      envPath: join(temp, 'target-env'),
+    const targetEnvPath = join(temp, 'target-env');
+    await writeFile(targetEnvPath, `HAPPIER_STACK_HANDY_MASTER_SECRET_FILE=${keyPath}\n`);
+    const recovery = sourceSecret => ({
+      sourceSecret,
+      baseDir: temp,
+      envPath: targetEnvPath,
       keyrings: [],
     });
     const readKey = async () => await readFile(keyPath, 'utf8').catch(error => {

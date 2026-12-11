@@ -85,18 +85,6 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
     throw new Error('[migrate] For an external S3 backend, copy public files to your bucket separately and omit --include-files.');
   }
   const sourceSecret = readExistingLightMasterSecret({ env: fromEnv, dataDir: fromDataDir, sourceLabel: '[migrate] source' });
-  const managedTarget = toEnv.HAPPIER_STACK_MANAGED_INFRA !== '0';
-  // Light uses a configured sealing secret verbatim. Managed targets trim both input forms.
-  if (managedTarget && sourceSecret !== sourceSecret.trim()) {
-    throw new Error('[migrate] the managed target cannot preserve the source master secret verbatim');
-  }
-  const configuredTargetSecret = managedTarget ? getEnvValue(toEnv, 'HANDY_MASTER_SECRET') : toEnv.HANDY_MASTER_SECRET;
-  if (!managedTarget && !configuredTargetSecret?.trim()) {
-    throw new Error('[migrate] an unmanaged target must configure HANDY_MASTER_SECRET in its stack env');
-  }
-  if (configuredTargetSecret && configuredTargetSecret !== sourceSecret) {
-    throw new Error('[migrate] target HANDY_MASTER_SECRET differs from the source master secret');
-  }
 
   // Resolve component dirs (prefer stack-pinned dirs).
   const lightDir = getComponentDir(rootDir, 'happier-server-light', fromEnv);
@@ -158,9 +146,6 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
   });
 
   // The target server's database owner reads the snapshot and writes the target.
-  const masterSecret = managedTarget && !configuredTargetSecret
-    ? { secret: sourceSecret, path: infra.secretFile }
-    : undefined;
   const migratedCounts = await runServerDatabaseTask({
     serverDir: fullDir,
     provider: toProvider.provider,
@@ -170,7 +155,8 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
     force,
     recovery: {
       envPath: to.envPath,
-      masterSecret,
+      baseDir: to.baseDir,
+      sourceSecret,
       keyrings: [
         ['HAPPIER_SERVER_AUTH_KEYRING', 'authKeyringPath'],
         ['HAPPIER_SERVER_STORAGE_KEYRING', 'storageKeyringPath'],

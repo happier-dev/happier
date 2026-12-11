@@ -22,6 +22,10 @@ import {
 
 const readEnvObject = readEnvObjectFromFile;
 
+export function resolveManagedServerMasterSecretPath(baseDir, configuredPath) {
+  return configuredPath?.trim() || join(baseDir, 'happier-server', 'handy-master-secret.txt');
+}
+
 export async function readManagedServerMasterSecretFile(path) {
   return existsSync(path) ? (await readFile(path, 'utf-8')).trim() : '';
 }
@@ -327,9 +331,9 @@ export async function ensureHappyServerManagedInfra({
   const pgPassword = managedPostgres ? (existingEnv.HAPPIER_STACK_PG_PASSWORD ?? env.HAPPIER_STACK_PG_PASSWORD ?? '').trim() || randomToken(24) : null;
   const pgDb = managedPostgres ? (existingEnv.HAPPIER_STACK_PG_DATABASE ?? env.HAPPIER_STACK_PG_DATABASE ?? 'handy').trim() || 'handy' : null;
 
-  const secretFile = (existingEnv.HAPPIER_STACK_HANDY_MASTER_SECRET_FILE ?? env.HAPPIER_STACK_HANDY_MASTER_SECRET_FILE ?? '').trim()
-    ? (existingEnv.HAPPIER_STACK_HANDY_MASTER_SECRET_FILE ?? env.HAPPIER_STACK_HANDY_MASTER_SECRET_FILE).trim()
-    : join(baseDir, 'happier-server', 'handy-master-secret.txt');
+  const secretFile = resolveManagedServerMasterSecretPath(
+    baseDir, existingEnv.HAPPIER_STACK_HANDY_MASTER_SECRET_FILE ?? env.HAPPIER_STACK_HANDY_MASTER_SECRET_FILE,
+  );
   const handyMasterSecret = prepareMasterSecret
     ? (existingEnv.HANDY_MASTER_SECRET ?? env.HANDY_MASTER_SECRET ?? '').trim()
       || await ensureMasterSecretFile({ path: secretFile, generate: () => randomToken(32) })

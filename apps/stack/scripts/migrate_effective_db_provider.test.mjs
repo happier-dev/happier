@@ -151,6 +151,12 @@ async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0, 
       if (process.argv.includes("--version")) console.log("12.28.0");
       if (process.argv.includes("migrate:deploy") && process.env.HAPPIER_DB_PROVIDER === "postgres"
           && process.env.DIRECT_URL === "postgresql://db.example.test/unrelated") process.exit(1);
+      if (process.argv.includes("migrate:deploy") && process.env.HAPPIER_DB_PROVIDER === "pglite"
+          && process.env.HSTACK_TEST_ROTATE_TARGET_SECRET) {
+        const path = process.env.HSTACK_TEST_ROTATE_TARGET_SECRET;
+        const { readFileSync, writeFileSync } = require('node:fs');
+        writeFileSync(path, readFileSync(path, 'utf8').replace('HANDY_MASTER_SECRET=source-secret', 'HANDY_MASTER_SECRET=rotated-secret'));
+      }
     `,
   });
   const fixture = await createMigrationFixture(t, {
@@ -278,6 +284,19 @@ test('light-to-server allows a forced merge into an account-only target with a m
   assert.equal(result.code, 0, result.stderr);
   assert.equal(JSON.parse(result.stdout).migrated.sessions, 1);
   assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'source-secret\n');
+});
+
+test('light-to-server rejects a forced merge when the configured target master secret changes during staging', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0, 1);
+  await appendFile(fixture.toEnvPath, 'HANDY_MASTER_SECRET=source-secret\n');
+  fixture.env.HSTACK_TEST_ROTATE_TARGET_SECRET = fixture.toEnvPath;
+
+  const result = await runMigration(fixture, '--force');
+
+  assert.equal(await readEnvValueFromFile(fixture.toEnvPath, 'HANDY_MASTER_SECRET'), 'rotated-secret');
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /cannot merge.*effective master secret/);
+  await assert.rejects(readFile(fixture.copiedSessionPath), { code: 'ENOENT' });
 });
 
 test('light-to-server prefers the configured source master secret to the source file', { skip: process.platform === 'win32' }, async (t) => {

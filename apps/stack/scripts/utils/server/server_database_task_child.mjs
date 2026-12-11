@@ -9,8 +9,8 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
+import { parseEnvToObject } from '../env/dotenv.mjs';
 import { ensureEnvFileUpdated } from '../env/env_file.mjs';
-import { readEnvObjectFromFile } from '../env/read.mjs';
 import { getEnvValue } from '../env/values.mjs';
 
 const RESULT_KEY = 'happierServerDatabaseTask';
@@ -154,8 +154,30 @@ async function readKeyringForMigration({ raw, path, key }) {
   }
 }
 
-async function publishRecovery({ envPath, keyrings, masterSecret }) {
-  const targetEnv = await readEnvObjectFromFile(envPath);
+async function publishRecovery({ envPath, baseDir, keyrings, sourceSecret }, occupied) {
+  const targetEnv = parseEnvToObject(await readFile(envPath, 'utf8'));
+  const managed = targetEnv.HAPPIER_STACK_MANAGED_INFRA !== '0';
+  // Light uses a configured sealing secret verbatim. Managed targets trim both input forms.
+  if (managed && sourceSecret !== sourceSecret.trim()) {
+    throw new Error('[migrate] the managed target cannot preserve the source master secret verbatim');
+  }
+  const configuredSecret = managed ? getEnvValue(targetEnv, 'HANDY_MASTER_SECRET') : targetEnv.HANDY_MASTER_SECRET;
+  if (!managed && !configuredSecret?.trim()) {
+    throw new Error('[migrate] an unmanaged target must configure HANDY_MASTER_SECRET in its stack env');
+  }
+  let secretFile;
+  let effectiveSecret = configuredSecret;
+  if (managed && !configuredSecret) {
+    const { readManagedServerMasterSecretFile, resolveManagedServerMasterSecretPath } = await import('./infra/happy_server_infra.mjs');
+    secretFile = resolveManagedServerMasterSecretPath(baseDir, targetEnv.HAPPIER_STACK_HANDY_MASTER_SECRET_FILE);
+    if (occupied) effectiveSecret = await readManagedServerMasterSecretFile(secretFile);
+  }
+  if ((occupied || effectiveSecret) && effectiveSecret !== sourceSecret) {
+    throw new Error(occupied
+      ? '[migrate] cannot merge into an occupied target unless its effective master secret matches the source'
+      : '[migrate] target HANDY_MASTER_SECRET differs from the source master secret');
+  }
+
   const updates = [];
   for (const { key, sourceValue, sourcePath, targetPath } of keyrings) {
     const source = await readKeyringForMigration({ raw: sourceValue, path: sourcePath, key });
@@ -168,9 +190,9 @@ async function publishRecovery({ envPath, keyrings, masterSecret }) {
     if (!raw) updates.push({ key, value: JSON.stringify(source) });
   }
   const mode = updates.length ? 0o600 : undefined;
-  if (masterSecret) {
-    await installTargetMasterSecret(masterSecret);
-    updates.push({ key: 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE', value: masterSecret.path });
+  if (secretFile) {
+    await installTargetMasterSecret({ path: secretFile, secret: sourceSecret });
+    updates.push({ key: 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE', value: secretFile });
   }
   await ensureEnvFileUpdated({ envPath, updates, mode });
 }
@@ -188,25 +210,17 @@ async function copyLightToServer(sourceDb, targetDb, { force, access, recovery }
   const existingAccounts = await targetDb.account.count();
   const existingSessions = await targetDb.session.count();
   const existingMessages = await targetDb.sessionMessage.count();
-  if (existingAccounts > 0 || existingSessions > 0 || existingMessages > 0) {
-    if (!force) {
-      throw new Error(
-        `[migrate] target database is not empty (accounts=${existingAccounts}, sessions=${existingSessions}, messages=${existingMessages}).\n`
-          + 'Pass --force to attempt a merge with a matching master secret, or migrate into a fresh stack.',
-      );
-    }
-    // The CLI checks configured secrets. Re-read a managed key that an earlier copy may have replaced.
-    let targetMasterSecretMatches = Boolean(recovery);
-    if (recovery?.masterSecret) {
-      const { readManagedServerMasterSecretFile } = await import('./infra/happy_server_infra.mjs');
-      const { path, secret } = recovery.masterSecret;
-      targetMasterSecretMatches = await readManagedServerMasterSecretFile(path) === secret;
-    }
-    if (!targetMasterSecretMatches) {
-      throw new Error('[migrate] cannot merge into an occupied target unless its effective master secret matches the source');
-    }
+  const occupied = existingAccounts > 0 || existingSessions > 0 || existingMessages > 0;
+  if (occupied && !force) {
+    throw new Error(
+      `[migrate] target database is not empty (accounts=${existingAccounts}, sessions=${existingSessions}, messages=${existingMessages}).\n`
+        + 'Pass --force to attempt a merge with a matching master secret, or migrate into a fresh stack.',
+    );
   }
-  if (recovery) await publishRecovery(recovery);
+  if (occupied && !recovery) {
+    throw new Error('[migrate] cannot merge into an occupied target unless its effective master secret matches the source');
+  }
+  if (recovery) await publishRecovery(recovery, occupied);
   const copyAll = async (model, projectRows) => {
     const rows = await sourceDb[model].findMany();
     if (rows.length) await targetDb[model].createMany({ data: projectRows ? projectRows(rows) : rows, skipDuplicates: true });
