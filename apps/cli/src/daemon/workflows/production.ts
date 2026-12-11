@@ -2327,7 +2327,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const sourceSessionId = claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'sessionLifecycle'
         ? claim.automationCause.evidence.sourceSessionId : undefined;
       const originSessionId = sourceSessionId ?? scopeSessionId ?? undefined;
-      if (restricted && originSessionId) return refuse('claim', 'source_unavailable');
       const storedDefinition = AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(definitionContent);
       const target = readTriggerTargetV1({ workflowDefinitionId: frozen.success ? null : claim.workflowDefinitionId,
         scopeSessionId }, definitionContent);
@@ -2545,6 +2544,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         created = await materializeWorkflowAcceptedSnapshotV1({
           definition: source.definition,
           ...host,
+          ...(restricted ? { sessionContentPlacement: 'unavailable' as const } : {}),
           roleOverrides: storedDefinition.data.roleOverrides,
           admission: { kind: 'trigger', workDepth: claim.causeWorkDepth, admitLeaf: host.admitLeaf,
             ...(eventOccurrence ? { eventOccurrence } : {}) },

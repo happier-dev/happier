@@ -22,7 +22,7 @@ import {
   type AutomationObservationOnlyDefinitionV1, type AutomationStoredWorkflowDefinitionRecipeV2, type WorkflowTriggerContextV1,
 } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { isKeepGoingTriggerTargetV1, readTriggerTargetV1, type TriggerTargetV1 } from '../../workflows/triggers/triggerTargetV1.js';
-import { parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
+import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '../../artifacts/artifactListSelectionV1.js';
 import type { ArtifactRevisionV1 } from '../../artifacts/artifactRevisionV1.js';
 import { resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
@@ -64,7 +64,7 @@ import type { AutomationActionConsentTrigger } from '../../automations/automatio
 import { AutomationPullRequestTriggerSchema, type AutomationPullRequestTrigger } from '../../automations/pullRequestTrigger.js';
 import { admitAgentStartV1, readAgentMachineReachRefusalV1, type AgentStartContextV1 } from '../../account/settings/admitAgentStartV1.js';
 import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
-import { bindWorkflowLeafInputsV1, materializeWorkflowAcceptedSnapshotV1, materializeWorkflowDefinitionAuthorityV1, readWorkflowRunLeafStartRequestV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
+import { bindWorkflowLeafInputsV1, materializeWorkflowAcceptedSnapshotV1, materializeWorkflowDefinitionAuthorityV1, validateWorkflowSessionContentPlacementV1, readWorkflowRunLeafStartRequestV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import type { WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
 import { resolveWorkflowProjectTargetMachineV1, type WorkflowProjectTargetV1 } from '../../workflows/workflowWorkspaceV1.js';
@@ -609,7 +609,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
   }>;
   const assertTargetAccess = async (target: TriggerTargetV1, context: WorkflowTriggerContextV1,
     triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[], triggerWrites: readonly TriggerWrite[] = [],
-    caller?: Caller, targetProject?: WorkflowProjectTargetV1) => {
+    caller?: Caller, targetProject?: WorkflowProjectTargetV1, sessionContentPlacement?: 'unavailable') => {
     for (const { trigger, authoredFilterPath } of triggerWrites) {
       if (trigger.kind !== 'action' || 'consentFor' in trigger) continue;
       // Structural headers are host output. A caller cannot author admission facts.
@@ -654,6 +654,15 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     }
     const resolved = await resolveTarget(target, true, triggerEvents);
     const source = target.kind === 'workflow' ? parseWorkflowDefinitionRefV1(target.ref) : null;
+    if (sessionContentPlacement === 'unavailable') {
+      const refusal = await validateWorkflowSessionContentPlacementV1({
+        root: resolved.definition,
+        ...(source ? { sourceRef: formatWorkflowDefinitionRefV1(source) } : {}),
+        readChild: ref => deps.resolveWorkflow(formatWorkflowDefinitionRefV1(ref)),
+        ingressContext: { triggerEvents },
+      });
+      if (refusal) refuse(refusal.code, refusal.code === 'source_unavailable' ? undefined : refusal);
+    }
     const resolveTeamIds = deps.resolveWorkflowTeamIds;
     if (source?.kind === 'artifact' && !resolveTeamIds) refuse('target_unavailable');
     const teamIds = source?.kind === 'artifact' && resolveTeamIds ? await resolveTeamIds(source.artifactId) : [];
@@ -662,8 +671,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     if (source?.kind === 'artifact') context.visibleTeamId = visibility.visibleTeamId;
     return resolved;
   };
-  const assertWrite = async (target: TriggerTargetV1, context: WorkflowTriggerContextV1, targetProject: WorkflowProjectTargetV1 | undefined, caller?: Caller, sessionId?: string, creatingSession = false, runNow = false, admittedSession?: AdmittedSessionWrite, triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[], triggerWrites?: readonly TriggerWrite[]) => {
-    const source = await assertTargetAccess(target, context, triggerEvents, triggerWrites, caller, targetProject);
+  const assertWrite = async (target: TriggerTargetV1, context: WorkflowTriggerContextV1, targetProject: WorkflowProjectTargetV1 | undefined, caller?: Caller, sessionId?: string, creatingSession = false, runNow = false, admittedSession?: AdmittedSessionWrite, triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[], triggerWrites?: readonly TriggerWrite[], sessionContentPlacement?: 'unavailable') => {
+    const source = await assertTargetAccess(target, context, triggerEvents, triggerWrites, caller, targetProject, sessionContentPlacement);
     const managed = readManagedMachineTriggerAction(target);
     if (managed) {
       if (!targetProject) refuse('invalid_input');
@@ -1549,7 +1558,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         ];
         if (scope?.onComplete !== undefined) mergedContext.onComplete = scope.onComplete;
         const admittedSource = await assertWrite(target, mergedContext, targetProject, caller, scope?.sessionId, false, false, scope,
-          undefined, [{ triggerId, trigger: input.trigger, authoredFilterPath: '/trigger/filter' }]);
+          undefined, [{ triggerId, trigger: input.trigger, authoredFilterPath: '/trigger/filter' }],
+          input.armingCustody === 'hosted' || input.cloudGrowth ? 'unavailable' : undefined);
         await prepareActionConsent({ context: mergedContext, definition: admittedSource.definition, project: targetProject, target, triggerId,
           enabled: input.trigger.enabled, mode: input.actionApproval,
           initialDeployment: input.trigger.kind === 'pluginEvent' && input.deployment !== undefined,
@@ -1572,7 +1582,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (input.deployment !== undefined) context.deploymentTriggers = [{ triggerId, ...input.deployment }];
       const triggerEvents = await readInlineTriggerEvents(target, [input.trigger]);
       const admittedSource = await assertWrite(target, context, targetProject, caller, scope?.sessionId, false, false, scope,
-        triggerEvents, [{ triggerId, trigger: input.trigger, authoredFilterPath: '/trigger/filter' }]);
+        triggerEvents, [{ triggerId, trigger: input.trigger, authoredFilterPath: '/trigger/filter' }],
+        input.armingCustody === 'hosted' || input.cloudGrowth ? 'unavailable' : undefined);
       const automationId = deps.newId('automation');
       await prepareActionConsent({ context, definition: admittedSource.definition, project: targetProject, target, triggerId, enabled: input.trigger.enabled,
         mode: input.actionApproval, initialDeployment: input.trigger.kind === 'pluginEvent' && input.deployment !== undefined,
@@ -1740,7 +1751,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         ...(deployment === null ? [] : [{ triggerId: input.triggerId, ...deployment }]),
       ];
       if (target.kind === 'inline' && context.visibleTeamId !== undefined) refuseInput('inline_trigger_team_not_allowed');
-      const admittedSource = await assertWrite(target, context, targetProject, caller, scope?.sessionId, false, false, scope, triggerEvents, triggerWrites);
+      const admittedSource = await assertWrite(target, context, targetProject, caller, scope?.sessionId, false, false, scope, triggerEvents, triggerWrites,
+        input.armingCustody === 'hosted' || cloudGrowth ? 'unavailable' : undefined);
       if (input.triggerId !== undefined) await prepareActionConsent({ context, definition: admittedSource.definition, project: targetProject, target,
         triggerId: input.triggerId, enabled: setEnabled && (enabled ?? row.triggers.find(item => item.id === input.triggerId)?.enabled ?? false),
         initialDeployment: deployment != null && !current.context.deploymentTriggers?.some(item => item.triggerId === input.triggerId)

@@ -1,52 +1,5 @@
 import type { AutomationSessionLifecycleRequestKind } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 
-export type SessionAttentionPlacementValidationV1 =
-    | Readonly<{ ok: true; machineId: string }>
-    | Readonly<{
-        ok: false;
-        errorCode: 'placement_requires_session_machine';
-        reason: string;
-    }>;
-
-/**
- * E2EE Machine-only placement guard for content-reading session attention steps.
- * Shared Happier Server / Account workers cannot and must not decrypt E2EE session
- * `agentState`; content classification must execute on the source Session's Machine.
- */
-export function validateSessionAttentionContentPlacementV1(params: Readonly<{
-    placement: 'session' | 'machine' | 'account' | 'shared_server' | 'hosted' | string;
-    machineId?: string | null;
-    sourceSessionMachineId?: string | null;
-}>): SessionAttentionPlacementValidationV1 {
-    if (params.placement !== 'session' && params.placement !== 'machine') {
-        return {
-            ok: false,
-            errorCode: 'placement_requires_session_machine',
-            reason: `Content-reading session attention steps require Machine placement (got "${params.placement}")`,
-        };
-    }
-    const machineId = typeof params.machineId === 'string' ? params.machineId.trim() : '';
-    if (machineId.length === 0) {
-        return {
-            ok: false,
-            errorCode: 'placement_requires_session_machine',
-            reason: 'Content-reading session attention steps require a target Machine ID',
-        };
-    }
-    if (
-        typeof params.sourceSessionMachineId === 'string'
-        && params.sourceSessionMachineId.trim().length > 0
-        && params.sourceSessionMachineId.trim() !== machineId
-    ) {
-        return {
-            ok: false,
-            errorCode: 'placement_requires_session_machine',
-            reason: 'Content-reading session attention steps must run on the source Session Machine',
-        };
-    }
-    return { ok: true, machineId };
-}
-
 export type SessionAttentionPendingRequestRefV1 = Readonly<{
     requestId: string;
     turnId?: string | null;

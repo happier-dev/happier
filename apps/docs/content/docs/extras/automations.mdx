@@ -235,7 +235,9 @@ result for the current PR head starts a read-only Scout to investigate the check
 **Triage session questions** checks the question that triggered the Workflow. A
 question already answered settles as skipped. The starter can answer within the
 attached approval profile. When the classifier abstains, the original question
-stays open for you.
+stays open for you. Choose the source Session’s Machine for steps that read its
+pending requests or transcript. Routing that uses only the event’s request kind
+or other content-free facts can use shared placement where available.
 
 ## Run a collaboration pattern (development source)
 
@@ -579,8 +581,10 @@ event matches without replaying the event, saving the draft, or starting a Run.
 
 In 0.3 development builds, open a trigger’s **History** to see its recent
 observations and their outcomes, including filter rejections and failed Runs.
-A Run appears as completed only after it finishes. History records new
-observations after this change and keeps protected event content locked on Home.
+A Run appears as completed only after it finishes. If a Run settles quietly
+because its observation was unchanged or its request was already answered,
+History shows the same reason as Run detail. Home keeps protected event content
+locked.
 
 An event trigger is observed in one of three ways, and the difference matters
 operationally:

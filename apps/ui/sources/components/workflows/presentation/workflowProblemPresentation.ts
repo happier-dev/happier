@@ -132,6 +132,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     encryption_setup_required: { titleKey: 'workflows.readState.encryptionTitle', repair: 'settings', accessibilitySemantics: 'alert' },
     waiting_for_keys: { titleKey: 'workflows.readState.keysTitle', repair: 'retry', accessibilitySemantics: 'status' },
     storage_unavailable: { titleKey: 'workflows.readState.storageTitle', repair: 'retry', accessibilitySemantics: 'alert' },
+    placement_requires_session_machine: { repair: 'none', accessibilitySemantics: 'alert' },
     source_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     legacy_conversion_unsupported: { repair: 'none', accessibilitySemantics: 'alert' },
     native_goal_owner: { repair: 'none', accessibilitySemantics: 'alert' },

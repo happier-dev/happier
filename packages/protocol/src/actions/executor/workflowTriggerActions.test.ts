@@ -167,6 +167,24 @@ it('keeps Cloud Social placement on the Automation while authoring from a Machin
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [] }), undefined, undefined);
 });
 
+it('preserves the typed placement refusal before saving a hosted trigger with a content-reading child', async () => {
+  const child = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [
+    { kind: 'action', id: 'private-status', actionId: 'session.status.get',
+      input: { sessionId: { kind: 'literal', value: 'session-one' } } },
+  ] });
+  const f = fixture(child);
+  const target = { kind: 'inline' as const, definition: WorkflowDefinitionV1Schema.parse({
+    version: 1, defaults: {}, blocks: [{ kind: 'workflow', id: 'child', workflowRef: workflow, input: {} }],
+  }) };
+  const cloudGrowth = { siteId: 'site-one', jobKind: 'social_publish', scheduledPostId: 'post-one', teamId: null } as const;
+  const result = await f.actions.add({ target, project, cloudGrowth,
+    trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 } },
+  }).catch(error => normalizeWorkflowActionThrownError(error, undefined, true, 'workflow.trigger.add'));
+  expect(result).toMatchObject({ ok: false, errorCode: 'placement_requires_session_machine',
+    details: { blockId: 'private-status' } });
+  expect(f.rows.size).toBe(0);
+});
+
 it('lets an Agent request a detached Cloud Social Run through server admission without a Machine assignment', async () => {
   const f = fixture();
   const runNow = vi.fn(async (automationId: string) => manualReceipt(automationId));

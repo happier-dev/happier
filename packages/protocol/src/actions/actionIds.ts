@@ -165,6 +165,12 @@ export function isAgentCurrentSessionPermissionActionIdV1(actionId: string): boo
     || actionId === SESSION_PERMISSION_MODE_SET_ACTION_ID_V1
     || actionId === 'session.approval_reviewer.set';
 }
+export const SESSION_STATUS_GET_ACTION_ID_V1 = 'session.status.get' as const;
+/** These Session reads return private request or conversation content. */
+export function isWorkflowSessionContentReadActionIdV1(actionId: string): boolean {
+  return actionId === SESSION_STATUS_GET_ACTION_ID_V1 || actionId === SESSION_TRANSCRIPT_GET_ACTION_ID_V1
+    || actionId === SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1;
+}
 export const SESSION_STATUS_CLEAR_ACTION_ID_V1 = 'session.status.clear' as const;
 export const SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 = 'session.status.set_progress' as const;
 export const SESSION_TASKS_SET_ACTION_ID_V1 = 'session.tasks.set' as const;
@@ -812,7 +818,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     SESSION_PERMISSION_MODE_SET_ACTION_ID_V1,
     'session.archive',
     'session.unarchive',
-    'session.status.get',
+    SESSION_STATUS_GET_ACTION_ID_V1,
     'session.work_state.get',
     'session.goal.get',
     'session.goal.set',

@@ -1044,7 +1044,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_V1 = [
   ...AGENT_START_REFUSAL_CODES_V1,
   'invalid_input', 'currentness_conflict', 'workflow_http_error',
   'workflow_conversation_unavailable', 'workflow_wait_self_dependency',
-  'content_unavailable', 'legacy_conversion_unsupported',
+  'content_unavailable', 'legacy_conversion_unsupported', 'placement_requires_session_machine',
 ] as const;
 export const WorkflowOperationErrorCodeV1Schema = lazyZodSchema(() => z.enum(WORKFLOW_OPERATION_ERROR_CODES_V1));
 export type WorkflowOperationErrorCodeV1 = z.infer<typeof WorkflowOperationErrorCodeV1Schema>;
@@ -1087,6 +1087,7 @@ const workflowProblemCopy = {
   encryptionBody: { key: 'workflows.readState.encryptionBody', text: "Set up Account encryption before reading this Workflow." },
   keysBody: { key: 'workflows.readState.keysBody', text: "This device is waiting for the keys to open this Workflow." },
   storageBody: { key: 'workflows.readState.storageBody', text: "Happier could not reach Workflow storage." },
+  placementRequiresSessionMachine: { key: 'workflows.problem.placementRequiresSessionMachine', text: "Choose the Session’s Machine for steps that read its content." },
   sourceUnavailable: { key: 'workflows.problem.sourceUnavailable', text: "This workflow is unavailable, so its triggers cannot run." },
   changeUnavailable: { key: 'workflows.triggers.legacy.changeUnavailable', text: "This saved Workflow must be converted before it can be changed." },
   nativeGoalOwner: { key: 'workflows.problem.nativeGoalOwner', text: "The agent already keeps going toward goals on its own in this session." },
@@ -1147,6 +1148,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   waiting_for_keys: workflowProblemCopy.keysBody,
   storage_unavailable: workflowProblemCopy.storageBody,
   source_unavailable: workflowProblemCopy.sourceUnavailable,
+  placement_requires_session_machine: workflowProblemCopy.placementRequiresSessionMachine,
   legacy_conversion_unsupported: workflowProblemCopy.changeUnavailable,
   native_goal_owner: workflowProblemCopy.nativeGoalOwner,
   session_already_started: workflowProblemCopy.sessionAlreadyStarted,
@@ -1184,6 +1186,11 @@ export const WorkflowTargetUnavailableDetailsV1Schema = lazyZodSchema(() => z.st
 }));
 export type WorkflowTargetUnavailableDetailsV1 = z.infer<typeof WorkflowTargetUnavailableDetailsV1Schema>;
 
+const WorkflowSessionContentPlacementRefusalV1Schema = lazyZodSchema(() => z.strictObject({
+  code: z.literal('placement_requires_session_machine'), blockId: WorkflowBlockIdSchema,
+}));
+export type WorkflowSessionContentPlacementRefusalV1 = z.infer<typeof WorkflowSessionContentPlacementRefusalV1Schema>;
+
 /** Closed semantic failure returned by the Workflow Action family dependency. */
 export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   // Public Action metadata survives every Workflow consumer; semantic details
@@ -1215,6 +1222,10 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     // Admission policy refusals retain their canonical ORC contract. Concrete
     // machine availability refusals use the Workflow owner's diagnostic facts.
     details: z.optional(z.union([WorkflowTargetUnavailableDetailsV1Schema, AgentStartRefusalV1Schema])),
+  }),
+  z.extend(envelope, {
+    errorCode: z.literal('placement_requires_session_machine'),
+    details: z.optional(WorkflowSessionContentPlacementRefusalV1Schema),
   }),
   z.extend(envelope, {
     errorCode: z.literal('invalid_input'),

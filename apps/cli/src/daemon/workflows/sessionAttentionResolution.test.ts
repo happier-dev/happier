@@ -3,52 +3,9 @@ import { describe, expect, it } from 'vitest';
 import {
     checkSessionAttentionRequestCurrentnessV1,
     settleSessionAttentionResponseV1,
-    validateSessionAttentionContentPlacementV1,
 } from './sessionAttentionResolution';
 
 describe('sessionAttentionResolution', () => {
-    it('enforces Machine-only placement for E2EE session content classification', () => {
-        expect(validateSessionAttentionContentPlacementV1({
-            placement: 'shared_server',
-            sourceSessionMachineId: 'machine-a',
-        })).toMatchObject({
-            ok: false,
-            errorCode: 'placement_requires_session_machine',
-        });
-
-        expect(validateSessionAttentionContentPlacementV1({
-            placement: 'account',
-            sourceSessionMachineId: 'machine-a',
-        })).toMatchObject({
-            ok: false,
-            errorCode: 'placement_requires_session_machine',
-        });
-
-        expect(validateSessionAttentionContentPlacementV1({
-            placement: 'machine',
-            machineId: '',
-            sourceSessionMachineId: 'machine-a',
-        })).toMatchObject({
-            ok: false,
-            errorCode: 'placement_requires_session_machine',
-        });
-
-        expect(validateSessionAttentionContentPlacementV1({
-            placement: 'machine',
-            machineId: 'machine-b',
-            sourceSessionMachineId: 'machine-a',
-        })).toMatchObject({
-            ok: false,
-            errorCode: 'placement_requires_session_machine',
-        });
-
-        expect(validateSessionAttentionContentPlacementV1({
-            placement: 'session',
-            machineId: 'machine-a',
-            sourceSessionMachineId: 'machine-a',
-        })).toEqual({ ok: true, machineId: 'machine-a' });
-    });
-
     it('settles as skipped/stale when pending request is no longer live for (requestId, sourceTurnId)', () => {
         expect(checkSessionAttentionRequestCurrentnessV1({
             requestId: 'req-1',

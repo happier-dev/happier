@@ -215,19 +215,28 @@ describe('scoped workflow claim admission', () => {
     expect(coordinate).not.toHaveBeenCalled();
   });
 
-  it.each(['controller', 'hosted'] as const)('starts the exact first Restricted Run with its scoped key (%s)', async mode => {
+  it.each([
+    { mode: 'controller', readsSession: false }, { mode: 'hosted', readsSession: false },
+    { mode: 'hosted', readsSession: true },
+  ] as const)('admits only content-free Restricted routing with its scoped key ($mode, readsSession=$readsSession)', async ({ mode, readsSession }) => {
     const witness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'owner-currentness' };
     const runDataKey = new Uint8Array(32).fill(5);
-    const scheduledFor = 1_800_000_000_000;
-    const triggerId = AutomationTriggerIdSchema.parse('restricted-automation-schedule');
-    const scheduleEvidence = { v: 1 as const, kind: 'schedule' as const, scheduledFor };
+    const occurredAt = 1_800_000_000_000;
+    const triggerId = AutomationTriggerIdSchema.parse('restricted-automation-attention');
+    const evidence = { event: 'userActionRequired', sourceSessionId: 'origin-session', sourceTurnId: 'turn-one',
+      requestId: 'question-one', requestKind: 'user_action' } as const;
+    const attentionKind = 'decision';
     const cause = AutomationRunCauseSchema.parse({
-      kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1, occurredAt: scheduledFor,
-      evidence: { scheduledFor }, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: scheduleEvidence }),
+      kind: 'trigger', triggerKind: 'sessionLifecycle', triggerId, triggerRevision: 1, occurredAt,
+      evidence: { ...evidence, attentionKind, policy: { kind: 'everyMatch' } },
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId,
+        evidence: { ...evidence, v: 1, kind: 'sessionLifecycle', occurredAt, facts: { attentionKind } } }),
     });
     const definition = AutomationStoredWorkflowDefinitionV2Schema.parse({
-      inlineDefinition: { version: 1, inputs: [{ name: 'scheduledFor', valueType: 'number', required: true }], defaults: {}, blocks: [
-        { kind: 'wait', id: 'approval', execution: {}, document: { text: 'Continue', references: [], attachments: [] } },
+      inlineDefinition: { version: 1, inputs: [{ name: 'sourceSessionId', valueType: 'string', required: true }], defaults: {}, blocks: [
+        readsSession ? { kind: 'action', id: 'read-session', actionId: 'session.status.get',
+          input: { sessionId: { kind: 'origin_session_id' }, live: { kind: 'literal', value: true } } }
+          : { kind: 'wait', id: 'approval', execution: {}, document: { text: 'Continue', references: [], attachments: [] } },
       ] },
       workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
     });
@@ -307,7 +316,7 @@ describe('scoped workflow claim admission', () => {
       });
       expect(opened).toMatchObject({ kind: 'available', content: {
         definition: definition.inlineDefinition, source: { kind: 'automation', automationId: scope.automationId },
-        inputs: { scheduledFor },
+        inputs: { sourceSessionId: evidence.sourceSessionId }, origin: { originSessionId: evidence.sourceSessionId },
       } });
       return { acceptedEnvelope: operation.acceptedEnvelope, disposition: 'created', run: summary('claimed', 8) };
     });
@@ -369,7 +378,9 @@ describe('scoped workflow claim admission', () => {
       worker.handleServerUpdate(queued);
       worker.handleServerUpdate(queued);
     }
-    await vi.waitFor(() => expect(result).toHaveBeenCalledExactlyOnceWith({
+    await vi.waitFor(() => expect(result).toHaveBeenCalledExactlyOnceWith(readsSession ? {
+      state: 'failed', reason: 'placement_requires_session_machine', blockId: 'read-session', admission: 'refused',
+    } : {
       state: 'restricted_started', run: expect.objectContaining({ id: runId, state: 'running', revision: 9 }),
     }));
     await worker.stop();
@@ -379,7 +390,7 @@ describe('scoped workflow claim admission', () => {
     if (hostedGrant) expect(readGrant).not.toHaveBeenCalled();
     else expect(readGrant).toHaveBeenCalledExactlyOnceWith({ serverId: 'server-1', homeId: scope.homeId,
       accountId, machineId, installationId: scope.installationId, runId, automationRunId: runId });
-    expect(execute.mock.calls.map(([operation]) => operation.operation)).toEqual(['accepted-snapshot.resolve', 'initialize']);
+    expect(execute.mock.calls.map(([operation]) => operation.operation)).toEqual(readsSession ? [] : ['accepted-snapshot.resolve', 'initialize']);
     expect(resolveAccountEncryption).not.toHaveBeenCalled();
   });
 

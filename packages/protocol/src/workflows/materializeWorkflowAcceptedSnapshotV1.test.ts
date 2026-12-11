@@ -109,6 +109,27 @@ it.each(Object.entries({
   });
 });
 
+it('admits content-free attention routing but refuses a Session content read without its Machine', async () => {
+  const effects = {
+    resolveTargetAvailability: available,
+    readActionContract: async (id: string) => freezeWorkflowActionContractV1(
+      actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+  };
+  const draft = { version: 1, defaults: {}, blocks: [
+    { kind: 'action', id: 'read-pending', actionId: 'session.status.get',
+      input: { sessionId: { kind: 'literal', value: 'origin' }, live: { kind: 'literal', value: true } } },
+  ] };
+  const shared = { context: { ...context, origin: { kind: 'direct' as const, originSessionId: 'origin' } },
+    effects, sessionContentPlacement: 'unavailable' as const };
+  const expected = { ok: false, error: { code: 'placement_requires_session_machine', blockId: 'read-pending' } };
+  expect(await materializeWorkflowDefinitionAuthorityV1({ ...shared, definition: draft })).toMatchObject(expected);
+  expect(await materialize({ ...shared, definition: draft })).toMatchObject(expected);
+  expect(await materialize({ ...shared, definition: { ...draft, blocks: [
+    { kind: 'finish', id: 'route', outcome: 'no_work', summary: { kind: 'literal', value: 'Ask a person' } },
+  ] } })).toMatchObject({ ok: true });
+  expect(await materialize({ definition: draft, context: shared.context, effects })).toMatchObject({ ok: true });
+});
+
 it('refuses an effective detached step in a managed in-place Session Run', async () => {
   const mixedDefinition = { ...definition, blocks: [...definition.blocks,
     { ...definition.blocks[0], id: 'background', execution: { executionTarget: { kind: 'detached_run' } } }] };
