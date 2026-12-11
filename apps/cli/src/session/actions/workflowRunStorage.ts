@@ -114,7 +114,11 @@ export function createCliWorkflowRunStorage(
           : combined && requesterHttp ? { resolveAuthorizationHeaders: (request) => backupReceiverSetup
             ? requesterHttp.createRequestHeaders({ ...request, effectActionId: combined.parent.actionId,
                 ...(options?.signal ? { signal: options.signal } : {}) })
-            : resolveServerRequestHeaders(combined.context, combined.parent.actionId, request) } : {}),
+            : resolveServerRequestHeaders(combined.context, combined.parent.actionId, request) }
+          : combined && combined.context.externalActionExecutionAuthorization
+            && combined.context.externalActionExecutionAuthorization.binding.accountId
+              !== combined.context.externalActionExecutionAuthorization.binding.custodianAccountId
+            ? { resolveAuthorizationHeaders: (request) => resolveServerRequestHeaders(combined.context, combined.parent.actionId, request) } : {}),
       }).execute(
         operation as Parameters<ReturnType<typeof createWorkflowRunStorageClient>['execute']>[0],
         { ...(options?.signal ? { signal: options.signal } : {}),

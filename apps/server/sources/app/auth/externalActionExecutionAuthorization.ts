@@ -1039,9 +1039,11 @@ export async function verifyWorkflowExternalActionRequesterAuthorization(input: 
         || !isAdmittedRun(combinedActionId, reviewedChild)
             && !((declaredAgent || fleetUpdateLeaf || reviewedChild?.actionId === binding.actionId)
                 && isAdmittedRun(binding.actionId))) return null;
-    // A spawn-reviewed Setup parent admitted only its own Machine; its reviewed child digest pins the plan.
+    // A spawn- or template-reviewed Setup parent admitted only its own Machine; its reviewed child digest pins the plan.
     const spawnSetupScope: Extract<NonNullable<ExternalActionExecutionAuthorizationBindingV1['deploymentPreparationAdmission']>,
         { operation: 'setup' }> | undefined = binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+            || binding.actionId === 'template.instantiate'
+            || binding.actionId === 'template.updates.apply'
             ? { operation: 'setup', machineTargets: [binding.machineId], deployments: [] } : undefined;
     const scope = binding.deploymentPreparationAdmission ?? spawnSetupScope;
     const target = input.target ?? binding.target;

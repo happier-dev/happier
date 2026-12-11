@@ -1401,6 +1401,12 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
     return exactTarget && (method === ACTION_OPERATION_RPC_METHODS_V2.get || method === projectOutputReadMethod)
       ? binding.actionId : null;
   }
+  if (method === ACTION_OPERATION_RPC_METHODS_V2.get && binding
+    && (binding.actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 || binding.actionId === 'template.updates.apply')
+    && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+    && (!selectedTarget || selectedTarget.machineId === binding.machineId && selectedTarget.installationId === binding.installationId)) {
+    return binding.actionId;
+  }
   if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
     // The receiving fresh-spawn Action already admitted this exact requester
     // and Machine. Keep its private directory preparation on that local hop;

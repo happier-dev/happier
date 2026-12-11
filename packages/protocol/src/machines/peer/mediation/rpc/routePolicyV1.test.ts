@@ -2475,4 +2475,23 @@ describe('MachineRpcRoutePolicyV1', () => {
       });
     }
   });
+
+  it.each(['template.instantiate', 'template.updates.apply'] as const)(
+    'maps %s operation observation to ACTION_OPERATION_RPC_METHODS_V2.get only on its exact target machine',
+    async (actionId) => {
+      const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+      const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'template-root', binding: {
+        accountId: 'requester', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+        serverIdentityId: 'home', machineId: 'target-machine', installationId: 'target-installation',
+        actionId, requestId: 'template-op', requestEnvelopeDigest: 'a'.repeat(43),
+        target: { kind: 'machine', machineId: 'target-machine' },
+      } }).binding;
+      const selected = { machineId: 'target-machine', installationId: 'target-installation' };
+      expect(resolve(ACTION_OPERATION_RPC_METHODS_V2.get, binding, selected)).toBe(actionId);
+      expect(resolve(ACTION_OPERATION_RPC_METHODS_V2.get, { ...binding, target: { kind: 'machine', machineId: 'other-machine' } }, selected)).toBe('action.operations.get');
+      expect(resolve(ACTION_OPERATION_RPC_METHODS_V2.get, binding, { ...selected, machineId: 'other-machine' })).toBe('action.operations.get');
+      expect(resolve(ACTION_OPERATION_RPC_METHODS_V2.get, binding, { ...selected, installationId: 'other-installation' })).toBe('action.operations.get');
+      expect(resolve(ACTION_OPERATION_RPC_METHODS_V2.list, binding, selected)).toBe('action.operations.list');
+    },
+  );
 });
