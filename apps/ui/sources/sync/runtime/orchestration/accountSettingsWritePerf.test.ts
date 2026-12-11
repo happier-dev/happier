@@ -213,8 +213,9 @@ describe('Account settings write performance (favorite toggle sync storm)', () =
             { changedAccountSettingsKeys: ['favoriteMachines'] },
         );
         expect(isHomeAdministrationAccountChange(wake)).toBe(false);
-        expect(accountCatalogSettingsSourceChanged(wake, ['acpCatalogSettingsV1'])).toBe(false);
-        expect(accountCatalogSettingsSourceChanged(wake, ['favoriteMachines'])).toBe(true);
+        // P03 2026-12-06: catalogs route exact row wakes at their owners;
+        // this helper identifies settings-source changes without a second key policy.
+        expect(accountCatalogSettingsSourceChanged(wake)).toBe(true);
         expect(homeAccountChangeAffectsSavedSecretCatalog(wake)).toBe(false);
         expect(wake.profileCatalogAffects).toBe(false);
     });

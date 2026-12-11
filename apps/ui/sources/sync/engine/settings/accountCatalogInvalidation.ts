@@ -28,16 +28,8 @@ export function subscribeAccountCatalogInvalidation(
 }
 
 /** A feed receipt for the exact revision already held leaves the catalog current. */
-export function accountCatalogSettingsSourceChanged(
-    event: HomeAccountChangeEvent,
-    legacyKeys?: readonly string[],
-): boolean {
-    if (event.entityIds?.includes('self') === true) return true;
-    if (event.settingsDocumentChange === undefined) return false;
-    if (legacyKeys && event.changedAccountSettingsKeys !== undefined) {
-        return event.changedAccountSettingsKeys.some(key => legacyKeys.includes(key));
-    }
-    return true;
+export function accountCatalogSettingsSourceChanged(event: HomeAccountChangeEvent): boolean {
+    return event.settingsDocumentChange !== undefined || event.entityIds?.includes('self') === true;
 }
 
 export function accountCatalogRowWakeNeedsRead(event: HomeAccountChangeEvent, key: string, revision: number | 'absent' | undefined): boolean {
