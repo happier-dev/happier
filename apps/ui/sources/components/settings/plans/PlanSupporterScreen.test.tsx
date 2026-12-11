@@ -164,6 +164,7 @@ describe('PlanSupporterScreen', () => {
             const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
             const rowId = 'plan-add-on-backup_vault:vault_500gb';
             await vi.waitFor(() => expect(screen.findByTestId(rowId)).toBeTruthy());
+            expect(screen.findByTestId('plan-star-github')).toBeNull();
             expect(texts(screen.root)).toContain(`Your earlier Vault was deleted on ${formatPlanDate(Date.parse(previousDeletedAt))}. Renewing starts a new, empty Vault.`);
             openBrowser.mockClear();
             await screen.pressByTestIdAsync(rowId);
@@ -345,6 +346,8 @@ describe('PlanSupporterScreen', () => {
         expect(screen.root.findAll((node) => node.props.testID === 'plan-history-stats')).toHaveLength(0);
         expect(screen.root.findAll((node) => node.props.testID === 'supporter-offer-block').length).toBeGreaterThan(0);
         expect(texts(screen.root as never)).toContain('Support Happier');
+        // The permanent star row belongs to the supporter offer.
+        expect(screen.findByTestId('plan-star-github')).toBeTruthy();
     });
 
     it('shows completed months under the pass from the existing plan read', async () => {

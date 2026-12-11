@@ -1548,6 +1548,8 @@ export const ja: TranslationStructure = {
         starringAs: ({ login }: { login: string }) => `@${login} として · GitHub CLI`,
         starringAsConnected: ({ login }: { login: string }) => `@${login} として · GitHub`,
         starWithCount: ({ count }: { count: string }) => `スターを付ける · ${count}`,
+        starOnGitHub: "GitHub で Happier にスターを付ける",
+        starredOnGitHub: "GitHub でスターを付けました。ありがとうございます！",
     },
     planSurface: {
         referrals: {

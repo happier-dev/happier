@@ -1,20 +1,13 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import { MMKV } from 'react-native-mmkv';
 import { z } from 'zod/mini';
 
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
-import {
-    GITHUB_STAR_ACTION_ID_V1,
-    GITHUB_STAR_STATUS_ACTION_ID_V1,
-    GithubStarResultV1Schema,
-    GithubStarStatusResultV1Schema,
-} from '@happier-dev/protocol/plans/githubStarV1';
 
+import { closeSupporterAsk, isSupporterAskClosedOnDevice, readGithubStarStatus, starHappierOnGitHub } from '@/components/plans/githubStar/githubStarFlow';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
-import { log } from '@/log';
 import { useVisibleModalKind } from '@/modal';
 import { fetchSupporterAsk } from '@/sync/api/account/apiAccountPlan';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -25,9 +18,7 @@ import { derivePendingRequestFlagsFromSession } from '@/sync/domains/session/pen
 import { subscribeSessionSupporterAskSignal } from '@/sync/domains/session/realtime/sessionSupporterAskSignal';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { isSessionSurfaceVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
-import { isMachineCustodyRefusal } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { getStorage } from '@/sync/domains/state/storageStore';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { tracking } from '@/track';
 import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 import { isHostWindowFocused } from '@/utils/runtime/readHostWindowFocus';
@@ -39,39 +30,12 @@ import { StarAskCard, type StarAskPresentation } from './StarAskCard';
 import { StarAskCorner } from './StarAskCorner';
 import { createStarAskMoment } from './starAskMoment';
 
-type Ask = StarAskPresentation['kind'];
 type Card = Readonly<{ lifetime: ActiveServerAccountScopeLifetime; machineId: string | null; presentation: StarAskPresentation }>;
 const moment = createStarAskMoment<StarAskPresentation | 'closed'>();
-const execute = createFrontDoorActionExecute();
 const statsSchema = z.object({ stars: z.int().check(z.positive()) });
 const webActivity = ['keydown', 'pointerdown', 'wheel'] as const;
-let markers: MMKV | undefined;
 
 export const touchSessionSupporterAsk = moment.touch;
-
-// A close is the person's answer on this device, whichever Home or Account they open next.
-function markerKey(ask: Ask) {
-    return `supporter.ask.${ask}`;
-}
-
-function actionContext({ scope }: ActiveServerAccountScopeLifetime) {
-    return { surface: 'ui' as const, serverId: scope.serverId, expectedAccountId: scope.accountId };
-}
-
-async function closeAsk(lifetime: ActiveServerAccountScopeLifetime, ask: Ask) {
-    try {
-        markers?.set(markerKey(ask), true);
-    } catch {
-        log.log('Unable to save supporter ask close on this device');
-    }
-    if (!lifetime.isCurrent()) return;
-    try {
-        const result = await execute('supporter.ask.close', { ask }, actionContext(lifetime));
-        if (!result.ok) throw new Error('Supporter ask close refused');
-    } catch {
-        log.log('Unable to save supporter ask close on the Home');
-    }
-}
 
 async function readStars(signal: AbortSignal) {
     try {
@@ -128,10 +92,8 @@ export function SessionSupporterAsk({ sessionId, serverId, presence, textStore }
             const snapshot = getCachedServerFeaturesSnapshot({ serverId: sourceServerId });
             if (snapshot?.status !== 'ready' || readServerEnabledBit(snapshot.features, 'supporter') !== true) return;
 
-            let local: MMKV;
             try {
-                local = markers ??= new MMKV();
-                if (local.getBoolean(markerKey('supporter_prompt'))) return;
+                if (isSupporterAskClosedOnDevice('supporter_prompt')) return;
             } catch {
                 return;
             }
@@ -149,18 +111,13 @@ export function SessionSupporterAsk({ sessionId, serverId, presence, textStore }
                 },
                 prepare: async (signal) => {
                     const due = await fetchSupporterAsk(signal);
-                    if (!due || signal.aborted || local.getBoolean(markerKey(due))) return null;
+                    if (!due || signal.aborted || isSupporterAskClosedOnDevice(due)) return null;
                     if (due === 'supporter_prompt') return { kind: due };
-                    const outcome = machineId ? await execute(GITHUB_STAR_STATUS_ACTION_ID_V1, { machineId }, {
-                        ...actionContext(lifetime), signal,
-                    }) : null;
-                    const result = outcome?.ok ? GithubStarStatusResultV1Schema.parse(outcome.result)
-                        : { status: !outcome || isMachineCustodyRefusal(outcome.errorCode, outcome.failureCause)
-                            ? 'web' as const : 'unknown' as const };
+                    const result = await readGithubStarStatus(lifetime, machineId, signal);
                     if (signal.aborted) return null;
                     if (result.status === 'starred') {
                         tracking?.capture('star_ask', { outcome: 'already_starred' });
-                        void closeAsk(lifetime, 'star');
+                        void closeSupporterAsk(lifetime, 'star');
                         return 'closed';
                     }
                     if (result.status === 'unknown') throw new Error('GitHub star status unavailable');
@@ -209,14 +166,14 @@ export function SessionSupporterAsk({ sessionId, serverId, presence, textStore }
     function dismiss() {
         if (presentation.kind === 'star') tracking?.capture('star_ask', { outcome: 'dismissed' });
         clearCard();
-        void closeAsk(admitted, presentation.kind);
+        void closeSupporterAsk(admitted, presentation.kind);
     }
 
     async function primary() {
         if (!admitted.isCurrent() || state === 'pending') return;
         if (presentation.kind === 'supporter_prompt') {
             clearCard();
-            void closeAsk(admitted, presentation.kind);
+            void closeSupporterAsk(admitted, presentation.kind);
             router.push({ pathname: SETTINGS_ROUTES.plan, params: { offer: 'supporter' } });
             return;
         }
@@ -224,22 +181,18 @@ export function SessionSupporterAsk({ sessionId, serverId, presence, textStore }
             if (await openExternalUrl(HAPPIER_GITHUB_URL)) {
                 tracking?.capture('star_ask', { outcome: 'opened_github' });
                 clearCard();
-                void closeAsk(admitted, 'star');
+                void closeSupporterAsk(admitted, 'star');
             }
             return;
         }
         setState('pending');
         try {
-            const result = await execute(GITHUB_STAR_ACTION_ID_V1, { machineId, expectedLogin: presentation.login }, {
-                ...actionContext(admitted),
-                authority: 'present_user', actionCaller: { kind: 'host' },
-            });
+            const outcome = await starHappierOnGitHub(admitted, machineId, presentation.login);
             if (!admitted.isCurrent()) return;
-            const outcome = result.ok ? GithubStarResultV1Schema.parse(result.result) : null;
             if (outcome?.status === 'starred') {
                 tracking?.capture('star_ask', { outcome: 'starred' });
                 setState('done');
-                void closeAsk(admitted, 'star');
+                void closeSupporterAsk(admitted, 'star');
             } else if (outcome?.status === 'account_changed') {
                 // The Machine's GitHub account changed since the card named it: name the new one and ask again,
                 // unless the person closed the card while the star was in flight.

@@ -1531,6 +1531,8 @@ export const ca: TranslationStructure = {
         starringAs: ({ login }: { login: string }) => `com a @${login} · GitHub CLI`,
         starringAsConnected: ({ login }: { login: string }) => `com a @${login} · GitHub`,
         starWithCount: ({ count }: { count: string }) => `Dona una estrella · ${count}`,
+        starOnGitHub: "Dona una estrella a Happier a GitHub",
+        starredOnGitHub: "Amb estrella a GitHub. Gràcies!",
     },
     planSurface: {
         referrals: {

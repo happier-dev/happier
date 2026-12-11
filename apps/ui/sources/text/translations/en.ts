@@ -25976,6 +25976,8 @@ const enSupporterAsk = {
         starringAs: ({ login }: { login: string }) => `as @${login} · GitHub CLI`,
         starringAsConnected: ({ login }: { login: string }) => `as @${login} · GitHub`,
         starWithCount: ({ count }: { count: string }) => `Star · ${count}`,
+        starOnGitHub: "Star Happier on GitHub",
+        starredOnGitHub: "Starred on GitHub. Thank you!",
     };
 
 const enPlanSurface = {

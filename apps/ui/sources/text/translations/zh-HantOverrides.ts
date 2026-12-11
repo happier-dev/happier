@@ -1544,6 +1544,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         starringAs: ({ login }: { login: string }) => `以 @${login} 的身分 · GitHub CLI`,
         starringAsConnected: ({ login }: { login: string }) => `以 @${login} 的身分 · GitHub`,
         starWithCount: ({ count }: { count: string }) => `加星 · ${count}`,
+        starOnGitHub: "在 GitHub 上為 Happier 加星",
+        starredOnGitHub: "已在 GitHub 加星，謝謝！",
     },
     planSurface: {
         estimatedBeforeTax: "稅前估算",

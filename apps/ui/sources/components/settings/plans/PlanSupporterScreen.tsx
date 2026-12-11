@@ -31,6 +31,7 @@ import { SupporterPassStylePicker } from '@/components/plans/pass/SupporterPassS
 import { PassExportActions, type PassWalletAvailability } from '@/components/plans/pass/PassExportActions';
 import { showPasteSupporterCodeModal } from '@/components/plans/offer/PasteSupporterCodeModal';
 import { SupporterCreditsRow } from './SupporterCreditsRow';
+import { GithubStarRow } from './GithubStarRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
@@ -664,6 +665,12 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                         <PendingCheckoutLine checking={checking} onCheckAgain={checkAgain} onCancel={() => setGithubClaimPending(false)} />
                     ) : null}
                 />
+            ) : null}
+
+            {props.supporter ? (
+                <ItemGroup>
+                    <GithubStarRow />
+                </ItemGroup>
             ) : null}
 
             {cloudPlans ? <PlanFundingEntry onPress={() => router.push(SETTINGS_ROUTES.planFunding)} /> : null}
