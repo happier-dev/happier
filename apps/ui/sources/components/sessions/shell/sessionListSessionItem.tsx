@@ -129,6 +129,8 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
             selected={rowViewModel.selected}
             variant={props.item.variant}
             reportsDepth={props.item.reportsDepth}
+            reportsFirst={props.item.reportsFirst}
+            reportsLast={props.item.reportsLast}
             treeLevel={resolveSessionListTreeLevel(props.item)}
             reportsDisclosure={props.item.reportsParent ? (props.item.reportsCollapsed ? 'collapsed' : 'expanded') : undefined}
             onSetReportsCollapsed={props.item.reportsParent ? props.onSetReportsCollapsed : undefined}

@@ -23,9 +23,8 @@ import {
     useYieldSessionListLayoutIntent,
 } from '@/hooks/session/sessionListLayoutIntent';
 import type { SessionListLayoutChoice } from '@/sync/domains/session/listing/sessionListLayout';
-import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { cancelSessionListLayoutFlight, captureSessionListLayoutFlight } from './sessionListLayoutFlight';
-import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 
 import { SESSION_LIST_COLUMN_METRICS, sessionListStyles } from './sessionListStyles';
 import { SESSION_LIST_HEADER_CONTROL } from './sessionListColumnMetrics';
@@ -50,7 +49,7 @@ import type { RegisterSessionFolderDropTarget } from './useSessionListViewState'
 import { useWorkspaceFavicon } from './useWorkspaceFavicon';
 import { resolveWorkspaceRootTreeRowId, treeRowId } from './drop-resolution/treeRowId';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { useHeaderControlMetrics } from '@/components/ui/icons/iconButtonGlyphSize';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { useSessionListViewOptionWriter } from './useSessionListViewOptionWriter';
@@ -280,14 +279,21 @@ export const SessionListViewOptionsButton = React.memo(function SessionListViewO
             showSessionRowLayoutEditor();
             return;
         }
-        if (!await applyViewOption(itemId)) return;
+        // The rows glide to the chosen layout (P5 §6), as they did from the title row's segment; reduced motion switches in place.
+        const layoutChoice = itemId.startsWith('layout:') ? itemId.slice('layout:'.length) as SessionListLayoutChoice : null;
+        const glide = layoutChoice !== null && layoutChoice !== effectiveLayout && Platform.OS === 'web' && !readReducedMotionPreference();
+        if (glide) captureSessionListLayoutFlight(layoutChoice);
+        if (!await applyViewOption(itemId)) {
+            if (glide) cancelSessionListLayoutFlight();
+            return;
+        }
         // A Lines segment keeps the menu open, so the change shows behind it.
         if (itemId.startsWith('preset:')) return;
         // An explicit layout choice retires the host's opening intent, so the
         // choice applies here and now instead of only after leaving the route.
         if (itemId.startsWith('layout:')) yieldLayoutIntent();
         setMenuOpen(false);
-    }, [applyViewOption, openNewSection, organize, props, router, yieldLayoutIntent]);
+    }, [applyViewOption, effectiveLayout, openNewSection, organize, props, router, yieldLayoutIntent]);
     const headerControl = useHeaderControlMetrics(SESSION_LIST_HEADER_CONTROL);
 
     return (
@@ -321,8 +327,8 @@ export const SessionListViewOptionsButton = React.memo(function SessionListViewO
                     interactiveTargetGapPx={SESSION_LIST_COLUMN_METRICS.iconButtonGapPx}
                     expanded={menuOpen}
                     hasPopup="menu"
-                    // The View menu rides the header's ⋯ (lab `clfilter:view`); Find and the title menu own filtering.
-                    iconName="dots-three"
+                    // Every column's one View options popover wears the sliders (owner 2026-12-10); "⋯" stays overflow.
+                    iconName="sliders-horizontal"
                     onPress={(event) => {
                         stopPressEventPropagation(event);
                         toggle();
@@ -330,52 +336,6 @@ export const SessionListViewOptionsButton = React.memo(function SessionListViewO
                 />
             )}
         />
-    );
-});
-
-/**
- * Projects or Recent (lab `clviews`): the one icon segmented control beside Find and View, bound to the one
- * stored layout (`session.list.layout`) through the same writer the View menu and Settings use. Choosing here
- * retires a route's opening intent, so the choice applies now.
- */
-export const SessionListLayoutSegment = React.memo(function SessionListLayoutSegment() {
-    const { theme } = useUnistyles();
-    const effectiveLayout = useSessionListLayoutChoice();
-    const yieldLayoutIntent = useYieldSessionListLayoutIntent();
-    const applyViewOption = useSessionListViewOptionWriter();
-    const iconColor = theme.colors.text.secondary;
-    const reducedMotion = useReducedMotionPreference();
-    // One control size with the header's Search and ⋯ (owner 11-10): on a finger the full-height track and their glyph.
-    const headerControl = useHeaderControlMetrics(SESSION_LIST_HEADER_CONTROL);
-    const touchControl = headerControl !== SESSION_LIST_HEADER_CONTROL;
-    // A step under the header's 16 px button glyphs, in the compact 24 px track (owner, 2026-12-01: the toggle read big).
-    const glyphPx = touchControl ? headerControl.glyphPx : ICON_SIZE.xs;
-    const handleSelect = React.useCallback((next: SessionListLayoutChoice) => {
-        if (next === effectiveLayout) return;
-        // The rows glide to where the chosen layout puts them (P5 §6); reduced motion switches in place.
-        if (Platform.OS === 'web' && !reducedMotion) captureSessionListLayoutFlight(next);
-        void applyViewOption(`layout:${next}`).then((applied) => {
-            if (applied) yieldLayoutIntent();
-            else cancelSessionListLayoutFlight();
-        });
-    }, [applyViewOption, effectiveLayout, reducedMotion, yieldLayoutIntent]);
-    return (
-        <View style={sessionListStyles.layoutSegment}>
-            <SegmentedTabBar<SessionListLayoutChoice>
-                testIDPrefix="session-list-layout"
-                accessibilityLabel={t('settingsSession.sessionList.layoutTitle')}
-                role="radiogroup"
-                compact={!touchControl}
-                iconGlyphPx={glyphPx}
-                segmentSizing="content"
-                tabs={[
-                    { id: 'projects', label: t('settingsSession.sessionList.layoutProjectsTitle'), icon: <Icon name="list-bullets" size={glyphPx} color={iconColor} /> },
-                    { id: 'recent_activity', label: t('settingsSession.sessionList.layoutRecentActivityTitle'), icon: <Icon name="clock" size={glyphPx} color={iconColor} /> },
-                ]}
-                activeTabId={effectiveLayout === 'recent_activity' ? 'recent_activity' : 'projects'}
-                onSelectTab={handleSelect}
-            />
-        </View>
     );
 });
 

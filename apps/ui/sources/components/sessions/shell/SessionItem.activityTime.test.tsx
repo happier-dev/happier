@@ -721,8 +721,8 @@ describe('SessionItem activity time', () => {
         );
 
         const rowStyle = findRowGeometryStyle(screen, 'sess_compact_title');
-        // The sidebar's own compact row: 32 tall (owner, 2026-12-02), its title on the navigation rows' body step.
-        expect(rowStyle.height).toBe(32);
+        // The sidebar's own compact row: a 30 px pitch (owner, 2026-12-10), its title on the navigation rows' body step.
+        expect(rowStyle.height).toBe(30);
 
         const title = screen.findAllByType('Text').find((node) => node.props.children === 'Session');
         const titleStyle = flattenStyle(title?.props.style);

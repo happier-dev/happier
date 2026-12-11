@@ -10,7 +10,7 @@ import { resolveSessionRowPaint } from './row/sessionRowPaint';
 import { useSessionManagedWakeStatus } from '@/components/sessions/pending/useSessionManagedWakeStatus';
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
-import { HAPPIER_COLLECTION_ROW_METRICS, HAPPIER_META_COLUMN_STYLE, HappierMaterialRoleProvider, resolveHappierCollectionTreeChildIndentPx, useContainingHappierMaterialRole, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_ROW_METRICS, HAPPIER_META_COLUMN_STYLE, HappierMaterialRoleProvider, resolveHappierCollectionTreeChildIndentPx, resolveVerticalScrollEdgeMaskStyle, useContainingHappierMaterialRole, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { readSessionLiveManagedSessionCountV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import React from 'react';
@@ -237,6 +237,9 @@ export type SessionItemBaseProps = Readonly<{
     compactMinimal?: boolean;
     /** Level under a lead in the `manager` tree (ORC §3.8); 0 or absent draws the row at its own level. */
     reportsDepth?: number;
+    /** First / last report of its lead (the list model's facts): the guide line fades in / out at these ends only. */
+    reportsFirst?: boolean;
+    reportsLast?: boolean;
     /** Tree steps from the list's folders (`resolveSessionListTreeLevel`): a Project group's row stands one step in. */
     treeLevel?: number;
     /** A lead whose reports are nested under it in this list: their fold state (lab `b-launch N`). */
@@ -383,6 +386,8 @@ function resolveSessionItemEffectiveSession(input: Readonly<{
 
 /** Further than any row's vertical inset reaches; the row's container clips the rail to the row's own box. */
 const REPORTS_RAIL_OVERREACH_PX = 64;
+/** The guide's fade at the first report's top and the last report's bottom (Linear's sidebar guide). */
+const REPORTS_RAIL_FADE_PX = 16;
 
 const stylesheet = StyleSheet.create((theme) => ({
     // An inner pill at the row's leading edge, outside navigation; it never fights the selected chip or
@@ -464,7 +469,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         position: 'absolute',
         top: -REPORTS_RAIL_OVERREACH_PX,
         bottom: -REPORTS_RAIL_OVERREACH_PX,
-        right: theme.space.s6,
         width: 10,
         borderLeftWidth: StyleSheet.hairlineWidth,
         borderColor: theme.colors.border.subtle,
@@ -596,6 +600,8 @@ const SessionItemContent = React.memo(
         compact,
         compactMinimal,
         reportsDepth,
+        reportsFirst,
+        reportsLast,
         treeLevel,
         reportsDisclosure,
         onSetReportsCollapsed,
@@ -1386,6 +1392,19 @@ const SessionItemContent = React.memo(
         // The folder steps and the report steps are one gutter: a report under a lead in a Project stands one step past it.
         const treeIndentSteps = Math.max(Math.trunc(treeLevel ?? 0), 0) + normalizedReportsDepth;
         const reportsCollapsed = reportsDisclosure === 'collapsed';
+        // The guide stands under the lead's icon column: the lead sits one step before this row, so its glyph centre is
+        // (steps - 1) tree steps plus half a glyph box in. The first / last report's segment fades at its open end
+        // (the overreach that bridges row insets is dropped there, so the mask ramps over the row's own edge); a middle
+        // segment is solid so the reports read as one line. Native keeps the solid line (no CSS mask).
+        const reportsConnectorPlacement = {
+            left: (treeIndentSteps - 1) * resolveHappierCollectionTreeChildIndentPx() + HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox / 2,
+            ...(reportsFirst ? { top: 0 } : null),
+            ...(reportsLast ? { bottom: 0 } : null),
+            ...(Platform.OS === 'web'
+                ? resolveVerticalScrollEdgeMaskStyle({ top: reportsFirst === true, bottom: reportsLast === true, left: false, right: false },
+                    { fadeSize: REPORTS_RAIL_FADE_PX })
+                : null),
+        };
         const liveReportCount = readSessionLiveManagedSessionCountV1(resolvedSession.managedSessions);
         // One count for any Session (the lead's reports chip drawing): after the title on one-line rows, at the end of
         // line 2 from Lines 2 up, so it never moves between lines.
@@ -1856,7 +1875,10 @@ const SessionItemContent = React.memo(
                             importantForAccessibility="no-hide-descendants"
                             style={[styles.reportsGutter, { width: treeIndentSteps * resolveHappierCollectionTreeChildIndentPx() }]}
                         >
-                            {normalizedReportsDepth > 0 ? <View style={styles.reportsConnector} /> : null}
+                            {normalizedReportsDepth > 0 ? <View
+                                testID={`session-list-item-reports-connector-${occurrenceTestId}`}
+                                style={[styles.reportsConnector, reportsConnectorPlacement]}
+                            /> : null}
                         </View>
                     ) : null}
                     {reportsDisclosureControl}

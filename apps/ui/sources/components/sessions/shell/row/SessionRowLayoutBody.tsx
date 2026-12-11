@@ -42,8 +42,16 @@ export function SessionRowLayoutBody({
             : slot === 'status' ? status : parts?.[slot];
         return node == null ? null : <React.Fragment key={slot === 'spacer' ? `spacer-${index}` : slot}>{node}</React.Fragment>;
     };
+    // The count never takes a line of its own: a line whose only present part is the count would wrap it under the
+    // title, so it ends the title row instead (owner 2026-12-10: a single-line title row, the count in the trailing slot).
+    // A layout that keeps its lines (`keepLines`) holds the line anyway, so the count stays on it.
+    const countAlone = (slots: readonly SessionRowLayoutSlot[]) => !layout.keepLines && parts?.progress != null
+        && slots.every((slot) => slot === 'spacer' || slot === 'progress' || renderSlot(slot, 0) === null)
+        && slots.includes('progress');
+    const liftedCount = countAlone(layout.middle) || countAlone(layout.bottom) ? parts?.progress : null;
     // A spacer only aligns the parts beside it; a line with no other part present stays empty.
     const renderLine = (slots: readonly SessionRowLayoutSlot[]) => {
+        if (liftedCount && slots.includes('progress')) return [];
         const nodes = slots.map(renderSlot);
         return slots.some((slot, index) => slot !== 'spacer' && nodes[index] !== null) ? nodes.filter(Boolean) : [];
     };
@@ -59,7 +67,7 @@ export function SessionRowLayoutBody({
         {...chrome}
         sidebar={sidebar && lines.length === 0}
         title={layout.top.map((slot, index) => statusAtEnd && slot === 'status' ? null : renderSlot(slot, index))}
-        trailing={<>{statusAtEnd ? status : null}{trailing}</>}
+        trailing={<>{liftedCount}{statusAtEnd ? status : null}{trailing}</>}
         lines={lines}
     />;
 }

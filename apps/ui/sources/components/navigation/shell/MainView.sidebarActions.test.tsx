@@ -233,21 +233,13 @@ describe('MainView sidebar actions', () => {
         MainView = (await import('./MainView')).MainView;
     }, 180_000);
 
-    it('floats the one glass "+" over the sidebar session list and opens a new-session draft', async () => {
+    it('draws no floating "+" over the sidebar session list: New ends the column header', async () => {
         const screen = await renderScreen(<MainView variant="sidebar" />);
 
-        // The phone's "+" owner in its sidebar placement (its own testID); the wide bar is gone.
-        expect(screen.findAllByTestId('sidebar-start-new-session').length).toBeGreaterThan(0);
+        // The column's New is the list header's own round control (SessionListSearchChrome); the shell draws no second one.
+        expect(screen.findAllByTestId('sidebar-start-new-session')).toHaveLength(0);
         expect(screen.findAllByTestId('tabbar-start-new-session')).toHaveLength(0);
-        screen.pressByTestId('sidebar-start-new-session');
-
-        expect(routerPushSpy).toHaveBeenCalledWith({
-            pathname: '/new',
-            params: {
-                draftId: expect.any(String),
-                draftOrigin: 'ordinary',
-            },
-        });
+        expect(routerPushSpy).not.toHaveBeenCalled();
         expect(() => findPressableByLabel(screen.tree as renderer.ReactTestRenderer, 'Open automations')).toThrow();
     });
 

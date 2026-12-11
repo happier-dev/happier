@@ -1,5 +1,4 @@
 import React from 'react';
-import { Animated, StyleSheet } from 'react-native';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -53,9 +52,9 @@ function firstByTestId(root: ReactTestInstance, testID: string): ReactTestInstan
     return node;
 }
 
-/** The text input itself: the innermost node carrying the input's test id. */
+/** The text input itself: the innermost node carrying the input's test id and its text handler. */
 function inputOf(root: ReactTestInstance): ReactTestInstance {
-    const nodes = root.findAllByProps({ testID: 'session-list-search-input' });
+    const nodes = root.findAll((node) => node.props.testID === 'session-list-search-input' && typeof node.props.onChangeText === 'function');
     const node = nodes[nodes.length - 1];
     if (!node) throw new Error('missing session-list-search-input');
     return node;
@@ -69,18 +68,45 @@ afterEach(() => {
 });
 
 describe('SessionListSearchChrome', () => {
-    it('leaves no band between the title and the leading rows when the spaces strip is absent', async () => {
+    it('stands on the shared column header, with no band under the title while no strip or notice shows', async () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const screen = await renderScreen(
             <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 filterControl={<Text>My work</Text>}
                 spacesStrip={null}
+                overlays={<Text testID="space-form">Save as space</Text>}
                 searchQuery=""
                 onSearchQueryChange={vi.fn()}
             />,
         );
-        expect(screen.findByTestId('session-list-search-primary-controls')).not.toBeNull();
+        // One column header for every sidebar column: the shared Collection list draws it, magnifier and New included.
+        const head = firstByTestId(screen.root, 'session-list-search-chrome');
+        expect(head.findAllByProps({ testID: 'session-list-search-input:toggle' }).length).toBeGreaterThan(0);
+        expect(head.findAllByProps({ testID: 'session-list-new-session:header' }).length).toBeGreaterThan(0);
         expect(screen.findByTestId('session-list-spaces-band')).toBeNull();
+        // The space form portals from the title, so it never takes a band of its own under it.
+        const title = firstByTestId(screen.root, 'session-list-head-anchor');
+        expect(title.findAllByProps({ testID: 'space-form' }).length).toBeGreaterThan(0);
+    });
+
+    it('opens the corpus filters from View options, beside the row choices', async () => {
+        const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
+        const onOpen = vi.fn();
+        await renderScreen(
+            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
+                filterControl={<Text>My work</Text>}
+                filterButton={{ open: false, onOpen, menu: <Text testID="session-list-filter-open">Filter</Text> }}
+                searchQuery=""
+                onSearchQueryChange={vi.fn()}
+            />,
+        );
+        const viewOptions = dropdownMenuSpy.mock.calls
+            .map(([props]) => props as { items?: Array<{ id: string; testID?: string }>; onSelect?: (id: string) => unknown })
+            .findLast((props) => props.items?.some((item) => item.id.startsWith('layout:')));
+        const filter = viewOptions?.items?.find((item) => item.testID === 'session-list-view-filter');
+        expect(filter).toBeDefined();
+        await act(async () => { await viewOptions?.onSelect?.(filter!.id); });
+        expect(onOpen).toHaveBeenCalledOnce();
     });
 
     it('puts the missing-Home notice below the controls and offers Edit space', async () => {
@@ -95,8 +121,8 @@ describe('SessionListSearchChrome', () => {
                 onSearchQueryChange={vi.fn()}
             />,
         );
-        const primary = firstByTestId(screen.root, 'session-list-search-primary-controls');
-        expect(primary.findAllByProps({ testID: 'session-list-space-missing-homes' })).toHaveLength(0);
+        const title = firstByTestId(screen.root, 'session-list-head-anchor');
+        expect(title.findAllByProps({ testID: 'session-list-space-missing-homes' })).toHaveLength(0);
         expect(screen.findByTestId('session-list-space-missing-homes')).not.toBeNull();
         await screen.pressByTestIdAsync('session-list-space-missing-homes-edit');
         expect(onEdit).toHaveBeenCalledOnce();
@@ -112,8 +138,8 @@ describe('SessionListSearchChrome', () => {
             />,
         );
 
-        expect(screen.findByTestId('filter-control')).toBeDefined();
-        expect(firstByTestId(screen.root, 'session-list-search-trigger')).toBeDefined();
+        expect(screen.findByTestId('filter-control')).not.toBeNull();
+        expect(firstByTestId(screen.root, 'session-list-search-input:toggle')).toBeDefined();
     });
 
     it('shows an active facet as a chip under the title that turns off only that facet', async () => {
@@ -252,20 +278,22 @@ describe('SessionListSearchChrome', () => {
         expect(screen.root.findAllByProps({ testID: 'session-list-search-everything' })).toHaveLength(0);
     });
 
-    it('keeps the search toggle a button beside the open field, never around it', async () => {
+    it('opens search in the title row in place of the title, up to New (owner 2026-12-10)', async () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const screen = await renderScreen(
             <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
+                filterControl={<Text testID="filter-control">My work</Text>}
                 searchQuery="vector"
                 onSearchQueryChange={vi.fn()}
             />,
         );
 
-        const toggle = firstByTestId(screen.root, 'session-list-search-trigger');
-        expect(toggle.props.accessibilityLabel).toBe('sessionsList.searchSessions');
-        expect(toggle.props.selected).toBe(true);
-        expect(toggle.findAllByProps({ testID: 'session-list-search-input' })).toHaveLength(0);
-        expect(screen.root.findAllByProps({ testID: 'session-list-search-input' }).length).toBeGreaterThan(0);
+        const row = firstByTestId(screen.root, 'session-list-search-chrome');
+        expect(row.findAllByProps({ testID: 'session-list-search-input' }).length).toBeGreaterThan(0);
+        // The field takes the title's place and the other controls' room; New stays at the row's end.
+        expect(row.findAllByProps({ testID: 'filter-control' })).toHaveLength(0);
+        expect(row.findAllByProps({ testID: 'session-list-search-input:toggle' })).toHaveLength(0);
+        expect(row.findAllByProps({ testID: 'session-list-new-session:header' }).length).toBeGreaterThan(0);
     });
 
     it('closes search from one trailing close button that clears the query', async () => {
@@ -285,20 +313,19 @@ describe('SessionListSearchChrome', () => {
         // One dismiss action: no separate "clear" beside a "collapse" chevron.
         expect(screen.root.findAllByProps({ testID: 'session-list-search-clear' })).toHaveLength(0);
         const field = firstByTestId(screen.root, 'session-list-search-input.field');
-        const close = firstByTestId(field, 'session-list-search-close');
-        expect(close.props.accessibilityLabel).toBe('sessionsList.closeSearch');
+        const close = firstByTestId(field, 'session-list-search-input:close');
         // Trailing: the close control comes after the input inside the field.
         const order = field.findAll((node) => (
-            node.props.testID === 'session-list-search-input' || node.props.testID === 'session-list-search-close'
+            node.props.testID === 'session-list-search-input' || node.props.testID === 'session-list-search-input:close'
         )).map((node) => node.props.testID);
-        expect(order.indexOf('session-list-search-input')).toBeLessThan(order.indexOf('session-list-search-close'));
+        expect(order.indexOf('session-list-search-input')).toBeLessThan(order.indexOf('session-list-search-input:close'));
 
         await act(async () => {
             close.props.onPress?.({ stopPropagation: vi.fn() });
         });
 
         expect(screen.root.findAllByProps({ testID: 'session-list-search-input' })).toHaveLength(0);
-        expect(firstByTestId(screen.root, 'session-list-search-trigger').props.selected).toBe(false);
+        expect(firstByTestId(screen.root, 'session-list-search-input:toggle')).toBeDefined();
     });
 
     it('closes search and clears the query on Escape', async () => {
@@ -320,7 +347,7 @@ describe('SessionListSearchChrome', () => {
 
         const screen = await renderScreen(<Harness />);
         await act(async () => {
-            firstByTestId(screen.root, 'session-list-search-trigger').props.onPress?.();
+            firstByTestId(screen.root, 'session-list-search-input:toggle').props.onPress?.();
         });
         const input = inputOf(screen.root);
         await act(async () => {
@@ -333,27 +360,6 @@ describe('SessionListSearchChrome', () => {
         });
 
         expect(onSearchQueryChange).toHaveBeenLastCalledWith('');
-        expect(screen.root.findAllByProps({ testID: 'session-list-search-input' })).toHaveLength(0);
-    });
-
-    it('toggles search closed from the header search button', async () => {
-        const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
-        const onSearchQueryChange = vi.fn();
-        const screen = await renderScreen(
-            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
-                searchQuery=""
-                onSearchQueryChange={onSearchQueryChange}
-            />,
-        );
-
-        await act(async () => {
-            firstByTestId(screen.root, 'session-list-search-trigger').props.onPress?.();
-        });
-        expect(screen.root.findAllByProps({ testID: 'session-list-search-input' }).length).toBeGreaterThan(0);
-
-        await act(async () => {
-            firstByTestId(screen.root, 'session-list-search-trigger').props.onPress?.();
-        });
         expect(screen.root.findAllByProps({ testID: 'session-list-search-input' })).toHaveLength(0);
     });
 
@@ -412,12 +418,11 @@ describe('SessionListSearchChrome', () => {
 
         const screen = await renderScreen(<Harness />);
         await act(async () => {
-            firstByTestId(screen.root, 'session-list-search-trigger').props.onPress?.();
+            firstByTestId(screen.root, 'session-list-search-input:toggle').props.onPress?.();
         });
         const openedInput = inputOf(screen.root);
 
         await act(async () => {
-            invokeTestInstanceHandler(openedInput, 'onFocus');
             invokeTestInstanceHandler(openedInput, 'onChangeText', 'v');
         });
         await act(async () => {
@@ -474,25 +479,6 @@ describe('SessionListSearchChrome', () => {
         expect(escalation.findByType(Text).props.numberOfLines).toBeUndefined();
     });
 
-    it('makes search expansion immediate when Reduced Motion is enabled', async () => {
-        setReducedMotionPreferenceOverride(true);
-        const timingSpy = vi.spyOn(Animated, 'timing');
-        const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
-        const screen = await renderScreen(
-            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
-                searchQuery=""
-                onSearchQueryChange={vi.fn()}
-            />,
-        );
-
-        await act(async () => {
-            firstByTestId(screen.root, 'session-list-search-trigger').props.onPress?.();
-        });
-
-        expect(timingSpy).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ duration: 0 }));
-        timingSpy.mockRestore();
-    });
-
     it('on a phone tab page folds the shell line and glyphs into one nav row above the large title', async () => {
         deviceOverride.type = 'phone';
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
@@ -510,8 +496,9 @@ describe('SessionListSearchChrome', () => {
             </PhoneTabNavRowProvider>,
         );
 
-        // The main-screen head loads its phone shell line lazily.
-        await vi.waitFor(() => expect(screen.root.findAllByProps({ testID: 'main-tab-nav-row' }).length).toBeGreaterThan(0));
+        // The main-screen head loads its phone shell line lazily (a cold module load when no earlier test warmed it).
+        await vi.waitFor(() => expect(screen.root.findAllByProps({ testID: 'main-tab-nav-row' }).length).toBeGreaterThan(0),
+            { timeout: 15_000 });
         const navRow = firstByTestId(screen.root, 'main-tab-nav-row');
         for (const id of ['shell-home-line', 'shell-glyphs']) {
             expect(navRow.findAllByProps({ testID: id }).length).toBeGreaterThan(0);
@@ -520,7 +507,7 @@ describe('SessionListSearchChrome', () => {
         const head = firstByTestId(screen.root, 'session-list-header');
         for (const id of ['filter-control', 'session-list-search:toggle', 'session-list-view-options-trigger']) {
             expect(navRow.findAllByProps({ testID: id })).toHaveLength(0);
-            expect(head.findAllByProps({ testID: id }).length).toBeGreaterThan(0);
+            expect(head.findAllByProps({ testID: id }).length, id).toBeGreaterThan(0);
         }
         // The magnifier opens the field; its close clears the query and folds the field away again.
         await screen.pressByTestIdAsync('session-list-search:toggle');
@@ -565,16 +552,9 @@ describe('SessionListSearchChrome', () => {
                     onSearchQueryChange={vi.fn()}
                 />,
             );
-            if (platform === 'web') {
-                let ancestor = firstByTestId(screen.root, 'session-list-filter-open').parent;
-                while (ancestor && StyleSheet.flatten(ancestor.props.style)?.display !== 'none') {
-                    ancestor = ancestor.parent;
-                }
-                expect(ancestor).not.toBeNull();
-            } else {
-                expect(screen.root.findAllByProps({ testID: 'session-list-filter-open' })).toHaveLength(0);
-            }
-            await screen.pressByTestIdAsync('session-list-search-trigger');
+            // Folded, no field shows the funnel; View options' Filter… reaches the same editor meanwhile.
+            expect(screen.root.findAllByProps({ testID: 'session-list-search-input' })).toHaveLength(0);
+            await screen.pressByTestIdAsync('session-list-search-input:toggle');
             const field = firstByTestId(screen.root, 'session-list-search-input.field');
             expect(field.findAllByProps({ testID: 'session-list-filter-open' }).length).toBeGreaterThan(0);
         } finally {
@@ -608,45 +588,9 @@ describe('SessionListSearchChrome', () => {
         );
 
         expect(screen.root.findAllByProps({ testID: 'main-tab-nav-row' })).toHaveLength(0);
-        const controls = firstByTestId(screen.root, 'session-list-search-primary-controls');
-        expect(controls.findAllByProps({ testID: 'filter-control' }).length).toBeGreaterThan(0);
+        const title = firstByTestId(screen.root, 'session-list-head-anchor');
+        expect(title.findAllByProps({ testID: 'filter-control' }).length).toBeGreaterThan(0);
     });
 
-    it('moves the layout segment into View options while the space name would be cut short, and brings it back for a name that fits', async () => {
-        const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
-        const { CollectionTitleButton } = await import('@/components/ui/lists/collection/CollectionTitleButton');
-        const chrome = (label: string) => (
-            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
-                filterControl={<CollectionTitleButton testID="space-title" label={label} accessibilityLabel={label}
-                    expanded={false} hasPopup="menu" onPress={vi.fn()} />}
-                searchQuery=""
-                onSearchQueryChange={vi.fn()}
-            />
-        );
-        const segmentShown = () => screen.root.findAll((node) => String(node.props.testID ?? '').startsWith('session-list-layout')).length > 0;
-        const layout = async (testID: string, width: number) => {
-            await act(async () => {
-                firstByTestId(screen.root, testID).props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 36 } } });
-            });
-        };
-        const screen = await renderScreen(chrome('Follow-ups'));
-        expect(segmentShown()).toBe(true);
-
-        // A 272px column: the title slot is 100px beside a 70px segment; the whole title wants 109px
-        // (6px of it hang into the slot's optical inset), so its name would be cut to "Follow-…".
-        await layout('session-list-layout-slot', 70);
-        await layout('session-list-title-slot', 100);
-        await layout('space-title-natural', 109);
-        expect(segmentShown()).toBe(false);
-
-        // The slot widens by the segment and its gap; that is still not room for both, so nothing flickers back.
-        await layout('session-list-title-slot', 172);
-        expect(segmentShown()).toBe(false);
-
-        // A name that fits beside the segment brings it back.
-        await act(async () => { screen.update(chrome('Nightly')); });
-        await layout('space-title-natural', 92);
-        expect(segmentShown()).toBe(true);
-    });
 
 });

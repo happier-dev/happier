@@ -3,7 +3,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
-import { SIDEBAR_NEW_SESSION_FOOTPRINT_PX } from '@/components/ui/navigation/TabBarNewSessionButton';
 import { useEntityDragDropSnapshot, type EntityDragDropRuntime } from '@/components/ui/treeDragDrop';
 import { ENTITY_STAGED_MOVE_DOCK_PLACEMENT, EntityStagedMoveDock, useEntityStagedMoveHints } from '@/components/ui/treeDragDrop/ui/EntityReleasePreview';
 import { useEntityDropOutcome } from '@/components/ui/treeDragDrop/ui/entityDropOutcome';
@@ -12,11 +11,6 @@ import { t } from '@/text';
 import type { SessionListStagedMoveController, SessionListStagedMoveView } from './useSessionListStagedMove';
 
 type RowKeyHandler = SessionListStagedMoveController['handleRowKey'];
-
-/** The list's foot carries the floating "+" (lab KS): the dock rides just above it, never under it. */
-const styles = {
-    overFloatingNewSession: { bottom: SIDEBAR_NEW_SESSION_FOOTPRINT_PX + ENTITY_STAGED_MOVE_DOCK_PLACEMENT.bottom / 2 },
-} as const;
 
 const SessionListStagedMoveContext = React.createContext<RowKeyHandler | null>(null);
 
@@ -54,7 +48,7 @@ export const SessionListStagedMoveDock = React.memo(function SessionListStagedMo
                 statusTestID="session-list-staged-move-status"
             />
             {outcome ? (
-                <View style={[ENTITY_STAGED_MOVE_DOCK_PLACEMENT, styles.overFloatingNewSession]} pointerEvents="none">
+                <View style={ENTITY_STAGED_MOVE_DOCK_PLACEMENT} pointerEvents="none">
                     <EntityStagedMoveDock outcome={outcome} hints={hints} testID="session-list-staged-move-dock" />
                 </View>
             ) : null}

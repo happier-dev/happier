@@ -160,10 +160,10 @@ describe('SessionListVirtualizedContent load stability', () => {
     expect(estimate?.(SESSION_TAIL, 2)).toBe(44);
     // The supporting cell is often empty; an absent group must not reserve a slot.
     expect(estimate?.(SESSION_LIST_SUPPORTING_SECTIONS_NODE, 3)).toBe(0);
+    // The label's own block (owner 2026-12-10: ~28 px) holds its 2-4 px gap to the first row; the air above stands outside it.
     expect(estimate?.(PROJECT_HEADER, 4)).toBe(
       HAPPIER_COLLECTION_LIST_METRICS.groupLabelPaddingTop +
-        HAPPIER_COLLECTION_LIST_METRICS.groupLabelHeight +
-        HAPPIER_COLLECTION_LIST_METRICS.groupLabelPaddingBottom,
+        HAPPIER_COLLECTION_LIST_METRICS.groupLabelHeight,
     );
     await screen.unmount();
   });

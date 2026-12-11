@@ -653,18 +653,18 @@ function VisibleSessionsListViewContent(
             style={styles.container}
             {...(viewState.keyboardZoneProps as Record<string, unknown>)}
         >
+            <SessionListTitleChrome
+                searchChrome={viewState.searchChrome}
+                filterSummary={filterSummary}
+                filterChips={filterChips}
+                presentation={runsPresentation ? 'runs' : 'sessions'}
+            >
             <View
                 ref={viewState.treeViewportRef as React.Ref<View>}
                 testID="session-list-content"
                 onLayout={handleTreeViewportLayout}
                 style={contentContainerStyle}
             >
-                <SessionListTitleChrome
-                    searchChrome={viewState.searchChrome}
-                    filterSummary={filterSummary}
-                    filterChips={filterChips}
-                    presentation={runsPresentation ? 'runs' : 'sessions'}
-                />
                 {scrollsLeading ? null : <>{props.leading}{reachabilityLine}</>}
                 <SessionListSurfaceDataActiveProvider dataActive={surfaceOwnership.dataActive}>
                 <SessionListRowFactsProvider value={viewState.rowFacts}>
@@ -719,6 +719,7 @@ function VisibleSessionsListViewContent(
                     onRequestMoveToFolder={viewState.onRequestBulkMoveToFolder}
                 />
             </View>
+            </SessionListTitleChrome>
         </KeyboardAwareScreen>
         </SessionListStagedMoveProvider>
         </SessionListOrganizeModeProvider>
@@ -727,15 +728,21 @@ function VisibleSessionsListViewContent(
     );
 }
 
-/** The list's title row: search chrome normally, the Organize bar while a phone list is organizing. */
-const SessionListTitleChrome = React.memo(function SessionListTitleChrome(props: Readonly<{
+/**
+ * The list's head over its rows (`children`): the search chrome normally (on a column, the shared column header the
+ * rows scroll under), the Organize bar while a phone list is organizing.
+ */
+function SessionListTitleChrome(props: Readonly<{
     searchChrome: React.ComponentProps<typeof SessionListSearchChrome>;
     filterSummary: React.ComponentProps<typeof SessionListSearchChrome>['filterSummary'];
     filterChips: React.ComponentProps<typeof SessionListSearchChrome>['filterChips'];
     presentation: React.ComponentProps<typeof SessionListSearchChrome>['presentation'];
+    children: React.ReactNode;
 }>) {
     const organize = useSessionListOrganizeMode();
     const sectionDraft = useSessionSectionDraftController();
-    if (organize.active) return <SessionListOrganizeBar onDone={organize.exit} onNewSection={sectionDraft?.openNew} />;
-    return <SessionListSearchChrome {...props.searchChrome} filterSummary={props.filterSummary} filterChips={props.filterChips} presentation={props.presentation} />;
-});
+    // One element type either way: entering or leaving Organize never remounts the rows under the head.
+    const organizeBar = organize.active ? <SessionListOrganizeBar onDone={organize.exit} onNewSection={sectionDraft?.openNew} /> : null;
+    return <SessionListSearchChrome {...props.searchChrome} filterSummary={props.filterSummary} filterChips={props.filterChips}
+        presentation={props.presentation} organizeBar={organizeBar}>{props.children}</SessionListSearchChrome>;
+}

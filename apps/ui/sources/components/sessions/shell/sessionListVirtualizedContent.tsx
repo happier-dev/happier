@@ -153,7 +153,7 @@ function getSessionListNodeType(node: SessionListVirtualizedNode, rowDensity: Se
  * their intrinsic height once their details resolve. The supporting cell often reserves nothing.
  */
 const SESSION_LIST_GROUP_LABEL_ESTIMATE_PX = HAPPIER_COLLECTION_LIST_METRICS.groupLabelPaddingTop
-    + HAPPIER_COLLECTION_LIST_METRICS.groupLabelHeight + HAPPIER_COLLECTION_LIST_METRICS.groupLabelPaddingBottom;
+    + HAPPIER_COLLECTION_LIST_METRICS.groupLabelHeight;
 function estimateSessionListNodeSize(node: SessionListVirtualizedNode, rowHeight: number): number {
     if (node.kind === 'supporting_sections') return 0;
     if (node.kind === 'header') return SESSION_LIST_GROUP_LABEL_ESTIMATE_PX;

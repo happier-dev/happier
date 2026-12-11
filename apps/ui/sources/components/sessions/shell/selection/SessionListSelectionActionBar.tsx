@@ -21,7 +21,7 @@ import { buildSessionBulkActionResultSummary } from '@/components/sessions/actio
 import { SelectionActionBar, type SelectionActionBarAction } from '@/components/ui/selection/SelectionActionBar';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
-import { useClaimSidebarNewSessionSlot } from '@/components/ui/navigation/sidebarNewSessionSlot';
+import { useSidebarNewSessionSlotBottom } from '@/components/ui/navigation/sidebarNewSessionSlot';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import {
@@ -235,8 +235,8 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
         presentedCountRef.current = selection.count;
     }
     const presentedCount = selection.isSelectionMode ? selection.count : presentedCountRef.current;
-    // In the desktop column the bar takes the floating "+" slot while it shows; the "+" steps aside.
-    const newSessionSlotBottom = useClaimSidebarNewSessionSlot(!phone && visible);
+    // In the desktop column the bar docks in the column's bottom-right slot.
+    const newSessionSlotBottom = useSidebarNewSessionSlotBottom();
     const actionBarBottomInset = resolveSelectionActionBarBottomInset({ bottomChromeHeight, newSessionSlotBottom });
     // Select all is offered while it would add a row: the visible, eligible rows the selection owner's
     // selectAllVisible takes. `targetsByKey` holds only the selected rows' targets, so it cannot decide this.

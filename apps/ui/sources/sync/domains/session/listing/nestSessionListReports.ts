@@ -235,7 +235,7 @@ export function nestSessionListReports(
     }
     const output: SessionListIndexItem[] = [];
     const visited = new Set<WorkItem>();
-    const emit = (item: WorkItem, depth: number, groupOwner: WorkItem = item) => {
+    const emit = (item: WorkItem, depth: number, groupOwner: WorkItem = item, edge: Readonly<{ first: boolean; last: boolean }> | null = null) => {
         if (visited.has(item) || orphanSteps.has(item)) return;
         visited.add(item);
         const movedGroup = depth > 0 && groups.get(item) !== groups.get(groupOwner);
@@ -252,17 +252,22 @@ export function nestSessionListReports(
             machineId: leadRow.metadata?.machineId ?? null,
             workspaceId: leadRow.metadata?.workspaceId ?? null,
         } : undefined;
-        const { reportsDepth: _oldDepth, ...withDefault } = item;
+        const { reportsDepth: _oldDepth, reportsFirst: _oldFirst, reportsLast: _oldLast, ...withDefault } = item;
         const rest = withDefault.type === 'session'
             ? (({ reportsDefaultCollapsed: _oldDefault, reportsParent: _oldParent, reportsCollapsed: _oldCollapsed,
                 reportsParentContext: _oldParentContext, ...fields }) => fields)(withDefault)
             : withDefault;
+        const first = edge?.first === true;
+        const last = edge?.last === true;
         output.push(!movedGroup && (item.reportsDepth ?? 0) === depth
+            && (item.reportsFirst === true) === first && (item.reportsLast === true) === last
             && (item.type !== 'session' || ((item.reportsDefaultCollapsed === true) === defaultCollapsed
                 && (item.reportsParent === true) === parent && item.reportsCollapsed === undefined
                 && areSessionListRowParentContextsEqual(item.reportsParentContext, parentContext))) ? item : {
             ...rest,
             ...(depth > 0 ? { reportsDepth: depth } : {}),
+            ...(first ? { reportsFirst: true as const } : {}),
+            ...(last ? { reportsLast: true as const } : {}),
             ...(item.type === 'session' && parentContext ? { reportsParentContext: parentContext } : {}),
             ...(parent ? { reportsParent: true as const } : {}),
             ...(defaultCollapsed ? { reportsDefaultCollapsed: true as const } : {}),
@@ -271,7 +276,9 @@ export function nestSessionListReports(
                 section: groupOwner.section, folderDepth: groupOwner.folderDepth,
             } : {}),
         });
-        for (const child of children.get(item) ?? []) emit(child, depth + 1, groupOwner);
+        const reports = children.get(item) ?? [];
+        reports.forEach((child, index) => emit(child, depth + 1, groupOwner,
+            { first: index === 0, last: index === reports.length - 1 }));
     };
     for (const item of items) {
         if (item.type === 'header') output.push(item);

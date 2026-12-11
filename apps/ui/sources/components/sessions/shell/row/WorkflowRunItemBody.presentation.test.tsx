@@ -9,6 +9,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { workflowRunRowFromSummary, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { formatShortRelativeTimeAt } from '@/utils/time/formatShortRelativeTime';
 import { t } from '@/text';
+import { Typography } from '@/constants/Typography';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 
@@ -147,6 +148,23 @@ it('follows status words like a Session row: a failed Run is the rose dot, its w
     standardCleanup();
     const worded = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId={run.id} serverId="home" density="minimal" statusWords />);
     expect(worded.getTextContent()).toContain(status.word!);
+});
+
+it('reads an unseen Run as a Session reads unread: semibold title, regular once seen (owner 2026-12-10)', async () => {
+    const titleWeight = async (failureUnseen: boolean) => {
+        const run = createWorkflowRunSummaryFixture({ id: `failed-${failureUnseen}`, state: 'failed', failureUnseen });
+        storage.setState({ profileScope: RUN_SCOPE });
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(run,
+            { kind: 'available', value: { title: 'Nightly dependency check' } })], RUN_SCOPE);
+        const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId={run.id} serverId="home" density="minimal" />);
+        const title = screen.findAllByType('Text').find((node) => node.props.children === 'Nightly dependency check');
+        expect(title).toBeDefined();
+        const style = StyleSheet.flatten(title?.props.style) as Record<string, unknown>;
+        standardCleanup();
+        return style;
+    };
+    expect(await titleWeight(true)).toMatchObject(Typography.default('semiBold'));
+    expect(await titleWeight(false)).not.toMatchObject(Typography.default('semiBold'));
 });
 
 it('leads with the Run glyph only among Sessions; a Runs-only list starts the name on its edge (LIST-ICONS-1108)', async () => {

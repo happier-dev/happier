@@ -289,8 +289,11 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
                 // asks, quiet once it has stopped.
                 title={<CollectionRowTitle density={rowDensity} touchCompact={readablePhone} textScale={fontScale}
                     numberOfLines={narrowTitleLines}
-                    emphasis={props.selected ? 'semiBold' : undefined} color={sessionRowTitleInk(theme.colors, resolveSessionRowTitleColorRole({
+                    // An unseen Run reads as an unread Session: semibold in primary ink, regular once seen.
+                    emphasis={props.selected || summary.failureUnseen === true ? 'semiBold' : undefined}
+                    color={sessionRowTitleInk(theme.colors, resolveSessionRowTitleColorRole({
                         mode: normalizeSessionListActiveColorMode(props.activeColorMode), selected: props.selected === true,
+                        unread: summary.failureUnseen === true, hovered,
                         isSessionActive: !isTerminalWorkflowRunState(summary.state), status,
                         titleTone: status.tone !== 'neutral' ? 'emphasized' : isTerminalWorkflowRunState(summary.state) ? 'quiet' : 'normal',
                     }))}>{name}</CollectionRowTitle>}

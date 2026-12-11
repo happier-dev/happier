@@ -119,7 +119,8 @@ vi.mock('@/components/sessions/organization/useSessionSectionDraft', () => ({
     SessionSectionDraftContext: React.createContext(null),
     useSessionSectionDraftController: () => null,
 }));
-vi.mock('./search/SessionListSearchChrome', () => ({ SessionListSearchChrome: () => null }));
+// The head draws the rows it heads (`children`); this cost contract reads only the rows.
+vi.mock('./search/SessionListSearchChrome', () => ({ SessionListSearchChrome: (props: { children?: unknown }) => props.children ?? null }));
 vi.mock('@/components/markdown/enriched/preloadEnrichedMarkdownRuntime', () => ({
     preloadEnrichedMarkdownRuntime: () => Promise.resolve(),
 }));

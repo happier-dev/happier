@@ -1120,7 +1120,7 @@ describe('SessionsList (native virtualization)', () => {
 
         await act(async () => {
             expectPresent(
-                screen.findByTestId('session-list-search-trigger'),
+                screen.findByTestId('session-list-search-input:toggle'),
                 'expected collapsed search trigger',
             ).props.onPress?.({ stopPropagation: vi.fn() });
         });
@@ -1163,8 +1163,8 @@ describe('SessionsList (native virtualization)', () => {
 
         const screen = await renderSessionsList();
 
-        expect(screen.findAllByTestId('session-list-search-chrome')).toHaveLength(1);
-        expect(screen.findAllHostsByTestId('session-list-search-trigger')).toHaveLength(1);
+        expect(screen.findAllHostsByTestId('session-list-search-chrome')).toHaveLength(1);
+        expect(screen.findAllHostsByTestId('session-list-search-input:toggle')).toHaveLength(1);
         expect(screen.findAllByType(DropdownMenu).filter((node) =>
             Array.isArray(node.props.items)
             && (node.props as any).items.some((item: any) => item?.id === 'layout:projects')
@@ -1222,7 +1222,7 @@ describe('SessionsList (native virtualization)', () => {
         const screen = await renderSessionsList();
         await act(async () => {
             expectPresent(
-                screen.findByTestId('session-list-search-trigger'),
+                screen.findByTestId('session-list-search-input:toggle'),
                 'expected collapsed search trigger',
             ).props.onPress?.({ stopPropagation: vi.fn() });
         });
@@ -1272,7 +1272,7 @@ describe('SessionsList (native virtualization)', () => {
         const screen = await renderSessionsList();
         await act(async () => {
             expectPresent(
-                screen.findByTestId('session-list-search-trigger'),
+                screen.findByTestId('session-list-search-input:toggle'),
                 'expected collapsed search trigger',
             ).props.onPress?.({ stopPropagation: vi.fn() });
         });
@@ -1336,11 +1336,11 @@ describe('SessionsList (native virtualization)', () => {
 
         const screen = await renderSessionsList();
         // The chrome is a sibling of the one virtualized list, not per-section header data.
-        expect(screen.findAllHostsByTestId('session-list-search-trigger')).toHaveLength(1);
+        expect(screen.findAllHostsByTestId('session-list-search-input:toggle')).toHaveLength(1);
 
         await act(async () => {
             expectPresent(
-                screen.findByTestId('session-list-search-trigger'),
+                screen.findByTestId('session-list-search-input:toggle'),
                 'expected collapsed search trigger',
             ).props.onPress?.({ stopPropagation: vi.fn() });
         });
@@ -1406,7 +1406,7 @@ describe('SessionsList (native virtualization)', () => {
         const screen = await renderSessionsList();
         await act(async () => {
             expectPresent(
-                screen.findByTestId('session-list-search-trigger'),
+                screen.findByTestId('session-list-search-input:toggle'),
                 'expected collapsed search trigger',
             ).props.onPress?.({ stopPropagation: vi.fn() });
         });
@@ -1442,7 +1442,7 @@ describe('SessionsList (native virtualization)', () => {
         await act(async () => {
             await Promise.resolve();
             expectPresent(
-                screen.findByTestId('session-list-search-trigger'),
+                screen.findByTestId('session-list-search-input:toggle'),
                 'expected Team-context search trigger',
             ).props.onPress?.({ stopPropagation: vi.fn() });
         });
@@ -1504,7 +1504,7 @@ describe('SessionsList (native virtualization)', () => {
         ];
 
         const screen = await renderSessionsList();
-        const searchTriggers = screen.findAllHostsByTestId('session-list-search-trigger');
+        const searchTriggers = screen.findAllHostsByTestId('session-list-search-input:toggle');
         expect(searchTriggers).toHaveLength(1);
 
         await act(async () => {

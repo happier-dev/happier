@@ -37,7 +37,7 @@ afterEach(standardCleanup);
 const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
 
 describe('SessionListSearchChrome native layout', () => {
-    it('keeps the title row and gives the open field its own full-width row beneath it', async () => {
+    it('opens the field in the title row in place of the title, New kept at its end, as on the web', async () => {
         const screen = await renderScreen(
             <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
                 filterControl={React.createElement('FilterControl', { testID: 'session-list-filter-control' })}
@@ -46,29 +46,30 @@ describe('SessionListSearchChrome native layout', () => {
             />,
         );
 
-        const titleRow = screen.root.findByProps({ testID: 'session-list-search-primary-controls' });
-        expect(titleRow.findByProps({ testID: 'session-list-filter-control' })).toBeTruthy();
-        expect(titleRow.findAllByProps({ testID: 'session-list-search-trigger' }).length).toBeGreaterThan(0);
-        expect(titleRow.findAllByProps({ testID: 'session-list-view-options-trigger' }).length).toBeGreaterThan(0);
-        expect(titleRow.findAllByProps({ testID: 'session-list-search-input' })).toHaveLength(0);
-
+        const head = screen.root.findByProps({ testID: 'session-list-search-chrome' });
+        expect(head.findAllByProps({ testID: 'session-list-filter-control' })).toHaveLength(0);
+        expect(head.findAllByProps({ testID: 'session-list-search-input:toggle' })).toHaveLength(0);
+        expect(head.findAllByProps({ testID: 'session-list-new-session:header' }).length).toBeGreaterThan(0);
         const [field] = screen.root.findAllByProps({ testID: 'session-list-search-input.field' });
         expect(field?.findAllByProps({ testID: 'session-list-search-input' }).length).toBeGreaterThan(0);
     });
 
-    it('gives every header and field action the touch floor on a touch platform', async () => {
+    it.each([
+        ['', ['session-list-search-input:toggle', 'session-list-view-options-trigger', 'session-list-new-session:header']],
+        ['responsive', ['session-list-search-input:close']],
+    ] as const)('gives every header and field action the touch floor on a touch platform (query "%s")', async (query, testIDs) => {
         const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
         const screen = await renderScreen(
             <HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
                 <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
-                    searchQuery="responsive"
+                    searchQuery={query}
                     onSearchQueryChange={vi.fn()}
                 />
             </HappierUiPlatformProvider>,
         );
 
         // Each action keeps its drawn square; a finger reaches the iOS floor through the hit area.
-        for (const testID of ['session-list-search-trigger', 'session-list-view-options-trigger', 'session-list-search-close']) {
+        for (const testID of testIDs) {
             const host = screen.findHostByTestId(testID);
             const style = flattenTestStyle(host?.props.style);
             const area = await layoutHitArea(() => screen.findHostByTestId(testID), { width: Number(style.width), height: Number(style.height) });

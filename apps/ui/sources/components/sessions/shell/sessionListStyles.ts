@@ -50,6 +50,10 @@ export const sessionListStyles = StyleSheet.create((theme) => ({
     contentContainer: {
         flex: 1,
     },
+    /** A phone tab page's main-screen head over its rows: one column in the row-laid list frame. */
+    mainScreenStack: {
+        flex: 1,
+    },
     listHeaderSection: {
     },
     /**
@@ -166,6 +170,20 @@ export const sessionListStyles = StyleSheet.create((theme) => ({
         flexGrow: 1,
         flexShrink: 1,
     },
+    /**
+     * The same field standing in the title row in place of the title (owner 2026-12-10): it keeps the gutter edge, no
+     * gap above (the row keeps its height), and ends where New's gap starts.
+     */
+    searchChromeTitleRowField: {
+        marginLeft: SESSION_LIST_FIELD_OUTSET_LEFT_PX,
+        flexGrow: 1,
+        flexShrink: 1,
+    },
+    searchChromeTitleRowFieldSlot: {
+        flexGrow: 1,
+        flexShrink: 1,
+        minWidth: 0,
+    },
     /** A View menu row's current value and its submenu chevron (lab `clfilter:view`: values trail). */
     viewMenuValue: {
         flexDirection: 'row' as const,
@@ -184,10 +202,6 @@ export const sessionListStyles = StyleSheet.create((theme) => ({
         flexDirection: 'row' as const,
         alignItems: 'center' as const,
         justifyContent: 'flex-start' as const,
-    },
-    /** The Projects/Recent segment hugs its two glyphs beside Find and View (lab `clviews`). */
-    layoutSegment: {
-        flexShrink: 0,
     },
     searchChromeStatusRow: {
         flexDirection: 'row' as const,
@@ -254,6 +268,10 @@ export const sessionListStyles = StyleSheet.create((theme) => ({
         minWidth: 0,
         color: theme.colors.text.secondary,
         ...Typography.default(),
+    },
+    headAnchor: {
+        flexShrink: 1,
+        minWidth: 0,
     },
     headerSearchTrailingAccessory: {
         width: 18,

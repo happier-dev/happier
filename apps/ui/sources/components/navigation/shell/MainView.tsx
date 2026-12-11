@@ -10,8 +10,8 @@ import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { HomeHubLoading } from '@/components/hub/HomeHubLoading';
 import { useSessionListViewFilterController } from '@/components/sessions/shell/search/useSessionListViewFilterController';
 import { SessionsListStorageChrome } from '@/components/sessions/shell/SessionsListStorageChrome';
-import { SIDEBAR_NEW_SESSION_INSET_PX, TabBarNewSessionButton } from '@/components/ui/navigation/TabBarNewSessionButton';
-import { SidebarNewSessionSlot, SidebarNewSessionSlotProvider } from '@/components/ui/navigation/sidebarNewSessionSlot';
+import { SIDEBAR_NEW_SESSION_INSET_PX } from '@/components/ui/navigation/TabBarNewSessionButton';
+import { SidebarNewSessionSlotProvider } from '@/components/ui/navigation/sidebarNewSessionSlot';
 import { InboxView } from '@/components/navigation/shell/InboxView';
 import { SessionsListWrapper } from '@/components/sessions/shell/SessionsListWrapper';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
@@ -87,11 +87,6 @@ const styles = StyleSheet.create((theme) => ({
         flexBasis: 0,
         flexGrow: 1,
     },
-    sidebarNewSession: {
-        position: 'absolute',
-        right: SIDEBAR_NEW_SESSION_INSET_PX,
-        bottom: SIDEBAR_NEW_SESSION_INSET_PX,
-    },
     primaryPaneFallback: {
         flex: 1,
         flexBasis: 0,
@@ -141,13 +136,8 @@ export const MainView = React.memo(({ variant }: MainViewProps) => {
                             leading={SIDEBAR_COLUMN_ROWS}
                         />
                     </View>
-                    {/* The sidebar's one "+": the phone's glass button, over the list's bottom-right. */}
-                    {/* The column's selection bar takes this slot while it shows; the "+" steps aside. */}
-                    <SidebarNewSessionSlot>
-                        <View style={styles.sidebarNewSession}>
-                            <TabBarNewSessionButton placement="sidebar" />
-                        </View>
-                    </SidebarNewSessionSlot>
+                    {/* No floating "+" here (owner 2026-12-10): New ends the column's title row. The slot still places the
+                        column's selection bar where the "+" sat. */}
                 </View>
                 </SidebarNewSessionSlotProvider>
             </>

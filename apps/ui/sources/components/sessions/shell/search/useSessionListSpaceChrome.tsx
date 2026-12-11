@@ -273,13 +273,12 @@ export function useSessionListSpaceChrome(
         onSelect={(spaceId) => {
           void navigation.selectSpace(spaceId);
         }}
-        addLabel={t('sessionsList.spacesNew')}
-        onAdd={openSaveAs}
+        // New view is in the title menu (owner 2026-12-10: one New per header, no "+" on the strip).
         reorder={stripReorder}
         onEditSpace={editSpace}
         wrapTabTarget={wrapTabTarget}
       />
-    ), [controller.fixedShow, controller.spacesEnabled, controller.selectedSpaceId, stripItems, navigation, openSaveAs, stripReorder, editSpace, wrapTabTarget]);
+    ), [controller.fixedShow, controller.spacesEnabled, controller.selectedSpaceId, stripItems, navigation, stripReorder, editSpace, wrapTabTarget]);
 
   // The funnel that ends Find's field: the one filter menu, opened by every entry point through `filterOpen`.
   const filterMenu = React.useMemo((): React.ReactNode => (
