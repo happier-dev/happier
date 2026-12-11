@@ -101,8 +101,10 @@ export async function migrateManualDatabaseTargets(options: Readonly<{
             });
         }
         if (eligible.length > 0) {
-            if (eligible.length > 1 && typeof collection.batch === 'function') {
-                const batch = async (rows: typeof eligible) => await collection.batch(
+            const collectionBatch = eligible.length > 1 ? collection.batch : undefined;
+            if (typeof collectionBatch === 'function') {
+                const batch = async (rows: typeof eligible) => await collectionBatch.call(
+                    collection,
                     rows.map(({ value }) => ({ kind: 'put' as const, value, expectedRevision: 'absent' as const })),
                     { signal },
                 );
