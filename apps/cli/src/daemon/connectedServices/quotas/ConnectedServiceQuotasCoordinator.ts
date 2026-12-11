@@ -17,7 +17,7 @@ import { ConnectedAccountConfigurationError, type AcquiredConnectedAccountComple
 import type { ConnectedServiceRefreshCoordinator } from '../refresh/ConnectedServiceRefreshCoordinator';
 import type { ScheduledQualifiedAccountHealth } from '../refresh/ConnectedServiceRefreshCoordinator';
 import { logger } from '@/ui/logger';
-import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
+import { mapWithConcurrency } from '../../../utils/async/mapWithConcurrency';
 import { matchesCurrentQuotaObservationCredential } from './proof/quotaProbeFreshProof';
 import { invokeQuota } from './invokeQuota';
 import type { SingleFlightLoopSchedule } from '@/daemon/lifecycle/singleFlightIntervalLoop';

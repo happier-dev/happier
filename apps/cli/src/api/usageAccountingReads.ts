@@ -10,9 +10,9 @@ import { collectUsageAnalyticsBatchDelivery, formatUsageAnalyticsBatchAccept } f
 import { admitUsageAnalyticsServerPrices } from '@happier-dev/protocol/usage/usageCostFacts';
 import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { createUsageNdjsonFramer } from '@happier-dev/protocol/usage/usageNdjson';
-import type { readServerFeaturesSnapshotForRead } from '@/features/serverFeaturesSnapshotStore';
+import type { ServerFeaturesSnapshotReadInput } from '../features/serverFeaturesSnapshotStore';
 
-export async function readUsageCompactBatchSupport(input: Parameters<typeof readServerFeaturesSnapshotForRead>[0]): Promise<boolean> {
+export async function readUsageCompactBatchSupport(input: ServerFeaturesSnapshotReadInput): Promise<boolean> {
   const { readServerFeaturesSnapshotForRead } = await import('@/features/serverFeaturesSnapshotStore');
   const snapshot = await readServerFeaturesSnapshotForRead(input);
   if (snapshot?.status !== 'ready') return false;

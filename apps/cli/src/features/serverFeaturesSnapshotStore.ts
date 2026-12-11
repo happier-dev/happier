@@ -35,13 +35,15 @@ export type ServerFeaturesSnapshotStore = Readonly<{
   subscribe(listener: (snapshot: CliServerFeaturesSnapshot | undefined) => void): () => void;
 }>;
 
-/** A finite Account consumer borrows its already bound Home owner before cold discovery. */
-export async function readServerFeaturesSnapshotForRead(params: Readonly<{
+export type ServerFeaturesSnapshotReadInput = Readonly<{
   serverUrl: string;
   token?: string;
   signal?: AbortSignal;
   readOwner?: () => CliServerFeaturesSnapshot | undefined | Promise<CliServerFeaturesSnapshot | undefined>;
-}>): Promise<CliServerFeaturesSnapshot | undefined> {
+}>;
+
+/** A finite Account consumer borrows its already bound Home owner before cold discovery. */
+export async function readServerFeaturesSnapshotForRead(params: ServerFeaturesSnapshotReadInput): Promise<CliServerFeaturesSnapshot | undefined> {
   params.signal?.throwIfAborted();
   const owned = await params.readOwner?.();
   params.signal?.throwIfAborted();

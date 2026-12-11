@@ -137,6 +137,7 @@ export function registerMachineConnectedAccountRpcHandlers(params: Readonly<{
                 remaining -= 1;
                 if (remaining === 0) return frame;
                 await send(frame);
+                return undefined;
             }));
             // The request schema guarantees at least two groups. Exactly the last to settle returns its result.
             return results.find(frame => frame !== undefined)!;
