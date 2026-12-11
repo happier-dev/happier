@@ -25,7 +25,7 @@ import { AccountScopedKvReservedKeyError } from "@/app/kv/accountScopedKv";
 import { log } from "@/utils/logging/log";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
-import { makeHttpEntityTag, matchesHttpIfNoneMatch } from "@/app/api/utils/httpEntityTag";
+import { makeHttpEntityTag, sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 
 const KvEntry200Schema = z.object({
     key: z.string(),
@@ -113,11 +113,12 @@ export function kvRoutes(app: Fastify) {
             );
 
             const etag = makeHttpEntityTag(JSON.stringify(["kv:v1", result.key, result.version]));
-            reply.header("ETag", etag);
-            if (matchesHttpIfNoneMatch(request.headers["if-none-match"], etag)) {
-                return reply.code(304).send(undefined);
-            }
-            return reply.send(recordAssembledResponse(KvGet200Schema, result));
+            return sendJsonWithHttpEntityTag(
+                request,
+                reply,
+                recordAssembledResponse(KvGet200Schema, result),
+                etag,
+            );
         } catch (error) {
             if (error instanceof AccountScopedKvReservedKeyError) {
                 return reply.code(400).send({ error: 'Invalid parameters' });
@@ -182,11 +183,12 @@ export function kvRoutes(app: Fastify) {
                 limit,
                 result.items.map(item => [item.key, item.version]),
             ]));
-            reply.header("ETag", etag);
-            if (matchesHttpIfNoneMatch(request.headers["if-none-match"], etag)) {
-                return reply.code(304).send(undefined);
-            }
-            return reply.send(recordAssembledResponse(KvList200Schema, result));
+            return sendJsonWithHttpEntityTag(
+                request,
+                reply,
+                recordAssembledResponse(KvList200Schema, result),
+                etag,
+            );
         } catch (error) {
             if (error instanceof AccountScopedKvReservedKeyError) {
                 return reply.code(400).send({ error: 'Invalid parameters' });

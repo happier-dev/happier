@@ -22,7 +22,7 @@ import { collectUsageAnalyticsBatchDelivery, encodeUsageAnalyticsBatchDelivery, 
 import { prepareUsageAnalyticsBatchResultDelivery, projectUsageAnalyticsBatchContributionPages,
     USAGE_PRICE_CATALOG_VERSION_QUERY, USAGE_PRICE_CATALOG_RETAINED } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { getUsageModelPriceCatalogVersion } from '@happier-dev/protocol/usage/usagePricingReuse';
-import { makeHttpEntityTag, matchesHttpIfNoneMatch } from '@/app/api/utils/httpEntityTag';
+import { makeHttpEntityTag, sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
 import { UsageQueryTiming } from '@/app/usage/query/usageQueryTiming';
 import { registerSessionEvidenceRoute } from '@/app/usage/query/registerSessionEvidenceRoute';
 import { UsageSourceInventoryScopeSchema } from '@happier-dev/protocol/inputs/usageQuery';
@@ -66,11 +66,7 @@ export function registerAccountUsageRoutes(app: Fastify): void {
             catalog.provenance.fetchStatus,
             catalog.provenance.errorCode ?? null,
         ]));
-        reply.header('ETag', etag);
-        if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) {
-            return reply.code(304).send(undefined);
-        }
-        return reply.send(catalog);
+        return sendJsonWithHttpEntityTag(request, reply, catalog, etag);
     });
 
     app.post(accountUsageRoutePaths.pricesRefresh, {

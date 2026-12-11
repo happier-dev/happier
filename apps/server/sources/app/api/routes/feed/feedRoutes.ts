@@ -6,7 +6,7 @@ import { feedGet } from "@/app/feed/feedGet";
 import { Context } from "@/context";
 import { db } from "@/storage/db";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { matchesHttpIfNoneMatch } from "@/app/api/utils/httpEntityTag";
+import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 
 function buildFeedPageEtag(params: Readonly<{
     before?: string;
@@ -69,11 +69,6 @@ export function feedRoutes(app: Fastify) {
             hasMore: items.hasMore,
             items: items.items,
         });
-        reply.header("ETag", etag);
-        reply.header("Cache-Control", "private, no-cache");
-        if (matchesHttpIfNoneMatch(request.headers["if-none-match"], etag)) {
-            return reply.code(304).send(undefined);
-        }
-        return reply.send({ items: items.items, hasMore: items.hasMore });
+        return sendJsonWithHttpEntityTag(request, reply, { items: items.items, hasMore: items.hasMore }, etag);
     });
 }

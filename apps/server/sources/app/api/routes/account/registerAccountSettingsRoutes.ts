@@ -27,7 +27,7 @@ import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_VALUE, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { resolveAccountRemoteAlertPolicyCurrentness } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
-import { makeHttpEntityTag, matchesHttpIfNoneMatch } from "@/app/api/utils/httpEntityTag";
+import { makeHttpEntityTag, sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 
 const AccountSettingsV1Get200Schema = z.object({
     settings: z.nullable(z.string()),
@@ -100,14 +100,15 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 resolveAccountRemoteAlertPolicyCurrentness(user.remoteAlertPolicy, user.settingsVersion).status;
             reply.header(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER, remoteAlertPolicyStatus);
             const etag = makeHttpEntityTag(`v1:${mode}:${user.settingsVersion}:${remoteAlertPolicyStatus}:${user.settings ?? ""}`);
-            reply.header("ETag", etag);
-            if (matchesHttpIfNoneMatch(request.headers["if-none-match"], etag)) {
-                return reply.code(304).send(undefined);
-            }
-            return reply.send(recordAssembledResponse(AccountSettingsV1Get200Schema, {
-                settings: user.settings,
-                settingsVersion: user.settingsVersion,
-            }));
+            return sendJsonWithHttpEntityTag(
+                request,
+                reply,
+                recordAssembledResponse(AccountSettingsV1Get200Schema, {
+                    settings: user.settings,
+                    settingsVersion: user.settingsVersion,
+                }),
+                etag,
+            );
         } catch (error) {
             return reply.code(500).send({ error: 'Failed to get account settings' });
         }
@@ -260,21 +261,20 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
             reply.header(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_VALUE);
             reply.header(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER, remoteAlertPolicyStatus);
             const etag = makeHttpEntityTag(`v2:${mode}:${user.settingsVersion}:${remoteAlertPolicyStatus}:${user.settings ?? ""}`);
-            reply.header("ETag", etag);
-            if (matchesHttpIfNoneMatch(request.headers["if-none-match"], etag)) {
-                return reply.code(304).send(undefined);
-            }
-            if (mode === "e2ee") {
-                return reply.send(recordAssembledResponse(AccountSettingsV2GetResponseSchema, {
-                    content: user.settings ? { t: "encrypted" as const, c: user.settings } : null,
-                    version: user.settingsVersion,
-                }));
-            }
-
-            return reply.send(recordAssembledResponse(AccountSettingsV2GetResponseSchema, {
-                content: openedPlain,
-                version: user.settingsVersion,
-            }));
+            return sendJsonWithHttpEntityTag(
+                request,
+                reply,
+                recordAssembledResponse(AccountSettingsV2GetResponseSchema, mode === "e2ee"
+                    ? {
+                        content: user.settings ? { t: "encrypted" as const, c: user.settings } : null,
+                        version: user.settingsVersion,
+                    }
+                    : {
+                        content: openedPlain,
+                        version: user.settingsVersion,
+                    }),
+                etag,
+            );
         } catch (error) {
             const storageUnavailable = resolveAccountSettingsStorageUnavailableRouteError(error);
             if (storageUnavailable) {

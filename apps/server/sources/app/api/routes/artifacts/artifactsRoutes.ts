@@ -1,6 +1,6 @@
 import { createHash, type Hash } from 'node:crypto';
 import { ContentPublicKeyFingerprintSchema } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { matchesHttpIfNoneMatch, sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
+import { applyHttpEntityTagPolicy, sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
 import { projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
 import { createArtifactHttpMutation, updateArtifactHintsBatchHttpMutation, updateArtifactHttpMutation } from '@/app/artifacts/artifactMutationHttpResponse';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
@@ -324,8 +324,7 @@ export function artifactsRoutes(app: Fastify) {
             ? reply.code(404).send({ error: 'Artifact not found' })
             : reply.code(503).send({ error: 'artifact_content_unavailable' });
         const etag = computeArtifactRevisionsEtag(result.retentionCount, result.revisions);
-        reply.header('etag', etag);
-        if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) return reply.code(304).send(undefined);
+        if (applyHttpEntityTagPolicy(request, reply, { etag }).notModified) return reply.code(304).send(undefined);
         return reply.send({ retentionCount: result.retentionCount, revisions: result.revisions.map(projectRevision) });
     });
 
@@ -346,8 +345,7 @@ export function artifactsRoutes(app: Fastify) {
         const revision = result.ok ? result.revisions[0] : undefined;
         if (!revision) return reply.code(404).send({ error: 'Artifact not found' });
         const etag = computeArtifactRevisionsEtag(1, [revision]);
-        reply.header('etag', etag);
-        if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) return reply.code(304).send(undefined);
+        if (applyHttpEntityTagPolicy(request, reply, { etag }).notModified) return reply.code(304).send(undefined);
         return reply.send(projectRevision(revision));
     });
 
@@ -513,8 +511,7 @@ export function artifactsRoutes(app: Fastify) {
             || approvalStates !== undefined || approvalSessionIds !== undefined || query.audience !== undefined
             || query.sharedWithTeamId !== undefined);
         const etag = computeArtifactListPageEtag(page, !bareArray, includeCoverage);
-        reply.header('etag', etag);
-        if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) {
+        if (applyHttpEntityTagPolicy(request, reply, { etag }).notModified) {
             return reply.code(304).send(undefined);
         }
         const projected = page.items.map(projectArtifactListItem);
@@ -614,8 +611,7 @@ export function artifactsRoutes(app: Fastify) {
             return reply.code(refusal.status).send({ error: refusal.error });
         }
         const etag = computeArtifactReadEtag(read.artifact);
-        reply.header('etag', etag);
-        if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) {
+        if (applyHttpEntityTagPolicy(request, reply, { etag }).notModified) {
             return reply.code(304).send(undefined);
         }
         return reply.send(projectArtifactHttpRead(read.artifact));

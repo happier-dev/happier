@@ -24,7 +24,7 @@ import { enforceCurrentAccountStoredContentCompatibilityForHttpRequest } from "@
 import { createServerFeatureGatedRouteApp, isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { recordAssembledResponse } from '@/app/api/utils/enableSchemaValidation';
-import { makeHttpEntityTag, matchesHttpIfNoneMatch } from '@/app/api/utils/httpEntityTag';
+import { makeHttpEntityTag, sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
 import { requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1, SessionOrganizationBatchRequestV1Schema, SessionOrganizationBatchResponseV1Schema } from '@happier-dev/protocol/sessions/organization/batch';
 import {
@@ -132,10 +132,6 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
 
         const responsePayload = { snapshot };
         const etag = makeHttpEntityTag(JSON.stringify(responsePayload));
-        reply.header("ETag", etag);
-        if (matchesHttpIfNoneMatch(request.headers["if-none-match"], etag)) {
-            return reply.code(304).send(undefined);
-        }
         const isEmptySnapshot = snapshot.schemaVersion === 1
             && Number.isSafeInteger(snapshot.version)
             && snapshot.version >= 0
@@ -149,9 +145,14 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             && (snapshot.entityFolderAssignments === undefined || snapshot.entityFolderAssignments.length === 0)
             && (snapshot.attentionStandings === undefined || snapshot.attentionStandings.length === 0)
             && (snapshot.sessionAppearances === undefined || snapshot.sessionAppearances.length === 0);
-        return reply.send(isEmptySnapshot
-            ? recordAssembledResponse(SessionOrganizationSnapshotResponseSchema, responsePayload)
-            : responsePayload);
+        return sendJsonWithHttpEntityTag(
+            request,
+            reply,
+            isEmptySnapshot
+                ? recordAssembledResponse(SessionOrganizationSnapshotResponseSchema, responsePayload)
+                : responsePayload,
+            etag,
+        );
     });
 
     app.put("/v2/session-organization/appearances/:sessionId", {

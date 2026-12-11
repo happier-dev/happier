@@ -221,6 +221,7 @@ describe("W79 Network Wire & Semantic Over-Fetch (server)", () => {
                 headers: { "x-test-user-id": account.id },
             });
             expect(first.statusCode).toBe(200);
+            expect(first.headers["cache-control"]).toBe("private, no-cache");
             const fullBytes = Buffer.byteLength(first.body, "utf8");
             const etag = first.headers.etag;
             expect(typeof etag).toBe("string");
@@ -233,6 +234,7 @@ describe("W79 Network Wire & Semantic Over-Fetch (server)", () => {
             const notModBytes = Buffer.byteLength(conditional.body, "utf8");
             console.log(`[W79-METRIC] F6 usage/prices: full=${fullBytes}B notModified=${notModBytes}B`);
             expect(conditional.statusCode).toBe(304);
+            expect(conditional.headers["cache-control"]).toBe("private, no-cache");
             expect(notModBytes).toBe(0);
         });
     });
@@ -248,22 +250,26 @@ describe("W79 Network Wire & Semantic Over-Fetch (server)", () => {
         await withAuthenticatedTestApp(app => kvRoutes(app), async app => {
             const get1 = await app.inject({ method: "GET", url: "/v1/kv/pref.large", headers: { "x-test-user-id": account.id } });
             expect(get1.statusCode).toBe(200);
+            expect(get1.headers["cache-control"]).toBe("private, no-cache");
             const getBytes = Buffer.byteLength(get1.body, "utf8");
             const getEtag = get1.headers.etag;
             expect(typeof getEtag).toBe("string");
 
             const get304 = await app.inject({ method: "GET", url: "/v1/kv/pref.large", headers: { "x-test-user-id": account.id, "if-none-match": String(getEtag) } });
             expect(get304.statusCode).toBe(304);
+            expect(get304.headers["cache-control"]).toBe("private, no-cache");
             expect(Buffer.byteLength(get304.body, "utf8")).toBe(0);
 
             const list1 = await app.inject({ method: "GET", url: "/v1/kv?prefix=pref.", headers: { "x-test-user-id": account.id } });
             expect(list1.statusCode).toBe(200);
+            expect(list1.headers["cache-control"]).toBe("private, no-cache");
             const listBytes = Buffer.byteLength(list1.body, "utf8");
             const listEtag = list1.headers.etag;
             expect(typeof listEtag).toBe("string");
 
             const list304 = await app.inject({ method: "GET", url: "/v1/kv?prefix=pref.", headers: { "x-test-user-id": account.id, "if-none-match": String(listEtag) } });
             expect(list304.statusCode).toBe(304);
+            expect(list304.headers["cache-control"]).toBe("private, no-cache");
             expect(Buffer.byteLength(list304.body, "utf8")).toBe(0);
             console.log(`[W79-METRIC] F7 kv: get=${getBytes}B->0B list=${listBytes}B->0B`);
 
@@ -271,6 +277,7 @@ describe("W79 Network Wire & Semantic Over-Fetch (server)", () => {
             await kvMutate({ uid: account.id }, [{ key: "pref.large", value: Buffer.from("updated").toString("base64"), version: 0 }]);
             const getAfter = await app.inject({ method: "GET", url: "/v1/kv/pref.large", headers: { "x-test-user-id": account.id, "if-none-match": String(getEtag) } });
             expect(getAfter.statusCode).toBe(200);
+            expect(getAfter.headers["cache-control"]).toBe("private, no-cache");
             expect(getAfter.headers.etag).not.toBe(getEtag);
         });
     });
