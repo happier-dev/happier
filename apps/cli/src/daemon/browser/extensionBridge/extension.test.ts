@@ -1573,18 +1573,7 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
   });
 
   it('groupAttachedTabs groups tabs by sessionLabel with counts, status, and deterministic swatch colors', async () => {
-    const mod = (await import('../../../../../browser-extension/popup.js')) as Record<string, unknown>;
-    expect(typeof mod.groupAttachedTabs).toBe('function');
-    const groupAttachedTabs = mod.groupAttachedTabs as (
-      tabs: Array<Record<string, unknown>>,
-    ) => Array<{
-      label: string;
-      count: number;
-      color: string;
-      status: string;
-      activity: string;
-      skippedCount: number;
-    }>;
+    const { groupAttachedTabs } = await import('../../../../../browser-extension/popup.js');
 
     const groups = groupAttachedTabs([
       { targetId: 'tab-1', sessionLabel: 'Auth refactor', mine: true, color: 'blue', status: 'working', activity: 'clicking “Sign in”' },
@@ -1612,19 +1601,7 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
   });
 
   it('derivePopupViewModel distinguishes connected populated, empty, offline, policy-denied, and Firefox capture-only states', async () => {
-    const mod = (await import('../../../../../browser-extension/popup.js')) as Record<string, unknown>;
-    expect(typeof mod.derivePopupViewModel).toBe('function');
-    const derivePopupViewModel = mod.derivePopupViewModel as (
-      status: Record<string, unknown> | null,
-      ui: { destination: string },
-    ) => {
-      mode: string;
-      connectionText: string;
-      captureDisabled: boolean;
-      privacyText: string;
-      notice: { tone: string; title: string; body: string } | null;
-      groups: Array<Record<string, unknown>>;
-    };
+    const { derivePopupViewModel } = await import('../../../../../browser-extension/popup.js');
 
     const offline = derivePopupViewModel({ connected: false, supportsCdpAutomation: true, attachedTabs: [] }, { destination: 'active_session' });
     expect(offline.mode).toBe('offline');
@@ -1714,16 +1691,8 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
     // Never leaks CDP ext-tab-* id as canonical sessionId
     expect(attachedList[0]!.sessionId).not.toMatch(/^ext-tab-/);
 
-    const mod = (await import('../../../../../browser-extension/popup.js')) as Record<string, unknown>;
-    const derivePopupViewModel = mod.derivePopupViewModel as (
-      status: Record<string, unknown>,
-      ui: Record<string, unknown>,
-    ) => { groups: Array<{ key: string; sessionId: string | null; label: string }> };
-    const resolveDestinationOptions = mod.resolveDestinationOptions as (
-      vm: Record<string, unknown>,
-    ) => Array<{ value: string; sessionId: string; label: string }>;
+    const { derivePopupViewModel, resolveDestinationOptions } = await import('../../../../../browser-extension/popup.js');
 
-    expect(typeof resolveDestinationOptions).toBe('function');
     const vm = derivePopupViewModel(popupStatus!, { destination: 'active_session' });
     // Identical display labels with distinct sessionIds MUST NOT collapse
     expect(vm.groups).toHaveLength(2);
