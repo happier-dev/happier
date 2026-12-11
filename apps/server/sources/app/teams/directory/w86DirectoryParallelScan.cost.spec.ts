@@ -408,6 +408,7 @@ describe("W86 Directory parallel scan & single-serialized ETag contracts", () =>
 
         const first = await app.inject({ method: "GET", url: "/single-ser" });
         expect(first.statusCode).toBe(200);
+        expect(first.headers["cache-control"]).toBe("private, no-cache");
         expect(serializeCalls).toBe(1);
         expect(String(first.headers.etag)).toMatch(/^"[a-f0-9]{64}"$/);
 
@@ -417,6 +418,7 @@ describe("W86 Directory parallel scan & single-serialized ETag contracts", () =>
             headers: { "if-none-match": String(first.headers.etag) },
         });
         expect(second.statusCode).toBe(304);
+        expect(second.headers["cache-control"]).toBe("private, no-cache");
         expect(second.rawPayload.length).toBe(0);
         expect(second.headers.etag).toBe(first.headers.etag);
         expect(serializeCalls).toBe(2);

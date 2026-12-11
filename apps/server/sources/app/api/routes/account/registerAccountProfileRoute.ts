@@ -2,7 +2,7 @@ import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProv
 import { projectPublicImageRef } from "@/storage/blob/files";
 import { fetchLinkedProvidersForAccount } from "@/app/auth/providers/linkedProviders";
 import { type Fastify } from "../../types";
-import { makeHttpEntityTag, sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
+import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -196,19 +196,14 @@ export function registerAccountProfileRoute(app: Fastify): void {
                     avatar: true,
                 },
             });
-            const stableBody = {
+            return sendJsonWithHttpEntityTag(request, reply, {
                 id: userId,
                 name: user.name,
                 ...projectAccountNameToLegacyFieldsV1(user.name),
                 username: user.username,
                 avatar: projectPublicImageRef(user.avatar),
-            };
-            return sendJsonWithHttpEntityTag(
-                request,
-                reply,
-                { ...stableBody, timestamp: Date.now() },
-                makeHttpEntityTag(JSON.stringify(stableBody)),
-            );
+                timestamp: Date.now(),
+            });
         }
         if (request.headers.accept === ACCOUNT_PROFILE_CONNECTED_ACCOUNTS_ACCEPT_V1) {
             const requestHomeEnv = await readRequestHomeEnv(request);
@@ -217,17 +212,11 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 accountId: userId,
                 env: requestHomeEnv,
             }));
-            const stableBody = {
+            return sendJsonWithHttpEntityTag(request, reply, {
                 id: userId,
                 connectedAccountsV4: connectedAccounts.connectedAccountsV4,
                 connectedAccountGroupsV4: connectedAccounts.connectedAccountGroupsV4,
-            };
-            return sendJsonWithHttpEntityTag(
-                request,
-                reply,
-                { ...stableBody, timestamp: Date.now() },
-                makeHttpEntityTag(JSON.stringify(stableBody)),
-            );
+            });
         }
         const [requestHomeEnv, homeGovernancePolicy] = await Promise.all([
             readRequestHomeEnv(request),
@@ -242,7 +231,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
         const pgSnapshot = !includeOptionalSections ? await readPostgresAccountProfileSnapshot(userId) : null;
         if (pgSnapshot && !pgSnapshot.hasTokens && !pgSnapshot.hasGroups) {
             if (pgSnapshot.user.AccountIdentity.length === 0) {
-                const stableBody = {
+                return sendJsonWithHttpEntityTag(request, reply, {
                     id: userId,
                     name: pgSnapshot.user.name,
                     ...projectAccountNameToLegacyFieldsV1(pgSnapshot.user.name),
@@ -255,13 +244,8 @@ export function registerAccountProfileRoute(app: Fastify): void {
                     connectedServiceCredentialRevisionsV1: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedServiceCredentialRevisionsV1,
                     connectedAccountsV4: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedAccountsV4,
                     connectedAccountGroupsV4: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedAccountGroupsV4,
-                };
-                return sendJsonWithHttpEntityTag(
-                    request,
-                    reply,
-                    { ...stableBody, timestamp: Date.now() },
-                    makeHttpEntityTag(JSON.stringify(stableBody)),
-                );
+                    timestamp: Date.now(),
+                });
             }
             const { linkedProviders, linkedIdentityManagementV1 } = await inReadSnapshot(async tx => {
                 const linkedProviders = await fetchLinkedProvidersForAccount({
@@ -278,7 +262,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 });
                 return { linkedProviders, linkedIdentityManagementV1 };
             });
-            const stablePgBody = {
+            return sendJsonWithHttpEntityTag(request, reply, {
                 id: userId,
                 name: pgSnapshot.user.name,
                 ...projectAccountNameToLegacyFieldsV1(pgSnapshot.user.name),
@@ -291,13 +275,8 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 connectedServiceCredentialRevisionsV1: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedServiceCredentialRevisionsV1,
                 connectedAccountsV4: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedAccountsV4,
                 connectedAccountGroupsV4: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedAccountGroupsV4,
-            };
-            return sendJsonWithHttpEntityTag(
-                request,
-                reply,
-                { ...stablePgBody, timestamp: Date.now() },
-                makeHttpEntityTag(JSON.stringify(stablePgBody)),
-            );
+                timestamp: Date.now(),
+            });
         }
         const { user, connectedServiceProjection, linkedProviders, linkedIdentityManagementV1, deploymentArrival, repairCandidates } = await inReadSnapshot(async tx => {
             // Load Account and AccountIdentity once in this snapshot so linked-provider
@@ -357,7 +336,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 repairCandidates,
             };
         });
-        const stableBody = {
+        return sendJsonWithHttpEntityTag(request, reply, {
             id: userId,
             name: user.name,
             ...projectAccountNameToLegacyFieldsV1(user.name),
@@ -372,12 +351,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
             connectedAccountGroupsV4: connectedServiceProjection.connectedAccountGroupsV4,
             ...(deploymentArrival === undefined ? {} : { deploymentArrival }),
             ...(repairCandidates === undefined ? {} : { repairCandidates }),
-        };
-        return sendJsonWithHttpEntityTag(
-            request,
-            reply,
-            { ...stableBody, timestamp: Date.now() },
-            makeHttpEntityTag(JSON.stringify(stableBody)),
-        );
+            timestamp: Date.now(),
+        });
     });
 }

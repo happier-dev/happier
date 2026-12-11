@@ -58,12 +58,20 @@ describe("W86-SERVER-A26-FLAMES TDD RED->GREEN contracts", () => {
             return sendJsonWithHttpEntityTag(request, reply, payload, "\"fixed-etag-v1\"");
         });
 
+        app.get("/public-cache-control", {
+            schema: { response: { 200: schema, 304: z.undefined() } },
+        }, async (request, reply) => {
+            reply.header("Cache-Control", "public, max-age=3600, stale-while-revalidate=3600");
+            return sendJsonWithHttpEntityTag(request, reply, payload);
+        });
+
         try {
             await app.ready();
 
             const warm = await app.inject("/auto-etag");
             expect(warm.statusCode).toBe(200);
             expect(warm.headers["content-type"]).toContain("application/json");
+            expect(warm.headers["cache-control"]).toBe("private, no-cache");
             const etag = warm.headers.etag as string;
             expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
             expect(warm.body).toBe(JSON.stringify({ id: "doc-1", count: 2, items: [{ k: "a", v: 1 }, { k: "b", v: 2 }] }));
@@ -88,6 +96,7 @@ describe("W86-SERVER-A26-FLAMES TDD RED->GREEN contracts", () => {
                 expect(res304.statusCode, header).toBe(304);
                 expect(res304.body).toBe("");
                 expect(res304.headers.etag).toBe(etag);
+                expect(res304.headers["cache-control"]).toBe("private, no-cache");
             }
 
             const pre304Spy = vi.spyOn(JSON, "stringify");
@@ -99,10 +108,22 @@ describe("W86-SERVER-A26-FLAMES TDD RED->GREEN contracts", () => {
                 });
                 expect(res304.statusCode).toBe(304);
                 expect(res304.body).toBe("");
+                expect(res304.headers["cache-control"]).toBe("private, no-cache");
                 expect(pre304Spy).toHaveBeenCalledTimes(0);
             } finally {
                 pre304Spy.mockRestore();
             }
+
+            const pub200 = await app.inject("/public-cache-control");
+            expect(pub200.statusCode).toBe(200);
+            expect(pub200.headers["cache-control"]).toBe("public, max-age=3600, stale-while-revalidate=3600");
+            const pub304 = await app.inject({
+                method: "GET",
+                url: "/public-cache-control",
+                headers: { "if-none-match": String(pub200.headers.etag) },
+            });
+            expect(pub304.statusCode).toBe(304);
+            expect(pub304.headers["cache-control"]).toBe("public, max-age=3600, stale-while-revalidate=3600");
 
             payload = { id: "doc-1", count: "not-a-number", items: [] };
             const badRes = await app.inject("/auto-etag");

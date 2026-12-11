@@ -367,8 +367,12 @@ describe("W86 Server SQL, Wire & Concurrency Pass #4 (SQLite integration)", () =
                 ];
 
                 for (const url of routes) {
+                    const expectedCacheControl = url === "/v1/plans"
+                        ? "public, max-age=3600, stale-while-revalidate=3600"
+                        : "private, no-cache";
                     const first = await app.inject({ method: "GET", url, headers });
                     expect(first.statusCode, `${url}: ${first.body}`).toBe(200);
+                    expect(first.headers["cache-control"], `${url} 200 cache-control`).toBe(expectedCacheControl);
                     const etag = first.headers.etag;
                     expect(typeof etag, `${url} missing ETag`).toBe("string");
                     expect(String(etag)).toMatch(/^"[a-f0-9]{64}"$/);
@@ -382,6 +386,7 @@ describe("W86 Server SQL, Wire & Concurrency Pass #4 (SQLite integration)", () =
                             headers: { ...headers, "if-none-match": String(etag) },
                         });
                         expect(next.statusCode, `${url} conditional #${i + 1}`).toBe(304);
+                        expect(next.headers["cache-control"], `${url} 304 cache-control`).toBe(expectedCacheControl);
                         expect(next.rawPayload.length).toBe(0);
                         totalWireBytes += next.rawPayload.length;
                         hits304 += 1;

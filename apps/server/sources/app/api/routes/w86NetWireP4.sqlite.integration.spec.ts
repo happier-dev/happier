@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { AccountProfileSchema } from "@happier-dev/protocol/account/profile";
 
 import { db } from "@/storage/db";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { registerAccountProfileRoute } from "./account/registerAccountProfileRoute";
 import { registerSessionListingRoutes } from "./session/registerSessionListingRoutes";
 
 describe("W86 Net Wire Right-Sizing P4 (Server SQLite integration)", () => {
@@ -87,6 +89,7 @@ describe("W86 Net Wire Right-Sizing P4 (Server SQLite integration)", () => {
 
             const etag = String(statusRes.headers.etag ?? "");
             expect(etag).toMatch(/^"[a-f0-9]{64}"$/);
+            expect(statusRes.headers["cache-control"]).toBe("private, no-cache");
 
             const notModified = await app.inject({
                 method: "GET",
@@ -94,6 +97,7 @@ describe("W86 Net Wire Right-Sizing P4 (Server SQLite integration)", () => {
                 headers: { ...ownerHeaders, "if-none-match": etag },
             });
             expect(notModified.statusCode).toBe(304);
+            expect(notModified.headers["cache-control"]).toBe("private, no-cache");
             expect(notModified.rawPayload.byteLength).toBe(0);
 
             // Real active transition invalidates ETag immediately
@@ -145,6 +149,7 @@ describe("W86 Net Wire Right-Sizing P4 (Server SQLite integration)", () => {
                 const first = await app.inject({ method: "GET", url, headers });
                 expect(first.statusCode, `${url}: ${first.body}`).toBe(200);
                 expect(first.headers["content-type"]).toContain("application/json");
+                expect(first.headers["cache-control"], `${url} 200 cache-control`).toBe("private, no-cache");
                 const etag = String(first.headers.etag ?? "");
                 expect(etag).toMatch(/^"[a-f0-9]{64}"$/);
 
@@ -154,6 +159,7 @@ describe("W86 Net Wire Right-Sizing P4 (Server SQLite integration)", () => {
                     headers: { ...headers, "if-none-match": etag },
                 });
                 expect(second.statusCode, `${url} expected 304`).toBe(304);
+                expect(second.headers["cache-control"], `${url} 304 cache-control`).toBe("private, no-cache");
                 expect(second.rawPayload.byteLength).toBe(0);
                 expect(second.headers.etag).toBe(etag);
             }
@@ -173,5 +179,95 @@ describe("W86 Net Wire Right-Sizing P4 (Server SQLite integration)", () => {
             expect(after.statusCode).toBe(200);
             expect(after.headers.etag).not.toBe(oldEtag);
         }, { authentication: "real" });
+    });
+
+    it("enforces strong ETag byte fidelity and private, no-cache on GET /v1/account/profile (full, self, and connected-accounts)", async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
+        });
+        const owner = await db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: "plain", name: "W87 Profile ETag User" },
+        });
+        const ownerToken = await createAccountTokenForTests(owner.id, { kind: "account", authority: "present_user" });
+        const headers = { authorization: `Bearer ${ownerToken}` };
+        const connectedAccountsHeaders = {
+            ...headers,
+            accept: "application/json;happier-account-profile-projection=connected-accounts-v1",
+        };
+
+        let nowMs = 1_770_000_000_000;
+        const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+        try {
+            await withAuthenticatedTestApp(registerAccountProfileRoute, async (app) => {
+                // 1. Full profile includes timestamp in body -> changed timestamp MUST NOT return 304
+                const full1 = await app.inject({ method: "GET", url: "/v1/account/profile", headers });
+                expect(full1.statusCode).toBe(200);
+                expect(full1.headers["cache-control"]).toBe("private, no-cache");
+                const full1Body = full1.json() as { timestamp?: number };
+                expect(full1Body.timestamp).toBe(nowMs);
+                const full1Etag = String(full1.headers.etag ?? "");
+                expect(full1Etag).toMatch(/^"[a-f0-9]{64}"$/);
+
+                // Exact same timestamp & body -> 304 with Cache-Control: private, no-cache
+                const fullSameTs = await app.inject({
+                    method: "GET",
+                    url: "/v1/account/profile",
+                    headers: { ...headers, "if-none-match": full1Etag },
+                });
+                expect(fullSameTs.statusCode).toBe(304);
+                expect(fullSameTs.headers["cache-control"]).toBe("private, no-cache");
+                expect(fullSameTs.rawPayload.byteLength).toBe(0);
+
+                // Advancing timestamp -> body changed -> MUST return 200 (NEVER 304)
+                nowMs += 5_000;
+                const fullNextTs = await app.inject({
+                    method: "GET",
+                    url: "/v1/account/profile",
+                    headers: { ...headers, "if-none-match": full1Etag },
+                });
+                expect(fullNextTs.statusCode).toBe(200);
+                expect(fullNextTs.headers["cache-control"]).toBe("private, no-cache");
+                expect(fullNextTs.headers.etag).not.toBe(full1Etag);
+                expect((fullNextTs.json() as { timestamp?: number }).timestamp).toBe(nowMs);
+
+                // 2. Self projection includes timestamp -> changed timestamp MUST NOT return 304
+                const self1 = await app.inject({ method: "GET", url: "/v1/account/profile?projection=self", headers });
+                expect(self1.statusCode).toBe(200);
+                expect(self1.headers["cache-control"]).toBe("private, no-cache");
+                const self1Etag = String(self1.headers.etag ?? "");
+                nowMs += 5_000;
+                const selfNextTs = await app.inject({
+                    method: "GET",
+                    url: "/v1/account/profile?projection=self",
+                    headers: { ...headers, "if-none-match": self1Etag },
+                });
+                expect(selfNextTs.statusCode).toBe(200);
+                expect(selfNextTs.headers.etag).not.toBe(self1Etag);
+
+                // 3. connected-accounts projection omits timestamp so body bytes are stable and 304 stays valid across time
+                const ca1 = await app.inject({ method: "GET", url: "/v1/account/profile", headers: connectedAccountsHeaders });
+                expect(ca1.statusCode).toBe(200);
+                expect(ca1.headers["cache-control"]).toBe("private, no-cache");
+                const ca1Body = ca1.json() as Record<string, unknown>;
+                expect("timestamp" in ca1Body).toBe(false);
+                const parsedCa1 = AccountProfileSchema.parse(ca1Body);
+                expect(parsedCa1.id).toBe(owner.id);
+                expect(parsedCa1.timestamp).toBe(0);
+                const ca1Etag = String(ca1.headers.etag ?? "");
+                expect(ca1Etag).toMatch(/^"[a-f0-9]{64}"$/);
+
+                nowMs += 60_000;
+                const ca304 = await app.inject({
+                    method: "GET",
+                    url: "/v1/account/profile",
+                    headers: { ...connectedAccountsHeaders, "if-none-match": ca1Etag },
+                });
+                expect(ca304.statusCode).toBe(304);
+                expect(ca304.headers["cache-control"]).toBe("private, no-cache");
+                expect(ca304.rawPayload.byteLength).toBe(0);
+            }, { authentication: "real" });
+        } finally {
+            nowSpy.mockRestore();
+        }
     });
 });

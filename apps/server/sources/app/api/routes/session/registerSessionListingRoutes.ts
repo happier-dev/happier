@@ -17,6 +17,8 @@ import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
+import { ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -38,7 +40,6 @@ import { parseStoredSessionTurns, parseStoredSessionTurnTranscriptAnchors, type 
 import { QUIET_SESSION_PERSONAL_DISCUSSION_FACTS } from '@/app/session/personal/discussionFacts';
 import { sessionEvidenceSql } from '@/app/usage/query/sessionEvidenceSql';
 import { readSessionObservationCursorInTx } from '@/app/session/access/readObservation';
-import type { FastifyReply, FastifyRequest } from "fastify";
 import { type Fastify } from "../../types";
 import {
     createV2SessionListRowSelect,
@@ -83,7 +84,7 @@ import { loadPendingActivationPublicationsInTx } from '@/app/session/pending/pub
 import { PRESENT_USER_REQUIRED_ERROR, resolveRestrictedMachineSessionDetailAdmissionInTx } from "@/app/api/utils/apiTokenRouteAdmission";
 import { projectSessionManagerForRowsInTx, readSessionFinishedTurnsInTx, SESSION_FINISHED_TURN_SELECT } from "@/app/session/awareness/sessionManagerProjection";
 import { projectSessionTurnWaitingCompatibility } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
-import { makeHttpEntityTag, matchesHttpIfNoneMatch } from '@/app/api/utils/httpEntityTag';
+import { sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
 import { readAcceptedSessionTeamCredentialProviderModelBindingsInTx } from '@/app/teams/credentials/sessionBinding';
 import { readSessionManagedSubtreeSessionIdsInTx, projectSessionRuntimeManagedSubtreeAccess } from '@/app/session/follow/sessionManagerSubtree';
 import { SessionRuntimeManagedSubtreeSnapshotRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
@@ -1541,6 +1542,8 @@ async function readSessionStatusDetail(
         const dataEncryptionKey = input.omitDataEncryptionKey
             ? null
             : projectViewerSessionDataKey(row);
+        const hideWaitingTurn = row.latestTurnStatus === "waiting"
+            && (input.storedContentCompatibility.declaration?.protocolVersion ?? 0) < ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION;
         return {
             status: 200,
             body: {
@@ -1552,14 +1555,14 @@ async function readSessionStatusDetail(
                     active: row.active,
                     activeAt: row.lastActiveAt.getTime(),
                     archivedAt: row.archivedAt ? row.archivedAt.getTime() : null,
-                    thinking: row.thinking,
+                    thinking: hideWaitingTurn ? false : row.thinking,
                     thinkingAt: row.thinkingAt ? row.thinkingAt.getTime() : 0,
                     encryptionMode,
                     dataEncryptionKey,
                     metadataVersion: row.metadataVersion,
                     agentStateVersion: row.agentStateVersion,
                     latestTurnId: row.latestTurnId ?? null,
-                    latestTurnStatus: row.latestTurnStatus ?? null,
+                    latestTurnStatus: hideWaitingTurn ? null : (row.latestTurnStatus ?? null),
                     pendingCount: row.pendingCount,
                     pendingBlockedCount: row.pendingBlockedCount,
                     pendingVersion: row.pendingVersion,
@@ -1568,23 +1571,6 @@ async function readSessionStatusDetail(
         };
     };
     return tx ? run(tx) : inReadSnapshot(run);
-}
-
-/** Single-pass turn-waiting projection + JSON serialization + strong ETag/304 (eliminates double-serialization). */
-function sendProjectedSessionJsonWithEntityTag<T>(
-    request: Pick<FastifyRequest, "headers">,
-    reply: FastifyReply,
-    payload: T,
-    compat: AccountStoredContentCompatibilityEvaluation,
-) {
-    const projected = projectSessionTurnWaitingCompatibility(payload, compat);
-    const serialized = JSON.stringify(projected);
-    const etag = makeHttpEntityTag(serialized);
-    reply.header("etag", etag);
-    if (matchesHttpIfNoneMatch(request.headers["if-none-match"], etag)) {
-        return reply.code(304).send(undefined);
-    }
-    return reply.code(200).type("application/json; charset=utf-8").serializer(() => serialized).send(projected);
 }
 
 export function registerSessionListingRoutes(app: Fastify) {
@@ -1662,11 +1648,14 @@ export function registerSessionListingRoutes(app: Fastify) {
             });
             if (!payload) return;
             timing.apply(reply);
-            return sendProjectedSessionJsonWithEntityTag(
-                request,
-                reply,
+            const projected = projectSessionTurnWaitingCompatibility(
                 payload,
                 readAccountStoredContentCompatibilityForHttpRequest(request),
+            ) as typeof payload;
+            return sendJsonWithHttpEntityTag(
+                request,
+                reply,
+                recordAssembledResponse(V2SessionListResponseSchema, projected, { order: "declared" }),
             );
         } catch (error) {
             if (isSessionMetadataPrivacyUpgradeRequiredError(error)) {
@@ -1704,11 +1693,14 @@ export function registerSessionListingRoutes(app: Fastify) {
             });
             if (!payload) return;
             timing.apply(reply);
-            return sendProjectedSessionJsonWithEntityTag(
-                request,
-                reply,
+            const projected = projectSessionTurnWaitingCompatibility(
                 payload,
                 readAccountStoredContentCompatibilityForHttpRequest(request),
+            ) as typeof payload;
+            return sendJsonWithHttpEntityTag(
+                request,
+                reply,
+                recordAssembledResponse(V2SessionListResponseSchema, projected, { order: "declared" }),
             );
         } catch (error) {
             if (error instanceof SessionListInvalidCursorError) {
@@ -1749,11 +1741,14 @@ export function registerSessionListingRoutes(app: Fastify) {
             });
             if (!payload) return;
             timing.apply(reply);
-            return sendProjectedSessionJsonWithEntityTag(
-                request,
-                reply,
+            const projected = projectSessionTurnWaitingCompatibility(
                 payload,
                 readAccountStoredContentCompatibilityForHttpRequest(request),
+            ) as typeof payload;
+            return sendJsonWithHttpEntityTag(
+                request,
+                reply,
+                recordAssembledResponse(V2SessionListResponseSchema, projected, { order: "declared" }),
             );
         } catch (error) {
             if (error instanceof SessionListInvalidCursorError) {
@@ -1844,7 +1839,11 @@ export function registerSessionListingRoutes(app: Fastify) {
                 }) } as const;
             });
             if (result.status === 200) {
-                return sendProjectedSessionJsonWithEntityTag(request, reply, result.body, input.storedContentCompatibility);
+                return sendJsonWithHttpEntityTag(
+                    request,
+                    reply,
+                    projectSessionTurnWaitingCompatibility(result.body, input.storedContentCompatibility),
+                );
             }
             return reply.code(result.status).send(result.body);
         }
@@ -1856,7 +1855,7 @@ export function registerSessionListingRoutes(app: Fastify) {
                 storedContentCompatibility: input.storedContentCompatibility,
             });
             if (statusResult.status === 200) {
-                return sendProjectedSessionJsonWithEntityTag(request, reply, statusResult.body, input.storedContentCompatibility);
+                return sendJsonWithHttpEntityTag(request, reply, statusResult.body);
             }
             return reply.code(statusResult.status).send(statusResult.body);
         }
@@ -1866,7 +1865,11 @@ export function registerSessionListingRoutes(app: Fastify) {
                 : request.query?.projection === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION ? { runtimeSnapshot: true } : {}) });
         // readSessionDetails admitted this body with the same response schema.
         if (result.status === 200) {
-            return sendProjectedSessionJsonWithEntityTag(request, reply, result.body, input.storedContentCompatibility);
+            return sendJsonWithHttpEntityTag(
+                request,
+                reply,
+                projectSessionTurnWaitingCompatibility(result.body, input.storedContentCompatibility),
+            );
         }
         return reply.code(result.status).send(result.body);
     });
