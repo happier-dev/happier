@@ -274,7 +274,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         });
     });
 
-    it("releases a publisher claim on deadline while its Session row is still locked", async () => {
+    it.each(["Session", "Account"])("releases a publisher claim on deadline while its %s row is still locked", async lockedRow => {
         const { scope, binding, socket, publisher } = await createRegisteredPublisher();
 
         const localId = randomUUID();
@@ -283,16 +283,26 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
             socket,
             binding,
             deadlineAtMs,
-            action: (current, tx) => materializeNextPendingMessageForCurrentPublisherInTx({
-                ...scope, tx, trustedPublisherFence: { ...binding, committedFence: current.committedFence },
-                deliveryTiming: "after_foreground_ready", foregroundState: "ready",
-            }),
+            action: async (current, tx) => {
+                if (lockedRow === "Account") {
+                    // Exercise the driver error from a model update whose SQL deadline precedes Prisma's.
+                    await tx.$executeRaw`SET LOCAL statement_timeout = 150`;
+                }
+                return await materializeNextPendingMessageForCurrentPublisherInTx({
+                    ...scope, tx, trustedPublisherFence: { ...binding, committedFence: current.committedFence },
+                    deliveryTiming: "after_foreground_ready", foregroundState: "ready",
+                });
+            },
         });
         let attempted: ReturnType<typeof claim> | undefined;
         try {
             await inTx(async tx => {
-                await tx.$queryRaw`SELECT "id" FROM "Session" WHERE "id" = ${scope.sessionId} FOR NO KEY UPDATE`;
-                attempted = claim(Date.now() + 450);
+                if (lockedRow === "Session") {
+                    await tx.$queryRaw`SELECT "id" FROM "Session" WHERE "id" = ${scope.sessionId} FOR NO KEY UPDATE`;
+                } else {
+                    await tx.$queryRaw`SELECT "id" FROM "Account" WHERE "id" = ${scope.actorUserId} FOR NO KEY UPDATE`;
+                }
+                attempted = claim(Date.now() + (lockedRow === "Session" ? 450 : 2_500));
                 let timer: ReturnType<typeof setTimeout> | undefined;
                 const stillWaiting = new Promise(resolve => {
                     timer = setTimeout(() => resolve("still waiting"), 1_500);

@@ -391,8 +391,9 @@ Message or queue state, cursor increments, and `AccountChange` rows commit toget
 Trusted publisher writes also hold a shared lock on the Machine row before
 checking its current grant, so revocation and replacement are ordered with the publication.
 For deadline-bound PostgreSQL transactions, `inTx` applies the attempt budget as a
-transaction-local statement timeout so a blocked row lock can release the request.
-A shorter statement timeout configured by the database operator still applies.
+transaction-local timeout for each SQL statement, so PostgreSQL can cancel a row
+lock wait. A shorter timeout configured by the operator still applies. Prisma
+continues to enforce the transaction deadline across statements.
 
 ### Blob storage (S3/MinIO)
 The server uses S3-compatible storage for user assets (e.g., avatars):

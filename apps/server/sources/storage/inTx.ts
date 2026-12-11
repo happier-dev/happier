@@ -1,7 +1,7 @@
 import { parseIntEnv } from "@/config/env";
 import { delay } from "@/utils/runtime/delay";
 import { db } from "@/storage/db";
-import { getActiveDbProvider, getDbProviderFromEnv, isPrismaErrorCode, type TransactionClient } from "@/storage/prisma";
+import { getActiveDbProvider, getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime, type TransactionClient } from "@/storage/prisma";
 import { isRetryableSqliteWriteError } from "@/storage/sqliteRetryClassifier";
 
 export type Tx = TransactionClient;
@@ -146,6 +146,17 @@ function readPostgresRawSqlState(error: unknown): unknown {
     return undefined;
 }
 
+function isPostgresStatementTimeout(error: unknown): boolean {
+    const message = "canceling statement due to statement timeout";
+    if (readPostgresRawSqlState(error) === "57014") {
+        const detail = (error as { meta?: { message?: unknown } }).meta?.message;
+        return typeof detail === "string" && detail.includes(message);
+    }
+    // The Prisma engine exposes model query failures as an opaque connector error.
+    return error instanceof prismaRuntime.PrismaClientUnknownRequestError
+        && error.message.includes(`PostgresError { code: "57014", message: "${message}"`);
+}
+
 function readTransactionErrorMessage(error: unknown): string {
     if (error && typeof error === "object" && "meta" in error) {
         const metaError = (error as { meta?: { error?: unknown } }).meta?.error;
@@ -272,7 +283,7 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options: InTxOptions =
                 && (
                     Date.now() >= options.deadlineAtMs
                     || isPrismaErrorCode(e, "P2028")
-                    || (usePostgresStatementBudget && readPostgresRawSqlState(e) === "57014")
+                    || (usePostgresStatementBudget && isPostgresStatementTimeout(e))
                 )
             ) {
                 throw new TransactionDeadlineExceededError(e);
