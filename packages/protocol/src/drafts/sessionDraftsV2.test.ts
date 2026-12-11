@@ -616,6 +616,15 @@ describe('V2 private payload correspondence', () => {
 });
 
 describe('human discussion draft document', () => {
+  it('retains a portable composer attachment in the private Discussion draft', () => {
+    const attachment = { v: 1, instanceId: 'attachment-1', attachment: { pluginId: 'happier.triage', localId: 'entry' },
+      key: 'issue-42', value: { entryId: '42' }, presentation: { label: 'Issue 42', typeLabel: 'Issue' } };
+    const document = discussionDocument('discussion');
+    expect(SessionDraftPrivatePayloadV2Schema.parse({ v: 2, address: { kind: 'discussion', discussionId: 'd1' },
+      document: { ...document, composer: { ...document.composer, attachments: field([attachment]) } } }))
+      .toMatchObject({ document: { composer: { attachments: { value: [attachment] } } } });
+  });
+
   it('retains deliberate reply intent in the private payload and rejects malformed routing', () => {
     const replyTarget = { kind: 'message', messageId: 'reply-message' };
     const document = { ...discussionDocument('discussion'), replyTarget: field(replyTarget) };

@@ -7,6 +7,7 @@ import { DiscussionLocalIdSchema } from '../discussions/references.js';
 import { DiscussionInitialParticipantsV1Schema } from '../discussions/participants.js';
 import { DiscussionReplyTargetV1Schema } from '../discussions/replyTargets.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { MAX_COMPOSER_ATTACHMENT_INSTANCES_V1, PortableComposerAttachmentV1Schema } from '../runtime/input/composerAttachmentV1.js';
 
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { normalizeParticipantRecipientRoutingIdentityV1 } from '../messages/structured/participantMessageV1.js';
@@ -203,7 +204,9 @@ export const DiscussionDraftDocumentV2Schema = z.strictObject({
   composer: z.strictObject({
     text: DiscussionDraftFieldSchema(z.string()),
     mentions: DiscussionDraftFieldSchema(z.array(StrictJsonValueSchema)),
-    attachments: DiscussionDraftFieldSchema(z.array(z.never()).check(z.maxLength(0))),
+    attachments: DiscussionDraftFieldSchema(z.array(PortableComposerAttachmentV1Schema).check(
+      z.maxLength(MAX_COMPOSER_ATTACHMENT_INSTANCES_V1),
+    )),
   }),
   title: z.optional(DiscussionDraftFieldSchema(z.string())),
   /** Explicit composer defaults, retained when submitted text is cleared. Never membership authority. */

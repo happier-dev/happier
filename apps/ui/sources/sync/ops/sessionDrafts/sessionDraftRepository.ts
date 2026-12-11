@@ -340,6 +340,7 @@ export function readSessionDiscussionSelectionSourceFromDraft(
 export type DiscussionSessionDraftPatch = Readonly<{
     text?: string;
     mentions?: readonly StrictJsonValue[];
+    attachments?: readonly StrictJsonValue[];
     passage?: DocPassageRefV1 | null;
     submission?: DiscussionDraftSubmittedContentV2 | null;
     recipients?: readonly DiscussionInitialParticipantV1[];
@@ -1774,6 +1775,8 @@ export class SessionDraftRepository {
         if (params.patch.submission !== undefined) writes.push({ path: { kind: 'submission' }, value: StrictJsonValueSchema.parse(params.patch.submission) });
         if (params.patch.text !== undefined) writes.push({ path: { kind: 'composer', field: 'text' }, value: params.patch.text });
         if (params.patch.mentions !== undefined) writes.push({ path: { kind: 'composer', field: 'mentions' }, value: params.patch.mentions });
+        if (params.patch.attachments !== undefined) writes.push({ path: { kind: 'composer', field: 'attachments' },
+            value: DiscussionDraftDocumentV2Schema.shape.composer.shape.attachments.shape.value.parse(params.patch.attachments) });
         if (params.patch.title !== undefined) {
             if (params.address.kind !== 'newDiscussion') {
                 throw new Error('Only a new-discussion draft carries a title field');
