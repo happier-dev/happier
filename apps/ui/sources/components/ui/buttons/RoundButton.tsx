@@ -3,7 +3,7 @@ import { themeSurfaceDataSet } from '@happier-dev/plugin-sdk/ui/theme-surfaces';
 import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import type { SurfaceAddress } from '@happier-dev/plugin-sdk/ui/theme-surfaces';
-import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_PAGE_METRICS, HAPPIER_TYPE_SCALE, HappierPressable, happierRaisedEdgeStyle, type HappierPressableProps, type HappierTypeRole } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_PAGE_METRICS, HAPPIER_TYPE_SCALE, HappierPressable, happierHoverPaintTransitionStyle, happierRaisedEdgeStyle, type HappierPressableProps, type HappierTypeRole } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import * as React from 'react';
 import { Platform, StyleProp, TextStyle, View, type ViewStyle } from 'react-native';
@@ -21,6 +21,7 @@ import { type HappierHitReach } from '@happier-dev/plugin-ui/environment';
 import { happierMaterialGradient, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 import { readSurfaceStyleProperty } from '@/components/ui/surfaces/surfaceStyle';
 import { fixedThemePaint } from '@/theme/profiles/themePaint';
+import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { resolveRoundButtonPaint, type RoundButtonDisplay } from './roundButtonPaint';
 export { resolveRoundButtonPaint, type RoundButtonDisplay } from './roundButtonPaint';
 import { GlassBackedInkContext, glassThemeInkWebStyle, useGlassOwnFillOnPicture } from '@/components/ui/glass/glassBackedInk';
@@ -370,10 +371,13 @@ export const RoundButton = React.memo((props: {
     // (unified-work lab `.uwr-dis`), so the one action of a view stays recognisable while it waits
     // for its reason. Laid over the page as solid colours, it never shows floating material through.
     const disabledPrimary = props.disabled === true && (props.display ?? 'default') === 'default';
+    const secondaryFillPaint = fixedThemePaint(secondaryFill);
     const displayPaint = resolveRoundButtonPaint(theme, {
         display: props.display, disabled: props.disabled,
-        secondaryFill: fixedThemePaint(secondaryFill),
+        secondaryFill: secondaryFillPaint,
     });
+    // Words alone answer a pointer with an underline, like every text link; every other display answers with its paint.
+    const bareText = props.display === 'inverted' || props.display === 'quietDestructive';
     const display = {
         backgroundColor: displayPaint.background.color,
         textColor: displayPaint.foreground.color,
@@ -449,12 +453,21 @@ export const RoundButton = React.memo((props: {
                 const rootSurfaceStyle = themeSurfaceStyles.surface(surfaceOverridesEnabled ? surfaceAddress : undefined);
                 const labelSurfaceStyle = themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'button', part: 'label', state: buttonState } : undefined);
                 const iconSurfaceStyle = themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'button', part: 'icon', state: buttonState } : undefined);
+                // Hover is a web pointer's: the shared pressable never reports it for a finger or on native.
+                const pointerOver = state.hovered && !state.disabled;
+                const hoverPaint = pointerOver
+                    ? resolveRoundButtonPaint(theme, { display: props.display, disabled: props.disabled, secondaryFill: secondaryFillPaint, hovered: true })
+                    : null;
+                // A caller's own fill stays the caller's.
+                const pillFill = callerBackgroundColor ?? hoverPaint?.background.color ?? pillBackgroundColor;
+                const pillGradient = hoverPaint?.gradient ?? display.gradient;
+                const resolvedPillBackgroundColor = typeof pillFill === 'string' ? paintColor(pillFill, undefined, paintRole) : pillFill;
                 return <Animated.View
                     {...{ dataSet: surfaceAddress }}
                     style={[
                         styles.pill,
                         {
-                            backgroundColor: typeof pillBackgroundColor === 'string' ? paintColor(pillBackgroundColor, undefined, paintRole) : pillBackgroundColor,
+                            backgroundColor: resolvedPillBackgroundColor,
                             borderColor: display.borderColor,
                         },
                         props.capsuleHeight !== undefined
@@ -463,13 +476,15 @@ export const RoundButton = React.memo((props: {
                         props.joinedEdge === 'end' ? styles.joinedEnd : props.joinedEdge === 'start' ? styles.joinedStart : null,
                         focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
                         happierRaisedEdgeStyle(resolveRoundButtonEdge(theme, props.display ?? 'default', { pressed: state.pressed, focused: state.focused, disabled: state.disabled })),
-                        resolveAndroidTranslucentUnlift(typeof pillBackgroundColor === 'string' ? paintColor(pillBackgroundColor, undefined, paintRole) : pillBackgroundColor),
-                        Platform.OS === 'web' && display.gradient ? combinedWebGradientStyle(
-                            happierMaterialGradient(display.gradient, color => paintColor(color, undefined, 'solidControl')),
+                        resolveAndroidTranslucentUnlift(resolvedPillBackgroundColor),
+                        // The fill's shared hover timing: in at once under the pointer, out over the hover fade.
+                        Platform.OS === 'web' ? happierHoverPaintTransitionStyle(state.hovered || state.pressed, readReducedMotionPreference()) : null,
+                        Platform.OS === 'web' && pillGradient ? combinedWebGradientStyle(
+                            happierMaterialGradient(pillGradient, color => paintColor(color, undefined, 'solidControl')),
                             resolveThemeSurfaceFinish(theme, 'primaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled }),
                             clipToPaddingBox,
                         ) : null,
-                        Platform.OS === 'web' && !display.gradient ? happierSurfaceGradientWebStyle(resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' || props.display === 'ghost' }), clipToPaddingBox) : null,
+                        Platform.OS === 'web' && !pillGradient ? happierSurfaceGradientWebStyle(resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' || props.display === 'ghost' }), clipToPaddingBox) : null,
                         ownFillOnPicture && Platform.OS === 'web' ? glassThemeInkWebStyle(theme.colors.text) as ViewStyle : null,
                         pressFeedback.animatedStyle,
                         rootSurfaceStyle,
@@ -479,18 +494,18 @@ export const RoundButton = React.memo((props: {
                     {/* The fill's gloss belongs to the pill, not to its content: when a touch floor or a
                         caller's layout makes the pill taller than its label, a gloss sized by the
                         content would draw a second, smaller pill inside the fill. */}
-                    {display.gradient && Platform.OS !== 'web' ? (
+                    {pillGradient && Platform.OS !== 'web' ? (
                         <GradientSurface
                             themeSurface={surfaceAddress}
-                            fallbackColor={paintColor(display.backgroundColor, undefined, 'solidControl')}
-                            gradient={happierMaterialGradient(display.gradient, color => paintColor(color, undefined, 'solidControl'))}
+                            fallbackColor={paintColor(hoverPaint?.background.color ?? display.backgroundColor, undefined, 'solidControl')}
+                            gradient={happierMaterialGradient(pillGradient, color => paintColor(color, undefined, 'solidControl'))}
                             overlay={resolveThemeSurfaceFinish(theme, 'primaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled })}
                             clipToPaddingBox={clipToPaddingBox}
                             borderRadius={theme.borderRadius.md}
                             style={StyleSheet.absoluteFill}
                         />
                     ) : null}
-                    {!display.gradient ? <HappierSurfaceGradientLayer overrideBackgroundColor={readSurfaceStyleProperty(rootSurfaceStyle, 'backgroundColor')} gradient={resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' || props.display === 'ghost' })} borderRadius={props.capsuleHeight !== undefined ? props.capsuleHeight / 2 : theme.borderRadius.md} /> : null}
+                    {!pillGradient ? <HappierSurfaceGradientLayer overrideBackgroundColor={readSurfaceStyleProperty(rootSurfaceStyle, 'backgroundColor')} gradient={resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' || props.display === 'ghost' })} borderRadius={props.capsuleHeight !== undefined ? props.capsuleHeight / 2 : theme.borderRadius.md} /> : null}
                     <View
                         style={[
                             styles.contentContainer,
@@ -531,6 +546,7 @@ export const RoundButton = React.memo((props: {
                                 // hanging off the leading edge. Single-line buttons are
                                 // already centred by the container and are unaffected.
                                 titleLines === 1 ? null : { textAlign: 'center' as const, maxWidth: '100%' as const },
+                                pointerOver && bareText ? { textDecorationLine: 'underline' as const } : null,
                                 props.textStyle,
                                 labelSurfaceStyle
                             ]}
