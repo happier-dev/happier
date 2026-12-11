@@ -548,7 +548,11 @@ export type ExecutionRunStartResponse = z.infer<typeof ExecutionRunStartResponse
 export const ExecutionRunSendResponseSchema = lazyZodSchema(() => z.looseObject({ ok: z.literal(true) }));
 export type ExecutionRunSendResponse = z.infer<typeof ExecutionRunSendResponseSchema>;
 
-export const ExecutionRunStopResponseSchema = lazyZodSchema(() => z.looseObject({ ok: z.literal(true) }));
+export const ExecutionRunStopResponseSchema = lazyZodSchema(() => z.looseObject({
+  ok: z.literal(true),
+  status: z.optional(ExecutionRunTerminalStatusSchema),
+  outcome: z.optional(z.literal('already_finished')),
+}));
 export type ExecutionRunStopResponse = z.infer<typeof ExecutionRunStopResponseSchema>;
 
 // Keep the schema-owner imports explicit: these aliases are the public contract types

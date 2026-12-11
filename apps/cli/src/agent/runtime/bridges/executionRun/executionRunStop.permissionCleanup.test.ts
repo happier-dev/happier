@@ -79,8 +79,8 @@ describe('stopExecutionRun permission cleanup', () => {
       exit.reject(new Error('Native exit observation unavailable'));
       await expect(original).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_stop_unavailable' });
       await expect(concurrent).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_stop_unavailable' });
-      await expect(stop()).resolves.toEqual({ ok: true, status: 'cancelled' });
-      await expect(stop()).resolves.toEqual({ ok: true, status: 'cancelled' });
+      await expect(stop()).resolves.toEqual({ ok: true, status: 'cancelled', outcome: 'already_finished' });
+      await expect(stop()).resolves.toEqual({ ok: true, status: 'cancelled', outcome: 'already_finished' });
       expect(stopOwnedProcesses).toHaveBeenCalledTimes(2);
     } finally {
       await voiceAgentManager.dispose();
@@ -110,8 +110,8 @@ describe('stopExecutionRun permission cleanup', () => {
       runs.set(runId, { ...run, status: 'succeeded', finishedAtMs: 2 });
       controllers.delete(runId);
       barrier.resolve();
-      await expect(stopping).resolves.toEqual({ ok: true, status: 'succeeded' });
-      await expect(stop()).resolves.toEqual({ ok: true, status: 'succeeded' });
+      await expect(stopping).resolves.toEqual({ ok: true, status: 'succeeded', outcome: 'already_finished' });
+      await expect(stop()).resolves.toEqual({ ok: true, status: 'succeeded', outcome: 'already_finished' });
       expect(finishRun).not.toHaveBeenCalled();
     } finally {
       await voiceAgentManager.dispose();

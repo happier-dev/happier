@@ -9,7 +9,7 @@ import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureRequestSchema
 import { ExecutionRunCancelTurnRequestSchema } from '@happier-dev/protocol/execution/runs/cancelTurn';
 import { ExecutionRunGetRequestSchema, ExecutionRunListRequestSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails, ExecutionRunTransportErrorCodeSchema, type ExecutionRunStartFailureDetailsV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunStartAdmissionRequestSchema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
-import { canUseLocalRuntimeReviewAccount, projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { canUseLocalRuntimeReviewAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createPullRequestComparisonPageReader } from '@/scm/comparisons/readPullRequestComparisonPage';
@@ -1028,12 +1028,24 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const parsed = ExecutionRunGetRequestSchema.parse(request);
       const run = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true });
       if (!run) return executionRunNotFound();
-      const caller = actionOptions?.runtimeAccountContext;
       if (run.intent === 'side_question' || request.sideQuestion === true) {
-        if (run.intent !== 'side_question' || !isSideQuestionAsker(run.requesterWorkAttributionV1?.accountId,
-          caller && { ...caller, requesterWorkAttributionV1: projectRpcRequesterWorkAttribution(caller, params.context.serverId) },
-          'execution.run.stop')) {
+        const caller: RpcActionExecutorContext | undefined = actionOptions?.runtimeAccountContext;
+        const askerAccountId = run.requesterWorkAttributionV1?.accountId;
+        const attribution = projectRpcRequesterWorkAttribution(caller, params.context.serverId);
+        const { rpcSessionAuthorization: ownerReceipt, ...callerWithoutReceipt } = caller ?? {};
+        // The generic Session Stop RPC authenticates the Session's own Account
+        // without the signed Side Question Action's requester context.
+        const genericOwnerStop = ownerReceipt?.kind === 'session.write' && ownerReceipt.authority === 'sessionOwner'
+          && ownerReceipt.sessionId === sessionId && params.context.sessionId === sessionId
+          && caller?.surface === 'rpc' && (!caller.actionCaller || caller.actionCaller.kind === 'host')
+          && !caller.machineAdmission && !carriesNonLocalRequesterAuthority(callerWithoutReceipt);
+        const callerAccountId = attribution?.accountId ?? (genericOwnerStop ? params.context.runtimeAccountId : undefined);
+        if (run.intent !== 'side_question' || !askerAccountId || callerAccountId !== askerAccountId) {
           return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Only the person who asked can stop this side question' };
+        }
+        if (!(genericOwnerStop && run.status !== 'running') && !isSideQuestionAsker(askerAccountId,
+          caller && { ...caller, requesterWorkAttributionV1: attribution }, 'execution.run.stop')) {
+          return { ok: false, errorCode: 'present_user_required', error: 'A person must confirm stopping this side question' };
         }
       }
       const stopped = await params.manager.stop(parsed.runId, run);
@@ -1044,7 +1056,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           errorCode: stopped.errorCode ?? 'execution_run_failed',
         };
       }
-      return { ok: true, status: stopped.status };
+      return { ok: true, status: stopped.status, ...(stopped.outcome ? { outcome: stopped.outcome } : {}) };
     },
     executionRunAction: async (sessionId, request, opts) => {
       const disabled = ensureEnabled();

@@ -1,4 +1,5 @@
 import type { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
+import type { ExecutionRunStopResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { FinishExecutionRun } from './executionRunFinishRun';
@@ -6,19 +7,18 @@ import { isExecutionRunControllerCurrent, requestExecutionRunOwnedProcessStop, s
 import { readExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurn, projectExecutionRunInputTurns } from './runOccurrenceWitness';
 
-type ExecutionRunStopResult = {
+type ExecutionRunStopResult = Pick<ExecutionRunStopResponse, 'status' | 'outcome'> & {
   ok: boolean;
-  status?: Exclude<ExecutionRunState['status'], 'running'>;
   errorCode?: string;
   error?: string;
 };
 
-function readStoppedRunResult(run: ExecutionRunState | undefined): ExecutionRunStopResult {
+function readStoppedRunResult(run: ExecutionRunState | undefined, outcome?: ExecutionRunStopResponse['outcome']): ExecutionRunStopResult {
   if (!run) return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
   if (run.status === 'running') {
     return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Run changed during Stop' };
   }
-  return { ok: true, status: run.status };
+  return { ok: true, status: run.status, ...(outcome ? { outcome } : {}) };
 }
 
 async function verifyStoppedRunProcesses(result: ExecutionRunStopResult, attempt?: Promise<void>): Promise<ExecutionRunStopResult> {
@@ -47,7 +47,7 @@ export async function stopExecutionRun(args: Readonly<{
     ? requestExecutionRunOwnedProcessStop({ runId: args.runId, controller, controllers: args.controllers })
     : undefined;
   if (!run) return readStoppedRunResult(run);
-  if (run.status !== 'running') return await verifyStoppedRunProcesses(readStoppedRunResult(run), stopOwnedProcesses(ctrl));
+  if (run.status !== 'running') return await verifyStoppedRunProcesses(readStoppedRunResult(run, 'already_finished'), stopOwnedProcesses(ctrl));
   if (ctrl) {
     if (ctrl.kind === 'backend' && ctrl.hostWorkPending && !ctrl.turnInFlight && ctrl.lastInputTurn?.state === 'completed') {
       // Completed input publication still owns the transcript until the existing
@@ -55,7 +55,7 @@ export async function stopExecutionRun(args: Readonly<{
       await readExecutionRunControllerHostBarrier(ctrl)?.catch(() => undefined);
       if (!isExecutionRunControllerCurrent({ runId: args.runId, controller: ctrl, controllers: args.controllers })) {
         const current = args.controllers.get(args.runId);
-        return await verifyStoppedRunProcesses(readStoppedRunResult(args.runs.get(args.runId)),
+        return await verifyStoppedRunProcesses(readStoppedRunResult(args.runs.get(args.runId), 'already_finished'),
           current === ctrl ? stopOwnedProcesses(ctrl) : undefined);
       }
     }

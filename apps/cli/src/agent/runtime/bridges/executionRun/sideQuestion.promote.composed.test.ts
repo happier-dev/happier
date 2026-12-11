@@ -6,6 +6,7 @@ import { SIDE_QUESTION_TRANSCRIPT_META_KEY } from '@happier-dev/protocol/executi
 import { SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
@@ -27,7 +28,8 @@ it('lets only the authenticated person who asked stop a running side question', 
     expect(native.inputs).toHaveLength(1);
     const executor = createExecutionRunRpcActionExecutor({
       manager: bridge, policy: resolveExecutionRunPolicy(), isExecutionRunsEnabled: () => true,
-      context: { sessionId, cwd: fixture.directory, serverId: requester.serverId },
+      context: { sessionId, cwd: fixture.directory, serverId: requester.serverId,
+        runtimeAccountId: fixture.requesterWorkAttributionV1.accountId },
     });
     const input = { sessionId, runId: run.runId, sideQuestion: true };
     const target = { kind: 'machine', machineId: requester.machineId } as const;
@@ -47,11 +49,50 @@ it('lets only the authenticated person who asked stop a running side question', 
       });
     };
     expect(await stop('other-member', 'ui')).toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
-    expect(await stop(requester.accountId, 'mcp')).toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
+    expect(await stop(requester.accountId, 'mcp')).toMatchObject({ ok: false, errorCode: 'present_user_required' });
     expect(bridge.getPublic(run.runId)).toMatchObject({ status: 'running' });
     expect(await stop(requester.accountId, 'ui')).toMatchObject({ ok: true });
     await bridge.waitForTerminal(run.runId);
     expect(bridge.getPublic(run.runId)).toMatchObject({ status: 'cancelled' });
+    const owner = buildActionExecutorContextForRpc({ defaultSessionId: sessionId, serverId: requester.serverId,
+      rpcSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } });
+    expect(await executor.execute('execution.run.stop', { sessionId, runId: run.runId }, owner))
+      .toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
+    expect(await stop(requester.accountId, 'ui')).toMatchObject({ ok: true,
+      result: { ok: true, status: 'cancelled', outcome: 'already_finished' } });
+  } });
+});
+
+it.each(['running', 'succeeded'] as const)('reports the asker’s %s Side Question stop through the generic Session RPC', async status => {
+  await withAdmittedSessionRun({ directOwner: true, resume: true, run: async fixture => {
+    const bridge = fixture.bridge!;
+    const native = createNativeSessionBoundary();
+    fixture.nativeOpen.mockImplementation(native.open);
+    const { sessionId } = fixture.session;
+    const requester = fixture.requesterWorkAttributionV1;
+    const { runId } = await fixture.start({
+      intent: 'side_question', instructions: 'Why?', retentionPolicy: 'resumable', ioMode: 'streaming',
+      requesterWorkAttributionV1: requester, launchOrigin: { kind: 'session', sessionId },
+    });
+    await Promise.race([native.waitForInputs(1), bridge.waitForTerminal(runId)]);
+    expect(native.inputs).toHaveLength(1);
+    if (status === 'succeeded') {
+      native.complete('Here is why.');
+      await bridge.waitForTerminal(runId);
+    }
+    expect(bridge.getPublic(runId)?.status).toBe(status);
+    const executor = createExecutionRunRpcActionExecutor({
+      manager: bridge, policy: resolveExecutionRunPolicy(), isExecutionRunsEnabled: () => true,
+      context: { sessionId, cwd: fixture.directory, serverId: requester.serverId, runtimeAccountId: requester.accountId },
+    });
+    const input = { sessionId, runId };
+    const caller = buildActionExecutorContextForRpc({ defaultSessionId: sessionId, serverId: requester.serverId,
+      rpcSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } });
+    const stopped = await executor.execute('execution.run.stop', input, caller);
+    expect(stopped, JSON.stringify(stopped)).toMatchObject(status === 'succeeded'
+      ? { ok: true, result: { ok: true, status, outcome: 'already_finished' } }
+      : { ok: false, errorCode: 'present_user_required' });
+    expect(bridge.getPublic(runId)?.status).toBe(status);
   } });
 });
 

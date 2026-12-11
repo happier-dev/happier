@@ -207,7 +207,7 @@ describe('detached Run Stop through the UI Action and registered Machine RPC', (
         if (!stopped.ok) throw new Error(stopped.errorCode);
         expect(ExecutionRunStopResponseSchema.parse(stopped.result)).toEqual({ ok: true, status: 'cancelled' });
         expect(await executor.execute('execution.run.stop', { sessionId: null, runId: run.runId }, context))
-            .toEqual(stopped);
+            .toEqual({ ok: true, result: { ok: true, status: 'cancelled', outcome: 'already_finished' } });
         const observed = await get();
         expect(observed).toMatchObject({ ok: true, result: { run: { status: 'cancelled' } } });
         if (!observed.ok) throw new Error(observed.errorCode);
