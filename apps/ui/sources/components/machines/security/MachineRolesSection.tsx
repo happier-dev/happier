@@ -8,7 +8,38 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { useMachineRolesEditor } from './useMachineRolesEditor';
 
-function isCoreRoleId(id: string): id is CoreMachineRoleIdV1 { return CoreMachineRoleIdV1Schema.safeParse(id).success; }
+const CORE_MACHINE_ROLE_IDS: ReadonlySet<string> = new Set(CoreMachineRoleIdV1Schema.options);
+
+function isCoreRoleId(id: string): id is CoreMachineRoleIdV1 {
+    return CORE_MACHINE_ROLE_IDS.has(id);
+}
+
+/** Single-pass O(R) grouping of switchable machine roles and their attached plugin parts (`partOf`). */
+export function groupMachineRolesForSection<
+    TRole extends Readonly<{ id: string; title: string; partOf?: string }>,
+>(roles: readonly TRole[]): Readonly<{
+    switchable: readonly TRole[];
+    partsByRoleId: ReadonlyMap<string, readonly string[]>;
+}> {
+    const switchable: TRole[] = [];
+    const partsByRoleId = new Map<string, string[]>();
+    for (let i = 0; i < roles.length; i += 1) {
+        const role = roles[i]!;
+        if (role.partOf === undefined) {
+            switchable.push(role);
+        } else {
+            let parts = partsByRoleId.get(role.partOf);
+            if (parts === undefined) {
+                parts = [];
+                partsByRoleId.set(role.partOf, parts);
+            }
+            parts.push(role.title);
+        }
+    }
+    return { switchable, partsByRoleId };
+}
+
+const EMPTY_PART_TITLES: readonly string[] = Object.freeze([]);
 
 /**
  * Machine → Security → Roles (OWNER-RULINGS 2026-11-12): what this Machine runs, one switch per role. The state is
@@ -24,9 +55,13 @@ export const MachineRolesSection = React.memo(function MachineRolesSection(props
 }>) {
     const { machine, serverId, machineName, online } = props;
     const { list, shownActive, readOnlyReason, busy, setRole } = useMachineRolesEditor({ scope: serverId, machine, machineName, online });
+    const grouped = React.useMemo(
+        () => (list.status === 'ready' ? groupMachineRolesForSection(list.roles) : null),
+        [list],
+    );
 
-    if (list.status !== 'ready') return null;
-    const switchable = list.roles.filter(role => role.partOf === undefined);
+    if (list.status !== 'ready' || grouped === null) return null;
+    const { switchable, partsByRoleId } = grouped;
     return (
         <ItemGroup testID="machine-roles-section" title={t('machineDetailPage.roles.title')}
             description={readOnlyReason ?? t('machineDetailPage.roles.description', { machine: machineName })}>
@@ -37,7 +72,7 @@ export const MachineRolesSection = React.memo(function MachineRolesSection(props
                     description: t(`machineDetailPage.roles.${role.id}.description`),
                 } : { title: role.title, description: role.description };
                 // Plugin parts (`partOf`) follow this switch; name them so the owner knows what it turns off.
-                const parts = list.roles.filter(part => part.partOf === role.id).map(part => part.title);
+                const parts = partsByRoleId.get(role.id) ?? EMPTY_PART_TITLES;
                 const subtitle = [copy.description,
                     ...(parts.length > 0 ? [t('machineDetailPage.roles.pluginParts', { parts: parts.join(', ') })] : []),
                     ...(role.id === 'sessions' && !on ? [t('machineDetailPage.roles.sessionsOffNote')] : [])].join(' ');

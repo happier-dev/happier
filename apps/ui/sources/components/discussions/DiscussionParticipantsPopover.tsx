@@ -112,6 +112,46 @@ export type DiscussionRosterFacts = Readonly<{
 }>;
 
 /** The faces of who is in this Discussion (lab T2-A header): people first, then each agent's mark. */
+/** Deduplicate account ids in O(G) while keeping the viewer last, as in the roster. */
+export function orderDiscussionRosterPeopleAccountIds(
+  accountIds: readonly string[],
+  viewerAccountId: string,
+): string[] {
+  const others: string[] = [];
+  let viewerCount = 0;
+  for (let i = 0; i < accountIds.length; i += 1) {
+    const id = accountIds[i]!;
+    if (id === viewerAccountId) viewerCount += 1;
+    else others.push(id);
+  }
+  for (let i = 0; i < viewerCount; i += 1) others.push(viewerAccountId);
+  return others;
+}
+
+export function collectDiscussionRosterPeopleAccountIds(
+  ownerAccountId: string,
+  grants: readonly Readonly<{ principal: Readonly<{ kind: string; accountId?: string }> }>[] | undefined,
+  viewerAccountId: string,
+): string[] {
+  const seen = new Set<string>([ownerAccountId]);
+  const others: string[] = [];
+  let hasViewer = ownerAccountId === viewerAccountId;
+  if (!hasViewer) others.push(ownerAccountId);
+  if (grants) {
+    for (let i = 0; i < grants.length; i += 1) {
+      const principal = grants[i]!.principal;
+      if (principal.kind !== 'account' || typeof principal.accountId !== 'string') continue;
+      const accountId = principal.accountId;
+      if (seen.has(accountId)) continue;
+      seen.add(accountId);
+      if (accountId === viewerAccountId) hasViewer = true;
+      else others.push(accountId);
+    }
+  }
+  if (hasViewer) others.push(viewerAccountId);
+  return others;
+}
+
 const ROSTER_FACE_PX = 20;
 const ROSTER_FACE_LIMIT = 6;
 export const DiscussionRosterFaces = React.memo(function DiscussionRosterFaces(
@@ -130,12 +170,9 @@ export const DiscussionRosterFaces = React.memo(function DiscussionRosterFaces(
   const { roster, members } = props;
   const isSessionVisible = useSessionRecordingVisibility();
   const entries = React.useMemo(() => {
-    const people = roster ? [roster.ownerAccountId] : [...members!.accountIds];
-    for (const grant of roster?.grants ?? []) {
-      if (grant.principal.kind === 'account' && !people.includes(grant.principal.accountId)) people.push(grant.principal.accountId);
-    }
-    // The viewer sits last, as in the roster: the others are who you came to see.
-    const ordered = [...people.filter((id) => id !== props.viewerAccountId), ...people.filter((id) => id === props.viewerAccountId)];
+    const ordered = roster
+      ? collectDiscussionRosterPeopleAccountIds(roster.ownerAccountId, roster.grants, props.viewerAccountId)
+      : orderDiscussionRosterPeopleAccountIds(members!.accountIds, props.viewerAccountId);
     const faces: AvatarStackEntry[] = ordered.map((accountId) => {
       const avatar = resolveAccountActorAvatar({ serverId: props.serverId, accountId }, props.accountActors.get(accountId),
         { serverId: props.serverId, accountId: props.viewerAccountId });
@@ -598,6 +635,12 @@ function useDiscussionRosterAgentSections(
   const afterAccess = React.useMemo<readonly SelectionListSectionDescriptor[]>(() => {
     const agents: SelectionListOption[] = [];
     const started: SelectionListOption[] = [];
+    const modelViewBySlotId = modelViews && modelViews.length > 0
+      ? new Map(modelViews.map((row) => [row.participantSlotId, row]))
+      : null;
+    const machineById = machines.length > 0
+      ? new Map(machines.map((entry) => [entry.id, entry]))
+      : null;
     roster.participants.forEach((participant, index) => {
       const testID = `discussion-agent-participant-${index}`;
       const sessionId = agentSessions[index]?.sessionId || null;
@@ -605,13 +648,13 @@ function useDiscussionRosterAgentSections(
       const policy = answerPolicyLabel(participant.answerPolicy);
       if (participant.participant.kind === 'model' && 'launch' in participant) {
         const slotId = participant.participant.participantSlotId;
-        const view = modelViews?.find((row) => row.participantSlotId === slotId) ?? null;
+        const view = modelViewBySlotId?.get(slotId) ?? null;
         const machineId = participant.launch.executionTarget.machineId;
         // Said inside a sentence: a machine still loading reads "this machine", never "Loading…".
         const shownMachine = view?.display.machineLabel;
         const machine = shownMachine && shownMachine !== t('common.loading')
           ? shownMachine
-          : getMachineSentenceName(machines.find((entry) => entry.id === machineId) ?? { id: machineId, absence: 'unlisted' });
+          : getMachineSentenceName(machineById?.get(machineId) ?? { id: machineId, absence: 'unlisted' });
         // A model left at its agent's own settings is named by its agent (lab T2-S names the model).
         const namedModel = view !== null && view.display.modelLabel !== t('agentInput.model.useCliSettings');
         const name = namedModel ? view?.display.modelLabel : view?.display.agentLabel;

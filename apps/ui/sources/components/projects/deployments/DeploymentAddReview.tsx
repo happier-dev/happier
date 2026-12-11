@@ -48,6 +48,44 @@ type Preflight = (
       repositoryChange?: DeploymentTemplateInstantiationReviewV1['repositoryChange'] }>
   | Readonly<{ status: 'failed'; refusal: AddRefusal }>) & Readonly<{ connectToServices?: readonly string[] }>;
 
+export type DeploymentReviewFileDiff = Readonly<{
+  path: string;
+  oldText: string;
+  newText: string;
+}>;
+
+/** Index current and proposed files once in O(F) rather than scanning both arrays per path. */
+export function buildDeploymentReviewFileDiffs(
+  currentFiles: readonly Readonly<{ path: string; content: string }>[],
+  proposedFiles: readonly Readonly<{ path: string; content: string }>[],
+): readonly DeploymentReviewFileDiff[] {
+  if (currentFiles.length === 0 && proposedFiles.length === 0) return [];
+  const currentByPath = new Map<string, string>();
+  const orderedPaths: string[] = [];
+  for (let i = 0; i < currentFiles.length; i += 1) {
+    const file = currentFiles[i]!;
+    if (!currentByPath.has(file.path)) {
+      currentByPath.set(file.path, file.content);
+      orderedPaths.push(file.path);
+    }
+  }
+  const proposedByPath = new Map<string, string>();
+  for (let i = 0; i < proposedFiles.length; i += 1) {
+    const file = proposedFiles[i]!;
+    if (!proposedByPath.has(file.path)) {
+      proposedByPath.set(file.path, file.content);
+      if (!currentByPath.has(file.path)) orderedPaths.push(file.path);
+    }
+  }
+  return orderedPaths.map((path) => ({
+    path,
+    oldText: currentByPath.get(path) ?? '',
+    newText: proposedByPath.get(path) ?? '',
+  }));
+}
+
+const EMPTY_DEPLOYMENT_FILES: readonly Readonly<{ path: string; content: string }>[] = Object.freeze([]);
+
 export function DeploymentAddReview(props: Readonly<{
   item: RegistryCatalogItemSummary;
   detail: Detail;
@@ -132,9 +170,20 @@ export function DeploymentAddReview(props: Readonly<{
     });
   };
   const title = props.item.title;
-  const currentFiles = props.detail.content?.definition.kind === 'stored' ? props.detail.content.definition.publicFiles ?? [] : [];
-  const proposedFiles = preflight.status === 'ready' ? preflight.publicFiles ?? [] : [];
-  const filePaths = [...new Set([...currentFiles.map(file => file.path), ...proposedFiles.map(file => file.path)])];
+  const currentFiles = props.detail.content?.definition.kind === 'stored'
+    ? props.detail.content.definition.publicFiles ?? EMPTY_DEPLOYMENT_FILES
+    : EMPTY_DEPLOYMENT_FILES;
+  const proposedFiles = preflight.status === 'ready'
+    ? preflight.publicFiles ?? EMPTY_DEPLOYMENT_FILES
+    : EMPTY_DEPLOYMENT_FILES;
+  const fileDiffs = React.useMemo(
+    () => buildDeploymentReviewFileDiffs(currentFiles, proposedFiles),
+    [currentFiles, proposedFiles],
+  );
+  const existingVariableNames = React.useMemo(
+    () => (props.detail.content?.bindings ?? []).flatMap(binding => binding.purpose === 'variable' ? [binding.name] : []),
+    [props.detail.content?.bindings],
+  );
   // A lost confirmation means the Add may have landed: pressing it again would race the change it just made.
   const outcomeUnknown = press.outcome?.kind === 'refused' && press.outcome.code === 'outcome_unknown';
   const onDonePress = useEventCallback(() => {
@@ -214,7 +263,7 @@ export function DeploymentAddReview(props: Readonly<{
             {read.kind === 'ready' && !props.update ? <>
               <DeploymentTemplateChoices template={read.app} lifetime={props.lifetime} value={choices} onChange={setChoices}
                 services={preflight.connectToServices ?? []} domainChoices={domainChoices} testID="project-deployments.add.choices"
-                existingVariableNames={(props.detail.content?.bindings ?? []).flatMap(binding => binding.purpose === 'variable' ? [binding.name] : [])} />
+                existingVariableNames={existingVariableNames} />
               {!choicesChanged && preflight.status === 'failed' ? <RoundButton testID="project-deployments.add.reviewChoices"
                 size="small" display="secondary" title={t('capabilities.store.appPage.review')} disabled={press.running}
                 onPress={reviewChoices} /> : null}
@@ -226,9 +275,9 @@ export function DeploymentAddReview(props: Readonly<{
             {props.update && preflight.status === 'ready' && preflight.document && props.detail.content?.definition.kind === 'stored' ? <>
               <DiffViewer mode="text" oldText={props.detail.content.definition.document} newText={preflight.document}
                 filePath="compose.yaml" testID="project-deployments.template.diff" />
-              {filePaths.map(path => <DiffViewer key={path} mode="text" filePath={path}
-                oldText={currentFiles.find(file => file.path === path)?.content ?? ''}
-                newText={proposedFiles.find(file => file.path === path)?.content ?? ''} />)}
+              {fileDiffs.map(({ path, oldText, newText }) => <DiffViewer key={path} mode="text" filePath={path}
+                oldText={oldText}
+                newText={newText} />)}
             </> : null}
             {read.kind === 'loading' ? <SurfaceStateCard testID="project-deployments.add.itemLoading" size="line" kind="loading"
               title={t('common.loading')} /> : null}

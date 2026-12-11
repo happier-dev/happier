@@ -25,6 +25,9 @@ import {
     useTranscriptSessionCommon,
 } from '@/components/sessions/transcript/transcriptSessionCommon';
 
+const EMPTY_ROLLBACK_RANGES: readonly SessionRollbackRangeV1[] = Object.freeze([]);
+const RETURN_NULL_MESSAGE = (): Message | null => null;
+
 type TranscriptItemOriginLookup = (messageId: string) => {
     sessionId: string;
     isReadOnlyContext: boolean;
@@ -56,18 +59,25 @@ const TurnMessageRow = React.memo(function TurnMessageRow(props: {
     const sessionMessage = useTranscriptMessage(props.messageId, effectiveSessionId);
     const providedMessage = typeof props.getMessageById === 'function' ? props.getMessageById(props.messageId) : null;
     const message = providedMessage ?? sessionMessage;
-    if (!message) return null;
-
     const resolveThinkingExpanded =
         typeof props.resolveThinkingExpanded === 'function' ? props.resolveThinkingExpanded : null;
     const setThinkingExpanded =
         typeof props.setThinkingExpanded === 'function' ? props.setThinkingExpanded : null;
+    const resolvedMessageId = message?.id ?? props.messageId;
+    const handleThinkingExpandedChange = React.useCallback(
+        (next: boolean) => {
+            setThinkingExpanded?.(resolvedMessageId, next);
+        },
+        [resolvedMessageId, setThinkingExpanded],
+    );
+    if (!message) return null;
+
     const controlledThinking =
         message.kind === 'agent-text' &&
         message.isThinking === true &&
         resolveThinkingExpanded != null &&
         setThinkingExpanded != null;
-    const rollbackRanges = props.rollbackRanges ?? [];
+    const rollbackRanges = props.rollbackRanges ?? EMPTY_ROLLBACK_RANGES;
     const historical = isMessageRolledBack({ message, rollbackRanges });
     const canUseParentCommon = effectiveSessionId === props.sessionId && hasTranscriptSessionCommonProps(props);
     const messageView = canUseParentCommon ? (
@@ -82,7 +92,7 @@ const TurnMessageRow = React.memo(function TurnMessageRow(props: {
             approvalRequests={props.approvalRequests}
             activeThinkingMessageId={props.activeThinkingMessageId}
             thinkingExpanded={controlledThinking ? resolveThinkingExpanded(message.id) : undefined}
-            onThinkingExpandedChange={controlledThinking ? (next) => setThinkingExpanded(message.id, next) : undefined}
+            onThinkingExpandedChange={controlledThinking ? handleThinkingExpandedChange : undefined}
             interaction={effectiveInteraction}
             historical={historical}
             rollbackAction={props.resolveRollbackAction?.(message.id) ?? null}
@@ -106,7 +116,7 @@ const TurnMessageRow = React.memo(function TurnMessageRow(props: {
             approvalRequests={props.approvalRequests}
             activeThinkingMessageId={props.activeThinkingMessageId}
             thinkingExpanded={controlledThinking ? resolveThinkingExpanded(message.id) : undefined}
-            onThinkingExpandedChange={controlledThinking ? (next) => setThinkingExpanded(message.id, next) : undefined}
+            onThinkingExpandedChange={controlledThinking ? handleThinkingExpandedChange : undefined}
             interaction={effectiveInteraction}
             historical={historical}
             rollbackAction={props.resolveRollbackAction?.(message.id) ?? null}
@@ -176,17 +186,22 @@ export const TurnViewWithSessionCommon = React.memo((props: TurnViewProps & Tran
     const { theme, rt } = useUnistyles();
     const rhythmLayout = resolveTranscriptRhythmLayout(rt.breakpoint);
     const toolRowsAreRuns = props.toolChromeCommon.toolViewTimelineChromeMode === 'activity_feed';
-    const runRowTrailingGaps = buildTranscriptRunRowTrailingGaps({
-        items: props.turn.content.map((content) => content.kind === 'message'
-            ? { id: content.messageId, kind: 'message', messageId: content.messageId }
-            : { id: content.id, kind: content.kind }),
-        orientation: 'standard',
-        getMessageById: props.getMessageById ?? (() => null),
-        toolRowsAreRuns,
-        isThinkingFolded: createThinkingFoldedPredicate(props.messageDisplayCommon.sessionThinkingDisplayMode, props.resolveThinkingExpanded),
-        layout: rhythmLayout,
-        space: theme.space,
-    });
+    const getMessageById = props.getMessageById ?? RETURN_NULL_MESSAGE;
+    const sessionThinkingDisplayMode = props.messageDisplayCommon.sessionThinkingDisplayMode;
+    const runRowTrailingGaps = React.useMemo(
+        () => buildTranscriptRunRowTrailingGaps({
+            items: props.turn.content.map((content) => content.kind === 'message'
+                ? { id: content.messageId, kind: 'message' as const, messageId: content.messageId }
+                : { id: content.id, kind: content.kind }),
+            orientation: 'standard',
+            getMessageById,
+            toolRowsAreRuns,
+            isThinkingFolded: createThinkingFoldedPredicate(sessionThinkingDisplayMode, props.resolveThinkingExpanded),
+            layout: rhythmLayout,
+            space: theme.space,
+        }),
+        [getMessageById, props.resolveThinkingExpanded, props.turn.content, rhythmLayout, sessionThinkingDisplayMode, theme.space, toolRowsAreRuns],
+    );
     return (
         <View testID="transcript-turn" style={styles.container}>
             {props.turn.userMessageId ? (

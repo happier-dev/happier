@@ -87,30 +87,112 @@ const ATTENTION_LABELS = {
 } satisfies Record<SurfaceFilterSelectionV1['attention'][number], readonly [string, string]>;
 const ATTENTION_COPY = TRIAGE_ATTENTION_FILTER_VALUES_V1.map(value => [value, ...ATTENTION_LABELS[value]] as const);
 
+type ConfiguredSourceSummaryV1 = TriageListWindowSnapshotV1['configuredSources'][number];
+
+type ConfiguredSourceIndexV1 = Readonly<{
+  byInstanceKey: ReadonlyMap<string, ConfiguredSourceSummaryV1>;
+  instanceIdsByLabel: ReadonlyMap<string, ReadonlySet<string>>;
+  displayLabelsBySourceKey: ReadonlyMap<string, ReadonlySet<string>>;
+}>;
+
+type ActiveFilterIndexV1 = Readonly<{
+  sources: ReadonlySet<string>;
+  types: ReadonlySet<string>;
+  scopes: ReadonlySet<string>;
+  labels: ReadonlySet<string>;
+  states: ReadonlySet<string>;
+  attention: ReadonlySet<string>;
+}>;
+
+function sourceIdentityKey(source: PluginContributionIdentity): string {
+  return `${source.pluginId.length}:${source.pluginId}:${source.localId}`;
+}
+
+function configuredInstanceKey(source: PluginContributionIdentity, sourceInstanceId: string): string {
+  return `${source.pluginId.length}:${source.pluginId}:${source.localId.length}:${source.localId}:${sourceInstanceId}`;
+}
+
+function typeFilterKey(value: Readonly<{ source: PluginContributionIdentity; kindId: string }>): string {
+  return `${value.source.pluginId.length}:${value.source.pluginId}:${value.source.localId.length}:${value.source.localId}:${value.kindId}`;
+}
+
+function buildConfiguredSourceIndex(
+  configuredSources: TriageListWindowSnapshotV1['configuredSources'],
+): ConfiguredSourceIndexV1 {
+  const byInstanceKey = new Map<string, ConfiguredSourceSummaryV1>();
+  const instanceIdsByLabel = new Map<string, Set<string>>();
+  const displayLabelsBySourceKey = new Map<string, Set<string>>();
+  for (let i = 0; i < configuredSources.length; i += 1) {
+    const summary = configuredSources[i]!;
+    const instKey = configuredInstanceKey(summary.source, summary.sourceInstanceId);
+    if (!byInstanceKey.has(instKey)) byInstanceKey.set(instKey, summary);
+    const label = summary.displayLabel || `${summary.source.pluginId}/${summary.source.localId}`;
+    let instances = instanceIdsByLabel.get(label);
+    if (instances === undefined) {
+      instances = new Set<string>();
+      instanceIdsByLabel.set(label, instances);
+    }
+    instances.add(summary.sourceInstanceId);
+    if (summary.displayLabel !== undefined && summary.displayLabel.length > 0) {
+      const srcKey = sourceIdentityKey(summary.source);
+      let labels = displayLabelsBySourceKey.get(srcKey);
+      if (labels === undefined) {
+        labels = new Set<string>();
+        displayLabelsBySourceKey.set(srcKey, labels);
+      }
+      labels.add(summary.displayLabel);
+    }
+  }
+  return { byInstanceKey, instanceIdsByLabel, displayLabelsBySourceKey };
+}
+
+function buildActiveFilterIndex(filters: SurfaceFilterSelectionV1): ActiveFilterIndexV1 {
+  const sources = new Set<string>();
+  for (let i = 0; i < filters.sources.length; i += 1) {
+    sources.add(triageSourceFilterKeyV1(filters.sources[i]!));
+  }
+  const types = new Set<string>();
+  for (let i = 0; i < filters.types.length; i += 1) {
+    types.add(typeFilterKey(filters.types[i]!));
+  }
+  const scopes = new Set<string>();
+  for (let i = 0; i < filters.scopes.length; i += 1) {
+    scopes.add(triageScopeFilterKeyV1(filters.scopes[i]!));
+  }
+  const labels = new Set<string>();
+  const activeLabels = filters.labels;
+  if (activeLabels !== undefined) {
+    for (let i = 0; i < activeLabels.length; i += 1) labels.add(activeLabels[i]!);
+  }
+  const states = new Set<string>(filters.states);
+  const attention = new Set<string>(filters.attention);
+  return { sources, types, scopes, labels, states, attention };
+}
+
 /** Contribution-wide Type and retained older filters have no one connection label. */
 function sourceLabel(
   source: PluginContributionIdentity,
-  configuredSources: TriageListWindowSnapshotV1['configuredSources'],
+  sourceIndex: ConfiguredSourceIndexV1,
   readSourceName?: ReadSourceNameV1,
 ): string {
   const declaredName = readSourceName?.(source);
   if (declaredName) return declaredName;
-  const labels = new Set(configuredSources
-    .filter((summary) => sameSource(summary.source, source))
-    .map((summary) => summary.displayLabel)
-    .filter((label): label is string => label !== undefined && label.length > 0));
-  const only = labels.size === 1 ? [...labels][0] : undefined;
+  const labels = sourceIndex.displayLabelsBySourceKey.get(sourceIdentityKey(source));
+  const only = labels !== undefined && labels.size === 1 ? labels.values().next().value : undefined;
   return only ?? `${source.pluginId}/${source.localId}`;
 }
 
-function instanceLabel(value: CorpusSourceFilterValueV1, configuredSources: TriageListWindowSnapshotV1['configuredSources'],
-  readSourceName?: ReadSourceNameV1): string {
-  if (value.sourceInstanceId === undefined) return sourceLabel(value.source, configuredSources, readSourceName);
-  const summary = configuredSources.find((summary) => summary.sourceInstanceId === value.sourceInstanceId
-    && sameSource(summary.source, value.source));
+function instanceLabel(
+  value: CorpusSourceFilterValueV1,
+  sourceIndex: ConfiguredSourceIndexV1,
+  readSourceName?: ReadSourceNameV1,
+): string {
+  if (value.sourceInstanceId === undefined) return sourceLabel(value.source, sourceIndex, readSourceName);
+  const summary = sourceIndex.byInstanceKey.get(configuredInstanceKey(value.source, value.sourceInstanceId));
   const label = summary?.displayLabel || `${value.source.pluginId}/${value.source.localId}`;
-  const ambiguous = configuredSources.some((candidate) => candidate.sourceInstanceId !== value.sourceInstanceId
-    && (candidate.displayLabel || `${candidate.source.pluginId}/${candidate.source.localId}`) === label);
+  const matchingInstances = sourceIndex.instanceIdsByLabel.get(label);
+  const ambiguous = matchingInstances !== undefined
+    && (matchingInstances.size > 1 || (matchingInstances.size === 1 && !matchingInstances.has(value.sourceInstanceId)));
   return summary === undefined || ambiguous ? `${label} · ${value.sourceInstanceId}` : label;
 }
 
@@ -129,6 +211,8 @@ function selectedIn(
 function planSourceFacet(
   input: Readonly<{
     configuredSources: TriageListWindowSnapshotV1['configuredSources'];
+    sourceIndex: ConfiguredSourceIndexV1;
+    activeFilters: ActiveFilterIndexV1;
     readSourceName?: ReadSourceNameV1;
     filters: SurfaceFilterSelectionV1;
     inventory: TriageListViewInventoryV1;
@@ -143,7 +227,8 @@ function planSourceFacet(
     seenSourceKeys.add(key);
     sources.push({ value, key });
   };
-  for (const summary of input.configuredSources) {
+  for (let i = 0; i < input.configuredSources.length; i += 1) {
+    const summary = input.configuredSources[i]!;
     if (!input.inventory.includesSource(summary.source)) continue;
     addSource({ source: summary.source, sourceInstanceId: summary.sourceInstanceId });
   }
@@ -151,7 +236,7 @@ function planSourceFacet(
   // constraint is still applied, so removing the only control that clears it
   // would leave a filter with no visible cause (`settings/effectiveView.ts`
   // records the same degradation for a saved view).
-  for (const value of input.filters.sources) addSource(value);
+  for (let i = 0; i < input.filters.sources.length; i += 1) addSource(input.filters.sources[i]!);
   return Object.freeze({
     facet: 'sources',
     label: text('plugins.triage.surface.filters.source', 'Source'),
@@ -159,8 +244,8 @@ function planSourceFacet(
       const selection = { facet: 'sources', value } as const;
       return Object.freeze({
         key: `sources:${key}`,
-        label: instanceLabel(value, input.configuredSources, input.readSourceName),
-        selected: selectedIn(input.filters, selection),
+        label: instanceLabel(value, input.sourceIndex, input.readSourceName),
+        selected: input.activeFilters.sources.has(key),
         selection,
       });
     })),
@@ -170,6 +255,8 @@ function planSourceFacet(
 /** Configuration is available before rows; seen facts widen All without another directory read. */
 function planScopeFacet(input: Readonly<{
   configuredSources: TriageListWindowSnapshotV1['configuredSources'];
+  sourceIndex: ConfiguredSourceIndexV1;
+  activeFilters: ActiveFilterIndexV1;
   readSourceName?: ReadSourceNameV1;
   facetCensus?: TriageListFacetCensusV1;
   filters: SurfaceFilterSelectionV1;
@@ -200,15 +287,16 @@ function planScopeFacet(input: Readonly<{
       }
     }
   };
-  for (const summary of input.configuredSources) {
+  for (let i = 0; i < input.configuredSources.length; i += 1) {
+    const summary = input.configuredSources[i]!;
     if (!input.inventory.includesSource(summary.source)) continue;
     const projection = summary.scope?.projection;
     const base = { source: summary.source, sourceInstanceId: summary.sourceInstanceId };
     if (projection?.kind === 'failed') {
-      notices.push(`${instanceLabel(base, input.configuredSources)}: ${text('plugins.triage.surface.filters.scopesUnavailable',
+      notices.push(`${instanceLabel(base, input.sourceIndex)}: ${text('plugins.triage.surface.filters.scopesUnavailable',
         'Configured scopes could not be read. Refresh to try again.')}`);
     } else if (projection?.kind === 'page' && projection.status === 'partial') {
-      notices.push(`${instanceLabel(base, input.configuredSources)}: ${text('plugins.triage.surface.filters.scopesPartial',
+      notices.push(`${instanceLabel(base, input.sourceIndex)}: ${text('plugins.triage.surface.filters.scopesPartial',
         'Some configured scopes could not be read. Refresh to try again.')}`);
     }
     if (projection?.kind !== 'page') continue;
@@ -246,12 +334,13 @@ function planScopeFacet(input: Readonly<{
       seen,
       input.facetCensus?.scopeNames[seenKey]
         ?? (facetScopeKey === undefined ? undefined : input.facetCensus?.scopeNames[facetScopeKey])
-        ?? seen.unitId ?? seen.collisionScope ?? instanceLabel(seen, input.configuredSources),
+        ?? seen.unitId ?? seen.collisionScope ?? instanceLabel(seen, input.sourceIndex),
       seenKey,
     );
   }
-  for (const active of input.filters.scopes) {
-    add(active, active.unitId ?? active.collisionScope ?? instanceLabel(active, input.configuredSources));
+  for (let i = 0; i < input.filters.scopes.length; i += 1) {
+    const active = input.filters.scopes[i]!;
+    add(active, active.unitId ?? active.collisionScope ?? instanceLabel(active, input.sourceIndex));
   }
   let firstSourceKey: string | undefined;
   let qualify = false;
@@ -263,17 +352,22 @@ function planScopeFacet(input: Readonly<{
       break;
     }
   }
+  const options: TriageFilterOptionV1[] = [];
+  for (const [key, { value, label }] of values) {
+    const selection = { facet: 'scopes', value } as const;
+    const connection = instanceLabel(value, input.sourceIndex);
+    const qualifier = value.sourceInstanceId === undefined
+      ? sourceLabel(value.source, input.sourceIndex, input.readSourceName) : connection;
+    options.push(Object.freeze({
+      key: `scopes:${key}`,
+      label: qualify && label !== connection && label !== qualifier ? `${label} — ${qualifier}` : label,
+      selected: input.activeFilters.scopes.has(key),
+      selection,
+    }));
+  }
   return Object.freeze({ facet: 'scopes', label: text('plugins.triage.surface.filters.scope', 'Scope'),
     ...(notices.length === 0 ? {} : { notices: Object.freeze(notices) }),
-    options: Object.freeze([...values.entries()].map(([key, { value, label }]) => {
-      const selection = { facet: 'scopes', value } as const;
-      const connection = instanceLabel(value, input.configuredSources);
-      const qualifier = value.sourceInstanceId === undefined
-        ? sourceLabel(value.source, input.configuredSources, input.readSourceName) : connection;
-      return Object.freeze({ key: `scopes:${key}`,
-        label: qualify && label !== connection && label !== qualifier ? `${label} — ${qualifier}` : label,
-        selected: selectedIn(input.filters, selection), selection });
-    })),
+    options: Object.freeze(options),
   });
 }
 
@@ -299,39 +393,50 @@ function planCensusFacet<TFacet extends 'types' | 'scopes'>(
   readValueLabel: (value: SurfaceFilterSelectionV1[TFacet][number]) => string,
   input: Readonly<{
     configuredSources: TriageListWindowSnapshotV1['configuredSources'];
+    sourceIndex: ConfiguredSourceIndexV1;
+    activeFilters: ActiveFilterIndexV1;
     readSourceName?: ReadSourceNameV1;
     facetCensus?: TriageListFacetCensusV1;
     filters: SurfaceFilterSelectionV1;
   }>,
   text: TriageTextResolverV1,
 ): TriageFilterFacetPlanV1 {
-  const values: SurfaceFilterSelectionV1[TFacet][number][] = [
-    ...((input.facetCensus?.[facet] ?? []) as readonly SurfaceFilterSelectionV1[TFacet][number][]),
-  ];
-  for (const active of input.filters[facet] as readonly SurfaceFilterSelectionV1[TFacet][number][]) {
-    const selection = { facet, value: active } as TriageFilterFacetValueV1;
-    if (values.some((value) => sameTriageFilterValueV1(
-      { facet, value } as TriageFilterFacetValueV1,
-      selection,
-    ))) continue;
-    values.push(active);
+  const keyOf = (value: SurfaceFilterSelectionV1[TFacet][number]) =>
+    facet === 'types'
+      ? typeFilterKey(value as SurfaceFilterSelectionV1['types'][number])
+      : triageScopeFilterKeyV1(value as CorpusScopeFilterValueV1);
+  const activeSet = facet === 'types' ? input.activeFilters.types : input.activeFilters.scopes;
+  const censusValues = (input.facetCensus?.[facet] ?? []) as readonly SurfaceFilterSelectionV1[TFacet][number][];
+  const values: Array<Readonly<{ value: SurfaceFilterSelectionV1[TFacet][number]; key: string }>> = [];
+  const seenKeys = new Set<string>();
+  const distinctSources = new Set<string>();
+  for (let i = 0; i < censusValues.length; i += 1) {
+    const value = censusValues[i]!;
+    const key = keyOf(value);
+    seenKeys.add(key);
+    distinctSources.add(sourceIdentityKey(value.source));
+    values.push({ value, key });
   }
-  const sources: PluginContributionIdentity[] = [];
-  for (const value of values) {
-    if (sources.some((seen) => sameSource(seen, value.source))) continue;
-    sources.push(value.source);
+  const activeValues = input.filters[facet] as readonly SurfaceFilterSelectionV1[TFacet][number][];
+  for (let i = 0; i < activeValues.length; i += 1) {
+    const active = activeValues[i]!;
+    const key = keyOf(active);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    distinctSources.add(sourceIdentityKey(active.source));
+    values.push({ value: active, key });
   }
-  const qualify = sources.length > 1;
+  const qualify = distinctSources.size > 1;
   return Object.freeze({
     facet,
     label: text(facetLabelKey, facetLabelFallback),
-    options: Object.freeze(values.map((value) => {
+    options: Object.freeze(values.map(({ value, key }) => {
       // The key names the protocol identity; only the label is for reading.
       const label = readValueLabel(value);
       return Object.freeze({
         key: `${facet}:${JSON.stringify([value.source.pluginId, value.source.localId, readValueName(value)])}`,
-        label: qualify ? `${label} — ${sourceLabel(value.source, input.configuredSources, input.readSourceName)}` : label,
-        selected: selectedIn(input.filters, { facet, value } as TriageFilterFacetValueV1),
+        label: qualify ? `${label} — ${sourceLabel(value.source, input.sourceIndex, input.readSourceName)}` : label,
+        selected: activeSet.has(key),
         selection: { facet, value } as TriageFilterFacetValueV1,
       });
     })),
@@ -343,7 +448,7 @@ function planClosedFacet<TFacet extends 'states' | 'attention'>(
   facetLabelKey: string,
   facetLabelFallback: string,
   copy: readonly (readonly [SurfaceFilterSelectionV1[TFacet][number], string, string])[],
-  filters: SurfaceFilterSelectionV1,
+  activeSet: ReadonlySet<string>,
   text: TriageTextResolverV1,
 ): TriageFilterFacetPlanV1 {
   return Object.freeze({
@@ -354,7 +459,7 @@ function planClosedFacet<TFacet extends 'states' | 'attention'>(
       return Object.freeze({
         key: `${facet}:${value}`,
         label: text(key, fallback),
-        selected: selectedIn(filters, selection),
+        selected: activeSet.has(value),
         selection,
       });
     })),
@@ -382,18 +487,25 @@ function planReadyFacet(filters: SurfaceFilterSelectionV1, text: TriageTextResol
 
 /** Labels the window's census saw (`G8′`), then any selected label it no longer sees, so the constraint stays removable. */
 function planLabelFacet(
-  input: Readonly<{ facetCensus?: TriageListFacetCensusV1; filters: SurfaceFilterSelectionV1 }>,
+  input: Readonly<{ facetCensus?: TriageListFacetCensusV1; filters: SurfaceFilterSelectionV1; activeFilters: ActiveFilterIndexV1 }>,
   text: TriageTextResolverV1,
 ): TriageFilterFacetPlanV1 {
-  const labels = [...(input.facetCensus?.labels ?? [])];
-  for (const active of input.filters.labels ?? []) if (!labels.includes(active)) labels.push(active);
+  const censusLabels = input.facetCensus?.labels ?? [];
+  const labels: string[] = [...censusLabels];
+  const seenLabels = new Set<string>(censusLabels);
+  for (const active of input.activeFilters.labels) {
+    if (!seenLabels.has(active)) {
+      seenLabels.add(active);
+      labels.push(active);
+    }
+  }
   return Object.freeze({
     facet: 'labels',
     label: text('plugins.triage.surface.filters.label', 'Label'),
     options: Object.freeze(labels.map((value) => {
       const selection = { facet: 'labels', value } as const;
       return Object.freeze({ key: `labels:${JSON.stringify(value)}`, label: value,
-        selected: selectedIn(input.filters, selection), selection });
+        selected: input.activeFilters.labels.has(value), selection });
     })),
   });
 }
@@ -413,7 +525,9 @@ export function planTriageFilterFacetsV1(
   text: TriageTextResolverV1 = ENGLISH_TEXT,
 ): readonly TriageFilterFacetPlanV1[] {
   const inventory = input.inventory ?? TRIAGE_PR_VIEW_INVENTORY_V1;
-  const discovered = { ...input, inventory,
+  const sourceIndex = buildConfiguredSourceIndex(input.configuredSources);
+  const activeFilters = buildActiveFilterIndex(input.filters);
+  const discovered = { ...input, inventory, sourceIndex, activeFilters,
     ...(input.facetCensus === undefined ? {} : { facetCensus: { ...input.facetCensus,
       types: input.facetCensus.types.filter(inventory.includesKind),
       scopes: input.facetCensus.scopes.filter(scope => inventory.includesSource(scope.source)),
@@ -424,7 +538,7 @@ export function planTriageFilterFacetsV1(
   const ready = planReadyFacet(input.filters, text);
   return Object.freeze([
     ...(ready === null ? [] : [ready]),
-    planLabelFacet(input, text),
+    planLabelFacet({ facetCensus: input.facetCensus, filters: input.filters, activeFilters }, text),
     planSourceFacet(discovered, text),
     planCensusFacet(
       'types',
@@ -441,7 +555,7 @@ export function planTriageFilterFacetsV1(
       'plugins.triage.surface.filters.state',
       'State',
       STATE_COPY,
-      input.filters,
+      activeFilters.states,
       text,
     ),
     planClosedFacet(
@@ -449,7 +563,7 @@ export function planTriageFilterFacetsV1(
       'plugins.triage.surface.filters.attention',
       'Attention',
       ATTENTION_COPY,
-      input.filters,
+      activeFilters.attention,
       text,
     ),
   ]);

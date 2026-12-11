@@ -316,6 +316,77 @@ export function resolveWorkflowInvocationBlock(params: Readonly<{
     return resolveWorkflowInvocationBlockContext(params)?.block;
 }
 
+type CachedWorkflowBlockIndex = Readonly<{
+    blocks: ReadonlyMap<string, WorkflowBlock>;
+    sourceRefs: ReadonlyMap<string, string | null>;
+}>;
+
+type DefinitionBlockIndexCache = {
+    empty?: CachedWorkflowBlockIndex;
+    byFrozenChildren?: WeakMap<FrozenChildren, CachedWorkflowBlockIndex>;
+};
+
+const EMPTY_FROZEN_CHILDREN: FrozenChildren = Object.freeze({});
+const workflowBlockIndexCache = new WeakMap<WorkflowDefinitionV1, DefinitionBlockIndexCache>();
+
+function hasFrozenChildren(frozenChildren: FrozenChildren | undefined): frozenChildren is FrozenChildren {
+    if (!frozenChildren) return false;
+    for (const _key in frozenChildren) {
+        if (Object.prototype.hasOwnProperty.call(frozenChildren, _key)) return true;
+    }
+    return false;
+}
+
+function getWorkflowBlockIndex(
+    definition: WorkflowDefinitionV1,
+    frozenChildren: FrozenChildren | undefined,
+): CachedWorkflowBlockIndex {
+    let entry = workflowBlockIndexCache.get(definition);
+    if (entry === undefined) {
+        entry = {};
+        workflowBlockIndexCache.set(definition, entry);
+    }
+    if (!hasFrozenChildren(frozenChildren)) {
+        if (entry.empty === undefined) {
+            const blocks = new Map<string, WorkflowBlock>();
+            const sourceRefs = new Map<string, string | null>();
+            collectWorkflowBlocksById(
+                workflowDefinitionInvocationBlocksV1(definition),
+                blocks,
+                EMPTY_FROZEN_CHILDREN,
+                [],
+                [],
+                undefined,
+                undefined,
+                undefined,
+                sourceRefs,
+            );
+            entry.empty = { blocks, sourceRefs };
+        }
+        return entry.empty;
+    }
+    entry.byFrozenChildren ??= new WeakMap<FrozenChildren, CachedWorkflowBlockIndex>();
+    let cached = entry.byFrozenChildren.get(frozenChildren);
+    if (cached === undefined) {
+        const blocks = new Map<string, WorkflowBlock>();
+        const sourceRefs = new Map<string, string | null>();
+        collectWorkflowBlocksById(
+            workflowDefinitionInvocationBlocksV1(definition),
+            blocks,
+            frozenChildren,
+            [],
+            [],
+            undefined,
+            undefined,
+            undefined,
+            sourceRefs,
+        );
+        cached = { blocks, sourceRefs };
+        entry.byFrozenChildren.set(frozenChildren, cached);
+    }
+    return cached;
+}
+
 /** The frozen definition and its accepted source travel with the resolved block. */
 export function resolveWorkflowInvocationBlockContext(params: Readonly<{
     definition: WorkflowDefinitionV1;
@@ -323,10 +394,8 @@ export function resolveWorkflowInvocationBlockContext(params: Readonly<{
     sourceRef?: string | null;
     invocationPath: WorkflowInvocationPathV1;
 }>): Readonly<{ block: WorkflowBlock; definition: WorkflowDefinitionV1; sourceRef: string | null }> | undefined {
-    const blocks = new Map<string, WorkflowBlock>();
-    const sourceRefs = new Map<string, string | null>();
-    const frozenChildren = params.frozenChildren ?? {};
-    collectWorkflowBlocksById(workflowDefinitionInvocationBlocksV1(params.definition), blocks, frozenChildren, [], [], undefined, undefined, undefined, sourceRefs);
+    const frozenChildren = params.frozenChildren ?? EMPTY_FROZEN_CHILDREN;
+    const { blocks, sourceRefs } = getWorkflowBlockIndex(params.definition, params.frozenChildren);
     const nodeId = scopedBlockId(params.invocationPath.blockId, params.invocationPath.scope);
     const block = blocks.get(nodeId);
     if (block === undefined) return undefined;
@@ -350,8 +419,7 @@ export function projectUnconfirmedWorkflowWaitReview(params: Readonly<{
     const { definition, invocation, structure } = params;
     if (!definition || !invocation || invocation.lifecycle !== 'waiting_for_review'
         || structure?.invocationId !== invocation.id || !structure.nodeId || structure.isFrame) return null;
-    const blocks = new Map<string, WorkflowBlock>();
-    collectWorkflowBlocksById(workflowDefinitionInvocationBlocksV1(definition), blocks, params.frozenChildren ?? {});
+    const { blocks } = getWorkflowBlockIndex(definition, params.frozenChildren);
     const block = blocks.get(structure.nodeId);
     if (block?.kind !== 'wait') return null;
     const wait = projectWorkflowWaitMetadataV1(block);

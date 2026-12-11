@@ -165,19 +165,39 @@ function joinRunsOutsidePools(runs: readonly Run[]): Run[] {
  * The bar keeps the Account's own order. A pool's members sit together where its first member is, in
  * the selector's own preference order when that read answered; nothing is ranked across pools.
  */
-function buildRuns(
+function indexPoolsByAccountKey(pools: readonly UsagePlanPool[]): Map<string, UsagePlanPool[]> {
+  const byAccountKey = new Map<string, UsagePlanPool[]>();
+  for (let p = 0; p < pools.length; p += 1) {
+    const pool = pools[p]!;
+    const keys = pool.accountKeys;
+    for (let k = 0; k < keys.length; k += 1) {
+      const accountKey = keys[k]!;
+      let list = byAccountKey.get(accountKey);
+      if (list === undefined) {
+        list = [];
+        byAccountKey.set(accountKey, list);
+      }
+      if (list[list.length - 1] !== pool) list.push(pool);
+    }
+  }
+  return byAccountKey;
+}
+
+export function buildUsageCapacityRuns(
   accounts: readonly UsagePlanAccount[],
   pools: readonly UsagePlanPool[],
   selections: ReadonlyMap<string, UsagePoolSelectionState> | null,
   poolExhaustion: ReadonlyMap<string, UsagePoolExhaustion>,
   nowMs: number,
+  poolsByAccountKeyInput?: ReadonlyMap<string, readonly UsagePlanPool[]>,
 ): Run[] {
   const byKey = new Map(accounts.map((account) => [account.key, account]));
+  const poolsByAccountKey = poolsByAccountKeyInput ?? indexPoolsByAccountKey(pools);
   const emitted = new Set<string>();
   const runs: Run[] = [];
   for (const account of accounts) {
-    const memberships = pools.filter(pool => pool.accountKeys.includes(account.key));
-    if (memberships.length === 0) {
+    const memberships = poolsByAccountKey.get(account.key);
+    if (!memberships || memberships.length === 0) {
       runs.push({
         pool: null,
         cells: [{ account, quotaExhausted: account.quotaExhausted, quotaBlocked: account.quotaExhausted,
@@ -283,9 +303,10 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       }
       // Plans keeps counted pool members visible even where no allowance was read.
       // Compact meters continue to draw the measured accounts only.
+      const poolsByAccountKey = indexPoolsByAccountKey(projection.pools);
       const accounts = pooled ? drawn : projection.accounts.filter(account => isUsagePlanAccountDrawn(account)
-        || (account.source === null && projection.pools.some(pool => pool.accountKeys.includes(account.key))));
-      const built = buildRuns(accounts, projection.pools, selections, poolExhaustion, nowMs);
+        || (account.source === null && poolsByAccountKey.has(account.key)));
+      const built = buildUsageCapacityRuns(accounts, projection.pools, selections, poolExhaustion, nowMs, poolsByAccountKey);
       const exhaustedByAccount = new Map<string, boolean>();
       for (const { cells } of built) {
         for (const cell of cells) {
@@ -321,8 +342,9 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       }),
     [projection.accounts, nameOf],
   );
-  const routing = new Map(projection.pools.map(pool => [pool.key,
-    readPoolRouting(pool, selections?.get(pool.key), poolExhaustion.get(pool.key), projection.accounts)]));
+  const routing = React.useMemo(() => new Map(projection.pools.map(pool => [pool.key,
+    readPoolRouting(pool, selections?.get(pool.key), poolExhaustion.get(pool.key), projection.accounts)])),
+  [projection.pools, selections, poolExhaustion, projection.accounts]);
   const singlePool = projection.pools.length === 1 ? routing.get(projection.pools[0]!.key) : undefined;
   const nextPoolAccount = singlePool?.next ?? null;
   const solo = projection.accounts.length === 1 ? projection.accounts[0] : undefined;

@@ -42,12 +42,39 @@ export function describeConversationSearchCoverage(input: Readonly<{
 }>): string {
     const parts: string[] = [];
     if (input.homeStatus === 'unavailable') parts.push(t('conversationSearch.coverageHomeUnavailable'));
-    for (const gap of GAP_ORDER) {
-        if (input.omit?.includes(gap)) continue;
-        const machineIds = [...new Set(input.machines.filter((machine) => machine.status === gap
-            && !(gap === 'partial' && input.failures?.some(failure => failure.machineId === machine.machineId))).map((machine) => machine.machineId))];
-        if (machineIds.length > 0) parts.push(describeGap(gap, describeMachines(machineIds, input.machineName)));
+    const omitted = input.omit && input.omit.length > 0 ? new Set<CoverageGap>(input.omit) : null;
+    const failures = input.failures;
+    const hasFailures = Boolean(failures && failures.length > 0);
+    let failedMachineIds: Set<string> | null = null;
+    if (hasFailures && failures && !omitted?.has('partial')) {
+        failedMachineIds = new Set<string>();
+        for (let i = 0; i < failures.length; i += 1) {
+            const machineId = failures[i]!.machineId;
+            if (machineId !== undefined) failedMachineIds.add(machineId);
+        }
     }
-    if (input.failures?.length) parts.push(t('conversationSearch.coverageSourcesFailed'));
+    const machineIdsByGap = new Map<CoverageGap, Set<string>>();
+    const machines = input.machines;
+    for (let i = 0; i < machines.length; i += 1) {
+        const machine = machines[i]!;
+        const status = machine.status;
+        if (status === 'ok') continue;
+        if (omitted?.has(status)) continue;
+        if (status === 'partial' && failedMachineIds?.has(machine.machineId)) continue;
+        let ids = machineIdsByGap.get(status);
+        if (ids === undefined) {
+            ids = new Set<string>();
+            machineIdsByGap.set(status, ids);
+        }
+        ids.add(machine.machineId);
+    }
+    for (let i = 0; i < GAP_ORDER.length; i += 1) {
+        const gap = GAP_ORDER[i]!;
+        const ids = machineIdsByGap.get(gap);
+        if (ids && ids.size > 0) {
+            parts.push(describeGap(gap, describeMachines([...ids], input.machineName)));
+        }
+    }
+    if (hasFailures) parts.push(t('conversationSearch.coverageSourcesFailed'));
     return parts.join(' · ');
 }

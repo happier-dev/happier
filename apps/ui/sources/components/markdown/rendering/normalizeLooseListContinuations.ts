@@ -9,7 +9,6 @@ const orderedListMarkerPattern = /^( {0,3})(\d+\.)(\s+)(.*)$/;
 const orderedListCandidatePattern = /(?:^|\n) {0,3}\d+\.[^\S\n]/;
 const openingCodeFencePattern = /^( {0,3})(`{3,}|~{3,})(.*)$/;
 const closingCodeFencePattern = /^( {0,3})(`{3,}|~{3,})[ \t]*$/;
-const leadingSpacesPattern = /^ */;
 const thematicBreakPattern = /^( {0,3})(?:-{3,}|\*{3,}|_{3,})\s*$/;
 const headingBoundaryPattern = /^( {0,3})#{1,6}\s+/;
 const fenceBoundaryPattern = /^( {0,3})(`{3,}|~{3,})/;
@@ -22,7 +21,45 @@ type CodeFenceMarker = Readonly<{
     length: number;
 }>;
 
-function parseOpeningCodeFence(line: string): CodeFenceMarker | null {
+type TopLevelLineEvent = Readonly<{
+    index: number;
+    marker: OrderedListMarker | null;
+    isHardBoundary: boolean;
+}>;
+
+type StreamingNormalizationCheckpoint = Readonly<{
+    rawPrefix: string;
+    normalizedPrefix: string;
+}>;
+
+let lastStreamingCheckpoint: StreamingNormalizationCheckpoint | null = null;
+
+function readLeadingSpaceCount(line: string): number {
+    let count = 0;
+    const len = line.length;
+    while (count < len && line.charCodeAt(count) === 32) {
+        count += 1;
+    }
+    return count;
+}
+
+function isBlankLine(line: string): boolean {
+    const len = line.length;
+    if (len === 0) return true;
+    for (let i = 0; i < len; i += 1) {
+        const code = line.charCodeAt(i);
+        if (code !== 32 && code !== 9 && code !== 13 && code !== 12 && code !== 11 && code !== 160) {
+            if (code > 127) return line.trim().length === 0;
+            return false;
+        }
+    }
+    return true;
+}
+
+function parseOpeningCodeFence(line: string, leadingSpaces: number): CodeFenceMarker | null {
+    if (leadingSpaces > 3) return null;
+    const first = line.charCodeAt(leadingSpaces);
+    if (first !== 96 && first !== 126) return null; // '`' or '~'
     const match = line.match(openingCodeFencePattern);
     if (!match) return null;
 
@@ -36,6 +73,10 @@ function parseOpeningCodeFence(line: string): CodeFenceMarker | null {
 }
 
 function isClosingCodeFence(line: string, openingFence: CodeFenceMarker): boolean {
+    const leadingSpaces = readLeadingSpaceCount(line);
+    if (leadingSpaces > 3) return false;
+    const expected = openingFence.marker === '`' ? 96 : 126;
+    if (line.charCodeAt(leadingSpaces) !== expected) return false;
     const match = line.match(closingCodeFencePattern);
     if (!match) return false;
 
@@ -43,7 +84,10 @@ function isClosingCodeFence(line: string, openingFence: CodeFenceMarker): boolea
     return fence[0] === openingFence.marker && fence.length >= openingFence.length;
 }
 
-function parseOrderedListMarker(line: string): OrderedListMarker | null {
+function parseOrderedListMarker(line: string, leadingSpaces: number): OrderedListMarker | null {
+    if (leadingSpaces > 3) return null;
+    const first = line.charCodeAt(leadingSpaces);
+    if (first < 48 || first > 57) return null; // '0'..'9'
     const match = line.match(orderedListMarkerPattern);
     if (!match) return null;
 
@@ -55,70 +99,34 @@ function parseOrderedListMarker(line: string): OrderedListMarker | null {
     };
 }
 
-function readLeadingSpaceCount(line: string): number {
-    return line.match(leadingSpacesPattern)?.[0].length ?? 0;
-}
-
-function isBlankLine(line: string): boolean {
-    return line.trim().length === 0;
-}
-
-function isThematicBreak(line: string): boolean {
-    return thematicBreakPattern.test(line);
-}
-
-function isBlockBoundary(line: string): boolean {
+function isHardBlockBoundary(line: string, leadingSpaces: number): boolean {
+    if (leadingSpaces <= 3) {
+        const first = line.charCodeAt(leadingSpaces);
+        if (first === 35 && headingBoundaryPattern.test(line)) return true; // '#'
+        if ((first === 45 || first === 42 || first === 95) && thematicBreakPattern.test(line)) return true; // '-', '*', '_'
+    }
     const trimmed = line.trim();
     if (!trimmed) return false;
-    if (headingBoundaryPattern.test(line)) return true;
-    if (fenceBoundaryPattern.test(line)) return true;
-    if (trimmed.startsWith('<options>')) return true;
-    if (isThematicBreak(line)) return true;
+    return trimmed.startsWith('<options>');
+}
 
+function isBlockBoundary(line: string, leadingSpaces: number): boolean {
+    if (leadingSpaces <= 3) {
+        const first = line.charCodeAt(leadingSpaces);
+        if (first === 35 && headingBoundaryPattern.test(line)) return true; // '#'
+        if ((first === 96 || first === 126) && fenceBoundaryPattern.test(line)) return true; // '`', '~'
+        if ((first === 45 || first === 42 || first === 95) && thematicBreakPattern.test(line)) return true; // '-', '*', '_'
+    }
+    const trimmed = line.trim();
+    if (!trimmed) return false;
+    const firstTrimmed = trimmed.charCodeAt(0);
+    if (firstTrimmed === 60 && trimmed.startsWith('<options>')) return true; // '<'
+    if (firstTrimmed !== 42 && firstTrimmed !== 95) return false; // '*', '_'
     return boldLineBoundaryPattern.test(trimmed);
 }
 
 function isExpectedNextOrderedMarker(current: OrderedListMarker, next: OrderedListMarker): boolean {
     return next.number === current.number + 1 || next.number === 1;
-}
-
-function findLooseContinuationBoundaryIndex(
-    lines: readonly string[],
-    startIndex: number,
-    marker: OrderedListMarker,
-): number | null {
-    let openingFence: CodeFenceMarker | null = null;
-
-    for (let index = startIndex; index < lines.length; index++) {
-        const line = lines[index] ?? '';
-
-        if (openingFence) {
-            if (isClosingCodeFence(line, openingFence)) {
-                openingFence = null;
-            }
-            continue;
-        }
-
-        const nextOpeningFence = parseOpeningCodeFence(line);
-        if (nextOpeningFence) {
-            openingFence = nextOpeningFence;
-            continue;
-        }
-
-        if (isBlankLine(line)) continue;
-
-        const nextMarker = parseOrderedListMarker(line);
-        if (nextMarker) {
-            return nextMarker.indent.length === marker.indent.length &&
-                isExpectedNextOrderedMarker(marker, nextMarker)
-                ? index
-                : null;
-        }
-
-        if (isBlockBoundary(line)) return index;
-    }
-
-    return null;
 }
 
 function isOutlineStyleMarker(marker: OrderedListMarker): boolean {
@@ -130,26 +138,145 @@ function isOutlineStyleMarker(marker: OrderedListMarker): boolean {
     return content.length <= MAX_OUTLINE_MARKER_CONTENT_LENGTH;
 }
 
-function shouldNormalizeLooseContinuation(
-    lines: readonly string[],
-    marker: OrderedListMarker,
-    continuationStartIndex: number,
-): number | null {
-    if (!isOutlineStyleMarker(marker)) return null;
-
-    const firstContinuationLine = lines[continuationStartIndex] ?? '';
-    if (!firstContinuationLine || isBlankLine(firstContinuationLine)) return null;
-    if (parseOrderedListMarker(firstContinuationLine)) return null;
-    if (isBlockBoundary(firstContinuationLine)) return null;
-    if (readLeadingSpaceCount(firstContinuationLine) > marker.indent.length) return null;
-
-    return findLooseContinuationBoundaryIndex(lines, continuationStartIndex + 1, marker);
-}
-
 function indentLooseContinuationLine(line: string, continuationIndent: string): string {
     if (isBlankLine(line)) return line;
     if (readLeadingSpaceCount(line) >= continuationIndent.length) return line;
     return `${continuationIndent}${line}`;
+}
+
+function normalizeSegment(segment: string): Readonly<{
+    normalized: string;
+    settledRawCut: number;
+    settledNormalizedCut: number;
+}> {
+    if (segment.length < 3 || !orderedListCandidatePattern.test(segment)) {
+        return { normalized: segment, settledRawCut: 0, settledNormalizedCut: 0 };
+    }
+    const lines = segment.split('\n');
+    const lineCount = lines.length;
+
+    // Single linear O(L) pass outside code fences collecting ordered markers and block boundaries.
+    // Valid code fences are skipped as atomic units so findLooseContinuationBoundary semantics match
+    // exactly without ever rescanning lines in O(L^2).
+    const events: TopLevelLineEvent[] = [];
+    for (let i = 0; i < lineCount; i += 1) {
+        const line = lines[i]!;
+        if (isBlankLine(line)) continue;
+        const leadingSpaces = readLeadingSpaceCount(line);
+        const openingFence = parseOpeningCodeFence(line, leadingSpaces);
+        if (openingFence) {
+            i += 1;
+            while (i < lineCount && !isClosingCodeFence(lines[i]!, openingFence)) {
+                i += 1;
+            }
+            continue;
+        }
+        const marker = parseOrderedListMarker(line, leadingSpaces);
+        if (marker) {
+            events.push({ index: i, marker, isHardBoundary: false });
+            continue;
+        }
+        if (isBlockBoundary(line, leadingSpaces)) {
+            events.push({ index: i, marker: null, isHardBoundary: isHardBlockBoundary(line, leadingSpaces) });
+        }
+    }
+
+    let changed = false;
+    let lastSettledBoundaryLine = -1;
+
+    for (let evIndex = 0; evIndex < events.length; evIndex += 1) {
+        const event = events[evIndex]!;
+        if (event.marker === null) {
+            // A complete hard block boundary (not the last unterminated line) isolates prefix from any appended suffix.
+            if (event.isHardBoundary && event.index > 0 && event.index + 1 < lineCount) {
+                lastSettledBoundaryLine = event.index;
+            }
+            continue;
+        }
+
+        const marker = event.marker;
+        if (!isOutlineStyleMarker(marker)) continue;
+
+        let continuationStartIndex = event.index + 1;
+        while (continuationStartIndex < lineCount && isBlankLine(lines[continuationStartIndex]!)) {
+            continuationStartIndex += 1;
+        }
+        if (continuationStartIndex >= lineCount) continue;
+
+        const firstContinuationLine = lines[continuationStartIndex]!;
+        const firstLeadingSpaces = readLeadingSpaceCount(firstContinuationLine);
+        if (firstLeadingSpaces > marker.indent.length) continue;
+        if (parseOrderedListMarker(firstContinuationLine, firstLeadingSpaces)) continue;
+        if (isBlockBoundary(firstContinuationLine, firstLeadingSpaces)) continue;
+
+        // Find the first outside-fence marker/boundary strictly after continuationStartIndex (O(1) amortized).
+        let nextEvIndex = evIndex + 1;
+        while (nextEvIndex < events.length && events[nextEvIndex]!.index <= continuationStartIndex) {
+            nextEvIndex += 1;
+        }
+        if (nextEvIndex >= events.length) continue;
+
+        const nextEvent = events[nextEvIndex]!;
+        let nextMarkerIndex: number | null;
+        if (nextEvent.marker !== null) {
+            nextMarkerIndex = nextEvent.marker.indent.length === marker.indent.length
+                && isExpectedNextOrderedMarker(marker, nextEvent.marker)
+                ? nextEvent.index
+                : null;
+        } else {
+            nextMarkerIndex = nextEvent.index;
+        }
+
+        if (nextMarkerIndex === null) continue;
+
+        const continuationIndent = `${marker.indent}${' '.repeat(marker.marker.length + 1)}`;
+        for (let lineIndex = continuationStartIndex; lineIndex < nextMarkerIndex; lineIndex += 1) {
+            const line = lines[lineIndex]!;
+            const indentedLine = indentLooseContinuationLine(line, continuationIndent);
+            if (indentedLine !== line) {
+                lines[lineIndex] = indentedLine;
+                changed = true;
+            }
+        }
+
+        // Advance directly to the boundary event (equivalent to `index = nextMarkerIndex - 1` before `index++`).
+        evIndex = nextEvIndex - 1;
+    }
+
+    const normalized = changed ? lines.join('\n') : segment;
+
+    let settledRawCut = 0;
+    let settledNormalizedCut = 0;
+    if (lastSettledBoundaryLine > 0) {
+        // Compute UTF-16 byte offsets right before `lastSettledBoundaryLine`.
+        if (!changed) {
+            let rawPos = 0;
+            for (let i = 0; i < lastSettledBoundaryLine; i += 1) {
+                rawPos += lines[i]!.length + 1;
+            }
+            settledRawCut = rawPos;
+            settledNormalizedCut = rawPos;
+        } else {
+            let rawPos = 0;
+            let nlCount = 0;
+            while (nlCount < lastSettledBoundaryLine) {
+                const nl = segment.indexOf('\n', rawPos);
+                if (nl === -1) break;
+                rawPos = nl + 1;
+                nlCount += 1;
+            }
+            let normPos = 0;
+            for (let i = 0; i < lastSettledBoundaryLine; i += 1) {
+                normPos += lines[i]!.length + 1;
+            }
+            if (nlCount === lastSettledBoundaryLine) {
+                settledRawCut = rawPos;
+                settledNormalizedCut = normPos;
+            }
+        }
+    }
+
+    return { normalized, settledRawCut, settledNormalizedCut };
 }
 
 /**
@@ -164,47 +291,36 @@ function indentLooseContinuationLine(line: string, continuationIndent: string): 
  * transcript renders the intended structure without changing unrelated prose.
  */
 export function normalizeLooseListContinuations(markdown: string): string {
-    if (markdown.length < 3 || !orderedListCandidatePattern.test(markdown)) {
+    if (markdown.length < 3) {
         return markdown;
     }
-    const lines = markdown.split('\n');
-    let changed = false;
 
-    for (let index = 0; index < lines.length; index++) {
-        const openingFence = parseOpeningCodeFence(lines[index] ?? '');
-        if (openingFence) {
-            index++;
-            while (index < lines.length && !isClosingCodeFence(lines[index] ?? '', openingFence)) {
-                index++;
-            }
-            continue;
+    const checkpoint = lastStreamingCheckpoint;
+    if (
+        checkpoint !== null
+        && markdown.length >= checkpoint.rawPrefix.length
+        && markdown.startsWith(checkpoint.rawPrefix)
+    ) {
+        const tail = markdown.slice(checkpoint.rawPrefix.length);
+        const { normalized: normalizedTail, settledRawCut, settledNormalizedCut } = normalizeSegment(tail);
+        if (settledRawCut > 0) {
+            lastStreamingCheckpoint = {
+                rawPrefix: markdown.slice(0, checkpoint.rawPrefix.length + settledRawCut),
+                normalizedPrefix: checkpoint.normalizedPrefix + normalizedTail.slice(0, settledNormalizedCut),
+            };
         }
-
-        const marker = parseOrderedListMarker(lines[index] ?? '');
-        if (!marker) continue;
-
-        let continuationStartIndex = index + 1;
-        while (continuationStartIndex < lines.length && isBlankLine(lines[continuationStartIndex] ?? '')) {
-            continuationStartIndex++;
+        if (checkpoint.normalizedPrefix === checkpoint.rawPrefix && normalizedTail === tail) {
+            return markdown;
         }
-
-        const nextMarkerIndex = shouldNormalizeLooseContinuation(lines, marker, continuationStartIndex);
-        if (nextMarkerIndex === null) {
-            continue;
-        }
-
-        const continuationIndent = `${marker.indent}${' '.repeat(marker.marker.length + 1)}`;
-        for (let lineIndex = continuationStartIndex; lineIndex < nextMarkerIndex; lineIndex++) {
-            const line = lines[lineIndex] ?? '';
-            const indentedLine = indentLooseContinuationLine(line, continuationIndent);
-            if (indentedLine !== line) {
-                lines[lineIndex] = indentedLine;
-                changed = true;
-            }
-        }
-
-        index = nextMarkerIndex - 1;
+        return checkpoint.normalizedPrefix + normalizedTail;
     }
 
-    return changed ? lines.join('\n') : markdown;
+    const { normalized, settledRawCut, settledNormalizedCut } = normalizeSegment(markdown);
+    if (settledRawCut > 0) {
+        lastStreamingCheckpoint = {
+            rawPrefix: markdown.slice(0, settledRawCut),
+            normalizedPrefix: normalized.slice(0, settledNormalizedCut),
+        };
+    }
+    return normalized;
 }

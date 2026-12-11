@@ -210,6 +210,42 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
         showPrompt: showPermissionPromptsInTranscript && isWaitingForPermission,
     });
 
+    const handleToggleDebug = React.useCallback(() => {
+        setShowDebug((v) => !v);
+    }, []);
+    const debugCode = React.useMemo(() => {
+        if (!showDebug) return null;
+        return JSON.stringify({
+            name: tool.name,
+            normalizedName: normalizedToolName,
+            state: toolForRendering.state,
+            description: toolForRendering.description,
+            input: toolForRendering.input,
+            result: outputExpired ? undefined : toolForRendering.result,
+            createdAt: toolForRendering.createdAt,
+            startedAt: toolForRendering.startedAt,
+            completedAt: toolForRendering.completedAt,
+            permission: toolForRendering.permission,
+            messages,
+            jumpChildId: normalizedJumpChildId,
+        }, null, 2);
+    }, [
+        messages,
+        normalizedJumpChildId,
+        normalizedToolName,
+        outputExpired,
+        showDebug,
+        tool.name,
+        toolForRendering.completedAt,
+        toolForRendering.createdAt,
+        toolForRendering.description,
+        toolForRendering.input,
+        toolForRendering.permission,
+        toolForRendering.result,
+        toolForRendering.startedAt,
+        toolForRendering.state,
+    ]);
+
     // The raw record (with its transport envelope) stays one deliberate press away, as its own quiet section.
     const debugSection = (
         <ItemGroup testID="tool-details-debug">
@@ -218,28 +254,12 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
                 title={t('tools.fullView.debug')}
                 detail={showDebug ? t('tools.fullView.hide') : t('tools.fullView.show')}
                 accessibilityState={{ expanded: showDebug }}
-                onPress={() => setShowDebug((v) => !v)}
+                onPress={handleToggleDebug}
                 showChevron={false}
             />
-            {showDebug ? (
+            {debugCode !== null ? (
                 <SectionContentRow testID="tool-details-debug-body">
-                    <CodeView
-                        wrap
-                        code={JSON.stringify({
-                            name: tool.name,
-                            normalizedName: normalizedToolName,
-                            state: toolForRendering.state,
-                            description: toolForRendering.description,
-                            input: toolForRendering.input,
-                            result: outputExpired ? undefined : toolForRendering.result,
-                            createdAt: toolForRendering.createdAt,
-                            startedAt: toolForRendering.startedAt,
-                            completedAt: toolForRendering.completedAt,
-                            permission: toolForRendering.permission,
-                            messages,
-                            jumpChildId: normalizedJumpChildId,
-                        }, null, 2)}
-                    />
+                    <CodeView wrap code={debugCode} />
                 </SectionContentRow>
             ) : null}
         </ItemGroup>

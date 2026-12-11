@@ -69,38 +69,66 @@ function reportCommentError(error: string) {
  * Without the full changes, each finding keeps its sealed code excerpt (lab `detail-nomachine`): the
  * finding's title and severity, then the captured lines in the shared code frame under their file.
  */
-function ReviewEvidenceExcerpts(props: Pick<ReviewChangesHostProps, 'comments' | 'onOpenComment'>) {
-    const labels = buildReviewCommentLabels();
-    const excerpts = props.comments.flatMap(comment => {
+const ReviewEvidenceExcerptRow = React.memo(function ReviewEvidenceExcerptRow(props: Readonly<{
+    comment: ReviewCommentV1;
+    snapshot: ReturnType<typeof resolveReviewCommentSnapshot>;
+    labels: ReturnType<typeof buildReviewCommentLabels>;
+    onOpenComment: (commentId: string) => void;
+}>) {
+    const { comment, snapshot, labels, onOpenComment } = props;
+    // A finding's own title names its excerpt; a plain comment falls back to its body's title line.
+    const title = comment.finding?.title ?? splitReviewCommentBody(resolveReviewCommentBodyText(comment.body, labels)).title;
+    const path = 'filePath' in comment.anchor ? comment.anchor.filePath : null;
+    const line = comment.anchor.kind === 'line' ? comment.anchor.line
+        : 'startLine' in comment.anchor ? comment.anchor.startLine : null;
+    const handleOpen = React.useCallback(() => {
+        onOpenComment(comment.id);
+    }, [comment.id, onOpenComment]);
+    const excerptProps = React.useMemo(
+        () => (snapshot?.kind === 'text' ? capturedExcerpt(snapshot, path, line) : null),
+        [line, path, snapshot],
+    );
+    const singleCommentList = React.useMemo(() => [comment], [comment]);
+    return <View style={excerptStyles.item}>
+        <HappierPressable testID={`review-changes-excerpt:${comment.id}`} accessibilityRole="button"
+            onPress={handleOpen} style={excerptStyles.head}>
+            <Text variant="label" emphasis="semiBold" style={excerptStyles.title} numberOfLines={2}>
+                {title ?? path ?? t('common.open')}
+            </Text>
+            {comment.findingSeverity ? <Text variant="label" style={excerptStyles.severity}>
+                {reviewSeverityLabel(comment.findingSeverity)}</Text> : null}
+        </HappierPressable>
+        {comment.anchor.kind === 'file' && comment.finding
+            ? <ReviewFindingAnchor comment={comment} onOpen={onOpenComment} /> : null}
+        {snapshot?.kind === 'text' && excerptProps ? <ReviewFindingCode
+            unifiedDiff={excerptProps.unifiedDiff}
+            highlightLineIds={excerptProps.highlightLineIds}
+            path={path}
+            reviewComments={singleCommentList}
+            reviewCommentSource={snapshot.source === 'workingTree' ? 'file' : 'diff'} /> : null}
+        <ReviewCommentSnapshotView comment={comment} labels={labels} />
+    </View>;
+});
+
+const ReviewEvidenceExcerpts = React.memo(function ReviewEvidenceExcerpts(props: Pick<ReviewChangesHostProps, 'comments' | 'onOpenComment'>) {
+    const labels = React.useMemo(() => buildReviewCommentLabels(), []);
+    const excerpts = React.useMemo(() => props.comments.flatMap(comment => {
         const snapshot = resolveReviewCommentSnapshot(comment.snapshot);
         return snapshot?.kind === 'none' ? [] : [{ comment, snapshot }];
-    });
+    }), [props.comments]);
     if (excerpts.length === 0) return null;
     return <View testID="review-changes-sealed-excerpts" style={excerptStyles.list}>
-        {excerpts.map(({ comment, snapshot }) => {
-            // A finding's own title names its excerpt; a plain comment falls back to its body's title line.
-            const title = comment.finding?.title ?? splitReviewCommentBody(resolveReviewCommentBodyText(comment.body, labels)).title;
-            const path = 'filePath' in comment.anchor ? comment.anchor.filePath : null;
-            const line = comment.anchor.kind === 'line' ? comment.anchor.line
-                : 'startLine' in comment.anchor ? comment.anchor.startLine : null;
-            return <View key={comment.id} style={excerptStyles.item}>
-                <HappierPressable testID={`review-changes-excerpt:${comment.id}`} accessibilityRole="button"
-                    onPress={() => props.onOpenComment(comment.id)} style={excerptStyles.head}>
-                    <Text variant="label" emphasis="semiBold" style={excerptStyles.title} numberOfLines={2}>
-                        {title ?? path ?? t('common.open')}
-                    </Text>
-                    {comment.findingSeverity ? <Text variant="label" style={excerptStyles.severity}>
-                        {reviewSeverityLabel(comment.findingSeverity)}</Text> : null}
-                </HappierPressable>
-                {comment.anchor.kind === 'file' && comment.finding
-                    ? <ReviewFindingAnchor comment={comment} onOpen={props.onOpenComment} /> : null}
-                {snapshot?.kind === 'text' ? <ReviewFindingCode {...capturedExcerpt(snapshot, path, line)} path={path}
-                    reviewComments={[comment]} reviewCommentSource={snapshot.source === 'workingTree' ? 'file' : 'diff'} /> : null}
-                <ReviewCommentSnapshotView comment={comment} labels={labels} />
-            </View>;
-        })}
+        {excerpts.map(({ comment, snapshot }) => (
+            <ReviewEvidenceExcerptRow
+                key={comment.id}
+                comment={comment}
+                snapshot={snapshot}
+                labels={labels}
+                onOpenComment={props.onOpenComment}
+            />
+        ))}
     </View>;
-}
+});
 
 /**
  * A captured excerpt as the finding's Where draws code: its lines numbered from where they sit in the file, the
@@ -196,29 +224,34 @@ function BoundReviewChanges(props: ReviewChangesHostProps & Readonly<{
         if (view !== 'commits') props.onSelectView(view);
     }, [props.onSelectView]);
     const scopeLabel = resolveFilesComparisonLabel(comparison, null);
-    const unavailable = reachability.unreachable ? describeCheckoutUnreachable(reachability) : index.error;
-    const excerpts = <ReviewEvidenceExcerpts comments={props.comments} onOpenComment={props.onOpenComment} />;
-    if (reachability.unreachable) return <ReviewChangesUnavailable reason={unavailable} comments={props.comments} onOpenComment={props.onOpenComment} />;
-    const filesState = index.comparison ? null : unavailable ? <>
-        <SurfaceStateCard size="line" kind="error" title={unavailable} action={{ label: t('common.retry'), onPress: index.retry }} />
-        {excerpts}
-    </> : <SurfaceStateCard kind="loading" title={t('common.loading')} />;
-    // The changes keep the page's column, on the edge its sections and tabs stand on.
-    return <View style={[excerptStyles.inset, excerptStyles.viewport]}><WorkspaceScmReviewBody hosted comparison={comparison} view={props.view} scopeLabel={scopeLabel}
-        scopeOptions={NO_SCOPE_OPTIONS} onSelectComparison={ignore} onSelectView={selectView} rootPath={cwd}
-        activeReviewFile={activeReviewFile} onVisibleFileRowCountChange={setIndexPageSize}
-        explain={false} onExplainChange={ignore} filesState={filesState}
-        renderFiles={(chrome) => index.comparison ? <CapturedComparisonFilesView comparison={index.comparison}
+    const renderFiles = React.useCallback((chrome: ScmReviewComparisonChrome) => (
+        index.comparison ? <CapturedComparisonFilesView comparison={index.comparison}
             comparisonChrome={props.renderFileNotes ? { ...chrome, renderFileNotes: props.renderFileNotes } : chrome}
             host={host} comparisonSessionId={sessionId} serverId={serverId}
             workspaceScope={workspaceScope} activeReviewFile={activeReviewFile} marks={marks}
             onOpenFile={openPhoneFile}
             reviewComments={props.comments}
             {...limits} page={index.page} onLoadMore={index.loadMore} loadingMore={index.loading} error={index.error}
-            onRefresh={index.retry} onUpsertReviewCommentDraft={saveGutterComment} onReviewCommentError={reportCommentError} /> : null}
-        renderWalkthrough={(context) => <ReviewChangesWalkthrough context={context} capture={capture} comparison={comparison}
+            onRefresh={index.retry} onUpsertReviewCommentDraft={saveGutterComment} onReviewCommentError={reportCommentError} /> : null
+    ), [activeReviewFile, host, index.comparison, index.error, index.loadMore, index.loading, index.page, index.retry, limits, marks, openPhoneFile, props.comments, props.renderFileNotes, saveGutterComment, serverId, sessionId, workspaceScope]);
+    const renderWalkthrough = React.useCallback((context: ScmReviewViewContext) => (
+        <ReviewChangesWalkthrough context={context} capture={capture} comparison={comparison}
             scopeLabel={scopeLabel} serverId={serverId} machine={machine}
-            onOpenFile={context.layout === 'phone' ? openPhoneFile : openFile} />} /></View>;
+            onOpenFile={context.layout === 'phone' ? openPhoneFile : openFile} />
+    ), [capture, comparison, machine, openFile, openPhoneFile, scopeLabel, serverId]);
+    const unavailable = reachability.unreachable ? describeCheckoutUnreachable(reachability) : index.error;
+    if (reachability.unreachable) return <ReviewChangesUnavailable reason={unavailable} comments={props.comments} onOpenComment={props.onOpenComment} />;
+    const filesState = index.comparison ? null : unavailable ? <>
+        <SurfaceStateCard size="line" kind="error" title={unavailable} action={{ label: t('common.retry'), onPress: index.retry }} />
+        <ReviewEvidenceExcerpts comments={props.comments} onOpenComment={props.onOpenComment} />
+    </> : <SurfaceStateCard kind="loading" title={t('common.loading')} />;
+    // The changes keep the page's column, on the edge its sections and tabs stand on.
+    return <View style={[excerptStyles.inset, excerptStyles.viewport]}><WorkspaceScmReviewBody hosted comparison={comparison} view={props.view} scopeLabel={scopeLabel}
+        scopeOptions={NO_SCOPE_OPTIONS} onSelectComparison={ignore} onSelectView={selectView} rootPath={cwd}
+        activeReviewFile={activeReviewFile} onVisibleFileRowCountChange={setIndexPageSize}
+        explain={false} onExplainChange={ignore} filesState={filesState}
+        renderFiles={renderFiles}
+        renderWalkthrough={renderWalkthrough} /></View>;
 }
 
 type ReviewChangesWalkthroughProps = Readonly<{

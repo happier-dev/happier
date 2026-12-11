@@ -188,6 +188,52 @@ const GenericToolCallDetailsSections = React.memo(
           : [],
       [args, pending],
     );
+    const showGenericInput = !(historyFields && historyFields.rows.length > 0) && !isEmptyValue(args);
+    const inputValueRows = React.useMemo(
+      () => (showGenericInput ? renderValueRows(args, 'tool-details-input-row') : null),
+      [args, showGenericInput],
+    );
+    const failureTechnicalLines = React.useMemo(
+      () =>
+        failure
+          ? [
+              {
+                key: 'failure-code',
+                label: t('common.error'),
+                value: failure.cause
+                  ? `${failure.code} · ${failure.cause}`
+                  : failure.code,
+              },
+            ]
+          : null,
+      [failure],
+    );
+    const showRawErrorResult =
+      !expiredOutput
+      && !failure
+      && outcome.kind === 'status'
+      && outcome.indicator === 'error'
+      && tool.result != null
+      && !formatToolPermissionDecisionLabel(tool.permission);
+    const rawErrorResultMessage = React.useMemo(() => {
+      if (!showRawErrorResult) return null;
+      return typeof tool.result === 'string'
+        ? tool.result
+        : JSON.stringify(tool.result, null, 2);
+    }, [showRawErrorResult, tool.result]);
+    const showDecodedResult =
+      !expiredOutput
+      && !failure
+      && !showRawErrorResult
+      && !pending
+      && !approvalRequest
+      && !resultFields
+      && decoded !== undefined
+      && !isEmptyValue(decoded);
+    const decodedResultRows = React.useMemo(
+      () => (showDecodedResult ? renderValueRows(decoded, 'tool-details-result-row') : null),
+      [decoded, showDecodedResult],
+    );
 
     return (
       <>
@@ -198,9 +244,9 @@ const GenericToolCallDetailsSections = React.memo(
             serverId={props.serverId ?? null}
             exactSessionReads
           />
-        ) : !isEmptyValue(args) ? (
+        ) : showGenericInput ? (
           <ItemGroup title={t('toolView.input')} testID="tool-details-input">
-            {renderValueRows(args, 'tool-details-input-row')}
+            {inputValueRows}
           </ItemGroup>
         ) : null}
 
@@ -233,31 +279,15 @@ const GenericToolCallDetailsSections = React.memo(
               mode="info"
               showChevron={false}
             />
-            <ApprovalTechnicalDetails
-              lines={[
-                {
-                  key: 'failure-code',
-                  label: t('common.error'),
-                  value: failure.cause
-                    ? `${failure.code} · ${failure.cause}`
-                    : failure.code,
-                },
-              ]}
-            />
+            {failureTechnicalLines ? <ApprovalTechnicalDetails lines={failureTechnicalLines} /> : null}
           </ItemGroup>
-        ) : outcome.kind === 'status' && outcome.indicator === 'error' && tool.result != null && !formatToolPermissionDecisionLabel(tool.permission) ? (
+        ) : showRawErrorResult && rawErrorResultMessage !== null ? (
           <ItemGroup
             title={t('tools.fullView.error')}
             testID="tool-details-error"
           >
             <SectionContentRow>
-              <ToolError
-                message={
-                  typeof tool.result === 'string'
-                    ? tool.result
-                    : JSON.stringify(tool.result, null, 2)
-                }
-              />
+              <ToolError message={rawErrorResultMessage} />
             </SectionContentRow>
           </ItemGroup>
         ) : pending ? (
@@ -309,12 +339,12 @@ const GenericToolCallDetailsSections = React.memo(
               />
             </ItemGroup>
           )
-        ) : decoded !== undefined && !isEmptyValue(decoded) ? (
+        ) : showDecodedResult ? (
           <ItemGroup
             title={t('tools.structuredResult.result')}
             testID="tool-details-result"
           >
-            {renderValueRows(decoded, 'tool-details-result-row')}
+            {decodedResultRows}
           </ItemGroup>
         ) : null}
       </>

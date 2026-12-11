@@ -99,10 +99,33 @@ export const ProjectsListView = React.memo(() => {
     );
     // Saved, not open (lab p-projects TREEp): the same composition as the column's.
     const { saved } = model;
-    const rows = React.useMemo(
-        () => buildPhoneRows(projects, expandedKeys, collapsedKeys, environmentChildren),
-        [collapsedKeys, environmentChildren, expandedKeys, projects],
-    );
+    const previousRowsRef = React.useRef<readonly ProjectsTreeRow[]>([]);
+    const rows = React.useMemo(() => {
+        const built = buildPhoneRows(projects, expandedKeys, collapsedKeys, environmentChildren);
+        const prev = previousRowsRef.current;
+        if (prev.length === 0) {
+            previousRowsRef.current = built;
+            return built;
+        }
+        const prevByKey = new Map<string, ProjectsTreeRow>();
+        for (let i = 0; i < prev.length; i += 1) prevByKey.set(prev[i]!.key, prev[i]!);
+        let anyReused = false;
+        const retained = built.map((candidate) => {
+            const prior = prevByKey.get(candidate.key);
+            if (prior && areProjectsTreeRowsShallowEqual(prior, candidate)) {
+                anyReused = true;
+                return prior;
+            }
+            return candidate;
+        });
+        const next = retained.length === prev.length && retained.every((item, i) => item === prev[i])
+            ? prev
+            : (anyReused ? retained : built);
+        previousRowsRef.current = next;
+        return next;
+    }, [collapsedKeys, environmentChildren, expandedKeys, projects]);
+    const treeContextRef = React.useRef({ expandedKeys, collapsedKeys, environmentChildren });
+    treeContextRef.current = { expandedKeys, collapsedKeys, environmentChildren };
     const projectOfRow = React.useMemo(() => {
         const byKey = new Map(projects.map(project => [project.key, project] as const));
         const owners = new Map<string, ProjectsTreeProject>();
@@ -184,9 +207,7 @@ export const ProjectsListView = React.memo(() => {
                                 row={row}
                                 project={projectOfRow.get(row.key)!}
                                 source={factsSource}
-                                expandedKeys={expandedKeys}
-                                collapsedKeys={collapsedKeys}
-                                environmentChildren={environmentChildren}
+                                treeContextRef={treeContextRef}
                                 model={model}
                                 rowCreation={rowCreation}
                                 refsById={refsById}
@@ -249,13 +270,51 @@ function buildPhoneRows(
  * checkout row: its own), so a fact change re-renders the rows it touches and nothing else. The list
  * keeps membership, order and disclosure; `CollectionRows` states each row's place for the one list-row rule.
  */
-function ProjectsListRow(props: Readonly<{
+const EMPTY_CHECKOUT_KEYS: readonly string[] = Object.freeze([]);
+
+function areProjectsTreeRowsShallowEqual(a: ProjectsTreeRow, b: ProjectsTreeRow): boolean {
+    if (a === b) return true;
+    const aKeys = Object.keys(a) as (keyof ProjectsTreeRow)[];
+    const bKeys = Object.keys(b) as (keyof ProjectsTreeRow)[];
+    if (aKeys.length !== bKeys.length) return false;
+    for (let i = 0; i < aKeys.length; i += 1) {
+        const key = aKeys[i]!;
+        if (a[key] !== b[key]) return false;
+    }
+    return true;
+}
+
+function areTreeRowPropsEqual(
+    a: ReturnType<ReturnType<typeof useCollectionTreeKeyboard<ProjectsTreeRow>>['getRowProps']>,
+    b: ReturnType<ReturnType<typeof useCollectionTreeKeyboard<ProjectsTreeRow>>['getRowProps']>,
+): boolean {
+    if (a === b) return true;
+    const aRecord = a as Record<string, unknown>;
+    const bRecord = b as Record<string, unknown>;
+    const aKeys = Object.keys(aRecord);
+    const bKeys = Object.keys(bRecord);
+    if (aKeys.length !== bKeys.length) return false;
+    for (let i = 0; i < aKeys.length; i += 1) {
+        const key = aKeys[i]!;
+        const av = aRecord[key];
+        const bv = bRecord[key];
+        if (av === bv) continue;
+        // Event callbacks from useCollectionTreeKeyboard read live state via refs, so equal non-fn props + same row keep row stable.
+        if (typeof av === 'function' && typeof bv === 'function') continue;
+        return false;
+    }
+    return true;
+}
+
+type ProjectsListRowProps = Readonly<{
     row: ProjectsTreeRow;
     project: ProjectsTreeProject;
     source: ProjectsTreeCheckoutFactsSource;
-    expandedKeys: ReadonlySet<string>;
-    collapsedKeys: ReadonlySet<string>;
-    environmentChildren: ReadonlyMap<string, readonly ProjectsTreeEnvironmentChild[]>;
+    treeContextRef: React.RefObject<Readonly<{
+        expandedKeys: ReadonlySet<string>;
+        collapsedKeys: ReadonlySet<string>;
+        environmentChildren: ReadonlyMap<string, readonly ProjectsTreeEnvironmentChild[]>;
+    }>>;
     model: ReturnType<typeof useProjectsListModel>;
     rowCreation: ReturnType<typeof useProjectRowCreationActions>;
     refsById: ReadonlyMap<string, WorkspaceRefV1>;
@@ -265,19 +324,40 @@ function ProjectsListRow(props: Readonly<{
     onOpenRow: (row: ProjectsTreeRow) => void;
     /** Only the chevron discloses: the row itself opens the Project. */
     onToggleRow: (row: ProjectsTreeRow) => void;
-}>) {
+}>;
+
+const ProjectsListRow = React.memo(function ProjectsListRow(props: ProjectsListRowProps) {
     const { theme } = useUnistyles();
     const reducedMotion = useReducedMotionPreference();
     const { model, hideGroup } = props;
-    const owned = props.row.kind === 'project'
-        ? props.project.checkouts
-        : props.project.checkouts.filter(checkout => props.row.key === `${props.project.key}/${projectsTreeCheckoutKey(checkout)}`);
-    const facts = useProjectsTreeCheckoutFactsFor(props.source, owned.map(projectsTreeCheckoutKey));
-    const factsByKey = new Map(owned.map((checkout, index) => [projectsTreeCheckoutKey(checkout), facts[index] ?? null] as const));
-    const row = buildPhoneRows(
-        [applyProjectsTreeCheckoutFacts(props.project, checkout => factsByKey.get(projectsTreeCheckoutKey(checkout)) ?? null)],
-        props.expandedKeys, props.collapsedKeys, props.environmentChildren,
-    ).find(candidate => candidate.key === props.row.key) ?? props.row;
+    const ownedKeys = React.useMemo<readonly string[]>(() => {
+        if (props.row.kind === 'project') {
+            return props.project.checkouts.length === 0
+                ? EMPTY_CHECKOUT_KEYS
+                : props.project.checkouts.map(projectsTreeCheckoutKey);
+        }
+        if (props.row.kind !== 'checkout') return EMPTY_CHECKOUT_KEYS;
+        const prefix = `${props.project.key}/`;
+        for (let i = 0; i < props.project.checkouts.length; i += 1) {
+            const key = projectsTreeCheckoutKey(props.project.checkouts[i]!);
+            if (props.row.key === `${prefix}${key}`) return [key];
+        }
+        return EMPTY_CHECKOUT_KEYS;
+    }, [props.project.checkouts, props.project.key, props.row.key, props.row.kind]);
+    const facts = useProjectsTreeCheckoutFactsFor(props.source, ownedKeys);
+    const hasAnyFact = facts.some((fact) => fact !== null);
+    const row = React.useMemo(() => {
+        if (!hasAnyFact) return props.row;
+        const factsByKey = new Map<string, typeof facts[number]>();
+        for (let i = 0; i < ownedKeys.length; i += 1) {
+            factsByKey.set(ownedKeys[i]!, facts[i] ?? null);
+        }
+        const ctx = props.treeContextRef.current;
+        return buildPhoneRows(
+            [applyProjectsTreeCheckoutFacts(props.project, checkout => factsByKey.get(projectsTreeCheckoutKey(checkout)) ?? null)],
+            ctx.expandedKeys, ctx.collapsedKeys, ctx.environmentChildren,
+        ).find(candidate => candidate.key === props.row.key) ?? props.row;
+    }, [facts, hasAnyFact, ownedKeys, props.project, props.row, props.treeContextRef]);
     const ref = row.workspaceAddress ? props.refsById.get(JSON.stringify(row.workspaceAddress)) ?? null : null;
     const attentionLabel = ref ? model.workspaceAttentionLabel(ref) : null;
     // The person's grouping (owner 11-08): a Project row moves whole; a checkout moves alone and may separate.
@@ -356,7 +436,18 @@ function ProjectsListRow(props: Readonly<{
             onPress={() => props.onOpenRow(row)}
         />
     );
-}
+}, (prev, next) => (
+    prev.row === next.row
+    && prev.project === next.project
+    && prev.source === next.source
+    && prev.model === next.model
+    && prev.rowCreation === next.rowCreation
+    && prev.refsById === next.refsById
+    && prev.hideGroup === next.hideGroup
+    && prev.onOpenRow === next.onOpenRow
+    && prev.onToggleRow === next.onToggleRow
+    && areTreeRowPropsEqual(prev.rowProps, next.rowProps)
+));
 
 const styles = StyleSheet.create((theme) => ({
     trailing: {

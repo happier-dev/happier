@@ -217,6 +217,36 @@ type TriageTaskDraftWhere = Readonly<{
   child?: TriageTaskCreationPlaceV1;
 }>;
 
+/** Pre-index task creation choices in O(N) so multi-connection disambiguation and group bucketing never scan O(N^2). */
+export function indexTriageTaskPlaceChoicesV1<
+  TChoice extends Readonly<{ family: string; group: string; source: Readonly<{ sourceInstanceId: string }> }>,
+>(choices: readonly TChoice[]): Readonly<{
+  multiConnectionFamilies: ReadonlySet<string>;
+  choicesByGroup: ReadonlyMap<string, readonly TChoice[]>;
+}> {
+  const familyInstances = new Map<string, string | null>();
+  const multiConnectionFamilies = new Set<string>();
+  const choicesByGroup = new Map<string, TChoice[]>();
+  for (let i = 0; i < choices.length; i += 1) {
+    const choice = choices[i]!;
+    const instanceId = choice.source.sourceInstanceId;
+    const seen = familyInstances.get(choice.family);
+    if (seen === undefined) {
+      familyInstances.set(choice.family, instanceId);
+    } else if (seen !== null && seen !== instanceId) {
+      familyInstances.set(choice.family, null);
+      multiConnectionFamilies.add(choice.family);
+    }
+    let groupRows = choicesByGroup.get(choice.group);
+    if (groupRows === undefined) {
+      groupRows = [];
+      choicesByGroup.set(choice.group, groupRows);
+    }
+    groupRows.push(choice);
+  }
+  return { multiConnectionFamilies, choicesByGroup };
+}
+
 export function TriageCreateTaskFields(props: Readonly<{
   sources: readonly TriageMountedConfiguredSourceV1[];
   sourcesLoaded: boolean;
@@ -415,11 +445,50 @@ export function TriageCreateTaskFields(props: Readonly<{
   const draftFields = fields.filter(field => chosen?.place === undefined || (field !== 'scopeId' && field !== 'projectId'));
   const unsupportedBody = typeof draft.body === 'string' && draft.body.length > 0 && !fields.includes('body');
   const [expanded, setExpanded] = React.useState<string | null>(null);
+  const { multiConnectionFamilies, choicesByGroup } = React.useMemo(
+    () => indexTriageTaskPlaceChoicesV1(choices),
+    [choices],
+  );
+  const { placeSourcesByGroup, placeGroups } = React.useMemo(() => {
+    const byGroup = new Map<string, SourceEntry[]>();
+    const groupSet = new Set<string>();
+    for (let i = 0; i < sourceEntries.length; i += 1) {
+      const entry = sourceEntries[i]!;
+      if (entry.create === undefined && entry.places === undefined) continue;
+      const firstTaskKind = (entry.descriptor?.kinds ?? []).find((kind) => kind.task === true);
+      const group = groupOf(entry, firstTaskKind);
+      if (entry.create !== undefined) groupSet.add(group);
+      if (entry.places !== undefined) {
+        let list = byGroup.get(group);
+        if (list === undefined) {
+          list = [];
+          byGroup.set(group, list);
+        }
+        list.push(entry);
+      }
+    }
+    for (const group of choicesByGroup.keys()) groupSet.add(group);
+    return { placeSourcesByGroup: byGroup, placeGroups: [...groupSet] };
+  }, [sourceEntries, choicesByGroup, text, context.locale]);
+  const suggestedChoiceKeys = React.useMemo(() => {
+    const set = new Set<string>();
+    for (let i = 0; i < suggestions.length; i += 1) {
+      const s = suggestions[i]!;
+      set.add(`${s.sourceInstanceId}\0${s.kindId}\0${s.scopeUnitId ?? ''}`);
+    }
+    return set;
+  }, [suggestions]);
+  const isSuggestedChoice = (choice: PlaceChoice): boolean => {
+    if (suggestedChoiceKeys.size === 0) return false;
+    if (choice.place !== undefined) {
+      return suggestedChoiceKeys.has(`${choice.source.sourceInstanceId}\0${choice.kind.id}\0${choice.place.id}`);
+    }
+    return suggestions.some(suggestion => matches(choice, suggestion));
+  };
   // A row is the place; the connection is named only where two connections would otherwise read alike.
-  const connectionShown = (choice: PlaceChoice) => new Set(choices.filter(other => other.family === choice.family)
-    .map(other => other.source.sourceInstanceId)).size > 1;
+  const connectionShown = (choice: PlaceChoice) => multiConnectionFamilies.has(choice.family);
   const placeSubtitle = (choice: PlaceChoice) => {
-    const note = choice.note ?? (suggestions.some(suggestion => matches(choice, suggestion))
+    const note = choice.note ?? (isSuggestedChoice(choice)
       ? text('plugins.triage.tasks.where.suggested', 'Suggested from this Session') : null);
     const parts = [...(connectionShown(choice) ? [choice.source.displayLabel] : []), ...(note === null ? [] : [note])];
     return parts.length === 0 ? undefined : parts.join(' · ');
@@ -459,14 +528,14 @@ export function TriageCreateTaskFields(props: Readonly<{
           if (choice.disabled || settled) return;
           if (!choice.expandable) { choose(choice); return; }
           setExpanded(open ? null : choice.value);
-          if (!open) readChildren(choice.place?.childScopeId, sourceEntries.find(entry => entry.source.sourceInstanceId === choice.source.sourceInstanceId));
+          if (!open) readChildren(choice.place?.childScopeId, sourceEntryById.get(choice.source.sourceInstanceId));
         }} />;
     };
     // A refused place's own places, under it: each is chosen as that place, narrowed.
     const refinements = (choice: PlaceChoice) => {
       if (!choice.expandable || expanded !== choice.value || choice.place?.childScopeId === undefined) return null;
       const page = placeReads.pages.get(triageTaskCreationPlacesKeyV1(choice.source.sourceInstanceId, choice.place.childScopeId));
-      const entry = sourceEntries.find(candidate => candidate.source.sourceInstanceId === choice.source.sourceInstanceId);
+      const entry = sourceEntryById.get(choice.source.sourceInstanceId);
       return <React.Fragment key={`${choice.value}-places`}>
         {(page?.places ?? []).map(narrower => {
           const subtitle = narrower.refusal === undefined ? choice.title : narrower.refusal.message ?? cannotCreate;
@@ -490,11 +559,21 @@ export function TriageCreateTaskFields(props: Readonly<{
       return page.nextCursor === undefined ? null : <Item key={`${entry.source.sourceInstanceId}-${scopeId ?? ''}-more`} accessibilityRole="button"
         title={text('plugins.triage.tasks.where.more', 'Show more places')} tone="secondary" onPress={() => again(true)} />;
     };
-    const groups = [...new Set([...sourceEntries.filter(entry => entry.create !== undefined).map(entry =>
-      groupOf(entry, (entry.descriptor?.kinds ?? []).find(kind => kind.task === true))), ...choices.map(choice => choice.group)])];
-    const shownGroups = groups.filter(group => choices.some(choice => choice.group === group && found(choice))
-      || sourceEntries.some(entry => entry.places !== undefined && groupOf(entry, (entry.descriptor?.kinds ?? []).find(kind => kind.task === true)) === group
-        && placeReads.pages.get(triageTaskCreationPlacesKeyV1(entry.source.sourceInstanceId, undefined, placeQuery))?.status !== 'ready'));
+    const shownChoicesByGroup = new Map<string, PlaceChoice[]>();
+    const shownGroups: string[] = [];
+    for (let i = 0; i < placeGroups.length; i += 1) {
+      const group = placeGroups[i]!;
+      const groupChoices = choicesByGroup.get(group);
+      const matchedChoices = groupChoices ? (query.length === 0 ? [...groupChoices] : groupChoices.filter(found)) : [];
+      const groupSources = placeSourcesByGroup.get(group);
+      const hasPendingSource = groupSources !== undefined && groupSources.some(
+        (entry) => placeReads.pages.get(triageTaskCreationPlacesKeyV1(entry.source.sourceInstanceId, undefined, placeQuery))?.status !== 'ready',
+      );
+      if (matchedChoices.length > 0 || hasPendingSource) {
+        shownGroups.push(group);
+        shownChoicesByGroup.set(group, matchedChoices);
+      }
+    }
     return <Stack gap="none" style={TASK_DRAFT_FILL_STYLE}>
       <ScrollArea style={TASK_DRAFT_FILL_STYLE}><Stack gap="medium">
         {originContext}
@@ -520,8 +599,8 @@ export function TriageCreateTaskFields(props: Readonly<{
               {placeRow(recentChoice, `recent-${recentChoice.value}`, text('plugins.triage.tasks.where.lastUsed', 'Last used'))}
             </ItemGroup>}
             {shownGroups.map((group) => <ItemGroup key={group} title={group} surface="none">
-              {choices.filter((choice) => choice.group === group && found(choice)).flatMap((choice) => [placeRow(choice, choice.value), refinements(choice)])}
-              {sourceEntries.filter(entry => entry.places !== undefined && groupOf(entry, (entry.descriptor?.kinds ?? []).find(kind => kind.task === true)) === group)
+              {(shownChoicesByGroup.get(group) ?? []).flatMap((choice) => [placeRow(choice, choice.value), refinements(choice)])}
+              {(placeSourcesByGroup.get(group) ?? [])
                 .map(entry => placesStatus(placeReads.pages.get(triageTaskCreationPlacesKeyV1(entry.source.sourceInstanceId, undefined, placeQuery)), entry))}
             </ItemGroup>)}
           </>}
@@ -614,7 +693,7 @@ export function TriageCreateTaskFields(props: Readonly<{
         triggerAccessibilityLabel={text('plugins.triage.tasks.where.changeNamed', 'Where: {place}. Change', { place: placeName })}
         testID={TRIAGE_TASK_DRAFT_DESTINATION_TEST_ID_V1}
         groups={menuGroups.map(group => ({ id: group, accessibilityLabel: group,
-          items: [...choices.filter(choice => choice.group === group).map(choice => {
+          items: [...(choicesByGroup.get(group) ?? []).map(choice => {
             const subtitle = placeSubtitle(choice);
             return { id: choice.value, label: choice.title, kind: 'radio' as const, radioGroupId: TASK_PLACE_GROUP_ID,
               disabled: choice.disabled, ...(subtitle === undefined ? {} : { subtitle }) };
@@ -633,7 +712,7 @@ export function TriageCreateTaskFields(props: Readonly<{
             setPlaceOpen(false);
             setWhere(null);
             setExpanded(next.value);
-            readChildren(next.place?.childScopeId, sourceEntries.find(entry => entry.source.sourceInstanceId === next.source.sourceInstanceId));
+            readChildren(next.place?.childScopeId, sourceEntryById.get(next.source.sourceInstanceId));
             return;
           }
           choose(next);
