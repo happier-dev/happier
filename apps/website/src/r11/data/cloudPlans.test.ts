@@ -23,8 +23,7 @@ it('uses the published Team entitlement and Vault checkout price', () => {
   expect(live.addOns.backupVault).toEqual([{ storageGb: 100, amountMinor: 600, interval: 'month', currency: 'usd' }]);
 });
 
-it('uses live Cloud limits while keeping catalog prices and the catalog fallback', () => {
-  const lite = catalog.config.plans.find((plan) => plan.id === 'lite')!;
+it('uses live Cloud limits and retains the catalog fallback when the snapshot is unavailable', () => {
   const live = catalogWithPublicLimits({
     v: 1,
     baseLimits: { ...catalog.free.limits, sessionRetentionDays: 42 },
@@ -32,14 +31,12 @@ it('uses live Cloud limits while keeping catalog prices and the catalog fallback
     plans: catalog.config.plans.map((plan) => ({
       ...plan,
       limits: plan.id === 'lite' ? { ...plan.limits, pinnedSessions: 123 } : plan.limits,
-      prices: [{ interval: 'month', amountMinor: 1, currency: 'usd' }],
     })),
     teams: { ...catalog.config.teams, freeSeats: 4, hostedAnalyticsEventsPerMonthPooled: 777 },
   });
 
   expect(live.free.limits.sessionRetentionDays).toBe(42);
   expect(live.config.plans.find((plan) => plan.id === 'lite')?.limits.pinnedSessions).toBe(123);
-  expect(live.config.plans.find((plan) => plan.id === 'lite')?.prices).toEqual(lite.prices);
   expect(live.config.graceDays).toBe(25);
   expect(live.team.freeMaxMembers).toBe(4);
   expect(live.analytics.team.eventsPerMonthPooled).toBe(777);
@@ -55,4 +52,17 @@ it('preserves a published subset and an absent Team offer', () => {
   expect(live.config.plans[0]?.limits.pinnedSessions).toBe(17);
   expect(live.config.plans[0]?.prices).toEqual(lite.prices);
   expect(live.config.teams).toBeNull();
+});
+
+it('retains the USD monthly fallback when a published tier has no usable monthly USD price', () => {
+  const lite = catalog.config.plans.find(plan => plan.id === 'lite')!;
+  const live = catalogWithPublicLimits({
+    v: 1, baseLimits: catalog.free.limits, graceDays: 30, teams: null,
+    plans: [{ ...lite, prices: [
+      { interval: 'year', amountMinor: 600, currency: 'usd' },
+      { interval: 'month', amountMinor: -100, currency: 'usd' },
+      { interval: 'month', amountMinor: 100, currency: 'chf' },
+    ] }],
+  });
+  expect(live.config.plans[0]?.prices).toEqual(lite.prices);
 });

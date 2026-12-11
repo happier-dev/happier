@@ -23,7 +23,6 @@ import {
     storage,
     type CloudPlanColumn,
 } from '../../data/cloudPlans';
-import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as BASE_CATALOG } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { ALPHA_MODE, ZERO_TWO } from '../../engines/alpha-shim.js';
 
 const WEB_PLAN_URL = 'https://cloud.happier.dev/settings/plan';
@@ -36,14 +35,12 @@ const GAUGE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" strok
 
 const free = CATALOG.free.limits;
 const paidColumn = (id: 'lite' | 'plus' | 'pro') => CLOUD_PLAN_COLUMNS.find(c => c.id === id);
-const lite = paidColumn('lite')?.limits ?? BASE_CATALOG.config.plans.find(p => p.id === 'lite')!.limits;
-const plus = paidColumn('plus')?.limits ?? BASE_CATALOG.config.plans.find(p => p.id === 'plus')!.limits;
-const pro = paidColumn('pro') ?? { managedServers: 0 };
+const lite = paidColumn('lite');
+const plus = paidColumn('plus');
+const pro = paidColumn('pro');
 const team = CATALOG.team;
 const seat = money(team.seatPriceMinor);
 const monitorPack = CATALOG.addOns.extraServerMonitors;
-const planPrice = (id: 'lite' | 'plus' | 'pro') => money(paidColumn(id)?.priceMinor
-    ?? BASE_CATALOG.config.plans.find(p => p.id === id)!.prices.find(p => p.interval === 'month')!.amountMinor);
 
 /* ── The plan ladder: Free, Lite, Plus, Pro · Always-On and Team on one grid, the app's order and rows ── */
 const BLURB: Record<CloudPlanColumn['id'], string> = {
@@ -111,24 +108,24 @@ const PAIR_HTML = PAIR.map((c) => `<article class="mate sheet" aria-labelledby="
     </article>`).join('');
 
 /* ── When Happier runs it for you: each service, Happier Cloud's way and your own way, equal ── */
-const proServers = pro.managedServers;
+const proServers = pro?.managedServers ?? 0;
 const RUNS = [
-    ...(paidColumn('plus') ? [{
-        name: 'Longer history', price: planPrice('plus'), per: `a month on Plus`,
-        cloud: `Cloud history kept for ${retention(plus.sessionRetentionDays)} and ${storage(plus.artifactStorageBytes)} for files, on every device.`,
+    ...(plus ? [{
+        name: 'Longer history', price: money(plus.priceMinor), per: `a month on Plus`,
+        cloud: `Cloud history kept for ${retention(plus.limits.sessionRetentionDays)} and ${storage(plus.limits.artifactStorageBytes)} for files, on every device.`,
         self: 'Self-host your own Home with your own storage, and keep history as long as you like.',
     }] : []),
-    ...(paidColumn('pro') ? [{
-        name: 'Always-On', href: '/features/always-on', price: planPrice('pro'), per: `a month on ${PRO_PLAN_NAME}`,
+    ...(pro ? [{
+        name: 'Always-On', href: '/features/always-on', price: money(pro.priceMinor), per: `a month on ${PRO_PLAN_NAME}`,
         cloud: `Webhooks, chat, email and schedules answered while your laptop sleeps, enrolled targets or fresh sandboxes on your own provider account, and management and monitoring for ${proServers} servers on your provider account.`,
         self: 'Run your own always-on computer, home server or VPS.',
     }] : []),
-    ...(paidColumn('pro') ? [{
-        name: 'Hosted product analytics', href: '/features/insights', price: planPrice('pro'), per: `a month on ${PRO_PLAN_NAME}`,
+    ...(pro ? [{
+        name: 'Hosted product analytics', href: '/features/insights', price: money(pro.priceMinor), per: `a month on ${PRO_PLAN_NAME}`,
         cloud: `${CATALOG.analytics.pro.eventsPerMonth.toLocaleString('en-US')} events a month (${retention(CATALOG.analytics.pro.retentionDays)} retention) on ${PRO_PLAN_NAME}, or ${CATALOG.analytics.team.eventsPerMonthPooled.toLocaleString('en-US')} pooled events on Team.`,
         self: 'Run product analytics on your own self-hosted collector and storage.',
     }] : []),
-    ...(paidColumn('pro') || CATALOG.config.teams ? [{
+    ...(pro || CATALOG.config.teams ? [{
         name: 'Happier Voice', href: '/features/voice#pipeline', per: `Comes with ${PRO_PLAN_NAME}${CATALOG.config.teams ? ' and Team' : ''}`,
         cloud: `Happier Voice with ${CATALOG.team.voiceMinutesPerMemberPerMonth} included minutes a month (dictation counts at half rate).${PUBLISHED_ADD_ONS.voicePack ? ' Voice packs top it up and stop at zero.' : ''}`,
         self: 'Use dictation or configure your own Voice setup on your device with your own provider keys.',
@@ -186,7 +183,7 @@ const ADDONS_HTML = ADDONS.filter(a => a.id === 'company-sponsors'
 const FAQ: ReadonlyArray<readonly [string, string]> = [
     ['What is free, and what do paid plans cover?', 'Happier does not sell permission to use software. Every software capability is MIT-licensed and free to run on your own infrastructure. Paid plans cover Team seats and what Happier Cloud operates for you: longer Cloud history and storage, Always-On connections, management and monitoring for servers on your provider account, hosted product analytics, Backup Vault, and Happier Voice. Model subscriptions, API keys, and cloud providers you connect are supplied and billed separately. Every option keeps an equal path you can run yourself.'],
     ['What happens when I reach a limit?', `Metered features stop at your limit; you are never billed past your plan. Requests running at the same moment can go slightly over a usage limit.${PUBLISHED_ADD_ONS.voicePack || PUBLISHED_ADD_ONS.extraManagedServer || PUBLISHED_ADD_ONS.extraServerMonitors ? ' Available add-ons are separate purchases you choose.' : ''}`],
-    ...(paidColumn('lite') ? [['What’s the difference between Lite and the Supporter Pack?', `Lite keeps more on Happier Cloud: sessions ${retention(lite.sessionRetentionDays)} after their last activity, ${lite.pinnedSessions} pins and subagent transcripts for ${retention(lite.subagentRetentionDays)}. The Supporter Pack changes no limits. It’s a thank-you anyone can buy, on any server, self-hosted included.`] as const] : []),
+    ...(lite ? [['What’s the difference between Lite and the Supporter Pack?', `Lite keeps more on Happier Cloud: sessions ${retention(lite.limits.sessionRetentionDays)} after their last activity, ${lite.limits.pinnedSessions} pins and subagent transcripts for ${retention(lite.limits.subagentRetentionDays)}. The Supporter Pack changes no limits. It’s a thank-you anyone can buy, on any server, self-hosted included.`] as const] : []),
     [`What happens when a session reaches ${retention(free.sessionRetentionDays)}?`, 'The app shows eligible sessions in Keep or let go during the notice window, 30 days by default. A session leaves Happier Cloud only after your Account receives the current policy notice and that window has passed. Pin it or keep working in it and it stays. After it leaves, the session stays in your list under External, where you can keep reading it from your agent’s log while that log exists and its machine is online. We can’t bring our copy back, because it’s encrypted to your devices. You can export any session as Markdown or JSON first.'],
     ['What happens if I cancel?', `Your subscription ends after the period you paid for. You keep your paid history limits for another ${CATALOG.config.graceDays} days, then Free limits apply. Pins above ${free.pinnedSessions} stay pinned.`],
     ['I self-host. Can I still get the Supporter Pack?', 'Yes. The Supporter Pack works from any server.'],

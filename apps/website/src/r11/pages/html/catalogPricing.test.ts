@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as CATALOG } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import { render } from '../../../entry-server';
 import { HTML as enterprise } from './enterprise';
@@ -39,6 +39,36 @@ it('renders catalog prices in the Features teaser and in both versions of its fe
     expect(hub?.textContent).toContain(`${monthly('lite')}/mo`);
     expect(features).toContain(`Lite (${monthly('lite')}/mo)`);
     expect(features).toContain(`Plus (${monthly('plus')}/mo)`);
+});
+
+it('prerenders published monthly prices consistently across the site', async () => {
+    const litePrice = { interval: 'month', amountMinor: 349, currency: 'usd' };
+    const plusPrice = { interval: 'month', amountMinor: 849, currency: 'usd' };
+    vi.stubGlobal('__HAPPIER_PUBLIC_PLANS__', {
+        v: 1, baseLimits: CATALOG.free.limits, graceDays: CATALOG.config.graceDays, teams: null, addOns: null,
+        plans: CATALOG.config.plans.map(({ id, name, limits, prices }) => ({
+            id, name, limits, prices: id === 'lite' ? [litePrice] : id === 'plus' ? [plusPrice] : prices,
+        })),
+    });
+    vi.resetModules();
+    try {
+        const { render: renderWithHome } = await import('../../../entry-server');
+        const page = (path: string) => new DOMParser().parseFromString(renderWithHome(path), 'text/html');
+        const plans = page('/plans');
+        const featuresPage = page('/features');
+
+        expect(plans.querySelector('[data-plan-col="lite"] [data-price]')?.textContent).toBe(usd(litePrice.amountMinor));
+        expect(plans.querySelector('[data-plan-col="plus"] [data-price]')?.textContent).toBe(usd(plusPrice.amountMinor));
+        expect(plans.querySelector('.run__price')?.textContent).toContain(`${usd(plusPrice.amountMinor)} a month on Plus`);
+        expect(featuresPage.querySelector('main .r11-door[href="/features/self-hosting"]')?.textContent)
+            .toContain(`${usd(litePrice.amountMinor)}/mo`);
+        expect(featuresPage.querySelector('#r11-mega .r11-door[href="/features/self-hosting"]')?.textContent)
+            .toContain(`${usd(litePrice.amountMinor)}/mo`);
+        expect(page('/open').querySelector('#main')?.textContent).toContain(`Plus (${usd(plusPrice.amountMinor)} a month)`);
+    } finally {
+        vi.unstubAllGlobals();
+        vi.resetModules();
+    }
 });
 
 it('shows the catalog Team Free allowance and paid member seats with free guests', () => {
