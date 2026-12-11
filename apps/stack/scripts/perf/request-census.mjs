@@ -18,7 +18,7 @@ import { readSqlStatementFingerprints } from './justification.mjs';
 import { browserJourneyNames, browserJourneyPath, controlledIdleWindowMs, journeys, readJourneyDefinition, registeredBudgets } from './journeys/registry.mjs';
 import { bindJourneyBrowser, runBrowserJourneyStep } from './journeys/browser-steps.mjs';
 import { howYouWorkEvidenceRoute, summarizeHowYouWorkEvidenceRequest } from './journeys/usage.mjs';
-import { networkRouteClass, requestFingerprint, safeUrl, socketFrameClassification } from './analysis.mjs';
+import { networkRouteClass, readCaptureRequestId, requestFingerprint, safeUrl, socketFrameClassification } from './analysis.mjs';
 
 // Route classes that materialize collections, including paged reads.
 export const SNAPSHOT_ROUTE_CLASSES = Object.freeze(['session-read-batch', 'session-list', 'organization-full', 'machine-list', 'artifact-list']);
@@ -198,6 +198,7 @@ function attributedRpcCall(frame, salt) {
     const { traceId, requestId, requestOrigin, ...callContent } = call;
     return { endpoint: `RPC ${knownRpcMethods.has(method) ? method : 'other'}`,
       timestamp: frame.timestamp, process: frame.process ?? 'ui', origin: readRequestOrigin(requestOrigin),
+      requestId: readCaptureRequestId(requestId ?? traceId),
       phase: frame.phase, trigger: frame.trigger, requestBytes: Buffer.byteLength(payload),
       fingerprint: requestFingerprint({ method: 'RPC', postData: JSON.stringify(callContent) }, salt) };
   } catch {
@@ -235,7 +236,10 @@ function summarizeRequestAttribution({ flow, requests, frames, rpcCalls, pushWin
     const callSite = origin?.callSite ?? 'unattributed';
     if (includeRequests) {
       const sqlFingerprints = readSqlStatementFingerprints(request.sqlFingerprints);
+      const requestId = readCaptureRequestId(request.requestId);
       requestDetails.push({ order: requestDetails.length + 1, endpoint, process, owner, purpose, callSite,
+        ...(requestId ? { requestId } : {}),
+        ...(Number.isFinite(request.timestamp) ? { timestamp: request.timestamp } : {}),
         phase: captureCode(request.phase), trigger: captureCode(request.trigger), initiator: captureCode(request.initiator),
         initiatorStack: Array.isArray(request.initiatorStack) ? request.initiatorStack.filter(frame => typeof frame === 'string').map(compactInitiatorFrame).filter(Boolean) : [],
         ...(sqlFingerprints && { sqlFingerprints }),
@@ -595,6 +599,10 @@ function recorder(cdp, serverOrigin, { shapes = false, includeRequests = false, 
     const entry = inflight.get(event.requestId);
     if (!entry) return;
     entry.row.status = event.response.status;
+    if (entry.kind === 'request' && new URL(entry.row.url).origin === serverOrigin) {
+      entry.row.requestId = readCaptureRequestId(Object.entries(event.response.headers ?? {})
+        .find(([name]) => name.toLowerCase() === 'x-request-id')?.[1]);
+    }
     if (sqlHeader && entry.kind === 'request' && new URL(entry.row.url).origin === serverOrigin) {
       const value = Object.entries(event.response.headers ?? {}).find(([name]) => name.toLowerCase() === sqlHeader)?.[1];
       // The Home header counts physical SQL separately from ORM calls and transactions.
@@ -673,7 +681,7 @@ function recorder(cdp, serverOrigin, { shapes = false, includeRequests = false, 
       }
       if (!probe) throw new Error('browser probe unavailable: reload the page after attaching');
       return { ...summarizeCensusFlow({ ...done, probe, wholeFlow: Boolean(joined) }), windowMs,
-        ...(joined ? { daemonTimeline: joined.daemonTimeline, wholeFlow: joined.wholeFlow } : {}) };
+        ...(joined ? { serverTimeline: joined.serverTimeline, daemonTimeline: joined.daemonTimeline, wholeFlow: joined.wholeFlow } : {}) };
     },
     async quiet(quietMs, maxMs, { drain = false } = {}) {
       const isQuiet = () => Date.now() - lastRequestAt >= quietMs

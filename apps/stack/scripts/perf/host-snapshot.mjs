@@ -67,7 +67,7 @@ export function processSnapshot(pid) {
   } catch { return null; }
 }
 
-export async function snapshotHost({ stackBaseDir, stack, startMs, endMs, sessionLogsOnly = false, wholeFlow = false, homeOnly = false }) {
+export async function snapshotHost({ stackBaseDir, stack, startMs, endMs, sessionLogsOnly = false, wholeFlow = false, homeOnly = false, daemonOnly = false }) {
   const root = resolve(stackBaseDir);
   const state = readPerfStackRuntime({ stackBaseDir, stack });
   const sampledAtMs = Date.now();
@@ -75,10 +75,13 @@ export async function snapshotHost({ stackBaseDir, stack, startMs, endMs, sessio
   const ownedProcess = async pid => Number.isSafeInteger(pid) && await isPidOwnedByStack(pid, {
     stackName: stack, envPath: join(root, 'env'), cliHomeDir: join(root, 'cli'),
   }) ? processSnapshot(pid) : null;
-  const server = await ownedProcess(serverPid), daemon = homeOnly ? null : await ownedProcess(daemonPid);
+  const server = daemonOnly ? null : await ownedProcess(serverPid), daemon = homeOnly ? null : await ownedProcess(daemonPid);
   const files = [];
   let homeLogAvailable = false;
-  const directories = homeOnly ? [join(root, 'logs')] : [join(root, 'logs'), join(root, 'cli', 'logs')];
+  const directories = [
+    ...(daemonOnly ? [] : [join(root, 'logs')]),
+    ...(homeOnly ? [] : [join(root, 'cli', 'logs')]),
+  ];
   for (const directory of directories) {
     if (!existsSync(directory)) continue;
     for (const name of readdirSync(directory)) {
@@ -98,7 +101,7 @@ export async function snapshotHost({ stackBaseDir, stack, startMs, endMs, sessio
     const lines = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
     await projectLines(lines, { path, startMs, endMs, wholeFlow, onRecord: record => {
       const traffic = record.module === 'home-http' || record.module === 'home-http-unmeasured' || record.module === 'home-rpc';
-      if (wholeFlow ? traffic || cliPhaseModules.has(record.module) || record.module === 'web-latency'
+      if (wholeFlow ? traffic || cliPhaseModules.has(record.module) || record.module === 'web-latency' || record.module === 'daemon-rpc'
         : !traffic && (record.role !== 'cli' || cliPhaseModules.has(record.module))) records.push(record);
     } });
   }
@@ -116,33 +119,45 @@ export async function createStackRequestSampler(stack) {
   const { loadDevTargetsConfig } = await import('../utils/dev_targets/config.mjs');
   const { config, path: configPath } = await loadDevTargetsConfig({ stackName: stack });
   const serverTarget = config.runtimePlacement?.server?.target;
-  const homeOnly = serverTarget !== config.runtimePlacement?.daemon?.target;
-  const target = config.targets.find(candidate => candidate.name === serverTarget);
-  if (!target) {
-    if (serverTarget) throw new Error('Configured Home target is unavailable');
-    const { baseDir } = resolveStackEnvPath(stack);
-    return ({ startMs, endMs }) => snapshotHost({ stackBaseDir: baseDir, stack, homeOnly, wholeFlow: true, startMs, endMs });
-  }
-  const { resolveRemoteStackStatePaths } = await import('../utils/dev_targets/remote_commands.mjs');
-  const { runDevTargetCommand } = await import('../utils/dev_targets/executor.mjs');
-  const { stackBaseDir } = resolveRemoteStackStatePaths(target, { stackName: stack, runtimeMode: 'controlled' });
-  return async ({ startMs, endMs }) => {
-    let projected;
-    const prefix = 'HAPPIER_PERF_HOST=';
-    const options = { stackBaseDir, stack, homeOnly, wholeFlow: true, startMs, endMs };
-    const result = await runDevTargetCommand({
-      target, stackBaseDir: dirname(configPath),
-      commandArgs: ['node', 'apps/stack/scripts/perf/host-snapshot.mjs', JSON.stringify(options)],
-      sourceAdmission: 'skip', workspacePreparation: 'skip', dependencyAdmission: 'skip', provenance: 'skip',
-      silent: true, persistOutput: false,
-      onLine: ({ stream, line }) => {
-        if (stream === 'stdout' && line.startsWith(prefix)) projected = line.slice(prefix.length);
-      },
-    });
-    if (result.code === 0 && projected) {
-      try { return JSON.parse(projected); } catch { /* Do not expose malformed output. */ }
+  const daemonTarget = config.runtimePlacement?.daemon?.target;
+  const sampler = async (targetName, roleOptions) => {
+    if (!targetName) {
+      const { baseDir } = resolveStackEnvPath(stack);
+      return window => snapshotHost({ stackBaseDir: baseDir, stack, wholeFlow: true, ...roleOptions, ...window });
     }
-    throw new Error('Home snapshot unavailable; raw diagnostics suppressed');
+    const target = config.targets.find(candidate => candidate.name === targetName);
+    if (!target) throw new Error(`Configured perf target unavailable: ${targetName}`);
+    const { resolveRemoteStackStatePaths } = await import('../utils/dev_targets/remote_commands.mjs');
+    const { runDevTargetCommand } = await import('../utils/dev_targets/executor.mjs');
+    const { stackBaseDir } = resolveRemoteStackStatePaths(target, { stackName: stack, runtimeMode: 'controlled' });
+    return async window => {
+      let projected;
+      const prefix = 'HAPPIER_PERF_HOST=';
+      const options = { stackBaseDir, stack, wholeFlow: true, ...roleOptions, ...window };
+      const result = await runDevTargetCommand({
+        target, stackBaseDir: dirname(configPath),
+        commandArgs: ['node', 'apps/stack/scripts/perf/host-snapshot.mjs', JSON.stringify(options)],
+        sourceAdmission: 'skip', workspacePreparation: 'skip', dependencyAdmission: 'skip', provenance: 'skip',
+        silent: true, persistOutput: false,
+        onLine: ({ stream, line }) => {
+          if (stream === 'stdout' && line.startsWith(prefix)) projected = line.slice(prefix.length);
+        },
+      });
+      if (result.code === 0 && projected) {
+        try { return JSON.parse(projected); } catch { /* Do not expose malformed output. */ }
+      }
+      throw new Error(`Perf snapshot unavailable on ${targetName}; raw diagnostics suppressed`);
+    };
+  };
+  if (serverTarget === daemonTarget) return sampler(serverTarget, {});
+  const [sampleHome, sampleDaemon] = await Promise.all([
+    sampler(serverTarget, { homeOnly: true }), sampler(daemonTarget, { daemonOnly: true }),
+  ]);
+  return async window => {
+    const [home, daemon] = await Promise.all([sampleHome(window), sampleDaemon(window)]);
+    return { ...home, daemon: daemon.daemon,
+      identity: { ...home.identity, roles: { ...home.identity.roles, daemon: daemon.identity.roles.daemon } },
+      logs: { ...home.logs, records: [...home.logs.records, ...daemon.logs.records] } };
   };
 }
 

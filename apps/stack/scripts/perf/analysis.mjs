@@ -236,6 +236,8 @@ function isHomeInputJourney(record) {
 function projectJourneyPhase(module, atMs, event) {
   if (typeof event.phase !== 'string' || !/^[a-z][a-z0-9_.-]*$/.test(event.phase)) return;
   const phase = { module, atMs, phase: event.phase };
+  const requestId = readCaptureRequestId(event.requestId);
+  if (requestId) phase.requestId = requestId;
   for (const key of ['sessionId', 'operationId', 'localId', 'turnId', 'runId']) {
     const value = event[key];
     if (typeof value === 'string' && /^[a-zA-Z0-9:_-]+$/.test(value)) phase[key] = value;
@@ -409,6 +411,14 @@ export function summarizeJourneyPhases(records) {
 }
 
 const rpcMethods = new Set(Object.values(RPC_METHODS));
+// Only retain minted diagnostic identifiers. The RPC transport also accepts
+// opaque caller identifiers, which are outside the evidence contract.
+export function readCaptureRequestId(value) {
+  return typeof value === 'string'
+    && /^(?:req-[0-9a-z]+|(?:rpc_|new-session-attempt-)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/iu.test(value)
+    ? value : undefined;
+}
+
 const countFields = (source, names) => Object.fromEntries(names.flatMap(name =>
   Number.isSafeInteger(source[name]) && source[name] >= 0 ? [[name, source[name]]] : []));
 
@@ -423,15 +433,18 @@ function projectHomeTraffic(event, atMs, prefix) {
       return { module: 'home-http-unmeasured', atMs, durationMs: event.responseTime, origin };
     }
     return { module: 'home-http', atMs, method: projection.method, url: projection.route,
-      durationMs: event.responseTime, origin,
+      durationMs: event.responseTime, origin, requestId: readCaptureRequestId(event.reqId),
+      statusCode: Number.isInteger(projection.statusCode) ? projection.statusCode : undefined,
       ...countFields(projection, ['requestBytes', 'responseBodyWireBytes', 'sqlStatements']) };
   }
-  if (event.module === 'websocket-rpc' && origin && origin.process !== 'ui'
+  if (event.module === 'websocket-rpc'
     && ['rpc-call-completed', 'machine-rpc-relay-completed'].includes(event.event)
     && Number.isFinite(event.durationMs) && event.durationMs >= 0) {
     const method = typeof event.method === 'string' ? event.method.slice(event.method.indexOf(':') + 1) : '';
     return { module: 'home-rpc', atMs, endpoint: `RPC ${rpcMethods.has(method) ? method : 'other'}`,
-      durationMs: event.durationMs, origin, ...countFields(event, ['requestBytes', 'responseBytes']) };
+      durationMs: event.durationMs, origin, requestId: readCaptureRequestId(event.requestId),
+      targetRequestId: readCaptureRequestId(event.targetRequestId),
+      ...countFields(event, ['requestBytes', 'responseBytes', 'admissionMs', 'relayMs']) };
   }
 }
 
@@ -479,6 +492,11 @@ export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) 
           flush();
           const traffic = projectHomeTraffic(event, atMs, prefix);
           if (traffic) { records.push(traffic); continue; }
+          if (prefix.includes('[RPC] Request completed') && Number.isFinite(event.durationMs) && event.durationMs >= 0) {
+            records.push({ module: 'daemon-rpc', atMs, phase: `rpc.${rpcMethods.has(event.method) ? event.method : 'other'}`,
+              requestId: readCaptureRequestId(event.requestId), durationMs: event.durationMs });
+            continue;
+          }
           const record = project({ ...event, atMs });
           if (isFreeze
               && ['daemon', 'session-host'].includes(event.processRole)

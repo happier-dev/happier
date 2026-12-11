@@ -221,6 +221,7 @@ export const journeys = Object.freeze({
   searchSeededSession: { browser: { definition: true, fixtureOverride: true } },
   newSession: { browser: route('/new') },
   newSessionDraftPickers: { browser: { definition: true, fixtureOverride: true } },
+  qaFlow: { browser: { definition: true, fixtureOverride: true } },
   workflows: { browser: route('/workflows') },
   workflow: { browser: { path: '/workflows/', option: 'workflow' } },
   workflowEvents: { browser: route('/workflows/events') },

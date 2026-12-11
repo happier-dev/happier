@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, utimes, writeFile } from 'node:fs/promises';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { runNodeCapture } from '../testkit/core/run_node_capture.mjs';
 import { spawnTestProcess } from '../testkit/core/spawn_test_process.mjs';
@@ -39,6 +39,8 @@ test('request-only stack captures join Home records without a disposable bed or 
     body: 'private-test-body',
   });
   await writeFile(log, [completed('ui', 12), completed('daemon', 15), completed('runner', 55), completed('cli', 180)].join('\n'));
+  const completedAt = new Date(startMs + 180);
+  await utimes(log, completedAt, completedAt);
   await writeFile(input, JSON.stringify({ fixture: 'small', flows: { coldEmpty: {
     startMs, endMs: startMs + 125, requests: [{ method: 'POST', url: '/v1/sessions', process: 'ui', timestamp: startMs + 2 }],
     frames: [],

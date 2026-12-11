@@ -587,10 +587,22 @@ flow executes Home's configured `GET /v1/plans` and validates a seeded plan.
 
 With `--stack`, the report joins browser CDP traffic with Home completions
 from the daemon, CLI, Session host and runner in the action window. It also
-includes tagged outgoing daemon RPCs. Request-only runs read the Home host
-for the named QA stack, including on split-host stacks. When Home and the
-daemon are colocated, the report also includes available daemon and CLI log
-spans, daemon event-loop freezes, and daemon spans over 100 ms.
+includes tagged outgoing daemon RPCs. Request-only runs snapshot the named
+QA stack's Home and default daemon, including on split-host stacks. The report
+includes available daemon and CLI log spans, daemon event-loop freezes, and
+daemon spans over 100 ms.
+
+For a lane's own browser flow, supply `--flow qaFlow --journey PATH` with the
+journey's `id` set to `qaFlow`. Set `--page-id` to the lane's signed-in disposable
+page. Prepare the fixture outside the measured `steps` and end the steps with
+an observable product outcome. With `HAPPIER_WEB_LATENCY_TRACE=1` on the loaded
+Home and daemon, `requestDetails` preserves the Home HTTP or browser RPC
+request ID. `serverTimeline.http` carries Home route durations and
+`serverTimeline.rpc` maps caller IDs to target IDs with relay timings.
+`daemonTimeline.spans` uses the daemon's target ID without the `rpc_` prefix.
+Join by those IDs. A time window can contain concurrent activity, and a
+missing ID or log record leaves that stage unmeasured.
+
 On a registered, colocated disposable QA bed, add `--backend-profile=server,daemon`
 to a CDP run for CPU and event-loop capture through the host observer.
 Artifacts are written beside the report in

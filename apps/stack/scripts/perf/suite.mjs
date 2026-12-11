@@ -148,7 +148,8 @@ export async function runSuite(args, cwd = process.cwd()) {
   try {
   const initial = observer?.readiness.initial ?? await sampleRequests?.({ startMs: Date.now() });
   const hasJoin = Boolean(initial || records);
-  const collectFlow = async (name, window, browser) => {
+  const collectFlow = async (name, { startMs, endMs }, browser) => {
+    const window = { startMs, endMs };
     const profile = observer ? await observer.finishBackendProfiles() : null;
     const snapshot = observer ? await observer.sample({ ...window, wholeFlow: true }) : await sampleRequests?.(window);
     if (snapshot) {
@@ -214,7 +215,10 @@ export async function runSuite(args, cwd = process.cwd()) {
     }
     const flowReport = run.flows[name];
     flowReport.wholeFlow = joined?.wholeFlow ?? row?.wholeFlow ?? { status: 'unavailable' };
-    if (joined) flowReport.daemonTimeline = joined.daemonTimeline;
+    if (joined) {
+      flowReport.serverTimeline = joined.serverTimeline;
+      flowReport.daemonTimeline = joined.daemonTimeline;
+    }
     incomplete ||= status !== 'ok' || (hasJoin && flowReport.wholeFlow.status !== 'captured');
   }
   if (values.compare) {

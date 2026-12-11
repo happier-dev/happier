@@ -25,6 +25,7 @@ test('perf run counts the registered journey action and excludes preparation', a
       return;
     }
     if (req.url.startsWith('/v1/')) {
+      res.setHeader('x-request-id', 'req-1');
       res.end('observed response');
       return;
     }
@@ -71,6 +72,18 @@ test('perf run counts the registered journey action and excludes preparation', a
     ['GET /v1/storage-items']);
   assert.equal(direct.requestDetails.some(row => row.endpoint === 'GET /app.js'), false);
   assert.equal(direct.bytes.assets, 1);
+
+  await writeFile(definition, JSON.stringify({
+    id: 'qaFlow',
+    steps: [{ op: 'open', path: '/items' }, readyStep],
+  }));
+  const qaOut = fixture.path('qa-report.json');
+  const qaStatus = await runSuite(['--suite', 'requests', '--flow', 'qaFlow', '--journey', definition,
+    '--cdp', cdp, '--page-id', pageId, '--ui', ui, '--server', ui, '--quiet-ms', '50', '--out', qaOut]);
+  assert.equal(qaStatus, 0);
+  const qa = JSON.parse(await readFile(qaOut, 'utf8')).flows.qaFlow;
+  assert.deepEqual(qa.requestDetails.filter(row => row.endpoint.startsWith('GET /v1/'))
+    .map(({ endpoint, requestId }) => [endpoint, requestId]), [['GET /v1/storage-items', 'req-1']]);
 
   await writeFile(definition, JSON.stringify({
     id: 'usageExport',

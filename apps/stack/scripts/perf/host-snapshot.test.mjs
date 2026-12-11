@@ -39,6 +39,25 @@ test('session-host timing and freeze records share the capture window without ex
   assert.ok(!JSON.stringify(snapshot).includes('never-save'));
 });
 
+test('split-host snapshots retain only the selected runtime role’s request records', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-perf-host-' });
+  const root = fixture.path('agent-qa-perf');
+  await mkdir(fixture.path('agent-qa-perf/logs'), { recursive: true });
+  await mkdir(fixture.path('agent-qa-perf/cli/logs'), { recursive: true });
+  await writeFile(fixture.path('agent-qa-perf/logs/server.log'), JSON.stringify({
+    time: 1005, msg: 'request completed', reqId: 'req-1', responseTime: 3,
+    res: { method: 'GET', route: '/v1/machines' },
+  }));
+  await writeFile(fixture.path('agent-qa-perf/cli/logs/1970-01-01-00-00-00-pid-101-daemon.log'),
+    '[00:00:01.010] [RPC] Request completed {"time":1010,"method":"other","durationMs":4}\n');
+  const options = { stackBaseDir: root, stack: 'agent-qa-perf', startMs: 1000, endMs: 1100, wholeFlow: true };
+  const home = await snapshotHost({ ...options, homeOnly: true });
+  const daemon = await snapshotHost({ ...options, daemonOnly: true });
+  assert.deepEqual(home.logs.records.map(record => record.module), ['home-http']);
+  assert.deepEqual(daemon.logs.records.map(record => record.module), ['daemon-rpc']);
+  assert.equal(daemon.logs.homeLogAvailable, false);
+});
+
 test('server pretty records and local daemon clocks use explicit timestamps, not capture receipt time', () => {
   const records = parseLogRecords('[server] [1970-01-01T00:00:01.000Z] [00:00:01] DEBUG: [web-latency]\n[server] [1970-01-01T00:00:01.000Z]     phase: "db.Account.findMany"\n[server] [1970-01-01T00:00:01.000Z]     requestId: "r"\n[server] [1970-01-01T00:00:01.000Z]     params: "never-save"');
   assert.equal(records[0].phase, 'db.Account.findMany');
