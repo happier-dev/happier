@@ -87,10 +87,10 @@ vi.mock('@/components/ui/code/editor/CodeEditor', async () => {
     };
 });
 
-// The editor's Markdown field reaches the sync client at import: load it after a test installs its boundaries.
-async function loadArtifactEditor() {
-    return (await import('./ArtifactEditor')).ArtifactEditor;
-}
+// The Markdown field reaches Sync at import. Load it after installing the transport
+// boundaries, before the mounted editor journeys begin.
+await loadSyncSingletonForTests();
+const { ArtifactEditor } = await import('./ArtifactEditor');
 
 describe('ArtifactEditor', () => {
     const initialState = getStorage().getState();
@@ -137,7 +137,6 @@ describe('ArtifactEditor', () => {
     it('edits the exact unsaved document and uses the Markdown editor history for Undo', async () => {
         await restoreEditorHome('https://artifact-editor-side-chat.test');
         navigation.pathname = '/artifacts/new';
-        const ArtifactEditor = await loadArtifactEditor();
         const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
         const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
         const { createCurrentUiContextVoiceToolPort } = await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
@@ -177,7 +176,6 @@ describe('ArtifactEditor', () => {
 
     it('focuses a new document when its engine becomes ready without taking focus back on a later ready event', async () => {
         await restoreEditorHome('https://artifact-editor-focus.test');
-        const ArtifactEditor = await loadArtifactEditor();
         getStorage().setState({ settings: { ...getStorage().getState().settings, markdownDefaultEditMode: 'raw' } });
         const screen = await renderScreen(<ArtifactEditor artifact={null} mode="new" />);
         expect(editorBoundary.focused).toBe(false);
@@ -192,7 +190,6 @@ describe('ArtifactEditor', () => {
 
     it('invites writing in an empty Doc and removes the hint as the real body changes', async () => {
         await restoreEditorHome('https://artifact-editor-placeholder.test');
-        const ArtifactEditor = await loadArtifactEditor();
         const screen = await renderScreen(<ArtifactEditor artifact={null} mode="new" />);
         const placeholderId = 'artifact-editor:body:placeholder';
         expect(screen.findByTestId(placeholderId)?.props.accessibilityLabel).toBe('artifacts.bodyLabel');
@@ -247,7 +244,6 @@ describe('ArtifactEditor', () => {
     it('guards the mounted artifact tab and navigation, preserving a cancelled or refused draft and saving before departure', async () => {
         const serverId = await restoreEditorHome('https://artifact-editor-guard.test');
         const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
-        const ArtifactEditor = await loadArtifactEditor();
         const tabId = 'artifact-draft';
         const screen = await renderScreen(<DestinationInstanceHost tabId={tabId}
             ref={{ kind: 'artifacts', params: { workspacePathname: '/artifacts/new' } }} pathname="/artifacts/new" focused visible
@@ -290,7 +286,6 @@ describe('ArtifactEditor', () => {
     it('saves a guarded new artifact once and lets the save owner replace its destination', async () => {
         const serverId = await restoreEditorHome('https://artifact-editor-guard-save.test');
         const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
-        const ArtifactEditor = await loadArtifactEditor();
         const screen = await renderScreen(<DestinationInstanceHost tabId="artifact-draft"
             ref={{ kind: 'artifacts', params: { workspacePathname: '/artifacts/new' } }} pathname="/artifacts/new" focused visible
             navigation={{ back: navigation.back, replace: navigation.replace, push: navigation.push,
@@ -316,7 +311,6 @@ describe('ArtifactEditor', () => {
     it('protects both retained hosted editors after a cancelled bulk discard, including subsequent edits and unload', async () => {
         await restoreEditorHome('https://artifact-editor-cancelled-batch.test');
         const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
-        const ArtifactEditor = await loadArtifactEditor();
         type UnloadEvent = { preventDefault: () => void; returnValue?: string };
         type UnloadHandler = (event: UnloadEvent) => void;
         const unloadHandlers = new Set<UnloadHandler>();
@@ -390,7 +384,6 @@ describe('ArtifactEditor', () => {
         const id = await sync.createArtifactWithHeader(opening.rawHeader!, opening.body ?? '');
         opening.id = id;
         current.id = id;
-        const ArtifactEditor = await loadArtifactEditor();
         const screen = await renderScreen(<ArtifactEditor artifact={opening} mode="edit" />);
         await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'My draft'); });
         await act(async () => { await sync.updateArtifactWithHeader(id, current.rawHeader, current.body,
@@ -423,7 +416,6 @@ describe('ArtifactEditor', () => {
             artifact = getStorage().getState().artifacts[artifactId]!;
         }
         await homes.requireUiApproval(serverId, mode === 'new' ? 'artifact.create' : 'artifact.update');
-        const ArtifactEditor = await loadArtifactEditor();
         const screen = await renderScreen(<ModalProvider><ArtifactEditor artifact={artifact} mode={mode} /></ModalProvider>);
         await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'Approval draft'); });
         await screen.pressByTestIdAsync('artifact-editor:save');
@@ -453,7 +445,6 @@ describe('ArtifactEditor', () => {
         const artifactId = await sync.createArtifactWithHeader({ kind: 'html', title: 'HTML preview' }, original);
         await sync.fetchArtifactWithBody(artifactId);
         const artifact = getStorage().getState().artifacts[artifactId]!;
-        const ArtifactEditor = await loadArtifactEditor();
         const screen = await renderScreen(<ArtifactEditor artifact={artifact} mode="edit" />);
         const source = screen.findHostByTestId('artifact-editor:body:source');
         expect(source?.props).toMatchObject({ language: 'html', value: original });
@@ -465,7 +456,6 @@ describe('ArtifactEditor', () => {
 
     it('returns to the collection when responsive navigation loses its back stack', async () => {
         await restoreEditorHome('https://artifact-editor-back-stack.test');
-        const ArtifactEditor = await loadArtifactEditor();
         const screen = await renderScreen(<ArtifactEditor artifact={null} mode="new" />);
         navigation.canGoBack = false;
         await screen.pressByTestIdAsync('artifact-editor:cancel');
@@ -476,7 +466,6 @@ describe('ArtifactEditor', () => {
     it('creates and updates a Markdown document through the real admitted Action and acknowledged store publication', async () => {
         const serverId = await restoreEditorHome('https://artifact-editor-success.test');
         const persisted = homes.artifacts(serverId);
-        const ArtifactEditor = await loadArtifactEditor();
         const screen = await renderScreen(<ArtifactEditor artifact={null} mode="new" />);
         await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'First body'); });
         await screen.pressByTestIdAsync('artifact-editor:save');
@@ -505,7 +494,6 @@ describe('ArtifactEditor', () => {
     it('refuses an unconfirmed editor flush without writing or navigating and lets the retained draft retry', async () => {
         const serverId = await restoreEditorHome('https://artifact-editor-unconfirmed.test');
         const persisted = homes.artifacts(serverId);
-        const ArtifactEditor = await loadArtifactEditor();
         const screen = await renderScreen(<ArtifactEditor artifact={null} mode="new" />);
         await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'Draft'); });
         editorBoundary.pendingValue = 'Draft with final native keystroke';
@@ -538,7 +526,6 @@ describe('ArtifactEditor', () => {
     it('retains a typed create refusal in technical details while keeping the draft', async () => {
         const serverId = await restoreEditorHome('https://artifact-editor-refusal.test');
         homes.answer(serverId, 'POST /v1/artifacts', { status: 503, body: { error: 'database_transaction_timeout' } });
-        const ArtifactEditor = await loadArtifactEditor();
         const screen = await renderScreen(<ArtifactEditor artifact={null} mode="new" />);
         await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'Kept draft'); });
         await screen.pressByTestIdAsync('artifact-editor:save');
@@ -561,7 +548,6 @@ describe('ArtifactEditor', () => {
         const serverId = await restoreEditorHome('https://artifact-editor-quota.test');
         homes.answer(serverId, 'POST /v1/artifacts', { status: 413,
             body: { error: 'quota_exceeded', budget: 'document', limitBytes: 1, usedBytes: 10 } });
-        const ArtifactEditor = await loadArtifactEditor();
         const screen = await renderScreen(<ArtifactEditor artifact={null} mode="new" />);
         await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'My document'); });
         await screen.pressByTestIdAsync('artifact-editor:save');
@@ -595,7 +581,6 @@ describe('ArtifactEditor', () => {
             header: { kind: 'artifact.legacy', title: 'archive.zip' }, rawHeader: { kind: 'artifact.legacy', title: 'archive.zip' },
             body: { blobId: 'a668646c-dc5f-464d-9e49-285c03698cc9', mime: 'application/zip', sizeBytes: 0, sha256: '0'.repeat(64) },
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, ownerAccountId: 'owner', access: 'owner', storageMode: 'plain' };
-        const ArtifactEditor = await loadArtifactEditor();
         const screen = await renderScreen(<ArtifactEditor artifact={artifact} mode="edit" />);
         expect(screen.findByTestId('artifact-editor:save')).toBeNull();
         expect(screen.findByTestId('artifact:download')).not.toBeNull();
