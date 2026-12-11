@@ -84,3 +84,10 @@ it.each([
 ])('preserves the displayed spaces in %s', (source, text) => {
     expect(parseMarkdownSpans(source, false)).toEqual([{ text, url: null, styles: ['code'] }]);
 });
+
+it('preserves fallback text through many backtick runs with unmatched openers', () => {
+    const repeats = 512;
+    const spans = parseMarkdownSpans('``' + 'a```'.repeat(repeats), false);
+    expect(spans.filter((span) => span.styles.includes('code')).map((span) => span.text)).toEqual(Array(repeats).fill('a'));
+    expect(spans.filter((span) => span.styles.length === 0).map((span) => span.text).join('')).toBe('`'.repeat(repeats + 2));
+});

@@ -3,11 +3,8 @@ import { normalizeMarkdownLinkUrl } from './enriched/enrichedMarkdownLinkHandlin
 
 // Positional groups keep composed patterns compatible with the native regex transform.
 const linkPattern = /\[([^\]]+)\](?:\(([^)]+)\))?/;
-// The delimiter is group 3 after the link's two groups. Consume complete backtick
-// runs and leave unmatched runs to the legacy single-backtick syntax.
-const multiBacktickCode = '(`{2,})(?!`)((?:[^`]+`+(?!`))*?[^`]+)\\3(?!`)';
 const singleBacktickCode = /`*`([^`]+)`/y;
-const codeSyntax = `${multiBacktickCode}|${singleBacktickCode.source}|${/`+/.source}`;
+const codeOpener = /(`+)/;
 const emphasisTokens = [
     [String.raw`\*\*`, /.+?/],
     [String.raw`\*`, /[^\s*](?:[^*]*[^\s*])?/],
@@ -26,7 +23,7 @@ function autoLinkSyntax(asterisk: string): string {
     return String.raw`\b((?:https?:\/\/|www\.)(?:${urlCharacters.source}|${asterisk})+)`;
 }
 
-const inlineSyntax = `${linkPattern.source}|${codeSyntax}`;
+const inlineSyntax = `${linkPattern.source}|${codeOpener.source}`;
 const plainAutoLink = autoLinkSyntax(String.raw`\*`);
 // Markdown emphasis can start directly after a URL. An asterisk in raw text
 // (including a URL path) remains literal when Markdown is not being parsed.
@@ -94,6 +91,17 @@ export function splitPlainTextWithAutoLinks(text: string): MarkdownSpan[] {
     return spans;
 }
 
+function indexMultiBacktickClosers(markdown: string): Map<number, number> {
+    const previousByLength = new Map<number, number>();
+    const closerByOpener = new Map<number, number>();
+    for (const { 0: run, index } of markdown.matchAll(/`{2,}/g)) {
+        const previous = previousByLength.get(run.length);
+        if (previous !== undefined) closerByOpener.set(previous, index);
+        previousByLength.set(run.length, index);
+    }
+    return closerByOpener;
+}
+
 function normalizeInlineCodeText(rawCode: string): string {
     const text = rawCode.replace(/\n/g, ' ');
     const leadingPadding = text.startsWith(' ') && text.endsWith(' ') && /[^ ]/.test(text) ? 1 : 0;
@@ -107,21 +115,29 @@ function parseInlineSpans(markdown: string, header: boolean, emphasis?: Markdown
     let lastIndex = 0;
     const pattern = emphasis ? styledPattern : unstyledPattern;
     pattern.lastIndex = 0;
+    let multiBacktickClosers: Map<number, number> | undefined;
     let match: RegExpExecArray | null;
     while ((match = pattern.exec(markdown)) !== null) {
+        const [, label, destination, ticks, autoLink, bold, italic] = match;
         let token = match[0];
-        let multiCode: string | undefined = match[4];
-        let singleCode = match[5];
-        const [, label, destination, , , , autoLink, bold, italic] = match;
-        // A legacy single-backtick token can close inside a longer run. Keep
-        // parsing the rest of that run with the legacy syntax.
-        if (multiCode !== undefined && markdown[match.index - 1] === '`') {
-            singleBacktickCode.lastIndex = match.index;
-            [token, singleCode] = singleBacktickCode.exec(markdown)!;
-            pattern.lastIndex = singleBacktickCode.lastIndex;
-            multiCode = undefined;
+        let multiCode: string | undefined;
+        let singleCode: string | undefined;
+        if (ticks) {
+            // A previous single-backtick span can already have consumed the first tick in this run.
+            const close = ticks.length > 1 && markdown[match.index - 1] !== '`'
+                ? (multiBacktickClosers ??= indexMultiBacktickClosers(markdown)).get(match.index)
+                : undefined;
+            if (close === undefined) {
+                singleBacktickCode.lastIndex = match.index;
+                const legacy = singleBacktickCode.exec(markdown);
+                if (!legacy) continue;
+                [token, singleCode] = legacy;
+                pattern.lastIndex = singleBacktickCode.lastIndex;
+            } else {
+                multiCode = markdown.slice(match.index + ticks.length, close);
+                pattern.lastIndex = close + ticks.length;
+            }
         }
-        if (token[0] === '`' && multiCode === undefined && singleCode === undefined) continue;
         const plainEnd = match.index + (singleCode !== undefined && !emphasis ? token.length - singleCode.length - 2 : 0);
         if (plainEnd > lastIndex) {
             append({ styles, text: markdown.slice(lastIndex, plainEnd), url: null });
