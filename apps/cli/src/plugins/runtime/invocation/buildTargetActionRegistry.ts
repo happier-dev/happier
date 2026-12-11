@@ -15,6 +15,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AutomationEventActionHttpCallerV1 } from '@happier-dev/protocol/automations/event';
 import type { AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import type { ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
 import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { resolveEffectiveInputFields } from '@happier-dev/protocol/inputs/inputFieldRuntime';
@@ -839,7 +840,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             pullRequest: Readonly<{ id: string; number: number }>;
             context: ActionExecutorContext;
             signal: AbortSignal;
-        }>) {
+        }>): Promise<ScmHostingPullRequestLifecycleV1 | null> {
             const { service, attemptActionId: localId } = GITHUB_BROKER_WATCHER_V1;
             const { caller, context, definition, signal } = input;
             const pluginId = service.pluginId;

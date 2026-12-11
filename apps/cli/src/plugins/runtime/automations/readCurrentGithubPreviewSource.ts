@@ -1,6 +1,7 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AutomationEventAdmitDefinitionSelectorV1Schema, type AutomationEventAdmitDefinitionSelectorV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import type { ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
 import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { GITHUB_BROKER_WATCHER_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
@@ -30,7 +31,10 @@ export async function readCurrentGithubPreviewSourceForHost(input: Readonly<{
   context?: ActionExecutorContext;
   acquirePluginRuntimeRegistryLease?: () => Promise<PluginRuntimeRegistryLease>;
   signal?: AbortSignal;
-}>) {
+}>): Promise<Readonly<{
+  enrollment: AutomationEventAdmitDefinitionSelectorV1;
+  current: ScmHostingPullRequestLifecycleV1 | null;
+}>> {
   const authorization = input.context?.externalActionExecutionAuthorization;
   const requester = readRequesterAccountActionTransportContext(authorization);
   if (authorization && !requester) return refuse('credential_scope_denied');
