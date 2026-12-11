@@ -109,6 +109,7 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
   accountEncryptionMode?: 'plain' | 'e2ee';
   accountRecoverySecret?: Uint8Array;
   accountContentRoot?: Uint8Array;
+  accountSignedXWingRecipient?: import('@happier-dev/protocol/crypto/accountPqCurrentBinding').AccountPqCurrentBindingProof;
   adminAccessMode?: 'none' | 'ask' | 'preauthorized';
   machineSecurity?: Pick<import('@/api/apiMachine').ApiMachineClientLifecycleDependencies,
     'machineSecurityNative' | 'readMachineSecurityPrivateRoutes' | 'readMachineSecurityAgentUse'>;
@@ -674,9 +675,32 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
     if (!workflowStorage) {
       if ((request.operation !== 'get' && request.operation !== 'admit') || typeof request.runId !== 'string')
         throw new Error('Expected an exact Workflow lookup or admission');
+      const accountPublicKey = tweetnacl.box.keyPair.fromSecretKey(accountMachineKey).publicKey;
+      const [{ computeContentPublicKeyFingerprint }, { projectVerifiedOtherResourceRecipientV1 }] = await Promise.all([
+        import('@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint'),
+        import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1'),
+      ]);
+      const projectedOwner = encryptionMode === 'e2ee' && options.accountSignedXWingRecipient
+        ? projectVerifiedOtherResourceRecipientV1(options.accountSignedXWingRecipient.binding) : null;
       workflowStorage = createWorkflowRunStorageTestkit({ runId: request.runId, machineId, accountId,
         keyCensus: { ...createPlainWorkflowRunKeyCensusFixture({ runId: request.runId, accountId }),
-            encryptionMode, ownerAccountCurrentness: projectAutomationAccountCurrentnessWitnessV1(accountEncryptionCurrentness)! },
+            encryptionMode, ownerAccountCurrentness: projectAutomationAccountCurrentnessWitnessV1(accountEncryptionCurrentness)!,
+            ...(projectedOwner && options.accountSignedXWingRecipient ? {
+              ownerWriteRecipient: {
+                kind: 'other' as const,
+                publicKey: Buffer.from(projectedOwner.publicKey).toString('base64'),
+                bindingFingerprint: projectedOwner.bindingFingerprint,
+              },
+              recipients: [{
+                recipientAccountId: accountId,
+                contentKey: { status: 'available' as const, contentPublicKey: Buffer.from(accountPublicKey).toString('base64') },
+                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(accountPublicKey),
+                signedXWingRecipient: options.accountSignedXWingRecipient,
+                recipientEd25519Pk: options.accountSignedXWingRecipient.binding.ed25519Pk,
+                encryptedDataKey: null,
+                recipientContentPublicKeyFingerprint: null,
+              }],
+            } : {}) },
         origin: { kind: 'direct' }, onBeforeWait: async () => { await coordinate; } });
     }
     const storage = workflowStorage;
@@ -686,10 +710,12 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
       // remains opaque and execution still uses the production key owner.
       const ownerKey = WorkflowRunRecipientKeyEnvelopesV1Schema.parse(request.recipientKeyEnvelopes ?? [])
         .find(value => value.recipientAccountId === accountId);
-      if (ownerKey) diagnosticRunDataKey = openEncryptedDataKeyEnvelopeV1({
-        envelope: Buffer.from(ownerKey.encryptedDataKey, 'base64'),
-        recipientSecretKeyOrSeed: credentials.encryption.machineKey,
-      }) ?? undefined;
+      if (ownerKey) {
+        const { openResourceDataKeyEnvelope } = await import('@/api/encryption/resourceDataKey');
+        diagnosticRunDataKey = await openResourceDataKeyEnvelope({
+          credentials, dataEncryptionKey: ownerKey.encryptedDataKey, purpose: 'workflow-run',
+        }) ?? undefined;
+      }
     }
     if (request.operation === 'admit' && !coordinate) {
       coordinatePhase = 'account_encryption';

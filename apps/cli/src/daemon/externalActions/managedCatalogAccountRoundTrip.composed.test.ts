@@ -386,6 +386,7 @@ describe('managed catalog original Account transport', () => {
         ...(mode === 'e2ee' ? { contentPublicKey,
           contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey }) } : {}) } });
       let pq: Readonly<{ binding: import('@happier-dev/protocol/crypto/accountPqEnrollment').AccountPqEnrollmentBindingV1;
+        enrollment: import('@happier-dev/protocol/crypto/accountPqCurrentBinding').AccountPqCurrentBindingProof;
         xWingDraft11Pk: string; signingSeed: Uint8Array }> | null = null;
       if (mode === 'e2ee') {
         const [{ admitAccountPqEnrollmentInTx }, { inTx }, { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 },
@@ -413,8 +414,7 @@ describe('managed catalog original Account transport', () => {
           possessionSignature,
         }));
         if (enrolled.status !== 'enrolled') throw new Error(`Expected PQ enrollment for ${created.id}`);
-        await db.account.update({ where: { id: created.id }, data: { accountScopedWriteV2At: null } });
-        pq = { binding, xWingDraft11Pk: binding.xWingDraft11Pk, signingSeed };
+        pq = { binding, enrollment: enrolled.enrollment, xWingDraft11Pk: binding.xWingDraft11Pk, signingSeed };
       }
       return { account: created, pq };
     };
@@ -451,7 +451,10 @@ describe('managed catalog original Account transport', () => {
     let resolveRequesterRuntime: ResolveRequesterSessionRuntimeContext;
     let credentialCustody: Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>> | undefined;
     const software = await createNativeSoftwareInstallFixture({ scenario: 'native-confirm', packageName: 'hello', accountEncryptionMode: mode,
-      ...(mode === 'e2ee' ? { accountContentRoot: machineCustodian === author ? authorContentRoot : recipientContentRoot } : {}),
+      ...(mode === 'e2ee' ? {
+        accountContentRoot: machineCustodian === author ? authorContentRoot : recipientContentRoot,
+        accountSignedXWingRecipient: (machineCustodian.id === author.id ? authorPq : recipientPq)?.enrollment,
+      } : {}),
       runtimeOptions: { pluginIds: [
         'com.example.public-package', BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex.pluginId,
         ...(surface === 'agent' ? ['acme.template-update-agent'] : []),
@@ -544,7 +547,8 @@ describe('managed catalog original Account transport', () => {
       // owners. Template content commits its Session before the runner starts.
       const created = await getOrCreateSessionByTag({ credentials: requesterCredentials,
         tag: request.sessionCreationTag!, metadata: buildCommittedLaunchMetadata({ options: request, directory: request.directory }),
-        agentState: null, accountEncryptionCurrentness: software.accountEncryptionCurrentness,
+        agentState: null, accountEncryptionCurrentness: { ...software.accountEncryptionCurrentness,
+          ...(mode === 'e2ee' ? { accountScopedWriteV2At: 1 } : {}) },
         ...(options?.creationAuthorization ? { creationAuthorizationToken: options.creationAuthorization.token,
           prepareCreationAuthorizationProof: options.creationAuthorization.prepareRequestProof } : {}),
       });
@@ -625,7 +629,6 @@ describe('managed catalog original Account transport', () => {
           accountSignature,
         }));
         expect(acknowledged).toEqual({ status: 200, phase: 'ready' });
-        await db.account.update({ where: { id: machineCustodian.id }, data: { accountScopedWriteV2At: null } });
       }
     }
     if (sharedAccess && sharedAccess !== 'none') {
@@ -944,7 +947,7 @@ describe('managed catalog original Account transport', () => {
         if (!binding || !('authentication' in binding)) throw new Error('UI spawn must retain Account authentication');
         const requestInput = admitted.envelope.v === 1 ? admitted.envelope.input
           : openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
-            envelope: admitted.envelope, binding, material: { type: 'dataKey', machineKey } })?.input;
+            envelope: admitted.envelope, binding, material: { type: 'dataKey', machineKey, contentRoot: recipientContentRoot } })?.input;
         const spawnInput = SessionSpawnNewActionInputV2Schema.parse(requestInput);
         admittedSpawnSetups.push(spawnInput.machineSetupPlanInput);
         const opened = openExternalActionRequesterAccountContextV1({ authorization: admitted.executionAuthorization,
@@ -966,7 +969,7 @@ describe('managed catalog original Account transport', () => {
               actionId: admitted.actionId, requestId: binding.requestId, target: binding.target,
               ...('authentication' in binding ? { authentication: binding.authentication } : {
                 principalId: binding.principalId, credentialId: binding.credentialId,
-              }) }, material: { type: 'dataKey', machineKey } });
+              }) }, material: { type: 'dataKey', machineKey, contentRoot: recipientContentRoot } });
         const invocation = opened?.invocation;
         const confirmation = invocation?.presentUserConfirmation;
         nativeInvocationFacts.push({ actionId: admitted.actionId,
@@ -1004,7 +1007,7 @@ describe('managed catalog original Account transport', () => {
         ? openManagedControllerActionCodecV1({ authorization: admitted.executionAuthorization, machineId,
           installationId: software.installation.installationId, serverIdentityId: binding.serverIdentityId,
           installationPrivateKey: software.pair.secretKey })
-        : { type: 'dataKey' as const, machineKey };
+        : { type: 'dataKey' as const, machineKey, contentRoot: recipientContentRoot };
       const execution = admitted.envelope.v === 2 && result.prepared.response.v === 2 && 'authentication' in binding && responseMaterial
         ? openExternalActionResponseV2({ envelope: result.prepared.response, request: admitted.envelope,
           material: responseMaterial, binding: {
@@ -1016,7 +1019,7 @@ describe('managed catalog original Account transport', () => {
       return { ok: true, result: createExternalActionDaemonDispatchResponse(result.prepared) };
     } }) });
     if (surface === 'voice' || kind === 'plan' || 'rerunSetup' in scenario) {
-      const content = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: software.credentials, envelopeKind: mode === 'e2ee' ? 'encrypted' : 'plain',
+      const content = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: mode === 'e2ee' ? 1 : null }), credentials: software.credentials, envelopeKind: mode === 'e2ee' ? 'encrypted' : 'plain',
         raw: { ...(surface === 'voice' ? { voice: { ...settingsDefaults.voice, canApproveRequests: true } } : {}),
           ...(kind === 'plan' ? { actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
             actions: { [SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan.action]: { approvalRequiredSurfaces: ['agent'] } } }) } : {}),
@@ -1033,6 +1036,13 @@ describe('managed catalog original Account transport', () => {
       // version that the real Settings route just accepted.
       home.answer(uiServerId, 'GET /v2/account/settings', { select: async (_input, request) => {
         const response = await app.inject({ method: 'GET', url: '/v2/account/settings',
+          headers: Object.fromEntries(new Headers(request.init?.headers).entries()) });
+        return { status: response.statusCode, body: JSON.parse(response.payload) };
+      } });
+    }
+    if (mode === 'e2ee') {
+      home.answer(uiServerId, 'GET /v1/account/encryption/currentness', { select: async (_input, request) => {
+        const response = await app.inject({ method: 'GET', url: '/v1/account/encryption/currentness',
           headers: Object.fromEntries(new Headers(request.init?.headers).entries()) });
         return { status: response.statusCode, body: JSON.parse(response.payload) };
       } });
@@ -3631,18 +3641,47 @@ describe('managed catalog original Account transport', () => {
   ] as const).flatMap(scenario => (['stop', 'suspend'] as const).map(intent => ({ ...scenario, intent }))))('executes deferred power through CLI approval and installed controller settlement ($mode/$credentialKind/$intent)', async ({ mode, credentialKind, intent }) => {
     const machineKey = new Uint8Array(32).fill(37);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const accountContentRoot = (await import('@happier-dev/protocol/crypto/keyDerivation')).deriveAccountContentRootV2(machineKey);
+    const homeId = await getOrCreateServerIdentityId();
     const createAccount = async () => {
       const signing = tweetnacl.sign.keyPair();
-      return db.account.create({ data: { encryptionMode: mode, publicKey: Buffer.from(signing.publicKey).toString('hex'),
+      const created = await db.account.create({ data: { encryptionMode: mode, publicKey: Buffer.from(signing.publicKey).toString('hex'),
         ...(mode === 'e2ee' ? { contentPublicKey: publicKey,
           contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: publicKey }) } : {}) } });
+      if (mode === 'e2ee') {
+        const [{ admitAccountPqEnrollmentInTx }, { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 },
+          { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput },
+          { deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 }, { createXWingDraft11Recipient }] = await Promise.all([
+          import('../../../../server/sources/app/encryption/accountContentKeyAdmission'),
+          import('@happier-dev/protocol/crypto/accountMlDsa65'),
+          import('@happier-dev/protocol/crypto/accountPqEnrollment'),
+          import('@happier-dev/protocol/crypto/keyDerivation'),
+          import('@happier-dev/protocol/crypto/xWingDraft11'),
+        ]);
+        const prepared = await inTx(tx => admitAccountPqEnrollmentInTx(tx, created.id, { operation: 'prepare_pq_enrollment' }));
+        if (prepared.status !== 'ready') throw new Error(`Expected PQ enrollment preparation for ${created.id}`);
+        const signingSeed = deriveAccountSigningSeedV2(machineKey);
+        const pqRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(accountContentRoot));
+        const binding = { v: 1 as const, homeId, accountId: created.id, ed25519Pk: prepared.ed25519Pk,
+          predecessorInstallations: prepared.predecessorInstallations,
+          mlDsa65Pk: Buffer.from(await deriveAccountMlDsa65PublicKey(signingSeed)).toString('base64url'),
+          xWingDraft11Pk: Buffer.from(pqRecipient.publicKey).toString('base64url') };
+        const possessionSignature = Buffer.from(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed, tweetnacl.randomBytes)).toString('base64url');
+        const enrolled = await inTx(tx => admitAccountPqEnrollmentInTx(tx, created.id, {
+          operation: 'enroll_pq', mlDsa65Pk: binding.mlDsa65Pk, xWingDraft11Pk: binding.xWingDraft11Pk,
+          incumbentSignature: Buffer.from(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), signing.secretKey)).toString('base64url'),
+          possessionSignature,
+        }));
+        if (enrolled.status !== 'enrolled') throw new Error(`Expected PQ enrollment for ${created.id}`);
+        await db.account.update({ where: { id: created.id }, data: { accountScopedWriteV2At: null } });
+      }
+      return created;
     };
     const account = await createAccount();
-    const homeId = await getOrCreateServerIdentityId();
     const token = await createAccountTokenForTests(account.id, credentialKind === 'terminal'
       ? { kind: 'terminal', authority: 'account_automation' } : { kind: 'account', authority: 'present_user' });
     const credentials: StoredCredentials = { token, credentialProvenance: 'stored_session', encryption: mode === 'plain' ? null
-      : { type: 'dataKey', machineKey, publicKey } };
+      : { type: 'dataKey', machineKey, publicKey, contentRoot: accountContentRoot } };
     const identityDirectory = await mkdtemp(join(tmpdir(), 'happier-deferred-identity-'));
     const identityPath = join(identityDirectory, 'installation-identity.json');
     const identity = await readOrCreateInstallationIdentity(identityPath);
@@ -3866,9 +3905,16 @@ describe('managed catalog original Account transport', () => {
       const enrollmentIdentity = { kind: 'guestProcess', role: 'sandbox' } as const;
       const presetContentOverride = mode === 'plain'
         ? createManagedMachinePresetAcquireOverrideV1({ presetId, mode, projection, enrollmentIdentity })
-        : await hydrator.withE2eeAccountKey(key => createManagedMachinePresetAcquireOverrideV1({
-          presetId, mode, projection, enrollmentIdentity, ...key, randomBytes: tweetnacl.randomBytes,
-        }));
+        : await hydrator.withE2eePreparationCustody(async custody => {
+          if ('openDataKey' in custody) {
+            const { withManagedMachinePresetRecipientDataKeyV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+            return await withManagedMachinePresetRecipientDataKeyV1({ projection, openDataKey: custody.openDataKey }, dataKey =>
+              createManagedMachinePresetAcquireOverrideV1({ presetId, mode, projection, enrollmentIdentity,
+                accountId: custody.accountId, dataKey, randomBytes: tweetnacl.randomBytes }));
+          }
+          return createManagedMachinePresetAcquireOverrideV1({ presetId, mode, projection, enrollmentIdentity,
+            accountId: custody.accountId, accountKey: custody.accountKey, randomBytes: tweetnacl.randomBytes });
+        });
       if (!presetContentOverride) throw new Error('Cannot seal deferred guest enrollment identity');
       const admitted = ManagedAdmissionOutputV1Schema.parse(await admitManagedAcquire({ custodianAccountId: account.id,
         requesterAccountId: account.id, requestEnvelopeDigest: 'deferred-power-fixture', input: {

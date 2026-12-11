@@ -63,7 +63,8 @@ export function serializeRequesterAccountCredentials(accountMode: 'plain' | 'e2e
     return SessionRequesterBootstrapCredentialsV1Schema.parse({
         token: credentials.token,
         ...(accountMode === 'e2ee' && 'secret' in credentials ? { encryption: deriveRecoveryContentKey(credentials.secret) } : {}),
-        ...(material ? { encryption: { publicKey: material.publicKey, machineKey: material.machineKey } } : {}),
+        ...(material ? { encryption: { publicKey: material.publicKey, machineKey: material.machineKey,
+            ...(material.contentRoot ? { contentRoot: material.contentRoot } : {}) } } : {}),
     });
 }
 

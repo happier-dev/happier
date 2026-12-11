@@ -304,17 +304,21 @@ async function openArtifactProvenance(params: Readonly<{
 
 async function readArtifactOwnerSealRecipient(params: Readonly<{
     credentials: AuthCredentials; encryption: Encryption | null; request?: ArtifactApiOptions['request']; signal?: AbortSignal; serverId?: string;
+    accountId?: string; homeId?: string; isCurrent?: () => boolean;
 }>) {
     const snapshot = params.serverId ? undefined : getActiveServerSnapshot();
     const serverId = params.serverId ?? snapshot?.serverId;
     const lifetime = serverId ? readCurrentServerCredentialAccountScopeLifetime(serverId) : null;
     const transport = params.request ?? createServerFetchForActiveServer(snapshot);
-    if (!serverId || !lifetime) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    const accountId = params.accountId ?? lifetime?.scope.accountId;
+    const homeId = params.homeId ?? (serverId ? resolvePortableServerIdentityForRoutingId(serverId) : null);
+    const isCurrent = params.isCurrent ?? lifetime?.isCurrent;
+    if (!accountId || !homeId || !isCurrent) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     return await readAccountResourceSealRecipient({
         request: (path, init) => transport(path, { ...init, headers: { Authorization: `Bearer ${params.credentials.token}` } }, { includeAuth: false }),
-        homeId: resolvePortableServerIdentityForRoutingId(serverId), accountId: lifetime.scope.accountId, signal: params.signal,
+        homeId, accountId, signal: params.signal,
         readLocalXWingPublicKey: async () => await params.encryption?.readOwnAccountXWingPublicKey(),
-        assertCurrent: () => { if (!lifetime.isCurrent()) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent'); },
+        assertCurrent: () => { if (!isCurrent()) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent'); },
     });
 }
 
@@ -1708,6 +1712,9 @@ export type CreateArtifactWithHeaderParams = {
     request?: ArtifactApiOptions['request'];
     readTransport?: ArtifactApiOptions['readTransport'];
     serverId?: string;
+    accountId?: string;
+    homeId?: string;
+    isCurrent?: () => boolean;
     artifactId?: string;
     signal?: AbortSignal;
     header: Readonly<Record<string, unknown>>;
