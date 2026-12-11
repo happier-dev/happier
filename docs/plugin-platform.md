@@ -278,6 +278,10 @@ An unexpected handler exception returns a generic message with the typed failure
 cause. The daemon writes the exception message and first available stack frame to
 its local file log after invocation-scoped secret redaction.
 
+When Account recipient preparation prevents an Action from sealing an approval
+Artifact, dispatch returns `recipient_key_unavailable` with the recipient
+owner's reason in `details.reason`.
+
 When a mounted surface rejects input against the bound daemon Action's schema,
 the App carries the selected Machine and schema issue codes and paths in the
 failure details. The failure cause identifies the input validation phase and the

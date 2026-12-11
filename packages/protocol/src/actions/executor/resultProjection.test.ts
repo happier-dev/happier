@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from '../../zodRuntimePolicy.js';
 import { CODE_INTELLIGENCE_ACTION_IDS } from '../codeIntelligenceActionIdsV1.js';
 import { RpcError } from '../../rpc/errors.js';
+import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { completeActionResult, completeSpawnActionResult, normalizeActionExecutorThrownError, settleActionOutput } from './resultProjection.js';
 
@@ -60,6 +61,16 @@ describe('Session spawn Action settlement', () => {
 });
 
 describe('Action thrown-error classification', () => {
+  it('carries the existing Account recipient failure when an Ask cannot seal', () => {
+    const refusal = new AccountRecipientKeyUnavailableError('encryption_setup_required');
+    expect(normalizeActionExecutorThrownError(refusal, 'dispatch')).toMatchObject({
+      errorCode: 'recipient_key_unavailable',
+      error: 'recipient_key_unavailable',
+      details: { reason: 'encryption_setup_required' },
+      failureCause: { phase: 'dispatch', errorCode: 'recipient_key_unavailable' },
+    });
+  });
+
   it.each([true, false, undefined])('retains the complete typed child behind a code wrapper (effect %s)', effectAttempted => {
     const child = { ok: false as const, errorCode: 'database_transaction_timeout', error: 'database_transaction_timeout',
       requestId: 'child-request', failureCause: { phase: 'home.database.transaction', errorClass: 'HttpStatusError' as const,

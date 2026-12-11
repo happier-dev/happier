@@ -9,6 +9,7 @@ import { MemoryDocFailureV1 } from '../../prompts/library/promptLibraryActionOpe
 import { ArtifactOrganizationMutationFailureV1, ArtifactOrganizationMutationFailureDetailsV1Schema } from '../../prompts/library/promptFolderActionsV1.js';
 import { PromptStackPreparationError } from '../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js';
 import { SessionOrganizationContentUnavailableError } from '../../sessions/organization/content.js';
+import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { ActionCatalogUnavailableError } from '../actionCatalogFailure.js';
 import { readRecord, hasOwn } from '../../inputs/inputRecords.js';
 import { readSshCommandFailure, readRemoteEnrollmentCommandFailure, readHomeAuthorityMismatchFailure } from '../../ssh/commandFailure.js';
@@ -100,6 +101,9 @@ function classifyActionExecutorThrownError(
   }
   if (error instanceof SessionOrganizationContentUnavailableError) {
     return { errorCode: error.code, error: error.message };
+  }
+  if (error instanceof AccountRecipientKeyUnavailableError) {
+    return withClassifiedCause({ errorCode: error.code, error: error.code, details: { reason: error.reason } });
   }
   const pluginFailure = readPluginActionError(error);
   if (pluginFailure) {
