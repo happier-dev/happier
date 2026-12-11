@@ -34,7 +34,7 @@ vi.mock('react-native-gesture-handler', async () => {
 });
 vi.mock('react-native-reanimated', async () => {
     const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
-    return createReanimatedModuleMock();
+    return createReanimatedModuleMock({ reactiveReactions: true });
 });
 
 const scope = { serverId: 'home', accountId: 'account' };

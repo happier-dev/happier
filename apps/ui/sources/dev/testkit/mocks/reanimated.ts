@@ -135,6 +135,12 @@ export type ReanimatedModuleMockOptions = Readonly<{
     /** Re-evaluate derived values on read to model live SharedValue changes without a native UI thread. */
     reactiveDerivedValues?: boolean;
     /**
+     * Re-run a `useAnimatedReaction` when a SharedValue its prepare worklet read changes, as the UI-thread mapper does.
+     *
+     * Off by default: the default reaction runs once per render, so suites that never move a SharedValue keep their call counts.
+     */
+    reactiveReactions?: boolean;
+    /**
      * Invoke a `withTiming` completion callback synchronously with `finished: true`.
      *
      * Off by default: several suites assert the state a component holds WHILE an animation runs,
@@ -153,6 +159,9 @@ export function createReanimatedModuleMock(options: ReanimatedModuleMockOptions 
         createAnimatedComponent: (component: unknown) => component,
     } as const;
 
+    // The SharedValues a prepare worklet reads while it runs, so a reaction can follow exactly those.
+    let readRecorder: Set<ReanimatedSharedValue<unknown>> | null = null;
+    let nextReactionListenerId = 1_000_000;
     const createSharedValue = <T,>(initial: T): ReanimatedSharedValue<T> => {
         let current = initial;
         const listeners = new Map<number, (value: T) => void>();
@@ -162,7 +171,7 @@ export function createReanimatedModuleMock(options: ReanimatedModuleMockOptions 
             for (const listener of listeners.values()) listener(value);
         };
         const shared: ReanimatedSharedValue<T> = {
-            get value() { return current; },
+            get value() { readRecorder?.add(shared as ReanimatedSharedValue<unknown>); return current; },
             set value(value: T) { update(value); },
             get: () => shared.value,
             set: (value) => {
@@ -285,11 +294,40 @@ export function createReanimatedModuleMock(options: ReanimatedModuleMockOptions 
         useAnimatedRef,
         useAnimatedProps: <T,>(factory: () => T): T => factory(),
         useAnimatedReaction: (prepare: () => unknown, react: (value: unknown, previous: unknown) => void) => {
-            try {
-                react(prepare(), undefined);
-            } catch {
-                // Native Reanimated swallows worklet-environment details that are unavailable in node tests.
+            if (!options.reactiveReactions) {
+                try {
+                    react(prepare(), undefined);
+                } catch {
+                    // Native Reanimated swallows worklet-environment details that are unavailable in node tests.
+                }
+                return;
             }
+            const latest = React.useRef({ prepare, react });
+            latest.current = { prepare, react };
+            React.useEffect(() => {
+                let previous: unknown = null;
+                let subscribed = new Set<ReanimatedSharedValue<unknown>>();
+                const listenerId = nextReactionListenerId++;
+                const run = () => {
+                    const reads = new Set<ReanimatedSharedValue<unknown>>();
+                    readRecorder = reads;
+                    let next: unknown;
+                    try { next = latest.current.prepare(); } finally { readRecorder = null; }
+                    // Follow exactly what this run read; a value still read keeps its listener so a publish in flight is not revisited.
+                    for (const value of subscribed) if (!reads.has(value)) value.removeListener(listenerId);
+                    for (const value of reads) if (!subscribed.has(value)) value.addListener(listenerId, run);
+                    subscribed = reads;
+                    const before = previous;
+                    previous = next;
+                    try {
+                        latest.current.react(next, before);
+                    } catch {
+                        // Native Reanimated swallows worklet-environment details that are unavailable in node tests.
+                    }
+                };
+                run();
+                return () => { for (const value of subscribed) value.removeListener(listenerId); subscribed = new Set(); };
+            }, []);
         },
         useAnimatedStyle: <T,>(factory: () => T): T => factory(),
         // Reanimated drives this off the UI-thread render loop; nothing ticks it
