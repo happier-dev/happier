@@ -891,7 +891,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
         ...(args.probe && probeResult ? { probeObservation: AgentModelsProbeObservationSchema.parse(probeResult) } : {}),
       }, args.limit);
     },
-    agentsSessionModesList: async (args, context) => {
+    agentsSessionModesList: async (args, context?: ActionExecutorContext) => {
       const normalizedAgentId = normalizeStringValue((args as { agentId?: unknown }).agentId);
       const backendTargetKey = readBackendTargetKey(args as { backendTargetKey?: unknown });
       const backendTarget = readBackendTargetFromKey(backendTargetKey);
