@@ -105,8 +105,10 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
         });
         return () => { controller.abort(); retirement.dispose(); };
     }, [attempt, lifetime, seed]);
-    const save = async (definition?: WorkflowDefinitionV1) => {
+    const save = async (definition?: WorkflowDefinitionV1, upgradeLegacy = false) => {
         if (!baseline || saving.current || !isCurrent()) return false;
+        if (upgradeLegacy && baseline.editability?.issue.code !== 'legacy_run_when_requires_save') return false;
+        if (definition && baseline.editability !== undefined) return false;
         saving.current = true;
         setPending(true);
         try {
@@ -115,10 +117,16 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
             const value = editor.current?.getValue() ?? yaml;
             const result = await saveRepositoryWorkflowEditorDefinition({ ...seed, accountLifetime: lifetime,
                 expectedHash: baseline.digest, content: definition ? { definition } : { yaml: value },
-                changed: definition ? visualDirty : value !== baseline.yaml });
+                changed: upgradeLegacy || (definition ? visualDirty : value !== baseline.yaml) });
             if (!result || !isCurrent()) return false;
-            setBaseline({ ...baseline, ...result, yaml: value,
-                ...(definition ? { document: { ...baseline.document, definition } } : {}) });
+            if (upgradeLegacy) {
+                // The Machine normalized the authored bytes. Only it can return the migrated file.
+                setBaseline({ ...baseline, ...result });
+                retry();
+            } else {
+                setBaseline({ ...baseline, ...result, yaml: value,
+                    ...(definition ? { document: { ...baseline.document, definition } } : {}) });
+            }
             setVisualDirty(false);
             setFailure(null);
             setSaved(true);
@@ -197,7 +205,14 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
     const canOpenFile = file.canOpen && Boolean(seed.project.workspaceRefId);
     if (baseline && mode === 'visual' && !run) return <RepositoryWorkflowVisualEditor key={`${attempt}:${baseline.digest}`}
         seed={seed} baseline={baseline} lifetime={lifetime} title={title} location={location}
-        notice={notice} machineName={machineName}
+        notice={baseline.editability === undefined ? notice : <>
+            {notice}
+            <SurfaceStateCard size="line" kind="warning" testID="workflow-repository-legacy-read-only"
+                title={t(`workflows.issue.${baseline.editability.issue.code}`)}
+                action={baseline.editability.issue.code === 'legacy_run_when_requires_save'
+                    ? { label: t('common.save'), disabled, onPress: () => { void save(undefined, true); } }
+                    : { label: t('workflows.destination.repository.yaml'), disabled, onPress: switchMode }} />
+        </>} machineName={machineName}
         pending={pending} authorized={authorized} dirty={dirty} setDirty={setVisualDirty} readFile={readFile}
         onSave={save} onRun={() => { if (isCurrent()) setRun(true); }}
         menuActions={[
@@ -292,8 +307,14 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
             onSelect: () => { void compareWithFile(); } },
         ...(props.menuActions ?? []),
     ];
+    const editable = props.authorized && props.baseline.editability === undefined;
     return <WorkflowEditorBody accountLifetime={props.lifetime} draftStore={draftStore}
-        onChange={draft => { draftStore.set(draft); props.setDirty(!workflowEditorSnapshotsEqual(draft, baseline)); }}
+        documentPresentation={{ editable }}
+        onChange={draft => {
+            if (!editable) return;
+            draftStore.set(draft);
+            props.setDirty(!workflowEditorSnapshotsEqual(draft, baseline));
+        }}
         machineName={props.machineName} projectTarget={props.seed.project}
         showNameField={false} selectedBlockId={selected} onSelectBlock={setSelected} onCustomizeBlock={setSelected}
         view={view} onChangeView={setView} headerMeta={[{ key: 'repository', text: props.location }]}
@@ -301,7 +322,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         existingSessions={host.existingSessions} sessionOptionsStatus={host.sessionOptionsStatus}
         onRetrySessionOptions={host.retrySessionOptions} onSessionOptionsDemandChange={host.onSessionOptionsDemandChange}
         onValidationChange={result => { validation.current = result; }}
-        onSave={props.dirty && props.authorized ? () => {
+        onSave={props.dirty && editable ? () => {
             if (validation.current?.valid && validation.current.normalizedDefinition) void props.onSave(validation.current.normalizedDefinition);
         } : undefined}
         onRunNow={() => { if (!props.dirty && !props.pending) props.onRun(); }}

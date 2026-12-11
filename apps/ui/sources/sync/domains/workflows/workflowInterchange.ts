@@ -11,7 +11,7 @@ import {
   buildWorkflowDefinitionCandidate,
 } from './workflowAuthoring';
 import type { WorkflowEditorDraft } from './workflowEditorDraft';
-import { WorkflowDefinitionExportResultV1Schema, WorkflowDefinitionImportResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowDefinitionExportResultV1Schema, WorkflowDefinitionImportResultV1Schema, type WorkflowDefinitionImportResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { callWorkflowAction } from './callWorkflowAction';
 import { WorkflowActionError } from './workflowActionError';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -120,7 +120,7 @@ function readWorkflowDocumentSource(source: string): Readonly<{ json: string } |
   return source.trimStart().startsWith('{') ? { json: source } : { yaml: source };
 }
 
-function projectImportedWorkflowDocument(params: WorkflowImportParams, parsed: WorkflowDocumentParseResultV1): WorkflowImportResult {
+function projectImportedWorkflowDocument(params: WorkflowImportParams, parsed: WorkflowDefinitionImportResultV1): WorkflowImportResult {
   const failure = (
     code: WorkflowImportFailureCode,
     issues: readonly WorkflowValidationIssue[] = [],
@@ -161,6 +161,7 @@ function projectImportedWorkflowDocument(params: WorkflowImportParams, parsed: W
       draftId: params.draftId,
       name: params.name ?? '',
       definition,
+      editability: parsed.editability,
     }),
   };
 }

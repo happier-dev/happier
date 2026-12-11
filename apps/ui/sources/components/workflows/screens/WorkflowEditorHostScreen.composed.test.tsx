@@ -6234,6 +6234,26 @@ async function dismissRunComposer(screen: Readonly<{ findAll: (predicate: (node:
     await act(async () => { invokeTestInstanceHandler(presenter, 'onRequestClose', undefined, 'Run composer presenter'); });
 }
 
+it('opens saved positional cleanup read-only until the author explicitly saves the upgrade', async () => {
+    const boundary = await serveMountedDraftActionHome(createWorkflowDefinitionFixture({
+        blocks: [
+            { kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } },
+            { kind: 'wait', id: 'cleanup', document: { text: 'Cleanup', references: [], attachments: [] }, runWhen: 'always' },
+        ],
+    }));
+    const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+    await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+    expect(readBodyProps()?.documentPresentation?.editable).toBe(false);
+    expect(boundary.updates).toHaveLength(0);
+    await screen.pressByTestIdAsync('workflow-editor-upgrade-cleanup');
+    await vi.waitFor(() => expect(readBodyProps()?.documentPresentation?.editable).toBe(true));
+    const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const saved = await getWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID });
+    expect(saved.definition.blocks).toMatchObject([{ kind: 'group', body: [{ id: 'review' }], always: [{ id: 'cleanup' }] }]);
+    expect(boundary.updates).toHaveLength(1);
+    await screen.unmount();
+});
+
 it('takes an authored Group and Always step through Run admission into Debug', async () => {
     const serverIdentityId = 'srv_workflow-editor-journey';
     const boundary = await serveMountedDraftActionHome(undefined, true, serverIdentityId);

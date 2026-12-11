@@ -145,6 +145,7 @@ export function buildWorkflowEditorDraftFromDefinition(params: Readonly<{
   name: string;
   definition: WorkflowDefinitionV1;
   captureProvenance?: WorkflowDefinitionMetadataV1['captureProvenance'];
+  editability?: WorkflowEditorDraft['editability'];
 }>): WorkflowEditorDraft {
   const base = createWorkflowEditorDraft({
     draftId: params.draftId,
@@ -153,6 +154,7 @@ export function buildWorkflowEditorDraftFromDefinition(params: Readonly<{
     blocks: params.definition.blocks,
   });
   const withInputs: WorkflowEditorDraft = { ...base, inputs: params.definition.inputs,
+    ...(params.editability === undefined ? {} : { editability: params.editability }),
     ...(params.definition.onRunFailure === undefined ? {} : { onRunFailure: params.definition.onRunFailure }),
     ...(params.definition.alwaysAtEnd === undefined ? {} : { alwaysAtEnd: params.definition.alwaysAtEnd }),
     ...(params.captureProvenance === undefined ? {} : { captureProvenance: params.captureProvenance }),

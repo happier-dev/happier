@@ -567,7 +567,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const [testStep, setTestStep] = React.useState<WorkflowTestStepRequest | null>(null);
     const [definitionAccess, setDefinitionAccess] = React.useState<ArtifactCallerAccessV1 | null>(null);
     const accessResolved = (props.source.kind === 'new' && saved === null) || definitionAccess !== null;
-    const canEditDefinition = accessResolved && definitionAccess !== 'view';
+    const editability = useWorkflowEditorSelector(draftStore, (draft) => draft?.editability);
+    const canWriteDefinition = accessResolved && definitionAccess !== 'view';
+    const canEditDefinition = canWriteDefinition && editability === undefined;
+    const canUpgradeDefinition = canWriteDefinition && editability?.issue.code === 'legacy_run_when_requires_save';
     // Definition grants do not confer ownership of anyone else's trigger set.
     // Every admitted reader manages only the active Account's personal set.
     const canManagePersonalTriggers = accessResolved;
@@ -1391,13 +1394,15 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (snapshot === null) return { status: 'unavailable' };
         if (savePending) return { status: 'refused', reason: 'save_pending' };
         history.commit();
-        const { draft, description, projectTarget: project } = snapshot;
+        const { draft: openedDraft, description, projectTarget: project } = snapshot;
+        const upgrading = canUpgradeDefinition;
+        const draft = upgrading && !openedDraft.name.trim() ? { ...openedDraft, name: t('workflows.page.untitled') } : openedDraft;
         const { pending, edits } = snapshot.incompleteTriggers;
         const observationRows = pending.filter(row => row.nativeEvent !== undefined || row.deploymentEvent !== undefined);
         if (!triggers.complete && (copying || Object.keys(edits).length > 0 || observationRows.length !== pending.length)) {
             return { status: 'refused', reason: 'workflow_trigger_setup_required' };
         }
-        const definitionChanged = canEditDefinition && (copying || saved === null
+        const definitionChanged = upgrading || canEditDefinition && (copying || saved === null
             || definitionHasChanges(draft) || description !== savedDescriptionRef.current);
         const draftRevision = history.getRevision();
         const lifetime = accountLifetime;
@@ -1460,7 +1465,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         saved: persisted, baseline: { draft: savedDraftRef.current ?? initialDraftBaselineRef.current, description: savedDescriptionRef.current },
                         pendingCreate: pendingDefinitionCreatesRef.current[createIntent],
                         retainCreate: (pending) => { pendingDefinitionCreatesRef.current[createIntent] = pending; },
-                        copying, accountLifetime: lifetime, ...(caller === undefined ? {} : { caller }),
+                        copying, upgradeLegacy: upgrading, accountLifetime: lifetime, ...(caller === undefined ? {} : { caller }),
                         ...(operation === undefined ? {} : { operation }), isCurrent,
                         trackUpdate: (update) => {
                             const pending = { update, isCurrent };
@@ -1470,7 +1475,16 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                             };
                         },
                         acknowledge: (result, acceptedDraft, acceptedDescription, kind) => {
-                            savedDraftRef.current = acceptedDraft;
+                            const adopted = upgrading ? buildWorkflowEditorDraftFromDefinition({
+                                draftId: acceptedDraft.draftId, name: result.metadata.title,
+                                definition: result.definition, editability: result.editability,
+                                captureProvenance: result.metadata.captureProvenance,
+                            }) : acceptedDraft;
+                            if (upgrading) {
+                                setDraft(adopted);
+                                history.reset();
+                            }
+                            savedDraftRef.current = adopted;
                             savedDescriptionRef.current = acceptedDescription;
                             persisted = { definitionId: result.definitionId, revision: result.revision };
                             setSaved(persisted);
@@ -1581,6 +1595,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                                 draftId: randomUUID(),
                                 name: current.metadata.title,
                                 definition: current.definition,
+                                editability: current.editability,
                                 captureProvenance: current.metadata.captureProvenance,
                             }),
                             currentRevision: current.revision,
@@ -1607,7 +1622,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 }
             }
         })();
-    }, [accountLifetime, canEditDefinition, canManagePersonalTriggers, captureSourceGeneration, definitionDraftDirty, descriptionDraftDirty, description, saved, savePending, sourceKind, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, rememberedDefinitionId, rememberedProject]);
+    }, [accountLifetime, canEditDefinition, canUpgradeDefinition, canManagePersonalTriggers, captureSourceGeneration, definitionDraftDirty, descriptionDraftDirty, description, saved, savePending, sourceKind, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, rememberedDefinitionId, rememberedProject]);
 
     const presentSaveResult = React.useCallback((asCopy: boolean) => {
         const draftId = snapshotRef.current?.draft.draftId;
@@ -1841,7 +1856,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // Initial hydration, pushed saved content and Agent snapshots share one
     // adoption decision. Read dirty state when the read settles, not when it starts.
     const acceptSavedRevision = useEventCallback((revision: Pick<Awaited<ReturnType<typeof getWorkflowDefinition>>,
-        'definitionId' | 'revision' | 'metadata' | 'definition' | 'savedBy' | 'savedAt'>, changedBlockIds: readonly string[] | null = null) => {
+        'definitionId' | 'revision' | 'metadata' | 'definition' | 'editability' | 'savedBy' | 'savedAt'>, changedBlockIds: readonly string[] | null = null) => {
         const accepted = saved?.definitionId === revision.definitionId && contentScopeKey === accountScopeKey;
         if (accepted && (revision.revision.headerVersion < saved.revision.headerVersion
                 || revision.revision.bodyVersion < saved.revision.bodyVersion)) return;
@@ -1866,6 +1881,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             draftId: draft?.draftId ?? randomUUID(),
             name: revision.metadata.title,
             definition: revision.definition,
+            editability: revision.editability,
             captureProvenance: revision.metadata.captureProvenance,
         });
         if (accepted && draft !== null && (readDraftDirty(draft, description) || savePending)) {
@@ -2668,6 +2684,15 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 workflowId={saved?.definitionId} view={view} selectedBlockId={selection.selectedBlockId} /> : null}
             {deletePending ? <SurfaceStateCard testID="workflow-editor-deleting" size="line" kind="loading"
                 title={t('status.working')} reason={t('workflows.page.deleteWorkflow')} accessibilitySemantics="status" /> : null}
+            {editability === undefined ? null : <SurfaceStateCard
+                testID="workflow-editor-legacy-read-only"
+                kind="warning"
+                size="line"
+                title={t(`workflows.issue.${editability.issue.code}`)}
+                accessibilitySemantics="status"
+                {...(canUpgradeDefinition ? { action: { label: t('common.save'),
+                    onPress: saveFromUi, disabled: savePending, testID: 'workflow-editor-upgrade-cleanup' } } : {})}
+            />}
             {/* The editor body owns this page's one scroll, because it also owns
                 the pinned command surface that must stay on screen while the
                 authored document scrolls beneath it. */}

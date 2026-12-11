@@ -53,6 +53,7 @@ export async function saveWorkflowEditorDefinition(params: Readonly<{
     pendingCreate: PendingWorkflowDefinitionCreate | null;
     retainCreate: (pending: PendingWorkflowDefinitionCreate | null) => void;
     copying?: boolean;
+    upgradeLegacy?: boolean;
     accountLifetime: ServerAccountScopeLifetime;
     caller?: WorkflowActionCallerContext;
     operation?: WorkflowActionOperation;
@@ -80,8 +81,8 @@ export async function saveWorkflowEditorDefinition(params: Readonly<{
         params.acknowledge(result, retained.draft, retained.description, 'created');
         params.retainCreate(null);
     }
-    // Later edits use the ordinary revision writer after rejoining the retained create.
-    if (saved !== null && (!workflowEditorSnapshotsEqual(draft, baseline.draft) || description !== baseline.description)) {
+    // An explicit legacy upgrade takes the ordinary revision writer even when the opened bytes did not change.
+    if (saved !== null && ((params.saved !== null && params.upgradeLegacy === true) || !workflowEditorSnapshotsEqual(draft, baseline.draft) || description !== baseline.description)) {
         const update = { definitionId: saved.definitionId, expectedRevision: saved.revision, definition, metadata };
         const stopTracking = params.trackUpdate?.(update);
         try {

@@ -3,10 +3,12 @@ import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type Workflow
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { WorkflowStarterExampleSelection, WorkflowStarterSessionTarget } from '@happier-dev/protocol/workflows/builtins/examples';
 import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import type { WorkflowDefinitionEditabilityV1 } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import type { WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 
 export type WorkflowEditorDraft = WorkflowDefinitionDraftV1 & Readonly<{
   draftId: string;
+  editability?: WorkflowDefinitionEditabilityV1;
   captureProvenance?: WorkflowDefinitionMetadataV1['captureProvenance'];
 }>;
 
