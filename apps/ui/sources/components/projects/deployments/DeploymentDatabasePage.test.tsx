@@ -2360,7 +2360,13 @@ describe('Environment → Data → Database page (P9)', () => {
       expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
       expect(view.screen.findByTestId('project-deployments.connect.review.source')).not.toBeNull();
       expect(view.screen.findByTestId('project-deployments.connect.review.destination')).not.toBeNull();
-      expect(view.screen.findByTestId('project-deployments.connect.review.binding:DATABASE_URL')).not.toBeNull();
+      // D2/D4/D5: approval-review shape, "What changes" heading, consequence lead (never "on its next deploy"), no loopback host.
+      const reviewText = view.screen.getTextContent();
+      expect(reviewText).toContain('What changes');
+      expect(reviewText).toContain('Only the app redeploys');
+      expect(reviewText).not.toContain('on its next deploy');
+      expect(reviewText).not.toContain('127.0.0.1');
+      expect(view.screen.findByTestId('project-deployments.connect.review.technical')).not.toBeNull();
       await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
       await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
       const started = view.effects.find(effect => effect.actionId === 'workflow.run.start')?.input as { inputs?: { connect?: Record<string, unknown> } };
@@ -2410,6 +2416,12 @@ describe('Environment → Data → Database page (P9)', () => {
       await view.screen.pressByTestIdAsync('project-deployments.connect.review');
       expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
       expect(view.screen.findByTestId('project-deployments.connect.review.deployData')).not.toBeNull();
+      // D4/D5: Happier network + port (no 127.0.0.1), consequence lead for both redeploys.
+      const unsharedReviewText = view.screen.getTextContent();
+      expect(unsharedReviewText).toContain('The database redeploys first, then the app.');
+      expect(unsharedReviewText).toContain('Happier network · port 5432');
+      expect(unsharedReviewText).not.toContain('127.0.0.1');
+      expect(unsharedReviewText).toContain('Restarts with private sharing turned on.');
       await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
       await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
       expect(view.navigate).not.toHaveBeenCalledWith({ tab: 'settings', section: 'sharing' });
@@ -2489,8 +2501,11 @@ describe('Environment → Data → Database page (P9)', () => {
       await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
       await view.screen.pressByTestIdAsync('project-deployments.connect.review');
       expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
-      expect(view.screen.findByTestId('project-deployments.connect.review.binding:DB_USER')).not.toBeNull();
-      expect(view.screen.findByTestId('project-deployments.connect.review.binding:DB_PASSWORD')).not.toBeNull();
+      // D3: Secret credential rows show Saved Secret name (never raw happier:shared-secret:v1:... ref ids).
+      const credReviewText = view.screen.getTextContent();
+      expect(credReviewText).not.toContain('happier:shared-secret:v1:');
+      expect(credReviewText).toContain('DB_USER');
+      expect(credReviewText).toContain('DB_PASSWORD');
       await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
       await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
       const started = view.effects.find(effect => effect.actionId === 'workflow.run.start')?.input as { inputs?: { connect?: { bindings?: { set?: unknown[] } } } };
