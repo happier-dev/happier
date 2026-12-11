@@ -190,6 +190,14 @@ describe('dispatchCli unknown command', () => {
     expect(runClaudeSpy).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['--debug', 'hooks,mcp'],
+    ['--add-dir', 'src', 'tests'],
+  ].map((args) => ({ args })))('keeps native option values in noninteractive argv $args', async ({ args }) => {
+    await dispatch(args);
+    expect(claudeArgs()).toEqual(args);
+  });
+
   it('prints root help without opening tmux', async () => {
     for (const args of [['--help'], ['--tmux', '--help'], ['--help', '--tmux']]) {
       await dispatch(args);

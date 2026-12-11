@@ -1,29 +1,24 @@
 import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
 
 const flagsWithRequiredValue = new Set<string>([
-    '--add-dir',
     '--agent',
     '--agents',
-    '--allowedTools',
-    '--allowed-tools',
     '--append-system-prompt',
-    '--betas',
+    '--autocompact',
     '--debug-file',
-    '--disallowedTools',
-    '--disallowed-tools',
     '--effort',
+    '--environment',
     '--fallback-model',
-    '--file',
     '--input-format',
     '--json-schema',
     '--max-budget-usd',
     '--max-turns',
-    '--mcp-config',
     '--model',
     '--name',
     '-n',
     '--output-format',
     '--permission-mode',
+    '--permission-prompts',
     '--plugin-dir',
     '--plugin-url',
     '--remote-control-session-name-prefix',
@@ -31,12 +26,36 @@ const flagsWithRequiredValue = new Set<string>([
     '--setting-sources',
     '--settings',
     '--system-prompt',
-    '--tools',
+    '--system-prompt-snapshot',
 ]);
 
 export const CLAUDE_RESUME_FLAGS = ['--resume', '-r'] as const;
 export const CLAUDE_CONTINUE_FLAGS = ['--continue', '-c'] as const;
-const flagsWithOptionalValue = new Set<string>(CLAUDE_RESUME_FLAGS);
+
+const flagsWithOptionalValue = new Set<string>([
+    ...CLAUDE_RESUME_FLAGS,
+    '--cloud',
+    '--debug',
+    '-d',
+    '--from-pr',
+    '--prompt-suggestions',
+    '--remote-control',
+    '--teleport',
+    '--worktree',
+    '-w',
+]);
+
+const flagsWithVariadicValue = new Set<string>([
+    '--add-dir',
+    '--allowedTools',
+    '--allowed-tools',
+    '--betas',
+    '--disallowedTools',
+    '--disallowed-tools',
+    '--file',
+    '--mcp-config',
+    '--tools',
+]);
 
 export function claudeCliFlagHasRequiredValue(flag: string): boolean {
     return flagsWithRequiredValue.has(flag);
@@ -50,13 +69,27 @@ export function isClaudePrintFlag(flag: string): boolean {
     return flag === '--print' || flag === '-p';
 }
 
-export function claudeCliFlagCanConsumeNextArg(flag: string, nextArg: string | undefined): boolean {
-    if (nextArg === undefined) return false;
-    if (flag === '--permission-mode' && nextArg.startsWith('-')) return false;
-    if (claudeCliFlagHasRequiredValue(flag)) return true;
-    return (claudeCliFlagHasOptionalValue(flag) || isClaudePrintFlag(flag)) && !nextArg.startsWith('-');
+export function isClaudeCliVariadicOption(arg: string): boolean {
+    return flagsWithVariadicValue.has(arg.split('=', 1)[0]);
 }
 
+export function countClaudeCliOptionValues(argv: readonly string[], optionIndex: number): number {
+    const option = argv[optionIndex];
+    const next = argv[optionIndex + 1];
+    if (next === undefined || next === '--') return 0;
+
+    if (isClaudeCliVariadicOption(option)) {
+        let count = option.includes('=') ? 0 : 1;
+        while (optionIndex + count + 1 < argv.length && !argv[optionIndex + count + 1].startsWith('-')) {
+            count += 1;
+        }
+        return count;
+    }
+
+    if (option === '--permission-mode' && next.startsWith('-')) return 0;
+    if (claudeCliFlagHasRequiredValue(option)) return 1;
+    return (claudeCliFlagHasOptionalValue(option) || isClaudePrintFlag(option)) && !next.startsWith('-') ? 1 : 0;
+}
 
 /** Find a bare word that would launch Claude without an explicit print or continuation option. */
 export function findImplicitClaudeCliPositional(args: readonly string[]): string | null {
@@ -68,7 +101,7 @@ export function findImplicitClaudeCliPositional(args: readonly string[]): string
         const [option] = arg.split('=', 1);
         if (isClaudePrintFlag(option) || continuationFlags.has(option)) return null;
         if (arg.startsWith('-')) {
-            if (claudeCliFlagCanConsumeNextArg(arg, options[index + 1])) index += 1;
+            index += countClaudeCliOptionValues(options, index);
             continue;
         }
         positional ??= arg;

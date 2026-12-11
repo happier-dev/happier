@@ -1,4 +1,4 @@
-import { claudeCliFlagCanConsumeNextArg } from './flagArity';
+import { countClaudeCliOptionValues } from './flagArity';
 import {
   partitionProviderSessionArgs,
   type ProviderSessionArgPartitionResult,
@@ -16,7 +16,7 @@ export function partitionClaudeSessionArgs(args: readonly string[], providerSubc
   return partitionProviderSessionArgs({
     args,
     providerSubcommand,
-    providerOptionConsumesValue: claudeCliFlagCanConsumeNextArg,
+    providerOptionValueCount: countClaudeCliOptionValues,
     forwardModelFlag: false,
     forwardResumeFlag: true,
     yoloProviderArgs: ['--dangerously-skip-permissions'],

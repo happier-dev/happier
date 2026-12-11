@@ -98,16 +98,16 @@ export async function dispatchCli(params: Readonly<{
   const firstHandler = getCommandHandler(firstWord);
   const firstAgent = firstHandler ? findAgentCommand(firstWord) : undefined;
   const defaultPolicy = defaultEntry.defaultSessionCli;
-  const consumesValue = firstHandler
-    ? firstAgent?.defaultSessionCli?.optionConsumesValue
-    : defaultPolicy?.optionConsumesValue;
-  const tmux = extractTmuxLaunchFlag(args, consumesValue);
+  const optionValueCount = firstHandler
+    ? firstAgent?.defaultSessionCli?.optionValueCount
+    : defaultPolicy?.optionValueCount;
+  const tmux = extractTmuxLaunchFlag(args, optionValueCount);
   args = tmux.args;
   const commandWord = args[0];
   let command = commandWord;
   let commandHandler = getCommandHandler(command);
   let agent = commandHandler ? findAgentCommand(command) : undefined;
-  const rootPrompt = commandHandler ? null : readRootPromptFlag(args, consumesValue);
+  const rootPrompt = commandHandler ? null : readRootPromptFlag(args, optionValueCount);
   if (rootPrompt && !rootPrompt.ok) {
     console.error(fail(rootPrompt.error));
     process.exit(1);
@@ -116,7 +116,7 @@ export async function dispatchCli(params: Readonly<{
   const initialPrompt = rootPrompt?.text;
   args = rootPrompt?.args ?? args;
   const optionArgs = argvBeforeOptionTerminator(args);
-  const optionNames = [...argvOptionIndices(args, consumesValue)].map((index) => args[index]);
+  const optionNames = [...argvOptionIndices(args, optionValueCount)].map((index) => args[index]);
   const helpRequested = optionNames.includes('-h') || optionNames.includes('--help');
   const versionRequested = optionNames.includes('-v') || optionNames.includes('--version');
   if (initialPrompt === undefined && args.length === 1 && versionRequested) {
@@ -137,7 +137,7 @@ export async function dispatchCli(params: Readonly<{
   if (!commandHandler) {
     parsed = partitionProviderSessionArgs({
       args: optionArgs,
-      providerOptionConsumesValue: consumesValue,
+      providerOptionValueCount: optionValueCount,
       forwardResumeFlag: true,
     });
     const explicitLaunch = initialPrompt !== undefined || args.length !== optionArgs.length

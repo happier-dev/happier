@@ -1,4 +1,4 @@
-import { appendArgvOptions, argvOptionIndices, type ArgvOptionConsumesValue } from '@/cli/commands/shared/argvFlags';
+import { appendArgvOptions, argvOptionIndices, type ArgvOptionValueCount } from '@/cli/commands/shared/argvFlags';
 
 export const HAPPY_STARTING_MODE_REMOTE = 'remote';
 export const HAPPY_STARTING_MODE_UNIFIED = 'unified';
@@ -8,22 +8,22 @@ const TMUX_LAUNCH_FLAG = '--tmux';
 
 export function extractTmuxLaunchFlag(
   argv: string[],
-  consumesValue?: ArgvOptionConsumesValue,
+  optionValueCount?: ArgvOptionValueCount,
 ): { args: string[]; requested: boolean } {
-  const matches = new Set([...argvOptionIndices(argv, consumesValue)].filter((index) => argv[index] === TMUX_LAUNCH_FLAG));
+  const matches = new Set([...argvOptionIndices(argv, optionValueCount)].filter((index) => argv[index] === TMUX_LAUNCH_FLAG));
   if (matches.size === 0) return { args: argv, requested: false };
   return { args: argv.filter((_, index) => !matches.has(index)), requested: true };
 }
 
 export function findStartingModeFlagIndexes(
   argv: readonly string[],
-  consumesValue?: ArgvOptionConsumesValue,
+  optionValueCount?: ArgvOptionValueCount,
 ): number[] {
-  return [...argvOptionIndices(argv, consumesValue)].filter((index) => argv[index] === STARTING_MODE_FLAG);
+  return [...argvOptionIndices(argv, optionValueCount)].filter((index) => argv[index] === STARTING_MODE_FLAG);
 }
 
-export function ensureRemoteStartingModeArgs(argv: string[], consumesValue?: ArgvOptionConsumesValue): string[] {
-  const modeFlagIndexes = findStartingModeFlagIndexes(argv, consumesValue);
+export function ensureRemoteStartingModeArgs(argv: string[], optionValueCount?: ArgvOptionValueCount): string[] {
+  const modeFlagIndexes = findStartingModeFlagIndexes(argv, optionValueCount);
 
   if (modeFlagIndexes.length === 0) {
     return appendArgvOptions(argv, [STARTING_MODE_FLAG, HAPPY_STARTING_MODE_REMOTE]);
@@ -46,8 +46,8 @@ export function ensureRemoteStartingModeArgs(argv: string[], consumesValue?: Arg
   return argv;
 }
 
-export function ensureUnifiedTerminalStartingModeArgs(argv: string[], consumesValue?: ArgvOptionConsumesValue): string[] {
-  const modeFlagIndexes = findStartingModeFlagIndexes(argv, consumesValue);
+export function ensureUnifiedTerminalStartingModeArgs(argv: string[], optionValueCount?: ArgvOptionValueCount): string[] {
+  const modeFlagIndexes = findStartingModeFlagIndexes(argv, optionValueCount);
 
   if (modeFlagIndexes.length === 0) {
     return appendArgvOptions(argv, [STARTING_MODE_FLAG, HAPPY_STARTING_MODE_UNIFIED]);

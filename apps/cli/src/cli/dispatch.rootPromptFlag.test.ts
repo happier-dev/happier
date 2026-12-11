@@ -104,9 +104,9 @@ describe('dispatchCli --prompt', () => {
     expect(stderr()).toContain('--prompt');
   });
 
-  it('preserves --prompt when it is a value belonging to a Claude option', async () => {
-    await dispatch(['--system-prompt', '--prompt', '--prompt=x']);
-    expect(claudeArgs()).toEqual(['--system-prompt', '--prompt']);
+  it.each(['--system-prompt', '--add-dir'])('preserves --prompt when it is a value belonging to %s', async (option) => {
+    await dispatch([option, '--prompt', '--prompt=x']);
+    expect(claudeArgs()).toEqual([option, '--prompt']);
     expect(runClaudeSpy.mock.calls[0]?.[1]?.initialPrompt).toBe('x');
   });
 

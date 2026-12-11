@@ -9,7 +9,7 @@
  */
 import chalk from 'chalk';
 
-import type { ArgvOptionConsumesValue } from '@/cli/commands/shared/argvFlags';
+import type { ArgvOptionValueCount } from '@/cli/commands/shared/argvFlags';
 import { isPermissionMode, type PermissionMode } from '@/api/types';
 import { parsePermissionModeAlias as parsePermissionModeAliasShared } from '@happier-dev/agents';
 import { SESSION_PERMISSION_INTENT_INPUTS } from '@happier-dev/protocol';
@@ -39,7 +39,7 @@ export interface ProviderSessionArgPartitionResult {
 export interface ProviderSessionArgPartitionOptions {
   readonly args: readonly string[];
   readonly providerSubcommand?: string | null;
-  readonly providerOptionConsumesValue?: ArgvOptionConsumesValue;
+  readonly providerOptionValueCount?: ArgvOptionValueCount;
   readonly directoryFlags?: readonly string[];
   readonly forwardModelFlag?: boolean;
   readonly forwardResumeFlag?: boolean;
@@ -314,11 +314,9 @@ export function partitionProviderSessionArgs(options: ProviderSessionArgPartitio
     }
 
     providerArgs.push(arg);
-    const next = args[i + 1];
-    if (next !== undefined && next !== '--' && options.providerOptionConsumesValue?.(arg, next)) {
-      providerArgs.push(next);
-      i += 1;
-    }
+    const valueCount = options.providerOptionValueCount?.(args, i) ?? 0;
+    providerArgs.push(...args.slice(i + 1, i + 1 + valueCount));
+    i += valueCount;
   }
 
   if (connectedServicesAuthRaw !== undefined && connectedServicesAuthJsonRaw !== undefined) {

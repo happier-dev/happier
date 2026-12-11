@@ -1,5 +1,5 @@
 import {
-  claudeCliFlagCanConsumeNextArg,
+  countClaudeCliOptionValues,
   isClaudePrintFlag,
 } from './flagArity';
 
@@ -48,13 +48,9 @@ export function extractClaudeTerminalInitialPrompt(
     }
 
     if (arg.startsWith('-')) {
-      passthroughArgs.push(arg);
-
-      const value = args[index + 1];
-      if (value !== undefined && value !== '--' && claudeCliFlagCanConsumeNextArg(arg, value)) {
-        passthroughArgs.push(value);
-        index += 1;
-      }
+      const valueCount = countClaudeCliOptionValues(args, index);
+      passthroughArgs.push(...args.slice(index, index + 1 + valueCount));
+      index += valueCount;
       continue;
     }
 

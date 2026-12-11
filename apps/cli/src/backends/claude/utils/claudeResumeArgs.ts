@@ -2,7 +2,7 @@ import { argvOptionIndices } from '@/cli/commands/shared/argvFlags';
 import {
   CLAUDE_CONTINUE_FLAGS,
   CLAUDE_RESUME_FLAGS,
-  claudeCliFlagCanConsumeNextArg,
+  countClaudeCliOptionValues,
   claudeCliFlagHasOptionalValue,
   claudeCliFlagHasRequiredValue,
 } from '@/backends/claude/cli/flagArity';
@@ -33,7 +33,7 @@ function readClaudeSessionOptionAt(args: readonly string[], index: number, names
 
 export function findClaudeSessionOption(args: readonly string[] | null | undefined, names: readonly string[]) {
   if (!args) return null;
-  for (const index of argvOptionIndices(args, claudeCliFlagCanConsumeNextArg)) {
+  for (const index of argvOptionIndices(args, countClaudeCliOptionValues)) {
     const option = readClaudeSessionOptionAt(args, index, names);
     if (option) return option;
   }
@@ -42,7 +42,7 @@ export function findClaudeSessionOption(args: readonly string[] | null | undefin
 
 export function stripClaudeSessionOptions(args: readonly string[], names: readonly string[]): string[] {
   const removed = new Set<number>();
-  for (const index of argvOptionIndices(args, claudeCliFlagCanConsumeNextArg)) {
+  for (const index of argvOptionIndices(args, countClaudeCliOptionValues)) {
     const option = readClaudeSessionOptionAt(args, index, names);
     if (!option) continue;
     for (let i = index; i < index + option.length; i += 1) removed.add(i);

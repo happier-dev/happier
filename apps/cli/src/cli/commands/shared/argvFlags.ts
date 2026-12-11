@@ -8,19 +8,19 @@ export function appendArgvOptions(argv: readonly string[], addedOptions: readonl
   return [...options, ...addedOptions, ...argv.slice(options.length)];
 }
 
-export type ArgvOptionConsumesValue = (option: string, next: string | undefined) => boolean;
+export type ArgvOptionValueCount = (argv: readonly string[], optionIndex: number) => number;
 
 /** Enumerates options before the terminator, excluding values owned by another option. */
 export function* argvOptionIndices(
   argv: readonly string[],
-  consumesValue?: ArgvOptionConsumesValue,
+  optionValueCount?: ArgvOptionValueCount,
 ): IterableIterator<number> {
   const options = argvBeforeOptionTerminator(argv);
   for (let index = 0; index < options.length; index += 1) {
     const option = options[index];
     if (!option.startsWith('-')) continue;
     yield index;
-    if (consumesValue?.(option, options[index + 1])) index += 1;
+    index += optionValueCount?.(options, index) ?? 0;
   }
 }
 
@@ -31,9 +31,9 @@ export type RootPromptFlagResult =
   | { readonly ok: true; readonly text: string | undefined; readonly args: string[] }
   | { readonly ok: false; readonly error: string };
 
-export function readRootPromptFlag(args: string[], consumesValue?: ArgvOptionConsumesValue): RootPromptFlagResult {
+export function readRootPromptFlag(args: string[], optionValueCount?: ArgvOptionValueCount): RootPromptFlagResult {
   let flagIndex = -1;
-  for (const index of argvOptionIndices(args, consumesValue)) {
+  for (const index of argvOptionIndices(args, optionValueCount)) {
     if (args[index] === ROOT_PROMPT_FLAG || args[index].startsWith(ROOT_PROMPT_FLAG_PREFIX)) {
       if (flagIndex >= 0) return { ok: false, error: '--prompt can only be given once.' };
       flagIndex = index;

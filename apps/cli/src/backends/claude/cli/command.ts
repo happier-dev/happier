@@ -29,7 +29,7 @@ import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { handleResumeCommand } from '@/cli/commands/resume';
 import type { ProviderSessionArgPartitionResult } from '@/cli/providerSessionArgPartition';
 import { appendArgvOptions, argvOptionIndices } from '@/cli/commands/shared/argvFlags';
-import { claudeCliFlagCanConsumeNextArg } from './flagArity';
+import { countClaudeCliOptionValues } from './flagArity';
 import { readExplicitClaudeResumeSessionIdFromArgs } from '@/backends/claude/utils/claudeResumeArgs';
 import { partitionClaudeSessionArgs } from '@/backends/claude/cli/partitionClaudeSessionArgs';
 import { HAPPY_STARTING_MODE_UNIFIED } from '@/terminal/tmux/headlessTmuxArgs';
@@ -51,7 +51,7 @@ export function stripHappyInternalSettingsFlag(
   const warn = opts?.warn ?? console.warn;
 
   const removed = new Set<number>();
-  for (const index of argvOptionIndices(args, claudeCliFlagCanConsumeNextArg)) {
+  for (const index of argvOptionIndices(args, countClaudeCliOptionValues)) {
     if (args[index] !== '--settings') continue;
     const value = args[index + 1];
     removed.add(index);
@@ -72,7 +72,7 @@ function extractClaudeWrapperFlags(args: readonly string[]): {
   let chromeOverride: boolean | undefined;
   let jsRuntime: StartOptions['jsRuntime'];
 
-  for (const i of argvOptionIndices(args, claudeCliFlagCanConsumeNextArg)) {
+  for (const i of argvOptionIndices(args, countClaudeCliOptionValues)) {
     const arg = args[i];
     if (arg === '--chrome') {
       removed.add(i);

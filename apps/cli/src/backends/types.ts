@@ -476,7 +476,7 @@ export type AgentCatalogEntry = Readonly<{
   getHeadlessTmuxArgvTransform?: () => Promise<HeadlessTmuxArgvTransform>;
   /** Root first-prompt support and option boundaries for default session admission. */
   defaultSessionCli?: {
-    optionConsumesValue: import('@/cli/commands/shared/argvFlags').ArgvOptionConsumesValue;
+    optionValueCount: import('@/cli/commands/shared/argvFlags').ArgvOptionValueCount;
     findImplicitPositional: (args: readonly string[]) => string | null;
   };
   /**

@@ -30,7 +30,7 @@ import { HAPPIER_BASE_SYSTEM_PROMPT_V1 } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { isNativeProcessExited, isProviderInLauncher } from '../../../scripts/native_process_exit.cjs';
 import { logClaudeRuntimeAuthEnvDiagnostic } from './spawn/logClaudeRuntimeAuthEnvDiagnostic';
-import { claudeCliFlagCanConsumeNextArg } from './cli/flagArity';
+import { countClaudeCliOptionValues, isClaudeCliVariadicOption } from './cli/flagArity';
 import {
     buildClaudePermissionModeLaunchSettings,
     resolveClaudeLaunchSettingsOverlayArg,
@@ -314,12 +314,9 @@ export async function claudeLocal(opts: {
                         }
                     }
                     if (arg.startsWith('-')) {
-                        flagArgs.push(arg);
-                        const nextArg = i + 1 < effectiveClaudeArgs.length ? effectiveClaudeArgs[i + 1] : undefined;
-                        if (claudeCliFlagCanConsumeNextArg(arg, nextArg)) {
-                            flagArgs.push(nextArg!);
-                            i++;
-                        }
+                        const valueCount = countClaudeCliOptionValues(effectiveClaudeArgs, i);
+                        flagArgs.push(...effectiveClaudeArgs.slice(i, i + 1 + valueCount));
+                        i += valueCount;
                         continue;
                     }
                     positionalArgs.push(arg);
@@ -385,9 +382,7 @@ export async function claudeLocal(opts: {
                 // to start without the initial prompt (or erroring if the prompt is not a file).
                 //
                 // Delimit positional args whenever a variadic flag is present in the final args.
-                const hasVariadicFlag =
-                    flagArgs.includes('--mcp-config') ||
-                    flagArgs.some((arg) => typeof arg === 'string' && arg.startsWith('--mcp-config='));
+                const hasVariadicFlag = flagArgs.some(isClaudeCliVariadicOption);
                 if (hasVariadicFlag || literalIndex >= 0 || opts.initialPrompt !== undefined) {
                     args.push('--');
                 }
