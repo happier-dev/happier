@@ -71,7 +71,7 @@ import { createWorkflowRunMachineTransport } from '../../../../apps/cli/src/daem
 import { retainWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from '../../../../apps/cli/src/daemon/workflows/requesterCustody';
 import { createWorkflowRunStorageClient } from '../../../../apps/cli/src/daemon/workflows/workflowRunStorageClient';
 import { createWorkflowInvocationRecoveryObserver, observeWorkflowInvocationRecoveryEvidence, resolveWorkflowSessionConversation } from '../../../../apps/cli/src/daemon/workflows/invocationRecoveryObserver';
-import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
+import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { createWorkflowInvocationRecoveryFactWriter, createWorkflowRunRecoveryReader } from '../../../../apps/cli/src/daemon/workflows/recovery';
 import { createWorkflowRunActionOwner } from '../../../../apps/cli/src/session/actions/workflowRunActions';
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
@@ -2257,6 +2257,19 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
         const action = { executor: parentExecutor, buildContext: async (execution: Parameters<typeof resolveWorkflowContext>[0]) => ({
             ...await resolveWorkflowContext(execution), serverId: profileId, serverIdentityId: server.homeId,
             runtimeAccountId: server.accountId }),
+            ...(registeredSetup ? { observeOperation: async (
+                operation: { machineId: string; operationId: string },
+                observation: { signal?: AbortSignal },
+            ) => {
+                const result = ActionOperationGetV1ResponseSchema.parse(await callExactMachineRpc({
+                    credentials, machineId: operation.machineId, serverUrl: server.baseUrl, authorityCeiling: 'account_automation',
+                    method: ACTION_OPERATION_RPC_METHODS_V2.get,
+                    request: { operationId: operation.operationId, waitForTerminal: true, includeSetupReview: true },
+                    timeoutMs: null, ...(observation.signal ? { signal: observation.signal } : {}),
+                }));
+                if (result.kind !== 'found') throw new Error('action_operation_observation_unavailable');
+                return result.operation;
+            } } : {}),
             observeRun: async () => { throw new Error('setup_has_no_agent_run'); } };
         const coordinator = createProductionWorkflowRunCoordinator({ token: server.token, accountId: server.accountId,
             machineId: host.id, storage,
@@ -3123,10 +3136,12 @@ describe('server-stored combined Workflow approval across two receiving Action f
         const launchesBefore = nativeBoundary.launches.length;
         const disarmNativeSpawnFailure = run.failNativeStarts(run.second.id);
         const firstOutcome = await run.coordinateProduction();
-        expect(firstOutcome.state, JSON.stringify({ state: firstOutcome.state,
+        expect(firstOutcome, JSON.stringify({ state: firstOutcome.state,
+            reason: 'reason' in firstOutcome ? firstOutcome.reason : undefined,
             failedPtyStarts: nativeBoundary.failedPtyStarts.slice(failuresBefore),
             launchMachineIds: nativeBoundary.launches.slice(launchesBefore).map(launch => launch.machineId),
-            effects: run.effects, receivingDiagnostics: await run.readReceivingDiagnostics() })).toBe('failed');
+            effects: run.effects, receivingDiagnostics: await run.readReceivingDiagnostics() }))
+            .toMatchObject({ state: 'interrupted', reason: 'terminal_spawn_failed' });
         expect(nativeBoundary.failedPtyStarts.slice(failuresBefore)).toEqual([run.second.id]);
         expect(run.effects).toEqual([{ machineId: run.first.id, presetRevision: 1 }]);
         const initial = await run.reconcileInvocations();
@@ -3170,7 +3185,9 @@ describe('server-stored combined Workflow approval across two receiving Action f
         expect(run.delivered.map(delivery => delivery.receiver)).toEqual([run.first.id, run.second.id, run.second.id]);
         expect(run.delivered.map(delivery => delivery.runId)).toEqual([run.runId, run.runId, fresh.runId]);
         expect((await run.readStoredSnapshot()).approvedOperation).toEqual(approvedBefore);
-        expect(await run.storage.execute({ operation: 'get', runId: run.runId })).toMatchObject({ run: { state: 'failed' } });
+        expect(await run.storage.execute({ operation: 'get', runId: run.runId })).toMatchObject({
+            run: { state: 'interrupted', errorCode: 'terminal_spawn_failed' },
+        });
         expect(await run.storage.execute({ operation: 'get', runId: fresh.runId })).toMatchObject({ run: { state: 'succeeded' } });
         expect(await run.publicSetupPlan([{ homeId: run.server.homeId, machineId: run.second.id }]))
             .toMatchObject({ ok: true, result: { targets: [{ machineId: run.second.id,
