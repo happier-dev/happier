@@ -44,7 +44,7 @@ In **unreleased 0.3 development**, a Happier Home server also mounts a remote HT
 - **Server card**: `GET <home-url>/.well-known/mcp/server-card.json`
 - **Protocol versions**: negotiates `2025-11-25` and `2026-07-28`.
 
-The remote endpoint exposes the same canonical Happier Action catalog with read-only and destructive safety annotations. Home-domain reads run directly on Home; Machine-scoped Actions dispatch through your connected daemon. On end-to-end encrypted Accounts, operations that require Machine-held keys return a typed refusal when no authorized Machine is online.
+The remote endpoint exposes the Happier Action catalog with read-only and destructive safety annotations. Home runs metadata Actions directly. For plain Accounts, Machine-scoped Actions run through a connected daemon. On end-to-end encrypted Accounts, the development endpoint returns `e2ee_machine_required` for Actions that need protected content.
 
 ### Authenticate with an Account API token
 
@@ -67,7 +67,9 @@ The Home server advertises standard OAuth 2.1 discovery metadata for remote MCP 
 - `GET /.well-known/oauth-authorization-server`
 - `POST /oauth/mcp/token` (PKCE S256 verification and Client ID Metadata Document validation, issuing revocable Account API token grants)
 
-**Current development status:** The OAuth metadata, CIMD validation, PKCE token exchange, and token revocation APIs are implemented on Home, while the interactive browser consent screen for `/oauth/mcp/authorize` and public cloud connector validation remain in progress. Use an Account API token for direct remote `/mcp` connections until the browser consent flow is complete.
+When a connector opens Home's consent page, choose **Sign in to Happier** if prompted. Sign in to the Home that issued the request. Happier returns you to that Home to review the connector, requested scope, and redirect destination. Choose **Approve** to let the connector finish signing in or **Deny** to decline.
+
+Public cloud connector validation is pending. An Account API token is available for direct remote `/mcp` connections.
 
 ## Run the server
 
