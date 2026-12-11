@@ -110,6 +110,26 @@ test('a queued candidate replays from Git objects onto a new parent and conflict
   assert.equal(git('rev-parse', 'HEAD'), head);
 });
 
+test('a queued candidate is refused when the new parent changed Action DTO inputs or outputs', async t => {
+  for (const path of [
+    'packages/protocol/src/execution/runs/responseSchemas.ts',
+    'packages/plugin-sdk/src/actions/dtos/executionRunControlActionDtos.generated.ts',
+  ]) {
+    await t.test(path, t => {
+      const { git, base, commit, publish } = fixture(t, { [path]: 'export type Value = string;\n' });
+      const queued = commit('disjoint.txt', 'queued\n');
+      git('read-tree', base);
+      const winner = commit(path, 'export type Value = number;\n');
+      git('update-ref', 'HEAD', winner, base);
+
+      const result = publish(queued);
+      assert.equal(result.status, 10, result.stdout + result.stderr);
+      assert.match(result.stderr, /stale_base.*\n.*Action DTO inputs or outputs/u);
+      assert.equal(git('rev-parse', 'HEAD'), winner);
+    });
+  }
+});
+
 test('a queued migration checks the new parent for a timestamp collision', t => {
   const { base, git, migration, commit, publish } = fixture(t);
   const original = '20261208110000_first';

@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isPublicRuntimeImportDiagnostic, isRuntimeImportProgressLine, probeRuntimeImport } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
+import { actionDtoPathsTouched, TEST_OR_DOC, SDK_ROOT, SDK_TOOLCHAIN_OUTPUT, PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { BUNDLED_MANIFEST_GRAPH, ENTRY_GRAPHS } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
@@ -39,7 +40,6 @@ const CLI_GRAPH = 'cli';
 const DAEMON_GRAPH = 'daemon';
 const DAEMON_ENTRY = 'apps/cli/src/daemon/startDaemon.ts';
 const REQUIRED_RUNTIME_GRAPHS = new Set([CLI_GRAPH, DAEMON_GRAPH]);
-const TEST_OR_DOC = /(?:^|\/)(?:__tests__|__snapshots__|docs)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|\.mdx?$/iu;
 const GENERATED = 'apps/server/generated';
 // Route composition of the tree's server (P03 ORCH 2026-11-18): the entry graphs stop at the server's import probe,
 // so an Action a route names but the packet's Protocol lacks (1f986f64d8a: review.get) passed them. This graph
@@ -822,12 +822,9 @@ const WORKFLOW_STARTERS_INPUTS = [WORKFLOW_STARTERS_ENTRY, 'apps/website/scripts
   WORKFLOW_STARTERS_OUTPUT, 'packages/protocol/src/workflows/builtins',
   'apps/ui/sources/text/translations/workflowExamplesTranslations.shared.ts'];
 
-const SDK_ROOT = 'packages/plugin-sdk';
 const SDK_TOOLCHAIN_ENTRY = `${SDK_ROOT}/scripts/generatePublicToolchainCompatibility.mjs`;
-const SDK_TOOLCHAIN_OUTPUT = `${SDK_ROOT}/src/ui/build/publicToolchainCompatibility.generated.ts`;
 const SDK_TOOLCHAIN_MANIFESTS = ['apps/cli/package.json', 'apps/ui/package.json',
   'packages/plugin-ui/package.json', `${SDK_ROOT}/package.json`, 'package.json', 'pnpm-lock.yaml'];
-const PROTOCOL_POLICY_INPUTS = ['packages/protocol/scripts/generate-embedded-feature-policies.mjs', '.github/feature-policy'];
 
 const WEBSITE_REPLAY_OUTPUTS = new Set(WEBSITE_ACTION_CATALOG_PATHS.slice(2, 5));
 const CLI_REPLAY_OUTPUT = /^(?:apps\/cli\/src\/plugins\/projection\/registry\/sources\/generatedBundled(?:PluginManifests|ActionCliHelp|CliHelpFacts|ActionCliCommandPaths)\.ts|apps\/cli\/assets\/bundled-plugin-manifests\/[a-z0-9-]+\.json)$/u;
@@ -1009,13 +1006,7 @@ function selectGeneratedOutputChecks(paths, hasWorkspace) {
     || sourceTouched(['packages/protocol/src/plugins/publicToolchainFactsV1.ts', 'packages/protocol/src/plugins/manifest',
       'packages/protocol/src/plugins/ui']))
     && hasWorkspace(`${SDK_ROOT}/package.json`);
-  // The canonical DTO compiler reads the authored SDK source for support aliases.
-  const dto = (sdkSourceTouched || sourceTouched([protocolSource, ...PROTOCOL_POLICY_INPUTS,
-    `${SDK_ROOT}/scripts/generateActionTypeMap.mjs`, `${SDK_ROOT}/scripts/deriveActionDtos.mjs`,
-    `${SDK_ROOT}/scripts/projectCatalogMetadata.mjs`, `${SDK_ROOT}/scripts/readActionCatalog.mjs`,
-    `${SDK_ROOT}/scripts/shareActionDtoStructures.mjs`, `${SDK_ROOT}/scripts/shareWorkflowDtoStructures.mjs`,
-    `${SDK_ROOT}/package.json`, 'packages/protocol/package.json', 'pnpm-lock.yaml']))
-    && hasWorkspace(`${SDK_ROOT}/package.json`);
+  const dto = actionDtoPathsTouched(paths) && hasWorkspace(`${SDK_ROOT}/package.json`);
   const protocolExports = sourceTouched(['packages/protocol', 'packages/plugin-sdk', 'packages/plugin-ui',
     'packages/plugins', 'apps/cli/package.json', ...PROTOCOL_POLICY_INPUTS])
     && hasWorkspace(PROTOCOL_EXPORTS_ENTRY);
@@ -1028,9 +1019,9 @@ export async function checkCommitGeneratedOutputFreshness(options) {
 }
 
 export async function prepareCommitGeneratedOutputFreshness({ repo, tree, paths, env, recordInputs, recordGeneratorVerdict,
-  protocolParity, protocolOnly = false }) {
+  protocolParity, protocolOnly = false, dtoOnly = false }) {
   const prepared = await prepareGeneratedOutputCheck({ repo, tree, paths, env, recordInputs, recordGeneratorVerdict,
-    protocolParity, protocolOnly });
+    protocolParity, protocolOnly, dtoOnly });
   return prepared ? () => withMountedCommitTree(prepared.context, async ({ dir }) => {
     await prepareGeneratedOutputInputs(dir, env);
     return await prepared.run(dir);
@@ -1044,12 +1035,14 @@ async function prepareGeneratedOutputInputs(dir, env) {
 }
 
 async function prepareGeneratedOutputCheck({ repo, tree, paths, env, recordInputs, recordGeneratorVerdict,
-  protocolParity, protocolOnly = false }) {
+  protocolParity, protocolOnly = false, dtoOnly = false }) {
   const git = gitAt(repo);
-  const selected = selectGeneratedOutputChecks(paths, path => {
+  const hasWorkspace = path => {
     recordInputs?.([path]);
     return git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
-  });
+  };
+  const selected = dtoOnly ? { dto: actionDtoPathsTouched(paths) && hasWorkspace(`${SDK_ROOT}/package.json`) }
+    : selectGeneratedOutputChecks(paths, hasWorkspace);
   const { website, api, toolchain, dto, protocolExports, workflowStarters } = protocolOnly
     ? { protocolExports: selected.protocolExports } : selected;
   if (!website && !api && !toolchain && !dto && !protocolExports && !workflowStarters) return;
@@ -1113,14 +1106,15 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, recordInput
     }
     if (dto && (recordGeneratorVerdict || findings.length === 0)) {
       const graph = ENTRY_GRAPHS.find(graph => graph.id === ACTION_DTO_GRAPH);
-      const checked = await loadWithActionDtoVerdict(context, [graph.id], async () => {
+      const checkDto = async () => {
         const now = performance.now();
         const result = await run(graph.entry, graph.args, { cwd: join(dir, graph.cwd),
           env: { ...pluginSdkPreparedScriptEnv(treeEnvironment(dir, env)), HAPPIER_ACTION_DTO_PROBE: '1' } });
         const failure = result.status === 'passed' ? null : actionDtoFailure(result, dir);
         return { failures: failure ? [failure] : [], results: [{ graph: graph.id, status: result.status,
           elapsedMs: Math.round(performance.now() - now), ...(failure ? { failureKey: failure.key } : {}) }] };
-      });
+      };
+      const checked = dtoOnly ? await checkDto() : await loadWithActionDtoVerdict(context, [graph.id], checkDto);
       drift('Plugin SDK Action DTOs', checked.failures.map(failure => failure.key));
     }
     if (pendingProtocolDrift) {
@@ -1245,11 +1239,19 @@ function actionDtoInputRoots(git, tree) {
     'scripts/workspaces/commitProducerClosure.mjs', 'scripts/workspaces/commitSharedIndex.mjs'];
 }
 
+const ROOT_RESOLUTION_PATHS = [':(top,glob)*.json', ':(top,glob)*.d.ts', ':(top,glob)*.d.cts', ':(top,glob)*.d.mts'];
+
+export function actionDtoInputsChanged({ repo, base, head, tree }) {
+  const git = gitAt(repo);
+  return git(['diff', '--name-only', '--no-renames', '-z', base, head, '--',
+    ...actionDtoInputRoots(git, tree), ...ROOT_RESOLUTION_PATHS]).length > 0;
+}
+
 function firstGeneratorInputChange(git, base, head, inputs) {
   const paths = [...new Set([...inputs(git, base), ...inputs(git, head)])];
   // A package can enter the closure only by changing an already-reachable manifest.
   return git(['log', '--first-parent', '--full-history', '--reverse', '--format=%H', `${base}..${head}`,
-    '--', ...paths, ':(top,glob)*.json', ':(top,glob)*.d.ts', ':(top,glob)*.d.cts', ':(top,glob)*.d.mts'])
+    '--', ...paths, ...ROOT_RESOLUTION_PATHS])
     .toString().trim().split('\n')[0];
 }
 

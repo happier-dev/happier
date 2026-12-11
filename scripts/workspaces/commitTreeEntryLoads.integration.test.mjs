@@ -868,6 +868,53 @@ test('route composition subsumes standalone server startup and defers preparatio
   assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base, tree, phase: 'deferred' })).selected, ['prepare-fixture']);
 });
 
+test('commit phase refuses stale Action DTOs and skips unrelated paths', async t => {
+  const producer = 'packages/plugin-sdk/scripts/generateActionTypeMap.mjs';
+  const schema = 'packages/protocol/src/execution/runs/responseSchemas.ts';
+  const output = 'packages/plugin-sdk/src/actions/dtos/executionRunControlActionDtos.generated.ts';
+  const unrelated = 'apps/ui/sources/fixture.ts';
+  const { repo, tree: base, write } = miniatureRevision(t, {
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': '',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
+    [schema]: 'export type Value = string;',
+    [output]: 'export type Value = string;',
+    [unrelated]: 'export const other = 1;',
+    [producer]: [
+      "import { appendFileSync, readFileSync } from 'node:fs';",
+      "appendFileSync(process.env.ACTION_DTO_TEST_RUNS, 'checked\\n');",
+      "const read = file => readFileSync(new URL(file, import.meta.url), 'utf8');",
+      "if (read('../../protocol/src/execution/runs/responseSchemas.ts') !== read('../src/actions/dtos/executionRunControlActionDtos.generated.ts')) {",
+      "  console.error('ActionDtoDriftError: is stale ' + Buffer.from(" + JSON.stringify(output) + ").toString('hex'));",
+      "  process.exitCode = 1;",
+      "}",
+    ].join('\n'),
+  });
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const runs = path.join(repo, 'runs');
+  const env = { ...process.env, ACTION_DTO_TEST_RUNS: runs };
+  const gate = async (...paths) => {
+    git('add', '--', ...paths);
+    return await runCommitGate({ repo, base, tree: git('write-tree'), env });
+  };
+
+  write(unrelated, 'export const other = 2;');
+  assert.equal((await gate(unrelated)).verdict, 'pass');
+  assert.equal(fs.existsSync(runs), false);
+
+  write(schema, 'export type Value = number;');
+  const stale = await gate(schema);
+  assert.equal(stale.verdict, 'refused');
+  assert.equal(stale.check, 'Plugin SDK Action DTOs');
+  assert.ok(stale.findings.includes(output), JSON.stringify(stale));
+
+  write(output, 'export type Value = number;');
+  assert.equal((await gate(output)).verdict, 'pass');
+  assert.equal(fs.readFileSync(runs, 'utf8'), 'checked\nchecked\n');
+});
+
 test('rolling Action DTO drift is attributed to the introducing commit, reused across roots, and incomplete on a crash', {
   skip: process.platform === 'win32',
 }, async t => {

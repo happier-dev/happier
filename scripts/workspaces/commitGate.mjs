@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { commitLane } from '../board/postBoardEntry.mjs';
+import { actionDtoPathsTouched } from './actionDtoCommitInputs.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
 import { changedBundledManifestFindings, commitPluginManifests } from './commitPluginManifests.mjs';
 import { COMMIT_SOURCE_PATH, commitChangedPaths, commitLocalImportClosure,
@@ -107,7 +108,8 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
   }
 }
 
-export async function runCommitGate({ repo, base, tree, env = process.env, phase = 'commit', cacheDir = env.P03_GATE_CACHE, onCheck }) {
+export async function runCommitGate({ repo, base, tree, env = process.env, phase = 'commit',
+  cacheDir = env.P03_GATE_CACHE, onCheck, checkActionDtos = true }) {
   const git = gitIn(repo);
   const paths = commitChangedPaths({ repo, base, tree });
   if (phase === 'post-commit') return await postCommitChecks({ repo, base, tree, paths, env, cacheDir, onCheck });
@@ -137,6 +139,17 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
     if (findings.length) return refusal('Protocol exports', [
       ...findings,
       'Regenerate with pnpm --filter @happier-dev/protocol generate:exports and include the generated files in the packet.',
+    ]);
+  }
+  const dtoPaths = checkActionDtos ? paths.map(row => row.path) : [];
+  if (actionDtoPathsTouched(dtoPaths)) {
+    const { checkCommitGeneratedOutputFreshness } = await import('./commitTreeEntryLoads.mjs');
+    const findings = await checkCommitGeneratedOutputFreshness({
+      repo, tree, dtoOnly: true, paths: dtoPaths, env,
+    });
+    if (findings.length) return refusal('Plugin SDK Action DTOs', [
+      ...findings,
+      'Regenerate with pnpm --filter @happier-dev/plugin-sdk generate:action-type-map and include the generated files in the packet.',
     ]);
   }
   return pass;
@@ -181,6 +194,10 @@ export async function finalizeFrozenCommit({
         if (error.status !== 1) throw error;
         return stale(`Packet base ${base} is no longer an ancestor of ${head}.`);
       }
+      const { actionDtoInputsChanged } = await import('./commitTreeEntryLoads.mjs');
+      if (actionDtoInputsChanged({ repo, base, head, tree: originalTree })) {
+        return stale('HEAD changed Action DTO inputs or outputs. Resubmit against the new HEAD.');
+      }
       const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
       git(['read-tree', head], { env });
       try {
@@ -194,7 +211,7 @@ export async function finalizeFrozenCommit({
       }
       tree = git(['write-tree'], { env }).trim();
       if (tree === git(['rev-parse', `${head}^{tree}`]).trim()) return stale('Patch is already present in HEAD.');
-      const replayGate = await runCommitGate({ repo, base: head, tree });
+      const replayGate = await runCommitGate({ repo, base: head, tree, checkActionDtos: false });
       if (replayGate.verdict !== 'pass') return { gate: replayGate };
       const [name, email, date] = git(['show', '-s', '--format=%an%x00%ae%x00%aI', candidate]).trimEnd().split('\0');
       const message = git(['cat-file', 'commit', candidate], { encoding: 'buffer' });
