@@ -1,8 +1,26 @@
 import type { UsageData } from './schemas';
 
+const TURN_AGGREGATE_USAGE_KEYS = new Set<string>(['acp-prompt-usage']);
+const CONTEXT_USAGE_SCOPE_FIELD = 'context_usage_scope';
+const CONTEXT_USAGE_SCOPE_TURN_AGGREGATE = 'turn_aggregate';
+
 function asRecord(value: unknown): Record<string, unknown> | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     return value as Record<string, unknown>;
+}
+
+function isTurnAggregateTokenCountRecord(record: Record<string, unknown>): boolean {
+    const key = typeof record.key === 'string' ? record.key.trim() : '';
+    return TURN_AGGREGATE_USAGE_KEYS.has(key);
+}
+
+/**
+ * Whether a normalized usage payload represents a cumulative turn-aggregate total (such as ACP
+ * `PromptResponse.usage` / `acp-prompt-usage`) rather than single-call active context occupancy.
+ */
+export function isTurnAggregateUsageData(usage: UsageData): boolean {
+    const record = asRecord(usage);
+    return record?.[CONTEXT_USAGE_SCOPE_FIELD] === CONTEXT_USAGE_SCOPE_TURN_AGGREGATE;
 }
 
 function readNonNegativeInteger(value: unknown): number | null {
@@ -66,10 +84,12 @@ export function buildUsageDataFromTokenCountMessage(raw: unknown): UsageData | n
 
     const contextUsedTokens = readContextUsedTokens(record) ?? (nestedTokens ? readContextUsedTokens(nestedTokens) : null);
     const contextWindowTokens = readContextWindowTokens(record) ?? (nestedTokens ? readContextWindowTokens(nestedTokens) : null);
+    const isTurnAggregate = contextUsedTokens === null && isTurnAggregateTokenCountRecord(record);
 
     return {
         ...usage,
         ...(contextUsedTokens !== null ? { context_used_tokens: contextUsedTokens } : {}),
         ...(contextWindowTokens !== null ? { context_window_tokens: contextWindowTokens } : {}),
+        ...(isTurnAggregate ? { [CONTEXT_USAGE_SCOPE_FIELD]: CONTEXT_USAGE_SCOPE_TURN_AGGREGATE } : {}),
     };
 }

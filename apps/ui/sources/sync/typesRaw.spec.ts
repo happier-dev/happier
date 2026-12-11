@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { normalizeRawMessage } from './typesRaw';
+import { isTurnAggregateUsageData } from './typesRaw/tokenCountUsage';
 
 /**
  * WOLOG Content Normalization Tests
@@ -745,6 +746,53 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
                     context_window_tokens: 258_400,
                 },
             });
+        });
+
+        it('normalizeRawMessage() marks ACP acp-prompt-usage without explicit context_used_tokens as turn-aggregate usage', () => {
+            const promptUsage = normalizeRawMessage('msg-acp-prompt-usage', null, 2000, {
+                role: 'agent',
+                content: {
+                    type: 'acp',
+                    provider: 'agy',
+                    data: {
+                        type: 'token_count',
+                        key: 'acp-prompt-usage',
+                        tokens: {
+                            total: 4_710_000,
+                            input: 66_690,
+                            output: 18_172,
+                            cache_read: 4_625_138,
+                        },
+                        id: 'msg-acp-prompt-usage',
+                    },
+                },
+            });
+
+            expect(promptUsage).not.toBeNull();
+            expect(promptUsage?.usage).toBeDefined();
+            expect(isTurnAggregateUsageData(promptUsage!.usage!)).toBe(true);
+
+            const usageUpdate = normalizeRawMessage('msg-acp-usage-update', null, 1000, {
+                role: 'agent',
+                content: {
+                    type: 'acp',
+                    provider: 'agy',
+                    data: {
+                        type: 'token_count',
+                        key: 'acp-usage-update',
+                        tokens: {
+                            total: 298_554,
+                            used: 298_554,
+                            size: 1_000_000,
+                        },
+                        id: 'msg-acp-usage-update',
+                    },
+                },
+            });
+
+            expect(usageUpdate).not.toBeNull();
+            expect(usageUpdate?.usage).toBeDefined();
+            expect(isTurnAggregateUsageData(usageUpdate!.usage!)).toBe(false);
         });
     });
 
