@@ -375,34 +375,66 @@ describe('managed catalog original Account transport', () => {
     const retryInstallerStarted = new Promise<void>(resolve => { markRetryInstallerStarted = resolve; });
     const machineKey = new Uint8Array(32).fill(23);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const recipientContentRoot = (await import('@happier-dev/protocol/crypto/keyDerivation')).deriveAccountContentRootV2(machineKey);
     const authorMachineKey = new Uint8Array(32).fill(31);
     const authorPublicKey = tweetnacl.box.keyPair.fromSecretKey(authorMachineKey).publicKey;
-    const createAccount = async (contentPublicKey: Uint8Array) => {
+    const authorContentRoot = (await import('@happier-dev/protocol/crypto/keyDerivation')).deriveAccountContentRootV2(authorMachineKey);
+    const homeId = await getOrCreateServerIdentityId();
+    const createAccount = async (contentPublicKey: Uint8Array, seedBytes: Uint8Array, contentRoot: Uint8Array) => {
       const signing = tweetnacl.sign.keyPair();
-      return db.account.create({ data: { encryptionMode: mode, publicKey: Buffer.from(signing.publicKey).toString('hex'),
+      const created = await db.account.create({ data: { encryptionMode: mode, publicKey: Buffer.from(signing.publicKey).toString('hex'),
         ...(mode === 'e2ee' ? { contentPublicKey,
           contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey }) } : {}) } });
+      let pq: Readonly<{ binding: import('@happier-dev/protocol/crypto/accountPqEnrollment').AccountPqEnrollmentBindingV1;
+        xWingDraft11Pk: string; signingSeed: Uint8Array }> | null = null;
+      if (mode === 'e2ee') {
+        const [{ admitAccountPqEnrollmentInTx }, { inTx }, { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 },
+          { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput },
+          { deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 }, { createXWingDraft11Recipient }] = await Promise.all([
+          import('../../../../server/sources/app/encryption/accountContentKeyAdmission'),
+          import('../../../../server/sources/storage/inTx'),
+          import('@happier-dev/protocol/crypto/accountMlDsa65'),
+          import('@happier-dev/protocol/crypto/accountPqEnrollment'),
+          import('@happier-dev/protocol/crypto/keyDerivation'),
+          import('@happier-dev/protocol/crypto/xWingDraft11'),
+        ]);
+        const prepared = await inTx(tx => admitAccountPqEnrollmentInTx(tx, created.id, { operation: 'prepare_pq_enrollment' }));
+        if (prepared.status !== 'ready') throw new Error(`Expected PQ enrollment preparation for ${created.id}`);
+        const signingSeed = deriveAccountSigningSeedV2(seedBytes);
+        const pqRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+        const binding = { v: 1 as const, homeId, accountId: created.id, ed25519Pk: prepared.ed25519Pk,
+          predecessorInstallations: prepared.predecessorInstallations,
+          mlDsa65Pk: Buffer.from(await deriveAccountMlDsa65PublicKey(signingSeed)).toString('base64url'),
+          xWingDraft11Pk: Buffer.from(pqRecipient.publicKey).toString('base64url') };
+        const possessionSignature = Buffer.from(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed, tweetnacl.randomBytes)).toString('base64url');
+        const enrolled = await inTx(tx => admitAccountPqEnrollmentInTx(tx, created.id, {
+          operation: 'enroll_pq', mlDsa65Pk: binding.mlDsa65Pk, xWingDraft11Pk: binding.xWingDraft11Pk,
+          incumbentSignature: Buffer.from(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), signing.secretKey)).toString('base64url'),
+          possessionSignature,
+        }));
+        if (enrolled.status !== 'enrolled') throw new Error(`Expected PQ enrollment for ${created.id}`);
+        await db.account.update({ where: { id: created.id }, data: { accountScopedWriteV2At: null } });
+        pq = { binding, xWingDraft11Pk: binding.xWingDraft11Pk, signingSeed };
+      }
+      return { account: created, pq };
     };
-    const author = await createAccount(authorPublicKey);
-    const recipient = await createAccount(publicKey);
-    const createPatLabel = (id: string, value: string) => {
+    const { account: author, pq: authorPq } = await createAccount(authorPublicKey, authorMachineKey, authorContentRoot);
+    const { account: recipient, pq: recipientPq } = await createAccount(publicKey, machineKey, recipientContentRoot);
+    const createPatLabel = async (id: string, value: string) => {
       const binding = { entity: 'account_api_token', field: 'label', id } as const;
       if (mode === 'plain') return sealPrivateLabelV1({ mode, binding, value });
       const dataKey = tweetnacl.randomBytes(32);
+      const { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } = await import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1');
+      const { recipientAccountId: _recipientAccountId, ...envelope } = await sealAccountRecipientDataKey({
+        recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(recipientPq!.binding) },
+        purpose: 'private-label', dataKey, randomBytes: tweetnacl.randomBytes,
+      });
       return sealPrivateLabelV1({ mode, binding, value, dataKey, randomBytes: tweetnacl.randomBytes,
-        recipients: [{ accountId: recipient.id, envelope: {
-          encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'private-label',
-            suite: 'legacy',
-            dataKey, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes,
-          }), 'base64'),
-          recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey),
-        } }],
+        recipients: [{ accountId: recipient.id, envelope }],
       });
     };
     const machineCustodian = sharedSpawn || 'denied' in scenario && scenario.denied === 'foreign-machine' ? author : recipient;
     await makeShareEligibleForTest(author.id, recipient.id);
-    const homeId = await getOrCreateServerIdentityId();
     const createPatEncryption = (tokenId: string, wrappingSecret = crypto.getRandomValues(new Uint8Array(32))) => ({ access: wrapApiTokenEncryptionAccessV1({
       context: { serverIdentityId: homeId, accountId: recipient.id, tokenId,
         contentPublicKey: encodeBase64(publicKey) },
@@ -419,6 +451,7 @@ describe('managed catalog original Account transport', () => {
     let resolveRequesterRuntime: ResolveRequesterSessionRuntimeContext;
     let credentialCustody: Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>> | undefined;
     const software = await createNativeSoftwareInstallFixture({ scenario: 'native-confirm', packageName: 'hello', accountEncryptionMode: mode,
+      ...(mode === 'e2ee' ? { accountContentRoot: machineCustodian === author ? authorContentRoot : recipientContentRoot } : {}),
       runtimeOptions: { pluginIds: [
         'com.example.public-package', BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex.pluginId,
         ...(surface === 'agent' ? ['acme.template-update-agent'] : []),
@@ -558,12 +591,50 @@ describe('managed catalog original Account transport', () => {
       dataEncryptionKey: Buffer.from(software.readHomeMachine().dataEncryptionKey!, 'base64'),
       metadataVersion: 1, active: true, lastActiveAt: new Date(),
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
+    if (mode === 'e2ee') {
+      const custodianPq = machineCustodian.id === author.id ? authorPq : recipientPq;
+      if (custodianPq && installedSignInId) {
+        const [{ machineContentRootUpgradeInTx }, { computeMachineContentRootRequestIdV1, createMachineContentRootDirectAcknowledgementInputV1,
+          signMachineContentRootRequestV1 }, { signAccountMlDsa65 }, { createXWingDraft11Recipient }] = await Promise.all([
+          import('../../../../server/sources/app/machines/machineContentRootUpgrade'),
+          import('@happier-dev/protocol/machines/identity/contentRootUpgradeV1'),
+          import('@happier-dev/protocol/crypto/accountMlDsa65'),
+          import('@happier-dev/protocol/crypto/xWingDraft11'),
+        ]);
+        const installationXWing = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
+        const upgradeRequest = {
+          v: 1 as const, homeId, accountId: machineCustodian.id, machineId, installationId,
+          installationEd25519Pk: Buffer.from(software.pair.publicKey).toString('base64url'),
+          signInId: installedSignInId, xwingPk: Buffer.from(installationXWing.publicKey).toString('base64url'),
+        };
+        const acknowledgement = {
+          v: 1 as const, requestId: computeMachineContentRootRequestIdV1(upgradeRequest),
+          accountXWingPk: custodianPq.xWingDraft11Pk, source: 'local-recovery' as const,
+        };
+        const ackInput = createMachineContentRootDirectAcknowledgementInputV1(acknowledgement);
+        const accountSignature = Buffer.from(await signAccountMlDsa65(ackInput, custodianPq.signingSeed, tweetnacl.randomBytes)).toString('base64url');
+        const acknowledged = await inTx(tx => machineContentRootUpgradeInTx(tx, {
+          userId: machineCustodian.id, authTokenKind: 'account', authAuthority: 'present_user',
+          authTokenEpoch: machineCustodian.tokenEpoch, authSignInId: installedSignInId, method: 'POST', headers: {},
+        }, machineId, {
+          op: 'acknowledge',
+          request: { op: 'request', request: upgradeRequest,
+            installationSignature: signMachineContentRootRequestV1(upgradeRequest, software.pair.secretKey) },
+          ack: acknowledgement,
+          installationSignature: Buffer.from(tweetnacl.sign.detached(ackInput, software.pair.secretKey)).toString('base64url'),
+          accountSignature,
+        }));
+        expect(acknowledged).toEqual({ status: 200, phase: 'ready' });
+        await db.account.update({ where: { id: machineCustodian.id }, data: { accountScopedWriteV2At: null } });
+      }
+    }
     if (sharedAccess && sharedAccess !== 'none') {
       expect(await inTx(tx => setMachineAccessGrantInTx(tx, { machineId, actorAccountId: machineCustodian.id,
         principal: { kind: 'account', accountId: recipient.id }, level: sharedAccess }))).toMatchObject({ kind: 'saved' });
     }
     const uiCredentials = mode === 'plain' ? { token: userToken } : {
-      token: userToken, encryption: { machineKey: encodeBase64(machineKey), publicKey: encodeBase64(publicKey) },
+      token: userToken, encryption: { machineKey: encodeBase64(machineKey), publicKey: encodeBase64(publicKey),
+        contentRoot: encodeBase64(recipientContentRoot) },
     } as const;
     const uiServerId = await home.addHome({ name: 'Template recipient', serverUrl, serverIdentityId: homeId,
       accountId: recipient.id, accountEncryptionMode: mode, currentAccount: true, credentials: uiCredentials, botsEnabled: true });
@@ -1051,9 +1122,9 @@ describe('managed catalog original Account transport', () => {
         expect(agentStarts).toBe(0);
         return;
       }
-      const encryption = mode === 'plain' ? null : { type: 'dataKey' as const, machineKey, publicKey };
+      const encryption = mode === 'plain' ? null : { type: 'dataKey' as const, machineKey, publicKey, contentRoot: recipientContentRoot };
       const authorStore = createCredentialedAccountArtifactStore({ token: authorToken,
-        encryption: mode === 'plain' ? null : { type: 'dataKey', machineKey: authorMachineKey, publicKey: authorPublicKey } });
+        encryption: mode === 'plain' ? null : { type: 'dataKey', machineKey: authorMachineKey, publicKey: authorPublicKey, contentRoot: authorContentRoot } });
       recipientStore = createCredentialedAccountArtifactStore({ token: userToken, encryption });
       const base = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.1.9', changelog: '', releasedAtMs: 1,
         content: { v: 1, identity: { name: 'Received helper', description: '' }, instructions: { markdown: 'Helper' },
@@ -1298,7 +1369,7 @@ describe('managed catalog original Account transport', () => {
         const patTokenId = crypto.randomUUID();
         const patWrappingSecret = crypto.getRandomValues(new Uint8Array(32));
         const pat = await auth.createApiToken({ accountId: recipient.id, tokenId: patTokenId,
-          label: createPatLabel(patTokenId, 'Ordinary Machine setup requester'), grant,
+          label: await createPatLabel(patTokenId, 'Ordinary Machine setup requester'), grant,
           ...(mode === 'e2ee' ? { encryption: createPatEncryption(patTokenId, patWrappingSecret) } : {}) });
         const protectedCredential = protectedPat ? formatAccountApiTokenCredentialV1({ bearer: pat.token,
           wrappingSecret: encodeBase64(patWrappingSecret, 'base64url'), serverIdentityId: homeId,
@@ -1707,7 +1778,7 @@ describe('managed catalog original Account transport', () => {
           const patTokenId = crypto.randomUUID();
           const patWrappingSecret = crypto.getRandomValues(new Uint8Array(32));
           const pat = await auth.createApiToken({ accountId: recipient.id, tokenId: patTokenId,
-            label: createPatLabel(patTokenId, 'Composed Machine setup requester'), grant,
+            label: await createPatLabel(patTokenId, 'Composed Machine setup requester'), grant,
             ...(mode === 'e2ee' ? { encryption: createPatEncryption(patTokenId, patWrappingSecret) } : {}) });
           if (r18Pat) diagnosticPatBearer = pat.token;
           const homeRequestsBefore = httpOutcomes.length;
@@ -2051,7 +2122,7 @@ describe('managed catalog original Account transport', () => {
         const patTokenId = crypto.randomUUID();
         const patWrappingSecret = crypto.getRandomValues(new Uint8Array(32));
         const pat = await auth.createApiToken({ accountId: recipient.id, tokenId: patTokenId,
-          label: createPatLabel(patTokenId, 'Composed Template update approval'), grant,
+          label: await createPatLabel(patTokenId, 'Composed Template update approval'), grant,
           ...(mode === 'e2ee' ? { encryption: createPatEncryption(patTokenId, patWrappingSecret) } : {}) });
         const protectedCredential = protectedPat ? formatAccountApiTokenCredentialV1({ bearer: pat.token,
           wrappingSecret: encodeBase64(patWrappingSecret, 'base64url'), serverIdentityId: homeId,

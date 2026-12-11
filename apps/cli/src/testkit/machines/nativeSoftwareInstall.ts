@@ -108,6 +108,7 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
   unprivilegedPackageFactUnavailable?: 'presence' | 'locks';
   accountEncryptionMode?: 'plain' | 'e2ee';
   accountRecoverySecret?: Uint8Array;
+  accountContentRoot?: Uint8Array;
   adminAccessMode?: 'none' | 'ask' | 'preauthorized';
   machineSecurity?: Pick<import('@/api/apiMachine').ApiMachineClientLifecycleDependencies,
     'machineSecurityNative' | 'readMachineSecurityPrivateRoutes' | 'readMachineSecurityAgentUse'>;
@@ -197,7 +198,8 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
     : { token, encryption: options.accountRecoverySecret
       ? { type: 'legacy', secret: options.accountRecoverySecret }
       : { type: 'dataKey', machineKey: accountMachineKey,
-        publicKey: tweetnacl.box.keyPair.fromSecretKey(accountMachineKey).publicKey }, credentialProvenance: 'stored_session' };
+        publicKey: tweetnacl.box.keyPair.fromSecretKey(accountMachineKey).publicKey,
+        ...(options.accountContentRoot ? { contentRoot: options.accountContentRoot } : {}) }, credentialProvenance: 'stored_session' };
   osStore.credentials = credentials;
   const accountEncryptionCurrentness = { mode: encryptionMode, version: 1,
     signingKeyFingerprint: null, contentKeyFingerprint: encryptionMode === 'plain' ? null
@@ -732,10 +734,14 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
     recordFixturePhase('cleanup.begin');
     captureNativeDiagnostics();
     workflowLifetime.abort();
-    await coordinate?.catch(() => {});
-    if (startup) await client.shutdown();
-    else await registration.dispose();
-    await startup?.dispose(); profile.mockRestore(); await runtime.dispose();
+    try {
+      await coordinate?.catch(() => {});
+      if (startup) await client.shutdown();
+      else await registration.dispose();
+      await startup?.dispose(); await runtime.dispose();
+    } finally {
+      profile.mockRestore();
+    }
     recordFixturePhase('cleanup.end');
   };
   onTestFinished(dispose);
