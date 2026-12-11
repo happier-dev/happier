@@ -2494,7 +2494,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? projectWorkflowActionTriggerEventOccurrenceV1(actionEvidence)
         : pluginEventOccurrence;
       let triggerDefaultApprovalProfileId: string | null | undefined;
-      const triggerDefContent = inputs.triggerDefinition;
+      const triggerDefContent = openedContent.triggerDefinition;
       if (triggerDefContent && typeof triggerDefContent === 'object' && !Array.isArray(triggerDefContent)) {
         const rawProfileId = (triggerDefContent as Record<string, unknown>).defaultApprovalProfileId;
         if (rawProfileId === null) {

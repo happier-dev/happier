@@ -580,9 +580,10 @@ async function kvMutateWithStoredContentPolicyInTx(
             await acquireAccountChangePublicationLocksInTx(tx, [ctx.uid, ...audience], { includeSingleAccount: true });
         }
 
-        const needsAccountCurrentness =
-            storedContentPolicy.kind === "regular"
-            && mutations.some((mutation) => isAccountJsonKvKey(mutation.key) || isStandaloneAccountJsonKvControlKey(mutation.key));
+        const hasAccountJsonValues = mutations.some(
+            (mutation) => isAccountJsonKvKey(mutation.key) || isStandaloneAccountJsonKvControlKey(mutation.key),
+        );
+        const needsAccountCurrentness = storedContentPolicy.kind === "regular" && hasAccountJsonValues;
         const fence = needsAccountCurrentness
             ? await acquireAccountEncryptionTransitionFenceInTx(tx, ctx.uid, "content")
             : null;
@@ -593,8 +594,7 @@ async function kvMutateWithStoredContentPolicyInTx(
             ? fence.account.currentness.encryptionMode
             : null;
 
-        const needsValueValidation = storedContentPolicy.kind === "account-json-kv-mode-transition"
-            || mutations.some((mutation) => isAccountJsonKvKey(mutation.key));
+        const needsValueValidation = storedContentPolicy.kind === "account-json-kv-mode-transition" || hasAccountJsonValues;
         const application = await applyUserKvMutationsInTx(
             tx,
             ctx,

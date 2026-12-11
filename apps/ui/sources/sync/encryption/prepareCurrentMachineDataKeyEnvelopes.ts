@@ -11,6 +11,7 @@ export type CurrentMachineDataKeyEnvelopeTransport = Readonly<{
 
 export async function prepareCurrentMachineDataKeyEnvelopes(params: Readonly<{
     serverId: string;
+    homeId?: string;
     machineId: string;
     transport: CurrentMachineDataKeyEnvelopeTransport;
     ownerPreparation?: MachineDataKeyOwnerPreparationV1;
@@ -20,6 +21,7 @@ export async function prepareCurrentMachineDataKeyEnvelopes(params: Readonly<{
 }>): Promise<MachineKeyPreparationResultV1> {
     return prepareMachineDataKeyEnvelopesV1({
         machineId: params.machineId,
+        homeId: params.homeId,
         transport: params.transport,
         ownerPreparation: params.ownerPreparation,
         resolveTransferableDataKey: params.resolveTransferableMachineDataKey,

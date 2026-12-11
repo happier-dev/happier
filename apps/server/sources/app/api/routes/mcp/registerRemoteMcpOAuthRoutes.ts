@@ -789,6 +789,10 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                         return sendOAuthError(reply, 400, "invalid_grant", "api_token_encryption_not_ready");
                     }
                     if (encryption.mode === "e2ee") {
+                        const { recipients, homeId } = await inTx(async tx => ({
+                            recipients: await readPrivateLabelRecipientEnvelopeCensusInTx(tx, { ownerAccountId: pending.accountId }),
+                            homeId: await readCurrentServerIdentityId(process.env, tx),
+                        }), { readOnly: true });
                         if (recipients.length === 0) {
                             return sendOAuthError(reply, 400, "invalid_grant", "api_token_encryption_not_ready");
                         }

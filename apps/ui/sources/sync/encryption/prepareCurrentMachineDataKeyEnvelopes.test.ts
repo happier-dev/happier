@@ -4,6 +4,9 @@ import nacl from 'tweetnacl';
 import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { AES256Encryption } from './encryptor';
@@ -36,7 +39,12 @@ beforeAll(async () => {
 
 describe('Machine current key preparation', () => {
     it('converts historical owner content once, preserving raw private bytes even after a lost acknowledgement', async () => {
-        const encryption = await Encryption.createFromContentKeyPair({ publicKey: holder.publicKey, machineKey: holder.secretKey });
+        const homeId = 'srv_machine-home';
+        const recoverySecret = new Uint8Array(32).fill(44);
+        const { projection } = await makeSignedAccountResourceRecipient({ homeId, accountId: 'owner', recoverySecret });
+        const encryption = await Encryption.createFromContentKeyPair({
+            publicKey: holder.publicKey, machineKey: holder.secretKey, contentRoot: deriveAccountContentRootV2(recoverySecret),
+        });
         const rawPrivate = { status: 'running', privateWorkspace: { token: 'must-not-disclose' } };
         const historical = new AES256Encryption(holder.secretKey);
         let row: MachinePublishedRowV1 = { id: 'machine', managedMachineRef: null, dataEncryptionKey: null, metadataVersion: 3, daemonStateVersion: 4,
@@ -45,6 +53,7 @@ describe('Machine current key preparation', () => {
         let transmissions = 0;
         const prepared = await encryption.prepareMachineContentKey({ machineId: 'machine', custodianAccountId: 'owner', readAccountMode: async () => 'e2ee',
             accountE2eeCustody: 'active', observe: async () => row,
+            accountRecipient: { homeId, read: async () => projection },
             transition: async input => { transmissions++; row = { ...row, ...input.next, metadataVersion: 4, daemonStateVersion: 5 }; throw new Error('lost acknowledgement'); },
             isCurrent: () => true,
         });
@@ -105,16 +114,30 @@ describe('Machine current key preparation', () => {
     });
 
     it('seals the current Manage holder key to a later member without a custodian RPC', async () => {
+        const scope = { serverId: 'home', homeId: 'srv_machine-home', machineId: 'machine' };
+        const { projection, verified, xWingSeed } = await makeSignedAccountResourceRecipient({
+            homeId: scope.homeId,
+            accountId: page.recipients[0]!.recipientAccountId,
+            recoverySecret: new Uint8Array(32).fill(45),
+        });
+        const currentRecipient = { ...page.recipients[0]!, ...projection, contentPublicKeyFingerprint: verified.bindingFingerprint };
+        const xWing = await createXWingDraft11Recipient(xWingSeed);
+        const kem = await loadXWingDraft11();
         let committed = false;
-        const fetchPage = vi.fn(async () => ({ ...page, recipients: committed ? [] : page.recipients }));
+        const fetchPage = vi.fn(async () => ({ ...page, recipients: committed ? [] : [currentRecipient] }));
         const patchPage = vi.fn(async (request: MachineRecipientKeyEnvelopeCommitInputV1) => {
             expect(request.expectedMachineOwnerEnvelopeFingerprint).toBe(page.machineOwnerEnvelopeFingerprint);
             expect(request.expectedCallerDataEncryptionKey).toBe(ownerEnvelope);
-            expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(request.recipientKeyEnvelopes[0].encryptedDataKey), recipientSecretKeyOrSeed: recipient.secretKey })).toEqual(key);
+            expect(openEncryptedDataKeyEnvelopeV1({
+                envelope: decodeBase64(request.recipientKeyEnvelopes[0]!.encryptedDataKey),
+                purpose: 'machine',
+                recipient: xWing,
+                kem,
+            })).toEqual(key);
             committed = true;
             return { appliedRecipientAccountIds: ['later-team-member'], skippedRecipientAccountIds: [] };
         });
-        expect(await prepareCurrentMachineDataKeyEnvelopes({ serverId: 'home', machineId: 'machine', transport: { fetchPage, patchPage },
+        expect(await prepareCurrentMachineDataKeyEnvelopes({ ...scope, transport: { fetchPage, patchPage },
             resolveTransferableMachineDataKey: async current => openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(current.callerDataEncryptionKey!), recipientSecretKeyOrSeed: holder.secretKey }),
             isHostScopeCurrent: () => true,
         })).toEqual({ kind: 'prepared' });

@@ -261,6 +261,7 @@ export function AccountDevicesSection({ scope, addDevice, onRelink, onLogout, he
     footer: React.ReactElement;
     style?: React.ComponentProps<typeof VirtualizedItemList>['style'];
 }>) {
+    const { signIns, legacySignIns, upgradeBlockingMachineIds, loadFailure, ready, refresh, signOut } = useAccountSignIns(scope, undefined, true);
     const serverId = scope?.serverId;
     const homeServerIds = React.useMemo(() => serverId ? [serverId] : undefined, [serverId]);
     const machineIds = React.useMemo(() => [

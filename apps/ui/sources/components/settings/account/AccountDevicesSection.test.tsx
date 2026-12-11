@@ -29,7 +29,7 @@ vi.mock('@legendapp/list/react-native', async (importOriginal) => {
 
 afterEach(() => standardCleanup());
 
-const { AccountDevicesPageList } = await import('./AccountDevicesSection');
+const { AccountDevicesPageList, AccountDevicesSection } = await import('./AccountDevicesSection');
 const { Item } = await import('@/components/ui/lists/Item');
 const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
 const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
@@ -61,6 +61,19 @@ const signIns: readonly AccountSignIn[] = [
 ];
 
 describe('Account → Devices', () => {
+  it('renders the Devices loading state while the account scope is unavailable', async () => {
+    const screen = await renderScreen(
+      <AccountDevicesSection
+        scope={null}
+        addDevice={null}
+        onLogout={async () => {}}
+        header={<React.Fragment />}
+        footer={<React.Fragment />}
+      />,
+    );
+    expect(screen.findByTestId('settings-account-devices-loading')).not.toBeNull();
+  });
+
   it('names the specific Machine blocking the upgrade even without a recorded sign-in', async () => {
     const screen = await renderScreen(
       <AccountDevicesPageList
