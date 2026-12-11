@@ -228,6 +228,104 @@ function promoteProvisionalMessage(existing: unknown, message: NormalizedMessage
     }
 }
 
+type TranscriptLocalIdIndex = {
+    byLocalId: Map<string, string>;
+    indexedIds: readonly string[];
+    indexedCount: number;
+    firstId: string | undefined;
+    lastId: string | undefined;
+};
+
+const localIdIndexBySession = new Map<string, TranscriptLocalIdIndex>();
+
+function findExistingProjectedMessage(
+    state: VoiceTranscriptStateLike,
+    conversationSessionId: string,
+    message: NormalizedMessage,
+    text: string,
+    turn: VoiceTranscriptTurn | null,
+): unknown {
+    const slice = state.sessionMessages?.[conversationSessionId] as (SessionMessagesStateLike<unknown> & {
+        messageIdsOldestFirst?: readonly string[];
+        messagesById?: Record<string, unknown>;
+        reducerState?: { localIds?: Map<string, string> };
+    }) | undefined;
+
+    if (slice && slice.messagesById && typeof slice.messagesById === "object") {
+        const messagesById = slice.messagesById;
+        const directById = Object.prototype.hasOwnProperty.call(messagesById, message.id)
+            ? messagesById[message.id]
+            : undefined;
+        if (directById !== undefined && turn === null && message.localId === message.id) {
+            return directById;
+        }
+
+        const localId = typeof message.localId === "string" && message.localId.length > 0 ? message.localId : null;
+        if (turn === null) {
+            if (directById !== undefined) return directById;
+            if (localId !== null) {
+                const reducerMappedId = slice.reducerState?.localIds?.get(localId);
+                if (reducerMappedId !== undefined && Object.prototype.hasOwnProperty.call(messagesById, reducerMappedId)) {
+                    return messagesById[reducerMappedId];
+                }
+                const ids = slice.messageIdsOldestFirst;
+                if (Array.isArray(ids)) {
+                    let index = localIdIndexBySession.get(conversationSessionId);
+                    const len = ids.length;
+                    const canExtend = index !== undefined
+                        && index.indexedCount <= len
+                        && (index.indexedCount === 0 || (ids[0] === index.firstId && ids[index.indexedCount - 1] === index.lastId));
+                    if (!canExtend) {
+                        index = {
+                            byLocalId: new Map(),
+                            indexedIds: ids,
+                            indexedCount: 0,
+                            firstId: len > 0 ? ids[0] : undefined,
+                            lastId: undefined,
+                        };
+                        localIdIndexBySession.set(conversationSessionId, index);
+                    }
+                    for (let i = index!.indexedCount; i < len; i += 1) {
+                        const candidateId = ids[i]!;
+                        const candidate = messagesById[candidateId];
+                        const candidateRecord = readRecord(candidate);
+                        const candidateLocalId = typeof candidateRecord?.localId === "string" ? candidateRecord.localId : null;
+                        if (candidateLocalId && !index!.byLocalId.has(candidateLocalId)) {
+                            index!.byLocalId.set(candidateLocalId, candidateId);
+                        }
+                    }
+                    index!.indexedIds = ids;
+                    index!.indexedCount = len;
+                    index!.firstId = len > 0 ? ids[0] : undefined;
+                    index!.lastId = len > 0 ? ids[len - 1] : undefined;
+                    const matchedId = index!.byLocalId.get(localId);
+                    if (matchedId !== undefined && Object.prototype.hasOwnProperty.call(messagesById, matchedId)) {
+                        return messagesById[matchedId];
+                    }
+                    return undefined;
+                }
+            }
+        }
+    }
+
+    const existingMessages = readStoredSessionMessages(state, conversationSessionId);
+    for (let i = 0; i < existingMessages.length; i += 1) {
+        const candidate = existingMessages[i];
+        const candidateRecord = readRecord(candidate);
+        if (
+            candidateRecord?.id === message.id
+            || (message.localId !== null && candidateRecord?.localId === message.localId)
+            || (turn !== null && (
+                messageMatchesTurn(candidate, text, turn)
+                || messageMatchesProvisionalTurn(candidate, conversationSessionId, text, turn)
+            ))
+        ) {
+            return candidate;
+        }
+    }
+    return undefined;
+}
+
 function upsertProjectedMessage(
     state: VoiceTranscriptStateLike,
     conversationSessionId: string,
@@ -236,16 +334,7 @@ function upsertProjectedMessage(
     turn: VoiceTranscriptTurn | null,
     replaceExisting: boolean,
 ): NormalizedMessage {
-    const existingMessages = readStoredSessionMessages(state, conversationSessionId);
-    const existing = existingMessages.find((candidate: unknown) => {
-        const candidateRecord = readRecord(candidate);
-        return (
-            candidateRecord?.id === message.id
-            || candidateRecord?.localId === message.localId
-            || messageMatchesTurn(candidate, text, turn)
-            || messageMatchesProvisionalTurn(candidate, conversationSessionId, text, turn)
-        );
-    });
+    const existing = findExistingProjectedMessage(state, conversationSessionId, message, text, turn);
     if (existing) {
         const existingRecord = readRecord(existing);
         if (messageMatchesProvisionalTurn(existing, conversationSessionId, text, turn)) {

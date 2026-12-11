@@ -67,9 +67,12 @@ export class VoicePcmCaptureError extends Error {
 type Subscriber = {
   readonly id: string;
   readonly request: VoicePcmCaptureSubscriberRequest;
+  readonly maxQueuedFrames: number;
+  readonly queue: AudioStreamFrameEvent[];
+  queueHead: number;
   queuedFrames: number;
   droppedFrames: number;
-  tail: Promise<void>;
+  drainPromise: Promise<void> | null;
   active: boolean;
   accepting: boolean;
   failure: Readonly<{ error: unknown }> | null;
@@ -177,6 +180,41 @@ export function createVoicePcmCapture(options: Readonly<{
     }
   };
 
+  const drainSubscriberAsync = async (subscriber: Subscriber, firstPromise: PromiseLike<void>): Promise<void> => {
+    try {
+      try {
+        await firstPromise;
+      } catch (error: unknown) {
+        reportSubscriberError(subscriber, error);
+      } finally {
+        subscriber.queuedFrames = Math.max(0, subscriber.queuedFrames - 1);
+      }
+      while (subscriber.queueHead < subscriber.queue.length) {
+        const nextFrame = subscriber.queue[subscriber.queueHead]!;
+        subscriber.queue[subscriber.queueHead] = undefined as unknown as AudioStreamFrameEvent;
+        subscriber.queueHead += 1;
+        if (subscriber.queueHead === subscriber.queue.length) {
+          subscriber.queue.length = 0;
+          subscriber.queueHead = 0;
+        }
+        try {
+          if (subscriber.active && !disposalRequested) {
+            const result = subscriber.request.onFrame(nextFrame);
+            if (result !== undefined && result !== null && typeof (result as PromiseLike<void>).then === "function") {
+              await result;
+            }
+          }
+        } catch (error: unknown) {
+          reportSubscriberError(subscriber, error);
+        } finally {
+          subscriber.queuedFrames = Math.max(0, subscriber.queuedFrames - 1);
+        }
+      }
+    } finally {
+      subscriber.drainPromise = null;
+    }
+  };
+
   const enqueue = (subscriber: Subscriber, frame: AudioStreamFrameEvent): void => {
     if (!subscriber.active || !subscriber.accepting) return;
     try {
@@ -185,8 +223,7 @@ export function createVoicePcmCapture(options: Readonly<{
       reportSubscriberError(subscriber, error);
       return;
     }
-    const maxQueuedFrames = normalizeQueueBound(subscriber.request.maxQueuedFrames);
-    if (subscriber.queuedFrames >= maxQueuedFrames) {
+    if (subscriber.queuedFrames >= subscriber.maxQueuedFrames) {
       subscriber.droppedFrames += 1;
       try {
         subscriber.request.onDroppedFrames?.(subscriber.droppedFrames);
@@ -196,17 +233,26 @@ export function createVoicePcmCapture(options: Readonly<{
       return;
     }
     subscriber.queuedFrames += 1;
-    subscriber.tail = subscriber.tail
-      .catch(() => undefined)
-      .then(async () => {
-        if (subscriber.active && !disposalRequested) await subscriber.request.onFrame(frame);
-      })
-      .catch((error: unknown) => {
-        reportSubscriberError(subscriber, error);
-      })
-      .finally(() => {
-        subscriber.queuedFrames = Math.max(0, subscriber.queuedFrames - 1);
-      });
+    if (subscriber.drainPromise !== null) {
+      subscriber.queue.push(frame);
+      return;
+    }
+    // Fast path for synchronous frame consumers: execute directly without allocating a Promise chain per 20ms frame.
+    let maybePromise: void | Promise<void> = undefined;
+    try {
+      if (subscriber.active && !disposalRequested) {
+        maybePromise = subscriber.request.onFrame(frame);
+      }
+    } catch (error: unknown) {
+      subscriber.queuedFrames = Math.max(0, subscriber.queuedFrames - 1);
+      reportSubscriberError(subscriber, error);
+      return;
+    }
+    if (maybePromise !== undefined && maybePromise !== null && typeof (maybePromise as PromiseLike<void>).then === "function") {
+      subscriber.drainPromise = drainSubscriberAsync(subscriber, maybePromise);
+      return;
+    }
+    subscriber.queuedFrames = Math.max(0, subscriber.queuedFrames - 1);
   };
 
   const handleFrame = (event: AudioStreamFrameEvent, activeGeneration: number): void => {
@@ -386,9 +432,12 @@ export function createVoicePcmCapture(options: Readonly<{
         const subscriber: Subscriber = {
           id,
           request,
+          maxQueuedFrames: normalizeQueueBound(request.maxQueuedFrames),
+          queue: [],
+          queueHead: 0,
           queuedFrames: 0,
           droppedFrames: 0,
-          tail: Promise.resolve(),
+          drainPromise: null,
           active: true,
           accepting: true,
           failure: null,
@@ -494,12 +543,16 @@ export function createVoicePcmCapture(options: Readonly<{
           streamId: acquiredStreamId,
           generation: acquiredGeneration,
           waitForDrain: async () => {
-            await subscriber.tail.catch(() => undefined);
+            while (subscriber.drainPromise !== null) {
+              await subscriber.drainPromise.catch(() => undefined);
+            }
           },
           finish: () => {
             if (!finishAttempt) finishAttempt = (async () => {
               await detach();
-              await subscriber.tail;
+              while (subscriber.drainPromise !== null) {
+                await subscriber.drainPromise;
+              }
               if (subscriber.failure) throw subscriber.failure.error;
               if (!subscriber.active || disposalRequested) throw new Error('voice_pcm_capture_cancelled');
             })();
@@ -540,7 +593,11 @@ export function createVoicePcmCapture(options: Readonly<{
       }
     }),
     waitForDrain: async () => {
-      await Promise.all([...subscribers.values()].map((subscriber) => subscriber.tail.catch(() => undefined)));
+      const pending: Promise<void>[] = [];
+      for (const subscriber of subscribers.values()) {
+        if (subscriber.drainPromise !== null) pending.push(subscriber.drainPromise.catch(() => undefined));
+      }
+      if (pending.length > 0) await Promise.all(pending);
     },
     getSnapshot: () => ({ generation, streamId, subscriberCount: subscribers.size, format }),
     dispose: async () => {

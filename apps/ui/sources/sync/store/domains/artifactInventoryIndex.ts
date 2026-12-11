@@ -58,9 +58,24 @@ export function selectApprovalSubjectRows(state: Readonly<{
 
 /** The named review link needs only the newest filed open ID. */
 export function selectNewestOpenApprovalSubjectId(state: Parameters<typeof selectApprovalSubjectRows>[0], indexedKind: string): string | null {
+  const membership = isApprovalArtifactSubjectIndexedKindV1(indexedKind)
+    ? key('subject', indexedKind)
+    : key('state', 'open');
+  const bucket = state.artifactInventoryIndex.get(membership);
+  if (!bucket || bucket.size === 0) return null;
+  const selection: ArtifactInventorySelection = { kinds: [indexedKind], approvalStates: ['open'] };
   let newest: DecryptedArtifact | undefined;
-  for (const row of selectApprovalSubjectRows(state, indexedKind, ['open'])) {
-    if (!newest || row.createdAt > newest.createdAt) newest = row;
+  for (const id of bucket) {
+    const row = state.artifacts[id];
+    if (!row) continue;
+    if (!doesArtifactInventorySelectionMatchHeader(selection, row.rawHeader ?? row.header ?? {})) continue;
+    if (
+      !newest
+      || row.createdAt > newest.createdAt
+      || (row.createdAt === newest.createdAt && row.updatedAt > newest.updatedAt)
+    ) {
+      newest = row;
+    }
   }
   return newest?.id ?? null;
 }

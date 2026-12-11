@@ -81,7 +81,11 @@ export function useDetailPhoneBarPresentation<T extends PhoneMenuItem>(input: Re
     native: boolean;
 }> & (Readonly<{ customizer: DetailNavigationCustomizerProps; onCustomize?: never }>
     | Readonly<{ customizer?: never; onCustomize: (preview: DetailPhonePreviewMetrics) => void }>)) {
-    const { preferences, placements } = input.placement;
+    const { preferences, placements, topPages, pageTabs, bottom } = input.placement;
+    const stablePlacement = React.useMemo(
+        () => ({ preferences, placements, topPages, pageTabs, bottom }),
+        [bottom, pageTabs, placements, preferences, topPages],
+    );
     const [moreOpen, setMoreOpen] = React.useState(false);
     const width = useWindowWidth();
     const tabBarSize = useSetting('tabBarSize');
@@ -96,8 +100,8 @@ export function useDetailPhoneBarPresentation<T extends PhoneMenuItem>(input: Re
     const folded = React.useContext(CockpitBarFoldedContext);
     // More is never replaced (owner 11-10): an open item from More rides the bar just before it.
     const fit = React.useMemo(
-        () => resolveDetailPhoneBarFit(input.placement, slotCount, input.overflowBehavior, { activeId: folded ? null : input.activeId }),
-        [folded, input.activeId, input.overflowBehavior, input.placement, slotCount],
+        () => resolveDetailPhoneBarFit(stablePlacement, slotCount, input.overflowBehavior, { activeId: folded ? null : input.activeId }),
+        [folded, input.activeId, input.overflowBehavior, slotCount, stablePlacement],
     );
     const behindMore = React.useMemo(
         () => (folded ? placements.ordered.filter(item => placements.effectivePlacements[item.id] !== 'hidden') : fit.behindMore),
@@ -121,6 +125,7 @@ export function useDetailPhoneBarPresentation<T extends PhoneMenuItem>(input: Re
         [fit.shown, fit.visitor, folded],
     );
     const openMore = React.useCallback(() => setMoreOpen(true), []);
+    const onSelect = useEventCallback(input.select);
     const customize = useEventCallback(() => {
         setMoreOpen(false);
         if (input.onCustomize) { input.onCustomize({ metrics, slotCount }); return; }
@@ -144,8 +149,10 @@ export function useDetailPhoneBarPresentation<T extends PhoneMenuItem>(input: Re
     // item here (Terminal) is listed once, as that item.
     const publishedActions = useDetailPageMenuActions(input.pageKind);
     const pageActions = React.useMemo(() => {
+        if (publishedActions.length === 0) return NO_PAGE_ACTIONS;
         const itemIds = new Set(input.items.map(item => item.id));
-        return publishedActions.filter(action => !itemIds.has(action.id));
+        const filtered = publishedActions.filter(action => !itemIds.has(action.id));
+        return filtered.length === 0 ? NO_PAGE_ACTIONS : filtered;
     }, [publishedActions, input.items]);
     // Closed More menus are always mounted on phone detail chrome; skip per-entry mapping,
     // reason-copy lookup and JSX icon allocation until the person opens the menu.
@@ -188,7 +195,7 @@ export function useDetailPhoneBarPresentation<T extends PhoneMenuItem>(input: Re
     );
     const more = <DetailPhoneMoreMenu testIDPrefix={`${input.pageKind}-cockpit`} nativeAnchorTestID={`${input.pageKind}-native-more-anchor`}
         native={input.native} surfaceId={input.address} preferences={preferences} activeId={input.activeId}
-        open={moreOpen} onOpenChange={setMoreOpen} onSelect={input.select} onCustomize={customize} pageActions={pageActions}
+        open={moreOpen} onOpenChange={setMoreOpen} onSelect={onSelect} onCustomize={customize} pageActions={pageActions}
         activeTrigger={activeTrigger}
         pinnedEntries={pinnedEntries}
         entries={entries} />;

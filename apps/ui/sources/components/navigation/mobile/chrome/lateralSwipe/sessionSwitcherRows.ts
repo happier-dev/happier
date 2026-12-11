@@ -83,18 +83,141 @@ type SessionLike = Readonly<{
  * by building keys forward from the addresses this device knows: every session-list row of every
  * Home, plus any extra addresses the caller holds (the current session, the captured list).
  */
+type CachedServerAddressIndex = Readonly<{
+    serverId: string;
+    map: Map<string, SessionAddress>;
+}>;
+
+const serverRowsAddressIndexCache = new WeakMap<object, CachedServerAddressIndex>();
+const EMPTY_ADDRESS_INDEX: ReadonlyMap<string, SessionAddress> = new Map();
+
+function readCachedServerAddressMap(serverId: string, rows: Record<string, unknown>): Map<string, SessionAddress> {
+    const cached = serverRowsAddressIndexCache.get(rows);
+    if (cached && cached.serverId === serverId) {
+        return cached.map;
+    }
+    const map = new Map<string, SessionAddress>();
+    for (const sessionId of Object.keys(rows)) {
+        map.set(buildServerScopedSessionKey(sessionId, serverId), { serverId, sessionId });
+    }
+    serverRowsAddressIndexCache.set(rows, { serverId, map });
+    return map;
+}
+
+class LayeredSessionSwitcherAddressIndex implements ReadonlyMap<string, SessionAddress> {
+    private readonly layers: readonly ReadonlyMap<string, SessionAddress>[];
+    private cachedSize: number | null = null;
+
+    constructor(layers: readonly ReadonlyMap<string, SessionAddress>[]) {
+        this.layers = layers;
+    }
+
+    get size(): number {
+        if (this.cachedSize !== null) return this.cachedSize;
+        if (this.layers.length === 0) return (this.cachedSize = 0);
+        if (this.layers.length === 1) return (this.cachedSize = this.layers[0]!.size);
+        let count = this.layers[0]!.size;
+        for (let layerIndex = 1; layerIndex < this.layers.length; layerIndex += 1) {
+            const layer = this.layers[layerIndex]!;
+            for (const key of layer.keys()) {
+                let shadowed = false;
+                for (let prev = 0; prev < layerIndex; prev += 1) {
+                    if (this.layers[prev]!.has(key)) {
+                        shadowed = true;
+                        break;
+                    }
+                }
+                if (!shadowed) count += 1;
+            }
+        }
+        this.cachedSize = count;
+        return count;
+    }
+
+    has(key: string): boolean {
+        for (let i = this.layers.length - 1; i >= 0; i -= 1) {
+            if (this.layers[i]!.has(key)) return true;
+        }
+        return false;
+    }
+
+    get(key: string): SessionAddress | undefined {
+        for (let i = this.layers.length - 1; i >= 0; i -= 1) {
+            const value = this.layers[i]!.get(key);
+            if (value !== undefined) return value;
+        }
+        return undefined;
+    }
+
+    *entries(): MapIterator<[string, SessionAddress]> {
+        if (this.layers.length === 1) {
+            yield* this.layers[0]!.entries();
+            return;
+        }
+        const seen = new Set<string>();
+        for (let layerIndex = 0; layerIndex < this.layers.length; layerIndex += 1) {
+            const layer = this.layers[layerIndex]!;
+            for (const [key, value] of layer.entries()) {
+                if (seen.has(key)) continue;
+                seen.add(key);
+                let resolved = value;
+                for (let later = this.layers.length - 1; later > layerIndex; later -= 1) {
+                    const override = this.layers[later]!.get(key);
+                    if (override !== undefined) {
+                        resolved = override;
+                        break;
+                    }
+                }
+                yield [key, resolved];
+            }
+        }
+    }
+
+    *keys(): MapIterator<string> {
+        for (const [key] of this.entries()) yield key;
+    }
+
+    *values(): MapIterator<SessionAddress> {
+        for (const [, value] of this.entries()) yield value;
+    }
+
+    [Symbol.iterator](): MapIterator<[string, SessionAddress]> {
+        return this.entries();
+    }
+
+    forEach(callbackfn: (value: SessionAddress, key: string, map: ReadonlyMap<string, SessionAddress>) => void, thisArg?: unknown): void {
+        for (const [key, value] of this.entries()) {
+            callbackfn.call(thisArg, value, key, this);
+        }
+    }
+}
+
 export function buildSessionSwitcherAddressIndex(
     state: RowsState,
     extra: readonly SessionAddress[],
-): Map<string, SessionAddress> {
-    const index = new Map<string, SessionAddress>();
-    for (const [serverId, rows] of Object.entries(state.sessionListRowsByServerId ?? {})) {
-        for (const sessionId of Object.keys(rows ?? {})) {
-            index.set(buildServerScopedSessionKey(sessionId, serverId), { serverId, sessionId });
+): ReadonlyMap<string, SessionAddress> {
+    const layers: ReadonlyMap<string, SessionAddress>[] = [];
+    const rowsByServer = state.sessionListRowsByServerId;
+    if (rowsByServer) {
+        for (const serverId in rowsByServer) {
+            if (!Object.prototype.hasOwnProperty.call(rowsByServer, serverId)) continue;
+            const rows = rowsByServer[serverId];
+            if (!rows || typeof rows !== "object") continue;
+            const serverMap = readCachedServerAddressMap(serverId, rows as Record<string, unknown>);
+            if (serverMap.size > 0) layers.push(serverMap);
         }
     }
-    for (const address of extra) index.set(buildServerScopedSessionKey(address.sessionId, address.serverId), address);
-    return index;
+    if (extra.length > 0) {
+        const extraMap = new Map<string, SessionAddress>();
+        for (let i = 0; i < extra.length; i += 1) {
+            const address = extra[i]!;
+            extraMap.set(buildServerScopedSessionKey(address.sessionId, address.serverId), address);
+        }
+        if (extraMap.size > 0) layers.push(extraMap);
+    }
+    if (layers.length === 0) return EMPTY_ADDRESS_INDEX;
+    if (layers.length === 1) return layers[0]!;
+    return new LayeredSessionSwitcherAddressIndex(layers);
 }
 
 function readSession(state: RowsState, address: SessionAddress): SessionLike | null {

@@ -240,22 +240,26 @@ export function summarizeAssistantMessagesForVoiceHuman(
 ): string | null {
     const resolved = resolvePrefs(prefs);
     let latestAssistantMessage: Extract<Message, { kind: 'agent-text' }> | undefined;
-    for (const message of messages) {
-        if (message?.kind === 'agent-text' && !message.peer && isAgentThreadTextConversationTurnMeta(message.meta)
-            && (!latestAssistantMessage || message.createdAt >= latestAssistantMessage.createdAt)) {
-            latestAssistantMessage = message;
+    let latestWorkCreatedAt = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < messages.length; i += 1) {
+        const message = messages[i];
+        if (!message || !isAgentThreadTextConversationTurnMeta(message.meta)) continue;
+        if (message.kind === 'agent-text') {
+            if (!message.peer && (!latestAssistantMessage || message.createdAt >= latestAssistantMessage.createdAt)) {
+                latestAssistantMessage = message;
+            }
+        } else if (message.kind === 'user-text') {
+            if (message.createdAt > latestWorkCreatedAt) latestWorkCreatedAt = message.createdAt;
+        } else if (message.kind === 'tool-call') {
+            const workAt = Math.max(message.createdAt, message.tool.completedAt ?? message.createdAt);
+            if (workAt > latestWorkCreatedAt) latestWorkCreatedAt = workAt;
         }
     }
 
     if (!latestAssistantMessage) return null;
-    const latestAssistantCreatedAt = latestAssistantMessage.createdAt;
     // A Ready observation can contain no new text (for example after Stop).
     // Earlier progress is not an outcome of the later command or user turn.
-    const hasLaterWork = messages.some(message => isAgentThreadTextConversationTurnMeta(message.meta)
-        && (message.kind === 'user-text' ? message.createdAt > latestAssistantCreatedAt
-            : message.kind === 'tool-call'
-                && Math.max(message.createdAt, message.tool.completedAt ?? message.createdAt) > latestAssistantCreatedAt));
-    if (hasLaterWork) return null;
+    if (latestWorkCreatedAt > latestAssistantMessage.createdAt) return null;
     return resolved.voiceShareFilePaths
         ? latestAssistantMessage.text
         : redactVoicePathLikeString(latestAssistantMessage.text);
@@ -369,10 +373,13 @@ export function formatMessage(message: Message, prefs?: VoiceContextFormatterPre
 }
 
 function formatMessageWithPrefs(message: Message, prefs?: VoiceContextFormatterPrefs): string | null {
+    return formatMessageWithResolvedPrefs(message, resolvePrefs(prefs));
+}
+
+function formatMessageWithResolvedPrefs(message: Message, resolved: ResolvedVoiceContextFormatterPrefs): string | null {
     // Startup/reconnect context and live snippets describe the coding thread,
     // never the Voice conversation persisted alongside it.
     if (!isAgentThreadTextConversationTurnMeta('meta' in message ? message.meta : undefined)) return null;
-    const resolved = resolvePrefs(prefs);
 
     // Lines
     let lines: string[] = [];
@@ -426,11 +433,23 @@ export function formatNewSingleMessage(sessionId: string, message: Message, pref
 }
 
 export function formatNewMessages(sessionId: SessionAddress | string, messages: Message[], prefs?: VoiceContextFormatterPrefs): string | null {
-    let formatted = [...messages].sort((a, b) => a.createdAt - b.createdAt).map((m) => formatMessageWithPrefs(m, prefs)).filter(Boolean);
+    if (messages.length === 0) return null;
+    const resolved = resolvePrefs(prefs);
+    let ordered = messages;
+    for (let index = 1; index < messages.length; index += 1) {
+        if (messages[index]!.createdAt < messages[index - 1]!.createdAt) {
+            ordered = [...messages].sort((a, b) => a.createdAt - b.createdAt);
+            break;
+        }
+    }
+    const formatted: string[] = [];
+    for (let index = 0; index < ordered.length; index += 1) {
+        const line = formatMessageWithResolvedPrefs(ordered[index]!, resolved);
+        if (line) formatted.push(line);
+    }
     if (formatted.length === 0) {
         return null;
     }
-    const resolved = resolvePrefs(prefs);
     return `New messages in ${formatSessionReference(sessionId, resolved)}\n\n${formatted.join('\n\n')}`;
 }
 
@@ -446,8 +465,12 @@ function formatRecentMessages(sessionId: SessionAddress | string, messages: Mess
             break;
         }
     }
-    const recent = sorted.slice(Math.max(0, sorted.length - resolved.voiceRecentMessagesCount));
-    const formatted = recent.map((m) => formatMessageWithPrefs(m, prefs)).filter(Boolean);
+    const startIndex = Math.max(0, sorted.length - resolved.voiceRecentMessagesCount);
+    const formatted: string[] = [];
+    for (let index = startIndex; index < sorted.length; index += 1) {
+        const line = formatMessageWithResolvedPrefs(sorted[index]!, resolved);
+        if (line) formatted.push(line);
+    }
     if (formatted.length === 0) return null;
     return `Recent messages in ${formatSessionReference(sessionId, resolved)}\n\n${formatted.join('\n\n')}`;
 }

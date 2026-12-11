@@ -131,28 +131,60 @@ function isVoiceHistoryDiscoveryPage(result: string | readonly string[] | VoiceH
   return typeof result === 'object' && result !== null && 'sessionIds' in result;
 }
 
+type VoiceHistoryRowSearchCacheEntry = Readonly<{
+  textLower: string;
+  providerLower: string;
+}>;
+
+const voiceHistoryRowSearchCache = new WeakMap<
+  readonly VoiceHistoryRow[],
+  readonly VoiceHistoryRowSearchCacheEntry[]
+>();
+
+function readVoiceHistorySearchIndex(
+  rows: readonly VoiceHistoryRow[],
+): readonly VoiceHistoryRowSearchCacheEntry[] {
+  let index = voiceHistoryRowSearchCache.get(rows);
+  if (!index) {
+    index = rows.map((row) => ({
+      textLower: row.text.toLocaleLowerCase(),
+      providerLower: row.providerLabel.toLocaleLowerCase(),
+    }));
+    voiceHistoryRowSearchCache.set(rows, index);
+  }
+  return index;
+}
+
 export function projectVoiceHistoryRows(
   messages: readonly Message[],
   resolveProviderLabel: VoiceHistoryConsumerDeps['resolveProviderLabel'],
   query = '',
 ): readonly VoiceHistoryRow[] {
-  const rows = [...messages].sort(compareVoiceTranscriptOrder)
-    .flatMap((message): VoiceHistoryRow[] => {
-      if (message.kind !== 'user-text' && message.kind !== 'agent-text') return [];
-      if (message.kind === 'agent-text' && message.isThinking === true) return [];
-      const origin = readConversationTurnOriginV1FromMessageMeta(message.meta);
-      // Membership is decided by the conversation owner, not by a message's
-      // transport provenance. Executable Voice uses ordinary Agent turns.
-      const source = origin?.source ?? null;
-      return [{
-        id: message.id,
-        role: message.kind === 'user-text' ? 'user' : 'assistant',
-        text: prepareTranscriptMessageBody(message).text ?? '',
-        createdAt: message.createdAt,
-        providerLabel: resolveProviderLabel(source),
-        source,
-      }];
+  let ordered = messages;
+  for (let i = 1; i < messages.length; i += 1) {
+    if (compareVoiceTranscriptOrder(messages[i - 1]!, messages[i]!) > 0) {
+      ordered = [...messages].sort(compareVoiceTranscriptOrder);
+      break;
+    }
+  }
+  const rows: VoiceHistoryRow[] = [];
+  for (let i = 0; i < ordered.length; i += 1) {
+    const message = ordered[i]!;
+    if (message.kind !== 'user-text' && message.kind !== 'agent-text') continue;
+    if (message.kind === 'agent-text' && message.isThinking === true) continue;
+    const origin = readConversationTurnOriginV1FromMessageMeta(message.meta);
+    // Membership is decided by the conversation owner, not by a message's
+    // transport provenance. Executable Voice uses ordinary Agent turns.
+    const source = origin?.source ?? null;
+    rows.push({
+      id: message.id,
+      role: message.kind === 'user-text' ? 'user' : 'assistant',
+      text: prepareTranscriptMessageBody(message).text ?? '',
+      createdAt: message.createdAt,
+      providerLabel: resolveProviderLabel(source),
+      source,
     });
+  }
   return filterVoiceHistoryRows(Object.freeze(rows), query);
 }
 
@@ -162,10 +194,15 @@ function filterVoiceHistoryRows(
 ): readonly VoiceHistoryRow[] {
   const normalizedQuery = query.trim().toLocaleLowerCase();
   if (!normalizedQuery) return rows;
-  return Object.freeze(rows.filter((row) => (
-    row.text.toLocaleLowerCase().includes(normalizedQuery)
-    || row.providerLabel.toLocaleLowerCase().includes(normalizedQuery)
-  )));
+  const searchIndex = readVoiceHistorySearchIndex(rows);
+  const filtered: VoiceHistoryRow[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const entry = searchIndex[i]!;
+    if (entry.textLower.includes(normalizedQuery) || entry.providerLower.includes(normalizedQuery)) {
+      filtered.push(rows[i]!);
+    }
+  }
+  return Object.freeze(filtered);
 }
 
 function buildExportFileName(now: Date): string {

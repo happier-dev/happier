@@ -493,32 +493,48 @@ export function useUserMessageHistoryEntries(opts: UserMessageHistoryEntriesOpti
     const projectEntries = React.useCallback((sessions: Readonly<Record<string, RemoteHistoryState>>) => {
         if (!enabled || !sourceAvailable || !serverId) return EMPTY_ENTRIES;
         const rows = new Map<string, UserMessageHistoryEntry>();
-        const include = (entry: UserMessageHistoryEntry) => {
-            const key = JSON.stringify([entry.serverId, entry.sessionId, entry.messageId]);
-            if (!rows.has(key)) rows.set(key, entry);
-        };
+        const localSourceByKey = new Map<string, typeof localHistory[string][string]>();
+        const makeRowKey = (srvId: string, sid: string, msgId: string) => `${srvId.length}:${srvId}|${sid.length}:${sid}|${msgId}`;
         const localSessionIds = opts.scope === 'perSession'
             ? sessionId ? [sessionId] : []
             : [...new Set([...inventory, ...Object.keys(localHistory)])];
         for (const id of localSessionIds) {
             const ownerServerId = perSession ? sessionServerId : sessionServerIds[id];
             if (ownerServerId && !areServerProfileIdentifiersEquivalent(ownerServerId, serverId)) continue;
-            for (const message of Object.values(localHistory[id] ?? {}).sort(compareTranscriptMessagesOldestFirst)) {
+            const sessionLocal = localHistory[id];
+            if (!sessionLocal) continue;
+            for (const msgKey in sessionLocal) {
+                if (!Object.prototype.hasOwnProperty.call(sessionLocal, msgKey)) continue;
+                const message = sessionLocal[msgKey]!;
                 const text = message.text;
                 if (!text.trim()) continue;
-                include({
-                    serverId, sessionId: id, messageId: message.realID ?? message.id,
+                const messageId = message.realID ?? message.id;
+                const key = makeRowKey(serverId, id, messageId);
+                const existingLocal = localSourceByKey.get(key);
+                if (existingLocal !== undefined && compareTranscriptMessagesOldestFirst(existingLocal, message) <= 0) {
+                    continue;
+                }
+                localSourceByKey.set(key, message);
+                rows.set(key, {
+                    serverId, sessionId: id, messageId,
                     seq: typeof message.seq === 'number' && Number.isFinite(message.seq) ? message.seq : null,
                     createdAtMs: message.createdAt, text,
                 });
             }
         }
-        for (const [id, state] of Object.entries(sessions)) {
-            for (const row of state.rows) {
+        for (const id in sessions) {
+            if (!Object.prototype.hasOwnProperty.call(sessions, id)) continue;
+            const state = sessions[id]!;
+            for (let i = 0; i < state.rows.length; i += 1) {
+                const row = state.rows[i]!;
                 if (row.role !== 'user') continue;
-                include({ serverId, sessionId: id, messageId: row.messageId, seq: row.seq, createdAtMs: row.createdAt, text: row.text });
+                const key = makeRowKey(serverId, id, row.messageId);
+                if (!rows.has(key)) {
+                    rows.set(key, { serverId, sessionId: id, messageId: row.messageId, seq: row.seq, createdAtMs: row.createdAt, text: row.text });
+                }
             }
         }
+        if (rows.size === 0) return EMPTY_ENTRIES;
         return [...rows.values()].sort((a, b) => b.createdAtMs - a.createdAtMs || (b.seq ?? 0) - (a.seq ?? 0));
     }, [enabled, inventory, opts.scope, perSession, serverId, sessionId, sourceAvailable,
         localHistory, sessionServerId, sessionServerIds]);
@@ -531,24 +547,40 @@ export function useUserMessageHistoryEntries(opts: UserMessageHistoryEntriesOpti
             const state = sessions[id];
             return state && state.startedFromLatest && state.pagesLoaded > 0 && !state.hasMore && state.failure === null;
         });
+        let pagesLoaded = 0;
+        let sessionsSearched = 0;
+        let hasFailure = false;
+        for (const id in sessions) {
+            if (!Object.prototype.hasOwnProperty.call(sessions, id)) continue;
+            const state = sessions[id]!;
+            sessionsSearched += 1;
+            pagesLoaded += state.pagesLoaded;
+            if (state.failure !== null) hasFailure = true;
+        }
         return {
             entries: projectedEntries,
             coverage: complete ? 'complete' : hasDemand ? 'partial' : 'loaded',
             hasMore: enabled && roleQuerySupported && inventory.some((id) => sessions[id]?.hasMore !== false || sessions[id]?.startedFromLatest !== true),
             isLoading: enabled && loading,
-            error: enabled && hasDemand && (!roleQuerySupported || Object.values(sessions).some((state) => state.failure !== null)),
+            error: enabled && hasDemand && (!roleQuerySupported || hasFailure),
             progress: {
-                pagesLoaded: Object.values(sessions).reduce((count, state) => count + state.pagesLoaded, 0),
-                sessionsSearched: Object.keys(sessions).length,
+                pagesLoaded,
+                sessionsSearched,
                 totalSessions: inventory.length,
             },
         };
     }, [enabled, inventory, perSession, projectEntries, roleQuerySupported]);
-    const data = projectData(acceptedSessions, demanded, isLoading, entries);
+    const data = React.useMemo(
+        () => projectData(acceptedSessions, demanded, isLoading, entries),
+        [projectData, acceptedSessions, demanded, isLoading, entries],
+    );
     const latestProjection = React.useRef({ projectData, acceptedSessions, demanded, data });
     latestProjection.current = { projectData, acceptedSessions, demanded, data };
 
-    const nextSessionId = inventory.find((id) => acceptedSessions[id]?.hasMore !== false || acceptedSessions[id]?.startedFromLatest !== true) ?? null;
+    const nextSessionId = React.useMemo(
+        () => inventory.find((id) => acceptedSessions[id]?.hasMore !== false || acceptedSessions[id]?.startedFromLatest !== true) ?? null,
+        [acceptedSessions, inventory],
+    );
     const loadPage = React.useCallback(async (explicitRetry: boolean, signal?: AbortSignal) => {
         if (!enabled || !serverId || pendingRef.current) return latestProjection.current.data;
         const demandKey = contextKey;
@@ -594,10 +626,10 @@ export function useUserMessageHistoryEntries(opts: UserMessageHistoryEntriesOpti
     const loadMore = React.useCallback((signal?: AbortSignal) => loadPage(false, signal), [loadPage]);
     const retry = React.useCallback((signal?: AbortSignal) => loadPage(true, signal), [loadPage]);
 
-    return {
+    return React.useMemo(() => ({
         ...data,
         loadMore,
         retry,
         stop,
-    };
+    }), [data, loadMore, retry, stop]);
 }

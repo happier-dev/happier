@@ -118,22 +118,26 @@ const EMPTY_DOCUMENT: ComposerDraftDocument = Object.freeze({
  * that as a mutation in one Composer scope while the durable repository writer
  * — which already delegates to the same owner — treats it as unchanged.
  */
+function sameComposerList<T>(left: readonly T[], right: readonly T[]): boolean {
+    if (left === right) return true;
+    if (left.length === 0 && right.length === 0) return true;
+    return pluginJsonValuesEqual(left, right);
+}
+
 export function readComposerDraftDocumentChanges(
     previous: ComposerDraftDocument,
     next: ComposerDraftDocument,
 ): ComposerDraftDocumentFieldChanges {
     return {
         text: previous.text !== next.text,
-        structuredInputMentions: previous.structuredInputMentions !== next.structuredInputMentions
-            && !pluginJsonValuesEqual(
-                previous.structuredInputMentions,
-                next.structuredInputMentions,
-            ),
-        composerAttachments: previous.composerAttachments !== next.composerAttachments
-            && !pluginJsonValuesEqual(
-                previous.composerAttachments,
-                next.composerAttachments,
-            ),
+        structuredInputMentions: !sameComposerList(
+            previous.structuredInputMentions,
+            next.structuredInputMentions,
+        ),
+        composerAttachments: !sameComposerList(
+            previous.composerAttachments,
+            next.composerAttachments,
+        ),
     };
 }
 
@@ -148,14 +152,20 @@ export function sameComposerAttachmentViews(
 export const sameComposerDocumentRef = composerRefsV1Equal;
 
 function freezeDocument(document: ComposerDraftDocument): ComposerDraftDocument {
+    const mentions = document.structuredInputMentions.length === 0
+        ? EMPTY_DOCUMENT.structuredInputMentions
+        : Object.isFrozen(document.structuredInputMentions)
+            ? document.structuredInputMentions
+            : Object.freeze([...document.structuredInputMentions]);
+    const attachments = document.composerAttachments.length === 0
+        ? EMPTY_DOCUMENT.composerAttachments
+        : Object.isFrozen(document.composerAttachments)
+            ? document.composerAttachments
+            : Object.freeze([...document.composerAttachments]);
     return Object.freeze({
         text: document.text,
-        structuredInputMentions: Object.isFrozen(document.structuredInputMentions)
-            ? document.structuredInputMentions
-            : Object.freeze([...document.structuredInputMentions]),
-        composerAttachments: Object.isFrozen(document.composerAttachments)
-            ? document.composerAttachments
-            : Object.freeze([...document.composerAttachments]),
+        structuredInputMentions: mentions,
+        composerAttachments: attachments,
     });
 }
 
@@ -166,27 +176,50 @@ function freezeDocument(document: ComposerDraftDocument): ComposerDraftDocument 
  * mounted input. A caller that supplies a genuinely different reference set
  * remains authoritative for that complete document replacement.
  */
+function reconcileComposerDraftDocumentTextReplacementInternal(
+    previous: ComposerDraftDocument,
+    next: ComposerDraftDocument,
+): Readonly<{ document: ComposerDraftDocument; mentionsKnownDifferent: boolean; mentionsKnownUnchanged: boolean }> {
+    if (previous.text === next.text) {
+        return { document: next, mentionsKnownDifferent: false, mentionsKnownUnchanged: false };
+    }
+    if (previous.structuredInputMentions.length === 0 && next.structuredInputMentions.length === 0) {
+        return {
+            document: next.structuredInputMentions === EMPTY_DOCUMENT.structuredInputMentions
+                ? next
+                : { ...next, structuredInputMentions: EMPTY_DOCUMENT.structuredInputMentions },
+            mentionsKnownDifferent: false,
+            mentionsKnownUnchanged: true,
+        };
+    }
+    if (!sameComposerList(previous.structuredInputMentions, next.structuredInputMentions)) {
+        return { document: next, mentionsKnownDifferent: true, mentionsKnownUnchanged: false };
+    }
+    const reconciledMentions = reconcileStructuredInputMentionsWithText({
+        previousText: previous.text,
+        nextText: next.text,
+        mentions: previous.structuredInputMentions,
+    });
+    const unchangedByRef = reconciledMentions === previous.structuredInputMentions
+        || (
+            reconciledMentions.length === previous.structuredInputMentions.length
+            && reconciledMentions.every((item, index) => item === previous.structuredInputMentions[index])
+        );
+    return {
+        document: {
+            ...next,
+            structuredInputMentions: unchangedByRef ? previous.structuredInputMentions : reconciledMentions,
+        },
+        mentionsKnownDifferent: false,
+        mentionsKnownUnchanged: unchangedByRef,
+    };
+}
+
 export function reconcileComposerDraftDocumentTextReplacement(
     previous: ComposerDraftDocument,
     next: ComposerDraftDocument,
 ): ComposerDraftDocument {
-    if (
-        previous.text === next.text
-        || (
-            previous.structuredInputMentions !== next.structuredInputMentions
-            && !pluginJsonValuesEqual(previous.structuredInputMentions, next.structuredInputMentions)
-        )
-    ) {
-        return next;
-    }
-    return {
-        ...next,
-        structuredInputMentions: reconcileStructuredInputMentionsWithText({
-            previousText: previous.text,
-            nextText: next.text,
-            mentions: previous.structuredInputMentions,
-        }),
-    };
+    return reconcileComposerDraftDocumentTextReplacementInternal(previous, next).document;
 }
 
 function invalidUnsupportedField(field: 'attachments' | 'references'): ComposerTransactionResultV1 {
@@ -222,11 +255,15 @@ export function createEphemeralComposerDocumentOwner(input: Readonly<{
     };
 
     const replaceDocument = (nextInput: ComposerDraftDocument): number => {
-        const next = freezeDocument(reconcileComposerDraftDocumentTextReplacement(document, nextInput));
-        const changes = readComposerDraftDocumentChanges(document, next);
-        const textChanged = changes.text;
-        const mentionsChanged = changes.structuredInputMentions;
-        const attachmentsChanged = changes.composerAttachments;
+        const reconciled = reconcileComposerDraftDocumentTextReplacementInternal(document, nextInput);
+        const next = freezeDocument(reconciled.document);
+        const textChanged = document.text !== next.text;
+        const mentionsChanged = reconciled.mentionsKnownDifferent
+            ? true
+            : reconciled.mentionsKnownUnchanged
+                ? false
+                : !sameComposerList(document.structuredInputMentions, next.structuredInputMentions);
+        const attachmentsChanged = !sameComposerList(document.composerAttachments, next.composerAttachments);
         if (!textChanged && !mentionsChanged && !attachmentsChanged) return revision;
 
         document = next;

@@ -231,7 +231,7 @@ export function createVoicePcmPlayback(options: Readonly<{
 
   const stopNative = (state: PlaybackState): Promise<void> => {
     if (!state.nativeStopAttempt) {
-      state.nativeStopAttempt = state.nativeModule.stopPlayback({ ...state.identity });
+      state.nativeStopAttempt = state.nativeModule.stopPlayback(state.identity);
     }
     return state.nativeStopAttempt;
   };
@@ -277,7 +277,8 @@ export function createVoicePcmPlayback(options: Readonly<{
       state.pendingOutput = true;
       try {
         const result = state.nativeModule.enqueuePlayback({
-          ...state.identity,
+          streamId: state.identity.streamId,
+          generation: state.identity.generation,
           pcm16leBase64,
         });
         if (!result.accepted) {
@@ -295,7 +296,7 @@ export function createVoicePcmPlayback(options: Readonly<{
     const clear = (): void => {
       if (!state.active || state.terminalError || active !== state) return;
       try {
-        state.nativeModule.clearPlayback({ ...state.identity });
+        state.nativeModule.clearPlayback(state.identity);
         completeDrain(state);
       } catch {
         receiveTerminal(state, { ...state.identity, reason: 'write_error' });
@@ -306,7 +307,11 @@ export function createVoicePcmPlayback(options: Readonly<{
       if (!state.active || state.terminalError || active !== state) return false;
       if (!Number.isFinite(gain) || gain < 0 || gain > 1) return false;
       try {
-        state.nativeModule.setPlaybackGain({ ...state.identity, gain });
+        state.nativeModule.setPlaybackGain({
+          streamId: state.identity.streamId,
+          generation: state.identity.generation,
+          gain,
+        });
         return true;
       } catch {
         receiveTerminal(state, { ...state.identity, reason: 'player_error' });
@@ -317,7 +322,7 @@ export function createVoicePcmPlayback(options: Readonly<{
     const playbackCursorMs = (): number => {
       if (!state.active || state.terminalError || active !== state) return 0;
       try {
-        const cursor = state.nativeModule.getPlaybackCursorMs({ ...state.identity });
+        const cursor = state.nativeModule.getPlaybackCursorMs(state.identity);
         return typeof cursor === 'number' && Number.isFinite(cursor) && cursor >= 0
           ? Math.round(cursor)
           : 0;
@@ -389,7 +394,7 @@ export function createVoicePcmPlayback(options: Readonly<{
       const nativeModule = getPlaybackModule(options.nativeModule);
       const state: PlaybackState = {
         request,
-        identity: { ...request.capture },
+        identity: Object.freeze({ streamId: request.capture.streamId, generation: request.capture.generation }),
         nativeModule,
         drainedSubscription: null,
         levelSubscription: null,

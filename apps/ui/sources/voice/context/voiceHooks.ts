@@ -247,11 +247,22 @@ function isPrimaryActionSession(address: SessionAddress): boolean {
 }
 
 function filterMessagesForVoiceUpdate(messages: Message[], policy: VoiceSessionUpdatePolicy): Message[] {
-  return (Array.isArray(messages) ? messages : [])
-    .filter((m) => m && typeof m === 'object')
-    .filter((m) => policy.includeUserMessagesInSnippets || m.kind !== 'user-text')
-    .sort((a, b) => a.createdAt - b.createdAt)
-    .slice(-policy.snippetsMaxMessages);
+  if (!Array.isArray(messages) || messages.length === 0 || policy.snippetsMaxMessages <= 0) return [];
+  const filtered: Message[] = [];
+  let alreadyOrdered = true;
+  let lastCreatedAt = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < messages.length; i += 1) {
+    const m = messages[i];
+    if (!m || typeof m !== 'object') continue;
+    if (!policy.includeUserMessagesInSnippets && m.kind === 'user-text') continue;
+    if (m.createdAt < lastCreatedAt) alreadyOrdered = false;
+    lastCreatedAt = m.createdAt;
+    filtered.push(m);
+  }
+  if (!alreadyOrdered) filtered.sort((a, b) => a.createdAt - b.createdAt);
+  return filtered.length > policy.snippetsMaxMessages
+    ? filtered.slice(filtered.length - policy.snippetsMaxMessages)
+    : filtered;
 }
 
 function canInterruptForAssistantReply(

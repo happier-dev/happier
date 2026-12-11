@@ -123,14 +123,48 @@ export function useSessionSwitcher(params: Readonly<{ sessionId: string | null; 
             ...(currentAddress ? [currentAddress] : []),
         ]);
         const mru = readSessionMruOrder();
-        const normalizedMru = moveSessionMruEntryToFront({ order: mru, activeSessionKey: null, maxEntries: mru.length,
-            knownSessionEntries: Array.from(addressByKey, ([sessionKey, address], index) => ({ index, sessionKey, ...address })) })
-            .filter(key => { const address = addressByKey.get(key); return !address || isSessionVisible(address); });
+        // Fast O(|mru|) normalization against canonical keys; fall back to full knownSessionEntries scan only if a legacy key misses.
+        let needsLegacyMruResolution = false;
+        const fastMru: string[] = [];
+        const seenMru = new Set<string>();
+        for (let i = 0; i < mru.length; i += 1) {
+            const rawKey = typeof mru[i] === "string" ? mru[i]!.trim() : "";
+            if (!rawKey) continue;
+            const address = addressByKey.get(rawKey);
+            if (!address) {
+                needsLegacyMruResolution = true;
+                break;
+            }
+            if (!seenMru.has(rawKey)) {
+                seenMru.add(rawKey);
+                if (isSessionVisible(address)) fastMru.push(rawKey);
+            }
+        }
+        const normalizedMru = needsLegacyMruResolution
+            ? moveSessionMruEntryToFront({ order: mru, activeSessionKey: null, maxEntries: mru.length,
+                knownSessionEntries: Array.from(addressByKey, ([sessionKey, address], index) => ({ index, sessionKey, ...address })) })
+                .filter(key => { const address = addressByKey.get(key); return !address || isSessionVisible(address); })
+            : fastMru;
         const pool = resolveSessionSwitcherRecentPool({ currentKey, mruSessionKeys: normalizedMru, openTabs });
         const listSessionKeys = cursorEntries.map((entry) => entry.sessionKey);
-        const read = (entries: Parameters<typeof readSessionSwitcherRows>[0]['entries']) => readSessionSwitcherRows({
-            entries, state, addressByKey, tabsById, draftScope: scope, nowMs: Date.now(), isSessionVisible,
-        });
+        const nowMs = Date.now();
+        const rowCache = new Map<string, SessionSwitcherRow | null>();
+        const read = (entries: Parameters<typeof readSessionSwitcherRows>[0]['entries']): SessionSwitcherRow[] => {
+            const result: SessionSwitcherRow[] = [];
+            for (let i = 0; i < entries.length; i += 1) {
+                const entry = entries[i]!;
+                const cacheKey = `${entry.section}\0${entry.key}\0${entry.sessionKey ?? ""}\0${entry.tabId ?? ""}`;
+                let row = rowCache.get(cacheKey);
+                if (row === undefined) {
+                    row = readSessionSwitcherRows({
+                        entries: [entry], state, addressByKey, tabsById, draftScope: scope, nowMs, isSessionVisible,
+                    })[0] ?? null;
+                    rowCache.set(cacheKey, row);
+                }
+                if (row !== null) result.push(row);
+            }
+            return result;
+        };
         const directional = (direction: SessionNavigationDirection, source = side) => read(resolveSessionSwitcherDirectionalEntries({
             source, direction, currentKey, listSessionKeys, pool,
         }));
@@ -138,15 +172,18 @@ export function useSessionSwitcher(params: Readonly<{ sessionId: string | null; 
             ? read([{ key: currentKey, section: 'recent', sessionKey: currentKey, tabId: null }])[0] ?? null
             : null;
         const vertical = read(resolveSessionSwitcherVerticalEntries({ source: up, currentKey, listSessionKeys, pool }));
-        const previous = up === 'list' ? directional('previous', up) : [];
+        const nextRows = directional('next');
+        const previousRows = directional('previous');
+        const previous = up === 'list' ? (side === 'list' ? previousRows : directional('previous', up)) : [];
+        const flickNext = up === 'list' ? (side === 'list' ? nextRows : directional('next', up)) : [];
         const flickRows = up === 'list'
-            ? [...previous.slice().reverse(), ...(current ? [current] : []), ...directional('next', up)]
+            ? [...previous.slice().reverse(), ...(current ? [current] : []), ...flickNext]
             : [...(current ? [current] : []), ...vertical];
         return {
             rows: {
                 up: vertical,
-                next: directional('next'),
-                previous: directional('previous'),
+                next: nextRows,
+                previous: previousRows,
             },
             sources: { up, next: side, previous: side },
             current,

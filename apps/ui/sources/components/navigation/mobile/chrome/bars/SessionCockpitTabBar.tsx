@@ -148,7 +148,9 @@ export function useSessionCockpitTabDefinitions(props: Pick<SessionCockpitTabBar
     const pendingPermissionCount = tabFacts.pendingPermissionCount;
 
     const catalog = props.catalog;
-    const tabForEntry = (entry: SessionCockpitMobileCatalogEntry): SessionCockpitTabDefinition => {
+    // Language switches re-render the bar without changing store deps; read one sentinel key so labels refresh.
+    const localeSignature = t('common.files');
+    const tabForEntry = React.useCallback((entry: SessionCockpitMobileCatalogEntry): SessionCockpitTabDefinition => {
         if (entry.owner === 'host') {
             if (entry.id === 'chat') {
                 return {
@@ -208,7 +210,7 @@ export function useSessionCockpitTabDefinitions(props: Pick<SessionCockpitTabBar
             sfSymbol: sfSymbolForCockpitTabIcon(tab.icon),
             ...(entry.id === 'git' && gitBadge ? { badge: gitBadge } : {}),
         };
-    };
+    }, [agentCore, agentId, gitBadge, localeSignature, openTabsBadgeEnabled, pendingPermissionCount, props.openDetailsTabCount, props.serverId, reachableMachineTarget?.machineId]);
     return { catalog, tabForEntry, pendingNavigationAddress, collaborationTarget, agentId, hasBundledAgent: agentCore !== null };
 }
 
@@ -223,13 +225,13 @@ export function useSessionCockpitBarPresentation(props: SessionCockpitTabBarProp
     const alwaysSwipeSetting = useSetting('sessionCockpitSwipeAlwaysSessionsEnabled');
     const swipeSetting = useSetting('sessionCockpitSwipeNavigationEnabled');
     const alwaysSwipe = alwaysSwipeSetting === true && swipeSetting !== false;
-    const phoneItems = resolveSessionCockpitPhoneItems(catalog).map(entry => {
+    const phoneItems = React.useMemo(() => resolveSessionCockpitPhoneItems(catalog).map(entry => {
         const tab = tabForEntry(entry);
         return { ...entry, title: tab.label, icon: typeof tab.icon === 'string' ? tab.icon : 'dots-three' as const,
             ...(entry.id === 'collaboration' && collaborationTarget ? { moreTrailing: <SessionCollaborationRailBadge
                 target={collaborationTarget} placement="inline" testID="session-cockpit-more-fact:collaboration" /> } : {}),
         };
-    });
+    }), [catalog, collaborationTarget, tabForEntry]);
     const placement = useDetailPhonePlacement(phoneItems, 'sessionTabBar', 'session');
     const customize = ({ metrics, slotCount }: DetailPhonePreviewMetrics) => {
         const previewTabs = catalog.map(tabForEntry).map(tab => tab.id === 'chat'
@@ -255,9 +257,11 @@ export function useSessionCockpitBarPresentation(props: SessionCockpitTabBarProp
         overflowBehavior: alwaysSwipe ? 'more' : 'scroll', heldSubtitle: t('phoneNav.bar.heldInMore'), onCustomize: customize });
     // A scrolling bar owns the horizontal axis; the live bar publishes it and the band's swipe steps aside.
     const barScrolls = presentation.layout === 'scroll';
-    const visibility = { mode: presentation.mode, visible: presentation.shown, top: placement.topPages,
-        held: presentation.held, overflow: placement.placements.overflow };
-    return { catalog, tabForEntry, visibility, tabs: presentation.shown.map(tabForEntry), menu: presentation.menu,
+    const visibility = React.useMemo(() => ({ mode: presentation.mode, visible: presentation.shown, top: placement.topPages,
+        held: presentation.held, overflow: placement.placements.overflow }),
+        [placement.placements.overflow, placement.topPages, presentation.held, presentation.mode, presentation.shown]);
+    const tabs = React.useMemo(() => presentation.shown.map(tabForEntry), [presentation.shown, tabForEntry]);
+    return { catalog, tabForEntry, visibility, tabs, menu: presentation.menu,
         pageTabs: placement.pageTabs, barScrolls, pendingNavigationAddress, openMore: presentation.openMore,
         onTabLongPress: presentation.onTabLongPress };
 }
@@ -275,9 +279,11 @@ export const SessionPhonePageStrip = React.memo(function SessionPhonePageStrip(p
 
 function SessionPhoneTopPageStrip(props: React.ComponentProps<typeof SessionPhonePageStrip>) {
     const { tabForEntry } = useSessionCockpitTabDefinitions(props);
-    const { topPages: top } = useDetailPhonePlacement(resolveSessionCockpitPhoneItems(props.catalog), 'sessionTabBar', 'session');
+    const phoneItems = React.useMemo(() => resolveSessionCockpitPhoneItems(props.catalog), [props.catalog]);
+    const { topPages: top } = useDetailPhonePlacement(phoneItems, 'sessionTabBar', 'session');
+    const tabs = React.useMemo(() => top.map(tabForEntry), [tabForEntry, top]);
     if (top.length === 0) return null;
-    return <PhonePageStripView tabs={top.map(tabForEntry)} activeId={props.activeSurface} onSelect={id => props.onSurfacePress(id as SessionMobileSurface)} />;
+    return <PhonePageStripView tabs={tabs} activeId={props.activeSurface} onSelect={id => props.onSurfacePress(id as SessionMobileSurface)} />;
 }
 
 export const SessionCockpitTabBar = React.memo((props: SessionCockpitTabBarProps) => {

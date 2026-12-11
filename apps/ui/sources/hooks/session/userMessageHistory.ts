@@ -22,16 +22,24 @@ export function collectUserMessageHistoryEntries(opts: {
 
     if (opts.scope === 'perSession') {
         const messages = opts.sessionId ? (opts.messagesBySessionId[opts.sessionId] ?? []) : [];
-        for (const m of messages) {
+        for (let i = 0; i < messages.length; i += 1) {
+            const m = messages[i]!;
             if (!isUserTextMessage(m)) continue;
-            candidates.push({ createdAt: m.createdAt, text: readMessageDisplayText(m) });
+            const text = readMessageDisplayText(m);
+            if (!text.trim()) continue;
+            candidates.push({ createdAt: m.createdAt, text });
         }
     } else {
-        for (const messages of Object.values(opts.messagesBySessionId)) {
+        for (const sessionKey in opts.messagesBySessionId) {
+            if (!Object.prototype.hasOwnProperty.call(opts.messagesBySessionId, sessionKey)) continue;
+            const messages = opts.messagesBySessionId[sessionKey];
             if (!messages) continue;
-            for (const m of messages) {
+            for (let i = 0; i < messages.length; i += 1) {
+                const m = messages[i]!;
                 if (!isUserTextMessage(m)) continue;
-                candidates.push({ createdAt: m.createdAt, text: readMessageDisplayText(m) });
+                const text = readMessageDisplayText(m);
+                if (!text.trim()) continue;
+                candidates.push({ createdAt: m.createdAt, text });
             }
         }
     }
@@ -42,7 +50,6 @@ export function collectUserMessageHistoryEntries(opts: {
     const seen = new Set<string>();
 
     for (const c of candidates) {
-        if (!c.text.trim()) continue;
         if (seen.has(c.text)) continue;
         seen.add(c.text);
         out.push(c.text);

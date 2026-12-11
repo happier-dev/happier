@@ -34,6 +34,7 @@ import {
 // The action draws at the WCAG 2.2 pointer floor under every pointer; a finger reaches past it through the hit area.
 const minimumInteractiveTargetSize = HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE;
 const actionRestingSize = { minWidth: minimumInteractiveTargetSize, minHeight: minimumInteractiveTargetSize };
+const actionHitAreaOptions = Object.freeze({ restingStyle: () => actionRestingSize });
 
 function isCurrentWebFocusTarget(target: FocusReturnTarget): boolean {
   if (Platform.OS !== 'web' || typeof document === 'undefined') return false;
@@ -55,9 +56,9 @@ export function VoiceDiagnosticsIndicator(props: Readonly<{
   wrapAction?: (action: React.ReactElement, operation: 'retry_shutdown' | 'session_opt_out') => React.ReactElement;
 }>) {
   const { theme } = useUnistyles();
-  const actionHitArea = useHappierHitArea({ restingStyle: () => actionRestingSize });
+  const actionHitArea = useHappierHitArea(actionHitAreaOptions);
   const rawVoice = useSetting('voice');
-  const diagnostics = voiceSettingsParse(rawVoice).diagnostics;
+  const diagnostics = React.useMemo(() => voiceSettingsParse(rawVoice).diagnostics, [rawVoice]);
   const runtimeStatus = useVoiceDiagnosticsRuntimeStatus();
   const persistenceScope = useActiveServerAccountScope();
   const { execute } = useMountedActionExecution(persistenceScope);
