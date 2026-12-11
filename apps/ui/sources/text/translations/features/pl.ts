@@ -7540,6 +7540,29 @@ const pl: typeof en = {
             },
         },
     },
+    happierCloud: {
+        group: 'Happier Cloud',
+        recommendSignIn: {
+            title: 'Polecaj Happier Cloud przy logowaniu',
+            description: 'Pokaż dostępną metodę logowania przez Happier Cloud jako pierwszą.',
+        },
+        publishToCommunity: {
+            title: 'Publikuj w społeczności Happier',
+            description: 'Umożliwia publikowanie w społeczności Happier z tego Home.',
+        },
+        hostLinks: {
+            title: 'Hostuj linki w Happier Cloud',
+            description: 'Umożliwia hostowanie zaszyfrowanych linków w Happier Cloud z tego Home.',
+        },
+        suggest: {
+            title: 'Sugeruj Happier Cloud',
+            description: 'Sugeruje funkcje Happier Cloud, gdy mogą się przydać.',
+        },
+        builtInContentServices: {
+            title: 'Wbudowane usługi treści',
+            description: 'Udostępnia wbudowane źródła internetowe GIF-ów, zdjęć i ikon.',
+        },
+    },
     localServices: {
         title: 'Usługi lokalne',
         description: 'Zobacz i otwórz usługi działające na twoich maszynach.',

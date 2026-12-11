@@ -7548,6 +7548,29 @@ const ru: typeof en = {
             },
         },
     },
+    happierCloud: {
+        group: 'Happier Cloud',
+        recommendSignIn: {
+            title: 'Рекомендовать Happier Cloud для входа',
+            description: 'Показывать доступный способ входа через Happier Cloud первым в списке.',
+        },
+        publishToCommunity: {
+            title: 'Публикация в сообществе Happier',
+            description: 'Разрешает публиковать работы в сообществе Happier из этого дома.',
+        },
+        hostLinks: {
+            title: 'Размещение ссылок в Happier Cloud',
+            description: 'Разрешает размещать зашифрованные ссылки этого дома в Happier Cloud.',
+        },
+        suggest: {
+            title: 'Предлагать Happier Cloud',
+            description: 'Предлагает функции Happier Cloud, когда они могут быть полезны.',
+        },
+        builtInContentServices: {
+            title: 'Встроенные сервисы контента',
+            description: 'Предоставляет встроенные онлайн-источники GIF, фотографий и значков.',
+        },
+    },
     localServices: {
         title: 'Локальные сервисы',
         description: 'Смотрите и открывайте сервисы, запущенные на ваших машинах.',

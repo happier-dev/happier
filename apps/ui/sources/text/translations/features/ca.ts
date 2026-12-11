@@ -7517,6 +7517,29 @@ const ca: typeof en = {
             },
         },
     },
+    happierCloud: {
+        group: 'Happier Cloud',
+        recommendSignIn: {
+            title: 'Recomana Happier Cloud per iniciar la sessió',
+            description: 'Posa un mètode disponible de Happier Cloud al principi de les opcions d’inici de sessió.',
+        },
+        publishToCommunity: {
+            title: 'Publica a la comunitat de Happier',
+            description: 'Ofereix la publicació a la comunitat de Happier des d’aquesta llar.',
+        },
+        hostLinks: {
+            title: 'Allotja enllaços a Happier Cloud',
+            description: 'Ofereix l’allotjament d’enllaços xifrats a Happier Cloud des d’aquesta llar.',
+        },
+        suggest: {
+            title: 'Suggereix Happier Cloud',
+            description: 'Mostra suggeriments de funcions de Happier Cloud quan puguin ser útils.',
+        },
+        builtInContentServices: {
+            title: 'Serveis de contingut integrats',
+            description: 'Ofereix fonts en línia integrades de GIF, fotos i icones.',
+        },
+    },
     localServices: {
         title: 'Serveis locals',
         description: 'Veu i obre els serveis que s’executen a les teves màquines.',

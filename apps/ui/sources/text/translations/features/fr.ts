@@ -7552,6 +7552,29 @@ const fr: typeof en = {
             },
         },
     },
+    happierCloud: {
+        group: 'Happier Cloud',
+        recommendSignIn: {
+            title: 'Recommander Happier Cloud pour la connexion',
+            description: 'Afficher une méthode Happier Cloud disponible en tête des options de connexion.',
+        },
+        publishToCommunity: {
+            title: 'Publier dans la communauté Happier',
+            description: 'Permet de publier dans la communauté Happier depuis ce Home.',
+        },
+        hostLinks: {
+            title: 'Héberger des liens sur Happier Cloud',
+            description: 'Permet d’héberger des liens chiffrés sur Happier Cloud depuis ce Home.',
+        },
+        suggest: {
+            title: 'Suggérer Happier Cloud',
+            description: 'Suggère les fonctionnalités de Happier Cloud lorsqu’elles peuvent être utiles.',
+        },
+        builtInContentServices: {
+            title: 'Services de contenu intégrés',
+            description: 'Propose des sources en ligne de GIF, de photos et d’icônes.',
+        },
+    },
     localServices: {
         title: 'Services locaux',
         description: 'Vois et ouvre les services qui tournent sur tes machines.',

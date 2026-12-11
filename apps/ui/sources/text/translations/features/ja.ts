@@ -7473,6 +7473,29 @@ const ja: typeof en = {
             },
         },
     },
+    happierCloud: {
+        group: 'Happier Cloud',
+        recommendSignIn: {
+            title: 'サインインに Happier Cloud をおすすめする',
+            description: '利用可能な Happier Cloud のサインイン方法を選択肢の先頭に表示します。',
+        },
+        publishToCommunity: {
+            title: 'Happier コミュニティに公開',
+            description: 'このホームから Happier コミュニティに公開できるようにします。',
+        },
+        hostLinks: {
+            title: 'Happier Cloud でリンクをホスト',
+            description: 'このホームから暗号化リンクを Happier Cloud でホストできるようにします。',
+        },
+        suggest: {
+            title: 'Happier Cloud を提案',
+            description: '役立つ場面で Happier Cloud の機能を提案します。',
+        },
+        builtInContentServices: {
+            title: '組み込みコンテンツサービス',
+            description: 'GIF、写真、アイコンの組み込みオンラインソースを提供します。',
+        },
+    },
     localServices: {
         title: 'ローカルサービス',
         description: 'マシンで動いているサービスを表示して開きます。',

@@ -7524,6 +7524,29 @@ const it: typeof en = {
             },
         },
     },
+    happierCloud: {
+        group: 'Happier Cloud',
+        recommendSignIn: {
+            title: 'Consiglia Happier Cloud per accedere',
+            description: 'Mostra per primo un metodo di accesso disponibile di Happier Cloud.',
+        },
+        publishToCommunity: {
+            title: 'Pubblica nella community di Happier',
+            description: 'Consente di pubblicare nella community di Happier da questa Home.',
+        },
+        hostLinks: {
+            title: 'Ospita link su Happier Cloud',
+            description: 'Consente di ospitare link cifrati su Happier Cloud da questa Home.',
+        },
+        suggest: {
+            title: 'Suggerisci Happier Cloud',
+            description: 'Suggerisce le funzionalità di Happier Cloud quando possono essere utili.',
+        },
+        builtInContentServices: {
+            title: 'Servizi di contenuti integrati',
+            description: 'Offre fonti online integrate per GIF, foto e icone.',
+        },
+    },
     localServices: {
         title: 'Servizi locali',
         description: 'Vedi e apri i servizi in esecuzione sulle tue macchine.',

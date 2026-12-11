@@ -246,6 +246,29 @@ export const en = {
             },
         },
     },
+    happierCloud: {
+        group: 'Happier Cloud',
+        recommendSignIn: {
+            title: 'Recommend Happier Cloud for sign-in',
+            description: 'Show an available Happier Cloud method first among sign-in choices.',
+        },
+        publishToCommunity: {
+            title: 'Publish to the Happier Community',
+            description: 'Offer publishing to the Happier Community from this Home.',
+        },
+        hostLinks: {
+            title: 'Host links on Happier Cloud',
+            description: 'Offer encrypted link hosting on Happier Cloud from this Home.',
+        },
+        suggest: {
+            title: 'Suggest Happier Cloud',
+            description: 'Show suggestions for Happier Cloud features where they can help.',
+        },
+        builtInContentServices: {
+            title: 'Built-in content services',
+            description: 'Offer built-in online sources for GIFs, photos, and icons.',
+        },
+    },
     localServices: {
         title: 'Local services',
         description: 'See and open the services running on your machines.',

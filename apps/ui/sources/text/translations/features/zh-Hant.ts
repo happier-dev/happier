@@ -7433,6 +7433,29 @@ const zhHant: typeof en = {
             },
         },
     },
+    happierCloud: {
+        group: 'Happier Cloud',
+        recommendSignIn: {
+            title: '推薦使用 Happier Cloud 登入',
+            description: '將可用的 Happier Cloud 登入方式排在登入選項的首位。',
+        },
+        publishToCommunity: {
+            title: '發佈到 Happier 社群',
+            description: '允許從此 Home 發佈到 Happier 社群。',
+        },
+        hostLinks: {
+            title: '在 Happier Cloud 託管連結',
+            description: '允許從此 Home 在 Happier Cloud 託管加密連結。',
+        },
+        suggest: {
+            title: '推薦 Happier Cloud',
+            description: '在可能有幫助時推薦 Happier Cloud 功能。',
+        },
+        builtInContentServices: {
+            title: '內建內容服務',
+            description: '提供 GIF、照片和圖示的內建線上來源。',
+        },
+    },
     localServices: {
         title: '本機服務',
         description: '查看並開啟機器上執行的服務。',

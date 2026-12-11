@@ -7413,6 +7413,29 @@ const zhHans: typeof en = {
             },
         },
     },
+    happierCloud: {
+        group: 'Happier Cloud',
+        recommendSignIn: {
+            title: '推荐使用 Happier Cloud 登录',
+            description: '将可用的 Happier Cloud 登录方式排在登录选项的首位。',
+        },
+        publishToCommunity: {
+            title: '发布到 Happier 社区',
+            description: '允许从此 Home 发布到 Happier 社区。',
+        },
+        hostLinks: {
+            title: '在 Happier Cloud 托管链接',
+            description: '允许从此 Home 在 Happier Cloud 托管加密链接。',
+        },
+        suggest: {
+            title: '推荐 Happier Cloud',
+            description: '在可能有帮助时推荐 Happier Cloud 功能。',
+        },
+        builtInContentServices: {
+            title: '内置内容服务',
+            description: '提供 GIF、照片和图标的内置在线来源。',
+        },
+    },
     localServices: {
         title: '本地服务',
         description: '查看并打开机器上运行的服务。',
