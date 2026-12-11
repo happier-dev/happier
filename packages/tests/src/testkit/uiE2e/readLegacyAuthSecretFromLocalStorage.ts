@@ -8,7 +8,8 @@ export type AuthBootstrapStorageSnapshot = Readonly<{
 }>;
 
 function applyAuthBootstrapStorageSnapshot(snapshot: AuthBootstrapStorageSnapshot): void {
-    if (typeof window === 'undefined') return;
+    // Playwright also runs init scripts in frames. Only the test page owns this sign-in fixture.
+    if (typeof window === 'undefined' || window.top !== window) return;
 
     const localStorageKeysToDelete: string[] = [];
     for (let index = 0; index < window.localStorage.length; index += 1) {

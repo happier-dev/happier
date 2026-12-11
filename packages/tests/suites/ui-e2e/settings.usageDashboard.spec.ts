@@ -1,10 +1,14 @@
 import { test, expect, type Page } from '@playwright/test';
 import { createUsageWidgetPresets, flattenWidgetLayoutWidgetsV1, WidgetAreaPresetV1Schema, type UsageWidgetPresetId } from '@happier-dev/protocol/widgets';
+import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
+import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { usageViewReadyExpression } from '../../../../apps/stack/scripts/perf/journeys/usage.mjs';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createTestAuth } from '../../src/testkit/auth';
+import { createTestAccountRecoveryAuth, createTestAuth, createTestTerminalAuth } from '../../src/testkit/auth';
+import { fetchJson } from '../../src/testkit/http';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { writeUsageEvent } from '../../src/testkit/usageAnalytics';
@@ -16,6 +20,7 @@ import {
 import { buildAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
 import { installAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
 import { createSession } from '../../src/testkit/sessions';
+import { registerMachineIdentity } from '../../src/testkit/machineIdentity';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { startTestDaemon } from '../../src/testkit/daemon/daemon';
 import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../src/testkit/uiE2e/browserDiagnostics';
@@ -38,7 +43,7 @@ function widget(layout: UsageWidgetPresetId, definition?: string) {
 const summary = widget(overview, 'usage_period_summary');
 const daily = widget(overview, 'usage_daily');
 const privateModel = 'recap-private-model-witness';
-const summaryHeroId = `${summary}.body.hero`;
+const summaryHeroId = `${summary}.body.hero-value`;
 
 async function selectView(page: Page, id: UsageWidgetPresetId) {
   const picker = page.getByTestId('usage-views.current');
@@ -114,17 +119,38 @@ test.describe('ui e2e: usage dashboard', () => {
     const serverUrl = server.baseUrl;
     const webUrl = uiBaseUrl;
     const diagnostics = collectBrowserDiagnostics({ page });
-    const auth = await createTestAuth(serverUrl);
+    const auth = await createTestAccountRecoveryAuth(serverUrl, await createTestAuth(serverUrl));
+    const terminal = await createTestTerminalAuth(serverUrl, auth);
+    const headers = { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' };
+    const profile = await fetchJson<{ id: string }>(`${serverUrl}/v1/account/profile`, { headers });
+    const features = await fetchJson<unknown>(`${serverUrl}/v1/features`, { headers });
+    const homeId = FeaturesResponseSchema.parse(features.data).capabilities.serverIdentity.serverIdentityId;
+    if (profile.status !== 200 || !profile.data?.id || !homeId) throw new Error('Missing fixture Account or Home identity');
+    await enrollAccountFromRecoverySecretV1({
+      homeId,
+      accountId: profile.data.id,
+      recoverySecret: auth.accountSigningSeed,
+      randomBytes,
+      credentialIsCurrent: async () => true,
+      mutate: async body => {
+        const reply = await fetchJson<unknown>(`${serverUrl}/v1/account/encryption`, { method: 'PATCH', headers, body: JSON.stringify(body) });
+        expect(reply.status).toBe(200);
+        return AccountPqEnrollmentMutationResponseV1Schema.parse(reply.data);
+      },
+    });
     await installAuthBootstrapStorageSnapshot(page, buildAuthBootstrapStorageSnapshot({
-      serverUrl: serverUrl,
+      serverUrl,
+      serverIdentityId: homeId,
       auth,
-      mode: 'legacy',
+      mode: 'dataKey',
       storageScope,
     }));
 
     const token = auth.token;
     const sessionAlpha = await createSession(serverUrl, token);
     const sessionBeta = await createSession(serverUrl, token);
+    const machine = await registerMachineIdentity({ baseUrl: serverUrl, token });
+    expect(machine.status).toBe(200);
     const now = Date.now();
     const day = 24 * 60 * 60 * 1000;
 
@@ -157,6 +183,7 @@ test.describe('ui e2e: usage dashboard', () => {
         agentId: 'claude',
         backendMode: 'claude:remote',
         modelId: privateModel,
+        machineId: machine.machineId,
         projectKey: 'project-a',
         workspaceId: 'workspace-a',
         source: 'claude_sdk',
@@ -177,6 +204,7 @@ test.describe('ui e2e: usage dashboard', () => {
         agentId: 'codex',
         backendMode: 'codex:app-server',
         modelId: 'gpt-5-codex',
+        machineId: machine.machineId,
         projectKey: 'project-b',
         workspaceId: 'workspace-a',
         source: 'codex_app_server',
@@ -222,13 +250,18 @@ test.describe('ui e2e: usage dashboard', () => {
         const heldHeights: number[] = [];
         try {
           const query = new URLSearchParams({ happier_hmr: '0', layoutId: overview, period: '30days', metric: 'tokens' });
-          await gotoDomContentLoadedWithRetries(page, `${webUrl}/settings/usage?${query}`, 420_000);
+          await Promise.all([
+            page.waitForRequest(request => request.method() === 'POST' && accounting(new URL(request.url()))),
+            gotoDomContentLoadedWithRetries(page, `${webUrl}/settings/usage?${query}`, 420_000),
+          ]);
           await waitForAuthenticatedRouteUi({
             page,
             expectedPathname: '/settings/usage',
             requiredTestIds: ['usage-page.header', 'usage-views', 'usage-filters'],
+            reloadOnFailure: false,
             timeoutMs: 180_000,
           });
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
           for (const card of cards) {
             await expect(page.getByTestId(`${card}.body.loading`)).toBeVisible();
             const height = await page.getByTestId(card).evaluate(element => element.getBoundingClientRect().height);
@@ -237,14 +270,13 @@ test.describe('ui e2e: usage dashboard', () => {
           }
         } finally {
           release();
-          await page.unroute(accounting);
+          await page.unrouteAll({ behavior: 'wait' });
         }
-        await expect(page.getByTestId(summaryHeroId)).toContainText('254');
-        await page.waitForFunction(usageViewReadyExpression([{ testId: summaryHeroId, text: '254', within: true }], overview));
+        await page.waitForFunction(usageViewReadyExpression([{ testId: summaryHeroId, text: '254' }], overview));
         for (const [index, card] of cards.entries()) {
           await expect(page.getByTestId(`${card}.body.loading`)).toHaveCount(0);
           const settled = await page.getByTestId(card).evaluate(element => element.getBoundingClientRect().height);
-          expect(Math.round(settled)).toBeGreaterThanOrEqual(Math.round(heldHeights[index]));
+          expect(Math.round(settled), `${card} must preserve its held height`).toBeGreaterThanOrEqual(Math.round(heldHeights[index]));
         }
       });
 
@@ -255,7 +287,7 @@ test.describe('ui e2e: usage dashboard', () => {
         const periodOption = page.getByTestId('usage-filters.period:7days');
         if (!(await periodOption.isVisible())) await page.getByTestId('usage-filters.period').click();
         await periodOption.click();
-        await page.waitForFunction(usageViewReadyExpression([{ testId: summaryHeroId, text: '134', within: true }], overview));
+        await page.waitForFunction(usageViewReadyExpression([{ testId: summaryHeroId, text: '134' }], overview));
         await expect(page).toHaveURL(url => url.searchParams.get('period') === '7days'
           || JSON.parse(url.searchParams.get('scope') ?? '{}').period?.relative === '7days');
       });
@@ -271,9 +303,59 @@ test.describe('ui e2e: usage dashboard', () => {
         }
         await expect(exactValues).toBeFocused();
         await page.keyboard.press('Enter');
-        const values = page.getByTestId(`${daily}.body.chart-values`);
+        const values = page.getByTestId(`${daily}.frame`).getByRole('table');
         await expect(values).toBeVisible();
         await expect(values).toContainText('60');
+      });
+
+      await test.step('Read Agent, Machine and source scopes and explicitly retry a refused Usage read', async () => {
+        const readScope = async (filters: Record<string, string[]>, tokens: number) => {
+          const query = new URLSearchParams({ happier_hmr: '0', layoutId: overview, period: '7days', metric: 'tokens',
+            scope: JSON.stringify(filters) });
+          await gotoDomContentLoadedWithRetries(page, `${webUrl}/settings/usage?${query}`, 420_000);
+          await expect(page.getByTestId(summaryHeroId)).toContainText(String(tokens));
+        };
+        await readScope({ agents: ['claude'] }, 90);
+        await readScope({ machines: [machine.machineId] }, 104);
+        await readScope({ sources: ['codex_app_server'] }, 44);
+
+        const accounting = (url: URL) => url.pathname === '/v2/usage/query-batch';
+        let refused = 0;
+        let forwarded = 0;
+        let retrying = false;
+        await page.route(accounting, async route => {
+          if (route.request().method() !== 'POST') {
+            await route.continue();
+          } else if (retrying) {
+            forwarded++;
+            await route.continue();
+          } else {
+            refused++;
+            await route.fulfill({
+              status: 503,
+              headers: { 'access-control-allow-origin': new URL(webUrl).origin },
+              json: { error: 'service_unavailable' },
+            });
+          }
+        });
+        try {
+          const query = new URLSearchParams({ happier_hmr: '0', layoutId: overview, period: '7days', metric: 'tokens',
+            scope: JSON.stringify({ agents: ['claude'], machines: [machine.machineId], sources: ['claude_sdk'] }) });
+          await gotoDomContentLoadedWithRetries(page, `${webUrl}/settings/usage?${query}`, 420_000);
+          const retry = page.getByTestId('usage-page.unread.retry')
+            .or(page.getByTestId('usage-page.header.retry')).first();
+          await expect(retry).toBeVisible();
+          expect(refused).toBeGreaterThan(0);
+          await expect(page.getByTestId(summaryHeroId)).toHaveCount(0);
+          retrying = true;
+          await retry.click();
+          await expect(page.getByTestId(summaryHeroId)).toContainText('60');
+          expect(forwarded).toBeGreaterThan(0);
+          await expect(retry).toHaveCount(0);
+        } finally {
+          await page.unrouteAll({ behavior: 'wait' });
+        }
+        await readScope({}, 134);
       });
 
       await test.step('Persist an edit, add and remove placements, then undo a preset reset', async () => {
@@ -296,6 +378,8 @@ test.describe('ui e2e: usage dashboard', () => {
         const added = (await cardTitles.evaluateAll(elements => elements.map(el => el.getAttribute('data-testid'))))
           .find(id => id !== null && !originalCards.includes(id));
         if (!added) throw new Error('The widget addition did not create a new placement');
+        await page.keyboard.press('Escape');
+        await expect(page.getByTestId('usage-area.addPopover')).toBeHidden();
         await openWidgetMenu(page, daily);
         await page.getByTestId('remove').click();
         await expect(page.getByTestId(daily)).toHaveCount(0);
@@ -319,7 +403,7 @@ test.describe('ui e2e: usage dashboard', () => {
         await mkdir(codexSessions, { recursive: true });
         await writeFile(join(claudeProject, 'seeded.jsonl'), '{}\n');
         await writeFile(join(codexSessions, 'rollout-seeded.jsonl'), '{}\n');
-        const enrollment = await seedCliAuthForTestAccount({ cliHome, serverUrl: serverUrl, auth, mode: 'legacy' });
+        const enrollment = await seedCliAuthForTestAccount({ cliHome, serverUrl, auth: terminal, mode: 'dataKey' });
         const daemon = await startTestDaemon({ testDir: suiteDir, happyHomeDir: cliHome, env: {
           ...process.env, CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
           HAPPIER_HOME_DIR: cliHome, HAPPIER_SERVER_URL: serverUrl, HAPPIER_WEBAPP_URL: webUrl,
@@ -330,17 +414,31 @@ test.describe('ui e2e: usage dashboard', () => {
           await selectView(page, sources);
           const machine = `${widget(sources, 'usage_sources')}.body.machine.${enrollment.machineId}`;
           const add = page.getByTestId(new RegExp(`^${machine.replaceAll('.', '\\.')}\\.source\\..+\\.add$`));
-          await expect(add).toHaveCount(2);
-          const first = (await add.first().getAttribute('data-testid'))!.slice(0, -'.add'.length);
-          const second = (await add.last().getAttribute('data-testid'))!.slice(0, -'.add'.length);
-          await page.getByTestId(`${first}.add`).click();
-          await expect(page.getByTestId(`${first}.counted`)).toHaveAttribute('aria-checked', 'true');
-          await page.getByTestId(`${second}.options`).click();
-          await page.getByTestId(`${second}.notNow`).click();
-          await expect(page.getByTestId(`${second}.add`)).toHaveCount(0);
+          const claude = add.and(page.getByRole('button', { name: /\bclaude-native(?:[/\\]|,)/u }));
+          const codex = add.and(page.getByRole('button', { name: /\bcodex-native(?:[/\\]|,)/u }));
+          await page.getByTestId(machine).scrollIntoViewIfNeeded();
+          await claude.waitFor();
+          await codex.waitFor();
+          const claudeSource = (await claude.getAttribute('data-testid'))!.slice(0, -'.add'.length);
+          const codexSource = (await codex.getAttribute('data-testid'))!.slice(0, -'.add'.length);
+          const counted = page.getByTestId(`${claudeSource}.counted`);
+          const showClaudeFolders = page.getByTestId(`${machine}.agent.claude.more.toggle`);
+          await claude.click();
+          const consent = page.getByTestId('actions.confirmation-review.decision-approve');
+          await consent.click();
+          await expect(consent).toBeHidden();
+          await claude.waitFor({ state: 'detached' });
+          await expect(counted.or(showClaudeFolders).first()).toBeVisible();
+          if (await showClaudeFolders.isVisible() && await showClaudeFolders.getAttribute('aria-expanded') === 'false') {
+            await showClaudeFolders.click();
+          }
+          await expect(counted).toHaveAttribute('aria-checked', 'true');
+          await page.getByTestId(`${codexSource}.options`).click();
+          await page.getByTestId(`${codexSource}.notNow`).click();
+          await expect(page.getByTestId(`${codexSource}.add`)).toHaveCount(0);
           await page.getByTestId(`${machine}.dismissed.toggle`).click();
-          await expect(page.getByTestId(`${second}.restore`)).toBeVisible();
-          await expect(page.getByTestId(`${first}.counted`)).toHaveAttribute('aria-checked', 'true');
+          await expect(page.getByTestId(`${codexSource}.restore`)).toBeVisible();
+          await expect(counted).toHaveAttribute('aria-checked', 'true');
         } finally {
           await daemon.stop();
         }
@@ -358,6 +456,7 @@ test.describe('ui e2e: usage dashboard', () => {
         await expect(modelMix).toHaveAttribute('aria-checked', 'true');
         const captureTexts: string[] = [];
         await page.exposeFunction('recordUsageRecapCapture', (text: string) => captureTexts.push(text));
+        const save = page.getByTestId('usage-recap-composer.save');
         const saveImage = async () => {
           // Observe the card mounted for PNG capture. It receives the export model independently of the preview.
           await page.evaluate(() => {
@@ -375,7 +474,7 @@ test.describe('ui e2e: usage dashboard', () => {
           const captureIndex = captureTexts.length;
           const [download] = await Promise.all([
             page.waitForEvent('download'),
-            page.getByTestId('usage-recap-composer.save').click(),
+            save.click(),
           ]);
           expect(download.suggestedFilename()).toMatch(/\.png$/u);
           const imagePath = await download.path();
@@ -383,6 +482,8 @@ test.describe('ui e2e: usage dashboard', () => {
           const png = await readFile(imagePath);
           expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
           await expect.poll(() => captureTexts.length).toBe(captureIndex + 1);
+          await expect(page.getByTestId('usage-recap-image.modal')).toHaveCount(0);
+          await expect(save).toBeEnabled();
           return { png, text: captureTexts[captureIndex] };
         };
         const privateRecap = await saveImage();

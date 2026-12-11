@@ -75,16 +75,20 @@ function createPageWithStorageSnapshots(
 function withWindowStorage<T>(
     initialSnapshot: StorageSnapshot,
     run: (state: WritableStorageState) => Promise<T> | T,
+    frame: 'main' | 'child' = 'main',
 ): Promise<T> | T {
     const state: WritableStorageState = {
         localStorage: new Map(Object.entries(initialSnapshot.localStorage ?? {})),
         sessionStorage: new Map(Object.entries(initialSnapshot.sessionStorage ?? {})),
     };
     const previousWindow = (globalThis as { window?: unknown }).window;
-    (globalThis as { window?: unknown }).window = {
+    const storageWindow = {
         localStorage: createStorageMock(state.localStorage),
         sessionStorage: createStorageMock(state.sessionStorage),
     };
+    (globalThis as { window?: unknown }).window = Object.assign(storageWindow, {
+        top: frame === 'main' ? storageWindow : {},
+    });
 
     const cleanup = () => {
         if (previousWindow === undefined) {
@@ -250,6 +254,22 @@ describe('captureAuthBootstrapStorageSnapshot', () => {
 });
 
 describe('installAuthBootstrapStorageSnapshot', () => {
+    it('does not replace the live Account or Home when an iframe opens', async () => {
+        const page = createWritablePage();
+        await installAuthBootstrapStorageSnapshot(page, {
+            localStorage: { 'auth_credentials__srv_server-a': 'fixture-credential' },
+            sessionStorage: { activeServerId: 'server-a' },
+        });
+        await withWindowStorage({
+            localStorage: { 'auth_credentials__srv_server-a': 'current-credential' },
+            sessionStorage: { activeServerId: 'server-b' },
+        }, () => {
+            for (const { fn, arg } of page.initScripts) runSerializedScript(fn, arg);
+            expect(window.localStorage.getItem('auth_credentials__srv_server-a')).toBe('current-credential');
+            expect(window.sessionStorage.getItem('activeServerId')).toBe('server-b');
+        }, 'child');
+    });
+
     it('primes both init-script and current-document storage with the provided snapshot', async () => {
         const page = createWritablePage();
         const snapshot = {
