@@ -13,7 +13,7 @@ import {
 } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
-import { ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DESIGN_IMAGE_MIME_TYPES } from '../../artifacts/designMediaImport.js';
@@ -89,6 +89,12 @@ function Waiting({
   );
 }
 
+type SavedSystemActions = Readonly<{
+  signedInLink?: boolean;
+  onShare?(): Promise<unknown>;
+  onDuplicate?(source: { title: string; revision: ArtifactRevisionV1 }, signal: AbortSignal): Promise<void>;
+}>;
+
 function SavedSystem({
   executeAction,
   signal,
@@ -97,17 +103,20 @@ function SavedSystem({
   artifactId,
   onBack,
   onShare,
+  signedInLink,
+  onDuplicate,
 }: StudioViewBase &
   Readonly<{
     binary?: DesignArtifactBinary;
     artifactId: string;
-    onShare?: () => Promise<unknown>;
-  }>) {
+  }> & SavedSystemActions) {
   const { phone, mode } = useDesignAppearance(appearance);
   const [opened, setOpened] = useState<{
     title: string;
     outcome: DesignBlendOutcome;
     owned: boolean;
+    readOnly: boolean;
+    revision: ArtifactRevisionV1;
   }>();
   const [error, setError] = useState<string>();
   useEffect(() => {
@@ -118,9 +127,9 @@ function SavedSystem({
       {},
       { signal },
     )
-      .then(({ title, system, access }) => {
+      .then(({ title, system, access, revision }) => {
         if (!signal.aborted)
-          setOpened({ title, outcome: savedDesignSystemOutcome(system), owned: access === 'owner' });
+          setOpened({ title, outcome: savedDesignSystemOutcome(system), owned: access === 'owner', readOnly: access === 'view', revision });
       })
       .catch((reason) => {
         if (!signal.aborted)
@@ -141,6 +150,7 @@ function SavedSystem({
         saveLabel="Save design system"
         onBack={onBack}
         {...(opened.owned && onShare ? { onShare } : {})}
+        {...((signedInLink || opened.readOnly) && onDuplicate ? { onDuplicate: () => onDuplicate(opened, signal) } : {})}
       />
     </Shell>
   ) : (
@@ -501,8 +511,7 @@ export type DesignStudioView =
       artifactId: string;
       binary?: DesignArtifactBinary;
       onBack(): void;
-      onShare?(): Promise<unknown>;
-    }>
+    }> & SavedSystemActions
   | Readonly<{
       kind: 'import';
       onBack(): void;

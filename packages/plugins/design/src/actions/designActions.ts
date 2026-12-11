@@ -127,8 +127,7 @@ export function openWork(context: PluginAccountActionContext, target: DesignRepo
 export function openWork(context: PluginAccountActionContext, target: DesignWorkRefV1, options?: WorkReadOptions): Promise<OpenWork>;
 export async function openWork(context: PluginAccountActionContext, target: DesignWorkRefV1, options?: WorkReadOptions) {
     if (target.kind === 'repo') return openRepoWork(context, target, options);
-    if (target.serverId !== context.accountScope?.serverId) fail('design_content_unavailable', 'Select a Design Artifact on this Home.');
-    return openDesignWorkContent(context, target.artifactId, options);
+    return openDesignWorkRevision(context, target, undefined, options);
 }
 
 type WorkActionContext = Pick<PluginInvocationContext, 'signal'> & {
@@ -154,10 +153,14 @@ export async function openDesignArtifact(context: WorkActionContext, artifactId:
     return { artifact, bytes };
 }
 
-export async function openDesignWorkRevision(context: PluginAccountActionContext, target: ArtifactRef,
-    selected: z.infer<typeof revision>, options?: DesignPackageReadOptionsV1) {
+function openDesignArtifactRef(context: PluginAccountActionContext, target: ArtifactRef, selected?: z.infer<typeof revision>) {
     if (target.serverId !== context.accountScope?.serverId) fail('design_content_unavailable', 'Select a Design Artifact on this Home.');
-    const { artifact, bytes } = await openDesignArtifact(context, target.artifactId, selected);
+    return openDesignArtifact(context, target.artifactId, selected);
+}
+
+export async function openDesignWorkRevision(context: PluginAccountActionContext, target: ArtifactRef,
+    selected: z.infer<typeof revision> | undefined, options?: DesignPackageReadOptionsV1) {
+    const { artifact, bytes } = await openDesignArtifactRef(context, target, selected);
     return decodeDesignWorkContent(artifact, bytes, options);
 }
 
@@ -651,9 +654,15 @@ export const designActions = {
         return { works };
     }),
     [ids.duplicate]: action(ids.duplicate, 'Duplicate Design work', z.strictObject({
-        ref: designArtifactRef, title: z.string().min(1),
+        ref: designArtifactRef, title: z.string().min(1), revision: revision.optional(), destination: z.literal('personal').optional(),
     }), true, async (input, context) => {
-        const { artifact, work, media } = await openWork(context, input.ref);
+        const { artifact, bytes } = await openDesignArtifactRef(context, input.ref, input.revision);
+        if (artifact.header.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1) {
+            const { system, media } = openDesignSystemSnapshot(artifact.body, bytes);
+            return createDesignSnapshotArtifact(context, { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: input.title }, JSON.stringify(system), media);
+        }
+        const { work, media } = decodeDesignWorkContent(artifact, bytes);
+        if (input.destination === 'personal' || artifact.access === 'view') return createDesignWork(context, { title: input.title, work, media });
         const { projectKey, projectSourceId } = artifact.header;
         return createDesignWork(context, { title: input.title, work, media,
             ...(typeof projectKey === 'string' ? { projectKey } : {}),

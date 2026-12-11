@@ -293,8 +293,24 @@ export async function mountDesignPage(context: RenderContext) {
         showStatus('');
     }
 
+    async function duplicateSavedDesign(source: { artifactId: string; revision: ArtifactRevisionV1; title: string }, copySignal: AbortSignal) {
+        const { artifactId, revision, title } = source;
+        const copyOptions = { signal: copySignal };
+        const result = await executeAction(DESIGN_ACTION_IDS.duplicate, {
+            ref: { serverId, artifactId }, revision, title: title ? `${title} copy` : 'Design copy', destination: 'personal',
+        }, copyOptions);
+        if (copySignal.aborted) return;
+        if (isPluginActionApprovalRequestCreated(result)) {
+            showStatus('Approve the request to finish duplicating this design.');
+            return;
+        }
+        if (!isRecord(result) || typeof result.artifactId !== 'string' || !result.artifactId) throw new Error('The copy could not be opened.');
+        await hostApi.openResource({ kind: 'artifact', artifactId: result.artifactId }, copyOptions);
+    }
+
     function showSavedSystem(artifactId: string) {
         showStudioView({ kind: 'system', artifactId, ...(binary ? { binary } : {}), onBack: goHome,
+            signedInLink, onDuplicate: (source, copySignal) => duplicateSavedDesign({ ...source, artifactId }, copySignal),
             onShare: () => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share' }, options) });
     }
 
@@ -453,6 +469,9 @@ export async function mountDesignPage(context: RenderContext) {
                 }),
                 editorOptions: {
                     ...(frameId ? focusFrame(opened(), frameId) : {}),
+                    ...(!frozen && (signedInLink || basis.artifact.access === 'view') ? {
+                        onDuplicate: () => duplicateSavedDesign(opened(), signal),
+                    } : {}),
                     ...(panelRunId && sessionId ? { onRegenerate: () => { void regenerate(panelRunId, sessionId); } } : {}),
                     ...(target.kind === 'app' && !studioProject && !signedInLink ? { onBack: goHome } : {}),
                 },

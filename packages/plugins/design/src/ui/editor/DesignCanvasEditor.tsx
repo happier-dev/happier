@@ -191,6 +191,7 @@ export type DesignCanvasEditorProps = Readonly<{
   work: DesignWorkV1;
   repoTokenModes?: readonly DesignTokenModeV1[];
   title: string;
+  onDuplicate?(): Promise<void>;
   /** Rename the Work and link it to a Project from the Studio title; absent when the viewer cannot edit. */
   place?: DesignWorkPlacement;
   chrome: DesignEditorChrome;

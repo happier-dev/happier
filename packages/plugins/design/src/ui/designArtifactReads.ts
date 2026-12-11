@@ -150,6 +150,7 @@ export async function readDesignSystemDocument(
   return {
     title: typeof title === 'string' ? title : 'Design system',
     access: artifact.access,
+    revision: artifact.revision,
     system,
     updatedAt: artifact.updatedAt,
   };

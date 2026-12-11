@@ -177,7 +177,7 @@ export type DesignEditorMountInput = Readonly<{
   /** The viewer can edit this work (decides proposals); viewers comment and ask agents only. */
   canEdit?: boolean;
   appearance?: 'light' | 'dark';
-  editorOptions?: Pick<Parameters<typeof DesignCanvasEditor>[0], 'focusNodeId' | 'showLevels' | 'initialSelection' | 'initialTool' | 'initialMix' | 'onImplement' | 'onRegenerate' | 'onBack'>;
+  editorOptions?: Pick<Parameters<typeof DesignCanvasEditor>[0], 'focusNodeId' | 'showLevels' | 'initialSelection' | 'initialTool' | 'initialMix' | 'onImplement' | 'onRegenerate' | 'onBack' | 'onDuplicate'>;
   applyMix?(work: DesignWorkV1, pinned: Parameters<typeof designMixApplyInput>[1], parts: readonly DesignMixPart[], prompt: string): Promise<void>;
   onProposalThread?(thread: ReturnType<typeof DiscussionMessageRefV1Schema.parse> | null): void;
   onMixDraft?(parts: readonly DesignMixPart[], prompt: string): void;

@@ -15,6 +15,50 @@ import { addDesignPackageMedia, designMediaActions } from './designMediaActions.
 import { openDesignRepoWork } from './designRepoWork.js';
 
 describe('Design media mutation', () => {
+    it.each(['design_work.v1', 'design_system.v1'] as const)('copies a viewer’s pinned %s and its media into their own Account', async (kind) => {
+        const artifactId = 'original';
+        const revision = { headerVersion: 3, bodyVersion: 4 };
+        const asset = createDesignPackageAssetV1('image/gif', new TextEncoder().encode('GIF89a'));
+        const system = { v: 1, kind, designMarkdown: '# Shared Design System', tokenModes: [], provenance: [], specimens: [], assets: [asset.assetId] };
+        const snapshot = kind === 'design_work.v1' ? { ...emptyWork, assets: [asset.assetId] } : system;
+        const header = { kind, title: 'Shared', projectKey: 'owners-project', projectSourceId: 'owners-source' };
+        const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(snapshot), assets: [asset] });
+        const execute = vi.fn(async (action: string, value: unknown, options?: { artifactBinaryTransfer?:
+            NonNullable<import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> }) => {
+            if (action === 'artifact.get') {
+                expect(value).toEqual({ artifactId, revision });
+                options?.artifactBinaryTransfer?.opened?.(artifactId, bytes);
+                return { artifact: { artifactId, header, revision, access: 'view', body: {
+                    mime: DESIGN_PACKAGE_MIME_V1, blobId: 'f99bbb17-f144-49b6-9aa3-f7d8f490a0cf',
+                    sizeBytes: bytes.length, sha256: computeSha256HexDigest(bytes),
+                } } };
+            }
+            if (action === 'artifact.create') {
+                const destination = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
+                if (!('uploadHandle' in destination) || !destination.uploadHandle || !destination.artifactId) throw new Error('Missing copy upload');
+                expect(destination.artifactId).not.toBe(artifactId);
+                expect(destination.header).toEqual({ kind, title: 'Personal copy' });
+                const copied = options?.artifactBinaryTransfer?.consume?.({ artifactId: destination.artifactId,
+                    uploadHandle: destination.uploadHandle, expectedRevision: undefined });
+                const opened = decodeDesignPackageV1(copied!.bytes);
+                expect(JSON.parse(opened.snapshot)).toEqual(snapshot);
+                expect(opened.assets.get(asset.assetId)?.bytes).toEqual(asset.bytes);
+                return { artifactId: destination.artifactId, revision: { headerVersion: 1, bodyVersion: 1 } };
+            }
+            throw new Error(`Unexpected Action: ${action}`);
+        });
+        const context = { signal: new AbortController().signal, accountScope: { serverId: 'home', accountId: 'viewer' },
+            services: { actions: { execute } } } as unknown as PluginAccountActionContext;
+        const action = designActions[DESIGN_ACTION_IDS.duplicate];
+        const input = { ref: { serverId: 'home', artifactId }, revision, title: 'Personal copy', destination: 'personal' };
+        await expect(action.run({ ...input, ref: { ...input.ref, serverId: 'other-home' } }, context))
+            .rejects.toMatchObject({ code: 'design_content_unavailable' });
+        expect(execute).not.toHaveBeenCalled();
+        const result = await action.run(input, context);
+        expect(result).toMatchObject({ artifactId: expect.any(String), revision: { headerVersion: 1, bodyVersion: 1 } });
+        expect(execute.mock.calls.map(([id]) => id)).toEqual(['artifact.get', 'artifact.create']);
+    });
+
     it('saves uploaded media into the selected repo Work and refuses a caller basis that has since changed', async () => {
         const action = designMediaActions[DESIGN_ACTION_IDS.assetsAdd];
         const ref = { kind: 'repo', workspaceId: 'site', machineId: 'laptop', path: '.happier/designs/launch/work.json' };

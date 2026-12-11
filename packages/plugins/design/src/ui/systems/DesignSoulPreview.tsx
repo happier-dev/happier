@@ -32,6 +32,7 @@ export type DesignSoulPreviewProps = Readonly<{
     saveLabel: string;
     onBack(): void;
     onShare?(): Promise<unknown>;
+    onDuplicate?(): Promise<void>;
     /** Absent for a saved system, which the preview only shows. */
     onSave?(outcome: DesignBlendOutcome): Promise<void>;
     /**
