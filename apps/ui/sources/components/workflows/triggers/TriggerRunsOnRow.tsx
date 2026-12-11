@@ -8,6 +8,7 @@ import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { WorkflowRequesterDisclosure } from '../presentation/WorkflowRequesterDisclosure';
+import { TriggerPresetCustodyRow } from './TriggerArmCustodyRow';
 import { FieldSelect } from './TriggerPopover';
 
 /**
@@ -61,6 +62,7 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
         />
         <WorkflowRequesterDisclosure machineId={props.target?.machineId}
             accountLifetime={props.accountLifetime} retention="trigger" />
+        <TriggerPresetCustodyRow testID={`${props.testID}-custody`} target={props.target} accountLifetime={props.accountLifetime} />
         </>
     );
 }

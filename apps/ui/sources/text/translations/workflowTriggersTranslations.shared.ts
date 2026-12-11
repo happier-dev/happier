@@ -466,6 +466,22 @@ export const en = {
         sourceConsent: ({ title }: { title: string }) => `Allow Happier Cloud to read the saved analytics query for “${title}” and run this Data View on schedule.`,
         cloudReadableLogin: 'Save a Cloud-readable database login for this Data View, then try again.',
     },
+    custody: {
+        rowTitle: "Unattended access",
+        armedState: "Runs until you turn it off or change it",
+        ownComputers: "Your own computers",
+        ownComputersDescription: "Runs on a computer you choose. It doesn’t need your recovery key, and Happier can’t read it.",
+        teamComputer: "Your Team’s computer",
+        teamComputerDescription: "Your Team’s computer keeps what this workflow needs, so it runs while you’re offline. Happier can’t read it.",
+        heldByHappier: "Held by Happier",
+        heldByHappierDescription: "Happier runs it while your computers are offline. Protected by TLS in transit. Happier can read what it needs to run it.",
+        heldByThisHome: "Held by this Home",
+        heldByThisHomeDescription: "This Home runs it while your computers are offline. Protected by TLS in transit. Whoever runs this Home can read what it needs to run it.",
+        refusals: {
+            rearmRequired: "This workflow’s unattended access is out of date. Save the trigger again to renew it.",
+            controllerOnlineRequired: "The computer that runs this workflow must be online to set up unattended runs. Open Happier on it, then save again.",
+        },
+    },
     editor: {
         runsOn: 'Runs on',
         runsOnDescription: 'All of this workflow\'s triggers run here.',

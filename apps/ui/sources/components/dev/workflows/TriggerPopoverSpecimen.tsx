@@ -5,16 +5,34 @@ import { StyleSheet } from 'react-native-unistyles';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TriggerPopover } from '@/components/workflows/triggers/TriggerPopover';
 import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
+import { TriggerArmCustodyRow } from '@/components/workflows/triggers/TriggerArmCustodyRow';
+import type { AutomationArmingPlacementV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { TriggerFormValue } from '@/components/workflows/triggers/sessionTriggerForm';
 import { t } from '@/text';
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 
 const noopAsync = async () => {};
 const noop = () => {};
 
-type Scene = 'daily' | 'hourly' | 'new';
+type CustodyScene = 'custody-hosted' | 'custody-home' | 'custody-own' | 'custody-team' | 'custody-channels';
+export type TriggerPopoverSpecimenScene = 'daily' | 'hourly' | 'new' | CustodyScene;
+type Scene = TriggerPopoverSpecimenScene;
 
-const FORMS: Readonly<Record<Exclude<Scene, 'new'>, TriggerFormValue>> = {
+/** The placement each custody scene stands for; Home's shared placement check picks the custody. */
+const CUSTODY_PLACEMENTS: Readonly<Record<CustodyScene, AutomationArmingPlacementV1>> = {
+  'custody-hosted': { kind: 'preset', accountId: 'me', presetOwnerAccountId: 'me' },
+  'custody-home': { kind: 'preset', accountId: 'me', presetOwnerAccountId: 'me' },
+  'custody-own': { kind: 'preset', accountId: 'me', presetOwnerAccountId: 'me', controllerAccountId: 'me' },
+  'custody-team': { kind: 'preset', accountId: 'me', presetOwnerAccountId: 'team-owner', controllerAccountId: 'team-owner' },
+  'custody-channels': { kind: 'scheduled-data-view' },
+};
+
+export function isTriggerPopoverSpecimenScene(value: string | undefined): value is Scene {
+  return value === 'daily' || value === 'hourly' || value === 'new' || (value !== undefined && value in CUSTODY_PLACEMENTS);
+}
+
+const FORMS: Readonly<Record<'daily' | 'hourly', TriggerFormValue>> = {
   daily: {
     enabled: true,
     when: {
@@ -48,7 +66,8 @@ const FORMS: Readonly<Record<Exclude<Scene, 'new'>, TriggerFormValue>> = {
 };
 
 /**
- * Dev-only: the real trigger popover on a saved Account schedule (`?scene=daily|hourly|new`), anchored
+ * Dev-only: the real trigger popover on a saved Account schedule (`?scene=daily|hourly|new`), or a new trigger
+ * with its unattended custody row (`?scene=custody-hosted|custody-home|custody-own|custody-team|custody-channels`; `custody-home` is a self-hosted Home), anchored
  * under a button the way a Library row anchors it. Never linked from product surfaces.
  */
 export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene }>) {
@@ -56,6 +75,8 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene }>) {
   const [open, setOpen] = React.useState(true);
   // The Account host's Runs on row, on this Account's real Machines (AccountTriggersSection).
   const [project, setProject] = React.useState<WorkflowProjectTargetV1 | null>(null);
+  const saved = props.scene === 'daily' || props.scene === 'hourly' ? FORMS[props.scene] : null;
+  const placement = props.scene in CUSTODY_PLACEMENTS ? CUSTODY_PLACEMENTS[props.scene as CustodyScene] : null;
   return (
     <View style={styles.page} testID="trigger-popover-specimen">
       <View ref={anchorRef} collapsable={false} style={styles.anchor}>
@@ -73,8 +94,8 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene }>) {
           onRequestClose={() => setOpen(false)}
           whenKinds={['schedule', 'pluginEvent']}
           sessionId={null}
-          initial={props.scene === 'new' ? null : FORMS[props.scene]}
-          {...(props.scene === 'new'
+          initial={saved}
+          {...(saved === null
             ? {}
             : {
                 subtitle: props.scene === 'hourly' ? 'Next: in 22 min' : 'Next: tonight at 02:00',
@@ -85,12 +106,16 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene }>) {
           workflowOptions={[]}
           hostComplete={project !== null}
           setRows={
-            <TriggerRunsOnRow
-              testID="trigger-popover-specimen-runs-on"
-              target={project}
-              onChange={setProject}
-              description={t('workflows.triggers.editor.runsOnAccountDescription')}
-            />
+            <>
+              <TriggerRunsOnRow
+                testID="trigger-popover-specimen-runs-on"
+                target={project}
+                onChange={setProject}
+                description={t('workflows.triggers.editor.runsOnAccountDescription')}
+              />
+              {placement ? <TriggerArmCustodyRow testID="trigger-popover-specimen-custody" placement={placement}
+                homeServerUrl={props.scene === 'custody-home' ? 'https://home.example.test' : HAPPIER_CLOUD_ORIGIN} /> : null}
+            </>
           }
           machineId={null}
           onSubmit={noopAsync}

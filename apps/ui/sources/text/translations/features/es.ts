@@ -22461,6 +22461,22 @@ const es: WorkflowTriggersCopy = {
         sourceConsent: ({ title }) => `Permite que Happier Cloud lea la consulta de análisis guardada de «${title}» y ejecute esta vista según el horario.`,
         cloudReadableLogin: 'Guarda para esta vista unas credenciales de base de datos que la nube pueda leer y vuelve a intentarlo.',
     },
+    custody: {
+        rowTitle: "Acceso desatendido",
+        armedState: "Se ejecuta hasta que lo desactives o lo cambies",
+        ownComputers: "Tus propios ordenadores",
+        ownComputersDescription: "Se ejecuta en un ordenador que elijas. No necesita tu clave de recuperación, y Happier no puede leerlo.",
+        teamComputer: "El ordenador de tu equipo",
+        teamComputerDescription: "El ordenador de tu equipo guarda lo que necesita este flujo de trabajo para ejecutarse mientras estás desconectado. Happier no puede leerlo.",
+        heldByHappier: "Guardado por Happier",
+        heldByHappierDescription: "Happier lo ejecuta mientras tus ordenadores están desconectados. Protegido con TLS en tránsito. Happier puede leer lo que necesita para ejecutarlo.",
+        heldByThisHome: "Guardado por este Home",
+        heldByThisHomeDescription: "Este Home lo ejecuta mientras tus ordenadores están desconectados. Protegido con TLS en tránsito. Quien gestiona este Home puede leer lo que necesita para ejecutarlo.",
+        refusals: {
+            rearmRequired: "El acceso desatendido de este flujo de trabajo está desactualizado. Vuelve a guardar el disparador para renovarlo.",
+            controllerOnlineRequired: "El ordenador que ejecuta este flujo de trabajo debe estar conectado para configurar ejecuciones desatendidas. Abre Happier en él y vuelve a guardar.",
+        },
+    },
     editor: {
         runsOn: 'Se ejecuta en',
         runsOnDescription: 'Todos los disparadores de este flujo se ejecutan aquí.',

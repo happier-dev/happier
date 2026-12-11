@@ -22539,6 +22539,22 @@ const ca: WorkflowTriggersCopy = {
         sourceConsent: ({ title }) => `Permet que Happier Cloud llegeixi la consulta d’anàlisi desada de «${title}» i executi aquesta vista de dades segons la programació.`,
         cloudReadableLogin: 'Desa unes credencials de base de dades que el núvol pugui llegir per a aquesta vista de dades i torna-ho a provar.',
     },
+    custody: {
+        rowTitle: "Accés desatès",
+        armedState: "S’executa fins que el desactivis o el canviïs",
+        ownComputers: "Els teus ordinadors",
+        ownComputersDescription: "S’executa en un ordinador que triïs. No necessita la teva clau de recuperació, i Happier no la pot llegir.",
+        teamComputer: "L’ordinador del teu equip",
+        teamComputerDescription: "L’ordinador del teu equip guarda el que necessita aquest flux de treball, perquè s’executi mentre estàs desconnectat. Happier no ho pot llegir.",
+        heldByHappier: "Guardat per Happier",
+        heldByHappierDescription: "Happier l’executa mentre els teus ordinadors estan desconnectats. Protegit amb TLS en trànsit. Happier pot llegir el que necessita per executar-lo.",
+        heldByThisHome: "Guardat per aquest Home",
+        heldByThisHomeDescription: "Aquest Home l’executa mentre els teus ordinadors estan desconnectats. Protegit amb TLS en trànsit. Qui gestiona aquest Home pot llegir el que necessita per executar-lo.",
+        refusals: {
+            rearmRequired: "L’accés desatès d’aquest flux de treball està desactualitzat. Desa l’activador de nou per renovar-lo.",
+            controllerOnlineRequired: "L’ordinador que executa aquest flux de treball ha d’estar connectat per configurar execucions desateses. Obre-hi Happier i torna a desar.",
+        },
+    },
     editor: {
         runsOn: 'S\'executa a',
         runsOnDescription: 'Tots els activadors d\'aquest flux s\'executen aquí.',

@@ -22514,6 +22514,22 @@ const it: WorkflowTriggersCopy = {
         sourceConsent: ({ title }) => `Consenti a Happier Cloud di leggere la query di analisi salvata di «${title}» e di eseguire questa vista dati secondo la pianificazione.`,
         cloudReadableLogin: 'Salva per questa vista dati le credenziali del database leggibili dal cloud, poi riprova.',
     },
+    custody: {
+        rowTitle: "Accesso non presidiato",
+        armedState: "Viene eseguito finché non lo disattivi o lo modifichi",
+        ownComputers: "I tuoi computer",
+        ownComputersDescription: "Viene eseguito su un computer a tua scelta. Non serve la tua chiave di recupero, e Happier non può leggerlo.",
+        teamComputer: "Il computer del tuo team",
+        teamComputerDescription: "Il computer del tuo team conserva ciò che serve a questo workflow, così viene eseguito mentre sei offline. Happier non può leggerlo.",
+        heldByHappier: "Custodito da Happier",
+        heldByHappierDescription: "Happier lo esegue mentre i tuoi computer sono offline. Protetto da TLS in transito. Happier può leggere ciò che serve per eseguirlo.",
+        heldByThisHome: "Custodito da questo Home",
+        heldByThisHomeDescription: "Questo Home lo esegue mentre i tuoi computer sono offline. Protetto da TLS in transito. Chi gestisce questo Home può leggere ciò che serve per eseguirlo.",
+        refusals: {
+            rearmRequired: "L’accesso non presidiato di questo workflow non è aggiornato. Salva di nuovo il trigger per rinnovarlo.",
+            controllerOnlineRequired: "Il computer che esegue questo workflow deve essere online per configurare le esecuzioni non presidiate. Apri Happier su di esso e salva di nuovo.",
+        },
+    },
     editor: {
         runsOn: 'Viene eseguito su',
         runsOnDescription: 'Tutti i trigger di questo workflow vengono eseguiti qui.',

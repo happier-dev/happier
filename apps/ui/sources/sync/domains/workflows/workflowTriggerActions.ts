@@ -1,4 +1,5 @@
 import type { z } from 'zod/mini';
+import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerListRequestV1Schema, WorkflowTriggerListResultV1Schema, WorkflowTriggerRemoveRequestV1Schema, WorkflowTriggerRemoveResultV1Schema, WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerWriteResultV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -14,6 +15,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { workflowTriggerQueryKey } from './workflowTriggerQuery';
 import type { AutomationsDomain } from '@/sync/store/domains/automations';
 import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
+import { readTriggerArmingCustody } from './triggerArmingCustody';
 
 /**
  * The trigger client: `workflow.trigger.list | add | update | remove`. It names the Action, hands the one workflow Action front door a request the canonical
@@ -200,13 +202,43 @@ export async function listWorkflowTriggerPage(
     }
 }
 
-export async function addWorkflowTrigger(request: z.input<typeof WorkflowTriggerAddRequestV1Schema>, options: CallOptions = {}): Promise<WorkflowTriggerWriteResult> {
+type TriggerWriteRequest = Readonly<{ armingCustody?: 'device' | 'hosted' }>;
+
+/**
+ * The one trigger save: it requests the arm the set's placement supports for a write that leaves its
+ * trigger on.
+ */
+async function writeTrigger<TRequest extends TriggerWriteRequest>(
+    actionId: 'workflow.trigger.add' | 'workflow.trigger.update',
+    input: TRequest,
+    arming: Readonly<{ project: WorkflowProjectTargetV1 | undefined; enabled: boolean }>,
+    options: CallOptions,
+): Promise<WorkflowTriggerWriteResult> {
+    const accountLifetime = options.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : options.accountLifetime;
+    const armingCustody = input.armingCustody ?? (arming.enabled
+        ? await readTriggerArmingCustody(arming.project, accountLifetime?.scope ?? null, options.signal) : undefined);
+    const request: TRequest = armingCustody === undefined ? input : { ...input, armingCustody };
     return callTriggerAction(
-        'workflow.trigger.add',
-        WorkflowTriggerAddRequestV1Schema.parse(request),
+        actionId,
+        request,
         (value) => WorkflowTriggerWriteResultV1Schema.parse(value),
-        options,
+        accountLifetime ? { ...options, accountLifetime } : options,
     );
+}
+
+/** A saved set as the focused Account last read it; an update names only its Automation and what changes. */
+function readSavedTriggerSet(automationId: string, scope: ServerAccountScope | null): WorkflowTriggerSetV1 | undefined {
+    const state = getStorage().getState();
+    if (!scope || !state.profileScope || !sameTriggerAccountScope(state.profileScope, scope)) return undefined;
+    return state.workflowTriggerSetsById[automationId];
+}
+
+export async function addWorkflowTrigger(request: z.input<typeof WorkflowTriggerAddRequestV1Schema>, options: CallOptions = {}): Promise<WorkflowTriggerWriteResult> {
+    const input = WorkflowTriggerAddRequestV1Schema.parse(request);
+    return writeTrigger('workflow.trigger.add', input, {
+        project: 'project' in input ? input.project : undefined,
+        enabled: input.trigger.enabled !== false,
+    }, options);
 }
 
 /** Open retained Session ciphertext on this device only; never publish its plaintext into list state. */
@@ -232,12 +264,13 @@ async function readWorkflowTriggerReview(selection: Readonly<{ automationId: str
 }
 
 export async function updateWorkflowTrigger(request: z.input<typeof WorkflowTriggerUpdateRequestV1Schema>, options: CallOptions = {}): Promise<WorkflowTriggerWriteResult> {
-    return callTriggerAction(
-        'workflow.trigger.update',
-        WorkflowTriggerUpdateRequestV1Schema.parse(request),
-        (value) => WorkflowTriggerWriteResultV1Schema.parse(value),
-        options,
-    );
+    const input = WorkflowTriggerUpdateRequestV1Schema.parse(request);
+    const scope = options.accountLifetime === undefined ? getActiveServerAccountScope() : options.accountLifetime?.scope ?? null;
+    const saved = readSavedTriggerSet(input.automationId, scope);
+    return writeTrigger('workflow.trigger.update', input, {
+        project: input.patch.project ?? saved?.project,
+        enabled: input.patch.enabled ?? saved?.enabled ?? true,
+    }, options);
 }
 
 export function writeAccountTriggerEnabled(set: Pick<WorkflowTriggerSetV1, 'automationId' | 'revision'>,

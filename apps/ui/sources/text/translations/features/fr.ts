@@ -22601,6 +22601,22 @@ const fr: WorkflowTriggersCopy = {
         sourceConsent: ({ title }) => `Autorisez Happier Cloud à lire la requête d’analyse enregistrée pour « ${title} » et à exécuter cette vue selon le calendrier.`,
         cloudReadableLogin: 'Enregistrez pour cette vue des identifiants de base de données que le cloud peut lire, puis réessayez.',
     },
+    custody: {
+        rowTitle: "Accès sans surveillance",
+        armedState: "S’exécute jusqu’à ce que vous le désactiviez ou le modifiiez",
+        ownComputers: "Vos propres ordinateurs",
+        ownComputersDescription: "S’exécute sur un ordinateur de votre choix. Votre clé de récupération n’est pas nécessaire, et Happier ne peut pas le lire.",
+        teamComputer: "L’ordinateur de votre équipe",
+        teamComputerDescription: "L’ordinateur de votre équipe conserve ce dont ce workflow a besoin, pour qu’il s’exécute pendant que vous êtes hors ligne. Happier ne peut pas le lire.",
+        heldByHappier: "Conservé par Happier",
+        heldByHappierDescription: "Happier l’exécute pendant que vos ordinateurs sont hors ligne. Protégé par TLS pendant le transfert. Happier peut lire ce dont il a besoin pour l’exécuter.",
+        heldByThisHome: "Conservé par ce Home",
+        heldByThisHomeDescription: "Ce Home l’exécute pendant que vos ordinateurs sont hors ligne. Protégé par TLS pendant le transfert. Quiconque gère ce Home peut lire ce dont il a besoin pour l’exécuter.",
+        refusals: {
+            rearmRequired: "L’accès sans surveillance de ce workflow n’est plus à jour. Enregistrez de nouveau le déclencheur pour le renouveler.",
+            controllerOnlineRequired: "L’ordinateur qui exécute ce workflow doit être en ligne pour configurer les exécutions sans surveillance. Ouvrez-y Happier, puis enregistrez de nouveau.",
+        },
+    },
     editor: {
         runsOn: 'S\'exécute sur',
         runsOnDescription: 'Tous les déclencheurs de ce workflow s’exécutent ici.',

@@ -22023,6 +22023,22 @@ const de: WorkflowTriggersCopy = {
         sourceConsent: ({ title }) => `Erlaube Happier Cloud, die gespeicherte Analyseabfrage für „${title}“ zu lesen und diese Datenansicht nach Zeitplan auszuführen.`,
         cloudReadableLogin: 'Speichere für diese Datenansicht einen Datenbankzugang, den die Cloud lesen kann, und versuche es erneut.',
     },
+    custody: {
+        rowTitle: "Unbeaufsichtigter Zugriff",
+        armedState: "Läuft, bis du es ausschaltest oder änderst",
+        ownComputers: "Deine eigenen Computer",
+        ownComputersDescription: "Läuft auf einem Computer deiner Wahl. Dein Wiederherstellungsschlüssel wird nicht gebraucht, und Happier kann es nicht lesen.",
+        teamComputer: "Der Computer deines Teams",
+        teamComputerDescription: "Der Computer deines Teams verwahrt, was dieser Workflow braucht, damit er läuft, während du offline bist. Happier kann es nicht lesen.",
+        heldByHappier: "Von Happier verwahrt",
+        heldByHappierDescription: "Happier führt es aus, während deine Computer offline sind. Bei der Übertragung durch TLS geschützt. Happier kann lesen, was zur Ausführung nötig ist.",
+        heldByThisHome: "Von diesem Home verwahrt",
+        heldByThisHomeDescription: "Dieses Home führt es aus, während deine Computer offline sind. Bei der Übertragung durch TLS geschützt. Wer dieses Home betreibt, kann lesen, was zur Ausführung nötig ist.",
+        refusals: {
+            rearmRequired: "Der unbeaufsichtigte Zugriff dieses Workflows ist veraltet. Speichere den Auslöser erneut, um ihn zu erneuern.",
+            controllerOnlineRequired: "Der Computer, der diesen Workflow ausführt, muss online sein, um unbeaufsichtigte Läufe einzurichten. Öffne dort Happier und speichere erneut.",
+        },
+    },
     editor: {
         runsOn: 'Läuft auf',
         runsOnDescription: 'Alle Auslöser dieses Workflows laufen hier.',

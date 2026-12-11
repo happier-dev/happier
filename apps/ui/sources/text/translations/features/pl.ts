@@ -22549,6 +22549,22 @@ const pl: WorkflowTriggersCopy = {
         sourceConsent: ({ title }) => `Zezwól Happier Cloud na odczyt zapisanego zapytania analitycznego dla „${title}” oraz uruchamianie tego widoku zgodnie z harmonogramem.`,
         cloudReadableLogin: 'Zapisz dla tego widoku dane logowania do bazy dostępne w chmurze i spróbuj ponownie.',
     },
+    custody: {
+        rowTitle: "Dostęp bez nadzoru",
+        armedState: "Działa, dopóki go nie wyłączysz lub nie zmienisz",
+        ownComputers: "Twoje komputery",
+        ownComputersDescription: "Działa na wybranym przez Ciebie komputerze. Nie potrzebuje Twojego klucza odzyskiwania, a Happier nie może go odczytać.",
+        teamComputer: "Komputer Twojego zespołu",
+        teamComputerDescription: "Komputer Twojego zespołu przechowuje to, czego potrzebuje ten przepływ pracy, aby działał, gdy jesteś offline. Happier nie może tego odczytać.",
+        heldByHappier: "Przechowywane przez Happier",
+        heldByHappierDescription: "Happier uruchamia go, gdy Twoje komputery są offline. Chronione przez TLS podczas przesyłania. Happier może odczytać to, czego potrzebuje do uruchomienia.",
+        heldByThisHome: "Przechowywane przez ten Home",
+        heldByThisHomeDescription: "Ten Home uruchamia go, gdy Twoje komputery są offline. Chronione przez TLS podczas przesyłania. Osoba prowadząca ten Home może odczytać to, czego potrzebuje do uruchomienia.",
+        refusals: {
+            rearmRequired: "Dostęp bez nadzoru tego przepływu pracy jest nieaktualny. Zapisz wyzwalacz ponownie, aby go odnowić.",
+            controllerOnlineRequired: "Komputer, który uruchamia ten przepływ pracy, musi być online, aby skonfigurować przebiegi bez nadzoru. Otwórz na nim Happier i zapisz ponownie.",
+        },
+    },
     editor: {
         runsOn: 'Działa na',
         runsOnDescription: 'Wszystkie wyzwalacze tego przepływu działają tutaj.',

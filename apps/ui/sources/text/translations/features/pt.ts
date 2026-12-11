@@ -22507,6 +22507,22 @@ const pt: WorkflowTriggersCopy = {
         sourceConsent: ({ title }) => `Permita que a Happier Cloud leia a consulta de análise guardada de «${title}» e execute esta vista conforme o agendamento.`,
         cloudReadableLogin: 'Guarde para esta vista credenciais da base de dados que a nuvem possa ler e tente de novo.',
     },
+    custody: {
+        rowTitle: "Acesso sem supervisão",
+        armedState: "É executado até você desativá-lo ou alterá-lo",
+        ownComputers: "Os seus computadores",
+        ownComputersDescription: "É executado num computador à tua escolha. Não precisa da tua chave de recuperação, e a Happier não consegue lê-lo.",
+        teamComputer: "O computador da sua equipa",
+        teamComputerDescription: "O computador da sua equipa guarda o que este fluxo de trabalho precisa, para que seja executado enquanto está offline. A Happier não consegue lê-lo.",
+        heldByHappier: "Guardado pela Happier",
+        heldByHappierDescription: "A Happier executa-o enquanto os teus computadores estão offline. Protegido por TLS em trânsito. A Happier pode ler o que precisa para o executar.",
+        heldByThisHome: "Guardado por este Home",
+        heldByThisHomeDescription: "Este Home executa-o enquanto os teus computadores estão offline. Protegido por TLS em trânsito. Quem gere este Home pode ler o que precisa para o executar.",
+        refusals: {
+            rearmRequired: "O acesso sem supervisão deste fluxo de trabalho está desatualizado. Guarde o acionador novamente para o renovar.",
+            controllerOnlineRequired: "O computador que executa este fluxo de trabalho tem de estar online para configurar execuções sem supervisão. Abra a Happier nele e guarde novamente.",
+        },
+    },
     editor: {
         runsOn: 'Executa em',
         runsOnDescription: 'Todos os gatilhos deste fluxo executam aqui.',

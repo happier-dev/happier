@@ -22457,6 +22457,22 @@ const ja: WorkflowTriggersCopy = {
         sourceConsent: ({ title }) => `Happier Cloud が「${title}」の保存済み分析クエリを読み取り、スケジュールに従ってこのデータビューを実行することを許可します。`,
         cloudReadableLogin: 'このデータビュー用にクラウドから読み取れるデータベースの認証情報を保存してから、再試行してください。',
     },
+    custody: {
+        rowTitle: "無人実行のアクセス",
+        armedState: "オフにするか変更するまで実行されます",
+        ownComputers: "自分のコンピューター",
+        ownComputersDescription: "選んだコンピューターで実行されます。復旧キーは不要で、Happier は内容を読めません。",
+        teamComputer: "チームのコンピューター",
+        teamComputerDescription: "チームのコンピューターがこのワークフローに必要なものを保持するため、あなたがオフラインでも実行されます。Happier はその内容を読めません。",
+        heldByHappier: "Happier が保持",
+        heldByHappierDescription: "コンピューターがオフラインの間は Happier が実行します。転送中は TLS で保護されます。Happier は実行に必要な内容を読み取れます。",
+        heldByThisHome: "この Home が保持",
+        heldByThisHomeDescription: "コンピューターがオフラインの間はこの Home が実行します。転送中は TLS で保護されます。この Home の運用者は実行に必要な内容を読み取れます。",
+        refusals: {
+            rearmRequired: "このワークフローの無人実行のアクセスが古くなっています。トリガーをもう一度保存して更新してください。",
+            controllerOnlineRequired: "無人実行を設定するには、このワークフローを実行するコンピューターがオンラインである必要があります。そのコンピューターで Happier を開いてから、もう一度保存してください。",
+        },
+    },
     editor: {
         runsOn: '実行マシン',
         runsOnDescription: 'このワークフローのすべてのトリガーがここで実行されます。',

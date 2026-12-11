@@ -22397,6 +22397,22 @@ const zhHans: WorkflowTriggersCopy = {
         sourceConsent: ({ title }) => `允许 Happier Cloud 读取“${title}”的已保存分析查询，并按计划运行此数据视图。`,
         cloudReadableLogin: '为此数据视图保存云端可读取的数据库登录凭据，然后重试。',
     },
+    custody: {
+        rowTitle: "无人值守访问",
+        armedState: "会一直运行，直到你关闭或更改它",
+        ownComputers: "你自己的电脑",
+        ownComputersDescription: "在你选择的电脑上运行。不需要你的恢复密钥，Happier 也无法读取。",
+        teamComputer: "你团队的电脑",
+        teamComputerDescription: "你团队的电脑会保存此工作流所需的内容，以便在你离线时运行。Happier 无法读取这些内容。",
+        heldByHappier: "由 Happier 保管",
+        heldByHappierDescription: "你的电脑离线时由 Happier 运行。传输过程受 TLS 保护。Happier 可以读取运行所需的内容。",
+        heldByThisHome: "由此 Home 保管",
+        heldByThisHomeDescription: "你的电脑离线时由此 Home 运行。传输过程受 TLS 保护。运营此 Home 的人可以读取运行所需的内容。",
+        refusals: {
+            rearmRequired: "此工作流的无人值守访问已过期。请再次保存触发器以更新它。",
+            controllerOnlineRequired: "要设置无人值守运行，运行此工作流的电脑必须在线。请在那台电脑上打开 Happier，然后再次保存。",
+        },
+    },
     editor: {
         runsOn: '运行机器',
         runsOnDescription: '此工作流的所有触发器都在这里运行。',

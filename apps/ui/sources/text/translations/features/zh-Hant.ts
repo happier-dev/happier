@@ -22417,6 +22417,22 @@ const zhHant: WorkflowTriggersCopy = {
         sourceConsent: ({ title }) => `允許 Happier Cloud 讀取「${title}」已儲存的分析查詢，並按排程執行此資料檢視。`,
         cloudReadableLogin: '請為此資料檢視儲存雲端可讀取的資料庫登入憑證，然後重試。',
     },
+    custody: {
+        rowTitle: "無人值守存取",
+        armedState: "會一直執行，直到你關閉或變更它",
+        ownComputers: "你自己的電腦",
+        ownComputersDescription: "在你選擇的電腦上執行。不需要你的復原金鑰，Happier 也無法讀取。",
+        teamComputer: "你團隊的電腦",
+        teamComputerDescription: "你團隊的電腦會保存此工作流程所需的內容，以便在你離線時執行。Happier 無法讀取這些內容。",
+        heldByHappier: "由 Happier 保管",
+        heldByHappierDescription: "你的電腦離線時由 Happier 執行。傳輸過程受 TLS 保護。Happier 可以讀取執行所需的內容。",
+        heldByThisHome: "由此 Home 保管",
+        heldByThisHomeDescription: "你的電腦離線時由此 Home 執行。傳輸過程受 TLS 保護。營運此 Home 的人可以讀取執行所需的內容。",
+        refusals: {
+            rearmRequired: "此工作流程的無人值守存取已過期。請再次儲存觸發條件以更新它。",
+            controllerOnlineRequired: "要設定無人值守執行，執行此工作流程的電腦必須在線。請在那台電腦上開啟 Happier，然後再次儲存。",
+        },
+    },
     editor: {
         runsOn: '執行機器',
         runsOnDescription: '此工作流程的所有觸發器都在這裡執行。',

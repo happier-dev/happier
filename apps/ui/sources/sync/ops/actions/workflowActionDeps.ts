@@ -87,6 +87,7 @@ import { resolveSessionMachineId } from '@/sync/domains/session/external/resolve
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { bindPresentUserActionConfirmation } from './presentUserConfirmation';
 import { randomUUID } from '@/platform/randomUUID';
+import { createUiWorkflowTriggerPrepareArm } from './workflowTriggerArm';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { parseCompatSessionByIdResponse } from '@/sync/engine/sessions/sessionHttpCompat';
 import { createSessionDataKeyHydrationPlan, hydrateSessionDataKeys, readSessionDataKeyCredentialKind } from '@/sync/encryption/sessionDataKeyHydration';
@@ -547,6 +548,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             return action && isPluginProjectedActionExecutable(action) ? [projectedActionToDefinition(action, projection)] : [];
         },
         workflowRequesterCustody,
+        prepareArm: createUiWorkflowTriggerPrepareArm({ account, runStorage }),
         resolveMaterializer: async (target, caller) => {
             const signal = caller.signal ?? account.invocationSignal;
             const readRoleSources = createRoleSourceReaderV1({ accountId: account.accountId,

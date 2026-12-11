@@ -102,15 +102,20 @@ requesting conversion. Automatic recovery does not confirm conversion for you.
 
 ### Unattended encrypted Workflows
 
-The planned unattended feature lets your paired computer run an armed Workflow
-while your phone is offline. Your computer uses the permission and encrypted
-material you provided when you armed the Workflow. It can run without your
-Account recovery key.
+In unreleased 0.3 development, saving an enabled trigger on an end-to-end
+encrypted machine preset arms the Workflow so it can run while you're offline.
+The arm lasts until you turn the Workflow off or change it. Presets without
+end-to-end encryption run without an arm.
+
+When the preset's computer holds the arm, it uses the permission and encrypted
+material you provided when you saved the trigger. It can run without your
+Account recovery key, and Happier can't read that material.
 
 Choose **Held by Happier** if you want Happier Cloud to run the armed Workflow
 while your computers are offline. The material for that Workflow is protected
 by TLS in transit. Happier can read it to run the Workflow, and encrypts the
-stored copy with its server keyring. Happier Cloud asks you to accept its Terms
+stored copy with its server keyring. Self-hosted Homes hold it the same way,
+and the Home's operator can read it. Happier Cloud asks you to accept its Terms
 when you first use this option. Self-hosted servers skip the Terms step.
 
 ### Run a workflow once from a session
