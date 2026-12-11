@@ -196,18 +196,18 @@ const view = {
     securityOrigin: null, lastError: null, openerViewId: null, adapterRefreshStatus: 'idle', adapterRefreshError: null,
 } as unknown as BrowserControlViewState;
 
-function daemonView(captureSource?: Record<string, unknown>) {
+function daemonView(captureSource?: Record<string, unknown>, viewState = view) {
     return {
         browserSessionId: 'browser_session_1',
         viewId: 'view_1',
         sourceId: 'browser-view-key-1',
         target: view.target,
         platform: 'web',
-        adapterKind: 'chromiumSidecar',
+        adapterKind: viewState.adapterKind,
         events: [BrowserEventV1Schema.parse({ kind: 'viewOpened', eventId: 'daemon-opened', occurredAt: 1,
             browserSessionId: view.browserSessionId, viewId: view.viewId, target: view.target,
-            platform: view.platform, adapterKind: view.adapterKind, engineKind: view.engineKind,
-            adapterCapabilities: view.adapterCapabilities, currentUrl: view.currentUrl })],
+            platform: view.platform, adapterKind: viewState.adapterKind, engineKind: viewState.engineKind,
+            adapterCapabilities: viewState.adapterCapabilities, currentUrl: view.currentUrl })],
         ...(captureSource ? { captureSource } : {}),
     };
 }
@@ -1066,13 +1066,16 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         expect(hook.getCurrent()).toMatchObject({ connecting: false, playerState: null, input: null });
     });
 
-    it('opens the exact discovered source and routes viewer input back to it as sideband controls', async () => {
+    it.each(['chromiumSidecar', 'userBrowserExtension'] as const)('opens the exact discovered %s source and routes viewer input to it', async adapterKind => {
+        const viewState = { ...view, adapterKind, adapterCapabilities: buildBrowserAdapterCapabilities({
+            adapterKind, supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'],
+        }) };
         boundary.views = [daemonView({
             v: 1, sourceId: 'browser-view-key-1', sourceKind: 'browser', supportedCodecs: ['image.mjpeg'],
             inputMode: 'shared', sidebands: [], health: { status: 'available' },
-        })];
+        }, viewState)];
         const { useBrowserStreamedSurfaceRuntime } = await import('./useBrowserStreamedSurfaceRuntime');
-        const hook = await renderHook(() => useBrowserStreamedSurfaceRuntime({ view, machineId: 'machine_1', serverId }));
+        const hook = await renderHook(() => useBrowserStreamedSurfaceRuntime({ view: viewState, machineId: 'machine_1', serverId }));
         await flushHookEffects({ cycles: 6, turns: 6 });
         await waitForStreamAdmission();
 

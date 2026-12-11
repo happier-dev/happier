@@ -86,8 +86,13 @@ function isFocusViewCommand(command: BrowserCommandV1): command is BrowserFocusV
     return command.kind === 'focusView';
 }
 
-/** A view the daemon owns (its managed Chromium): it runs on a machine and is shown as a stream. */
+/** These views run on the Machine and publish Browser frames and presence through the daemon. */
 export function isDaemonAuthoritativeBrowserView(view: Pick<BrowserControlViewState, 'adapterKind'> | null | undefined): boolean {
+    return isManagedBrowserView(view) || view?.adapterKind === 'userBrowserExtension';
+}
+
+/** Machine-managed views can select or import into a Happier Browser profile. */
+export function isManagedBrowserView(view: Pick<BrowserControlViewState, 'adapterKind'> | null | undefined): boolean {
     return view?.adapterKind === 'chromiumSidecar' || view?.adapterKind === 'streamedBrowserSurface';
 }
 

@@ -5,6 +5,7 @@ import type {
   BrowserPlatformV1,
   BrowserViewTargetV1,
 } from '@happier-dev/protocol';
+import { BrowserViewOpenedEventV1Schema } from '@happier-dev/protocol/browser/events/v1';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import {
   DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1,
@@ -25,6 +26,7 @@ import type {
   BrowserSidecarCdpPageHandle,
   BrowserSidecarContextCaptureSurface,
 } from '../sidecar/controlAdapter';
+import { createBrowserViewportOwner } from '../sidecar/viewport';
 import {
   redactSidecarContextUrl,
   redactSidecarDiagnosticsHeaders,
@@ -46,6 +48,7 @@ type BoundExtensionView = {
   platform: BrowserPlatformV1;
   handle: BrowserSidecarCdpPageHandle;
   navigationGeneration: number;
+  opened?: ReturnType<typeof BrowserViewOpenedEventV1Schema.parse>;
 };
 
 export type ExtensionBridgeControlAdapter = BrowserDaemonControlAdapter & Readonly<{
@@ -127,6 +130,27 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
 }>): ExtensionBridgeControlAdapter {
   const viewsByKey = new Map<string, BoundExtensionView>();
   const lifecycleListeners = new Set<(event: BrowserDaemonViewLifecycleEvent) => void>();
+  let openingSequence = 0;
+
+  function bindView(view: BoundExtensionView): void {
+    if (view.handle.sessionId) {
+      view.opened = BrowserViewOpenedEventV1Schema.parse({
+        kind: 'viewOpened', eventId: `extension-opened:${++openingSequence}`, occurredAt: Date.now(),
+        browserSessionId: view.browserSessionId, viewId: view.viewId, target: view.target, platform: view.platform,
+        ...(view.target.kind === 'externalUrl' ? { currentUrl: view.target.url } : {}),
+        adapterKind: 'userBrowserExtension', engineKind: 'streamedSurface', adapterCapabilities: {
+          adapterKind: 'userBrowserExtension', supportedTargetKinds: [view.target.kind],
+          supportedRenderEngines: ['streamedSurface'],
+          navigation: { canNavigate: true, canReload: true, canStop: true },
+          diagnosticsFidelityByFamily: {},
+          contextKinds: ['browserPageReference'],
+          inputRouting: 'pmsControlSideband', supportsStreamingDisplay: true,
+        },
+      });
+    }
+    viewsByKey.set(browserViewKey(view), view);
+    emitLifecycle({ browserSessionId: view.browserSessionId, viewId: view.viewId, type: 'bound' });
+  }
 
   function emitLifecycle(event: BrowserDaemonViewLifecycleEvent): void {
     for (const listener of [...lifecycleListeners]) {
@@ -151,6 +175,9 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     const key = browserViewKey(identity);
     const existing = viewsByKey.get(key);
     if (existing && existing.handle.targetId === tabInput.targetId) {
+      if (tabInput.sessionId && existing.handle.sessionId !== tabInput.sessionId) {
+        bindView({ ...existing, handle: { targetId: tabInput.targetId, sessionId: tabInput.sessionId } });
+      }
       return identity;
     }
     // Avoid duplicate bindings for the same targetId under another generated viewId
@@ -160,7 +187,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
       }
     }
     const url = tabInput.url && tabInput.url.trim().length > 0 ? tabInput.url : 'about:blank';
-    viewsByKey.set(key, {
+    bindView({
       browserSessionId: tabInput.browserSessionId,
       viewId,
       target: {
@@ -174,11 +201,6 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
         ...(tabInput.sessionId ? { sessionId: tabInput.sessionId } : {}),
       },
       navigationGeneration: 0,
-    });
-    emitLifecycle({
-      browserSessionId: tabInput.browserSessionId,
-      viewId,
-      type: 'bound',
     });
     return identity;
   }
@@ -339,11 +361,9 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
   }
 
   function listViews(browserSessionId: string, scope?: BrowserCommandScope): readonly BrowserDaemonViewV1[] {
-    const custody = checkExtensionBridgeCustodyAccess({
-      custodianAccountId: input.custodianAccountId,
-      scope,
-    });
-    if (!custody.allowed) return [];
+    if (!hasBoundViewForSession(browserSessionId) || getCommandAccessFailure({
+      browserSessionId, commandId: 'listViews',
+    }, scope)) return [];
 
     const out: BrowserDaemonViewV1[] = [];
     for (const bound of viewsByKey.values()) {
@@ -351,11 +371,11 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
       out.push({
         browserSessionId: bound.browserSessionId,
         viewId: bound.viewId,
-        sourceId: `extension:${bound.handle.targetId}`,
+        sourceId: browserViewKey(bound),
         target: bound.target,
         platform: bound.platform,
         adapterKind: 'userBrowserExtension',
-        events: [],
+        events: bound.opened ? [bound.opened] : [],
       });
     }
     return out;
@@ -394,18 +414,13 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
           handle,
           navigationGeneration: 0,
         };
-        viewsByKey.set(browserViewKey(command), bound);
-        emitLifecycle({
-          browserSessionId: command.browserSessionId,
-          viewId: command.viewId,
-          type: 'bound',
-        });
+        bindView(bound);
         return {
           v: 1,
           commandId: command.commandId,
           status: 'dispatched',
           adapterKind: 'userBrowserExtension',
-          events: [],
+          events: bound.opened ? [bound.opened] : [],
         };
       }
 
@@ -457,6 +472,8 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
           ...bound.handle,
           method: 'Page.bringToFront',
         });
+      } else if (command.kind === 'setViewport') {
+        await viewportOwner.setEmulation(bound, command.emulation, scope);
       } else {
         return browserCommandDispatchFailure({
           commandId: command.commandId,
@@ -502,6 +519,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
       openPage: (cmd) => input.bridge.openPage(cmd),
     },
     resolvePageHandle,
+    resolveViewportOwner: view => ownsView(view) ? viewportOwner : undefined,
     getNavigationState: (view) => {
       const bound = viewsByKey.get(browserViewKey(view));
       if (!bound) return null;
@@ -516,6 +534,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     subscribeCdpEvents: (listener) => input.bridge.subscribeCdpEvents!(listener),
     subscribeViewLifecycle,
   };
+  const viewportOwner = createBrowserViewportOwner(contextCapture);
 
   return {
     adapterKind: 'userBrowserExtension',
@@ -534,6 +553,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
       return undefined;
     },
     dispose() {
+      viewportOwner.dispose();
       unregisterDragInAuthorizer();
       unsubscribeBridgeLifecycle();
       unsubscribeBridgeConnection();

@@ -41,7 +41,7 @@ import { resolveBrowserRecordingStartContext as resolveBrowserRecordingStartCont
 import { createFfmpegBrowserRecordingStreamFrameEncoderFactory } from '@/daemon/recording/ffmpegStreamEncoder';
 import { createBrowserRecordingNativeViewCaptureCommand } from "@/daemon/browser/recording/adapters/nativeViewCommand";
 import { createBrowserRecordingCdpScreencastTransport } from "@/daemon/browser/recording/adapters/cdpScreencastTransport";
-import { createBrowserCdpScreencastProducer, type BrowserCdpScreencastProducer } from "@/daemon/browser/capture/cdpScreencast";
+import { createBrowserCdpScreencastProducer } from "@/daemon/browser/capture/cdpScreencast";
 import { registerBrowserLiveCapture } from "@/daemon/browser/capture/registration";
 import { createDesktopBrowserRecordingNativeViewCaptureTransport, type DesktopBrowserRecordingFrameCaptureInvoke } from "@/daemon/browser/recording/adapters/nativeViewTransport";
 import { createReverseDesktopBrowserRecordingNativeViewCaptureInvoke } from "@/daemon/browser/recording/adapters/reverseCaptureInvoke";
@@ -657,13 +657,22 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
   let disposeBrowserAutomationService: (() => void) | null = null;
   let browserAutomationServiceForCapture: BrowserAutomationDaemonService | null =
     null;
-  let browserLiveCaptureRegistration: ReturnType<
-    typeof registerBrowserLiveCapture
-  > | null = null;
+  const browserCdpScreencastProducer = createBrowserCdpScreencastProducer({
+    contextCapture: compositeContextCapture,
+    resolveInputControl: resolveBrowserInputControl,
+  });
+  const browserLiveCaptureRegistration = params.liveStreamCaptureRegistry
+    ? registerBrowserLiveCapture({
+        registry: params.liveStreamCaptureRegistry,
+        contextCapture: compositeContextCapture,
+        producer: browserCdpScreencastProducer,
+        automation: () => browserAutomationServiceForCapture,
+        resolveInputControl: resolveBrowserInputControl,
+      })
+    : null;
   let browserRecordingRuntime: BrowserRecordingDaemonRuntime | null = null;
   let browserSidecarContextCaptureForRecording: BrowserSidecarContextCaptureSurface | null =
     null;
-  let browserCdpScreencastProducer: BrowserCdpScreencastProducer | null = null;
   let browserRecordingRuntimeHasCdpScreencast = false;
   let browserRecordingCdpScreencastAvailable = false;
   let browserViewDiscoveryPublished = false;
@@ -829,29 +838,6 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           }
           browserSidecarContextCaptureForRecording =
             browserSidecarContextCapture ?? null;
-          if (
-            browserSidecarContextCapture?.subscribeCdpEvents &&
-            !browserCdpScreencastProducer
-          ) {
-            browserCdpScreencastProducer = createBrowserCdpScreencastProducer({
-              contextCapture: browserSidecarContextCapture,
-              resolveInputControl: resolveBrowserInputControl,
-            });
-          }
-          if (
-            params.liveStreamCaptureRegistry &&
-            browserSidecarContextCapture &&
-            browserCdpScreencastProducer &&
-            !browserLiveCaptureRegistration
-          ) {
-            browserLiveCaptureRegistration = registerBrowserLiveCapture({
-              registry: params.liveStreamCaptureRegistry,
-              contextCapture: browserSidecarContextCapture,
-              producer: browserCdpScreencastProducer,
-              automation: () => browserAutomationServiceForCapture,
-              resolveInputControl: resolveBrowserInputControl,
-            });
-          }
         } else if (
           browserSidecarControlAdapterResult &&
           !browserSidecarControlAdapterResult.ok
@@ -1069,7 +1055,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         browserDaemonFeatureGate.isEnabled('browser.recording') &&
         !browserRecordingRuntime
       ) {
-        const cdpScreencastTransport = browserCdpScreencastProducer && browserSidecarContextCaptureForRecording
+        const cdpScreencastTransport = browserSidecarContextCaptureForRecording?.subscribeCdpEvents
           ? createBrowserRecordingCdpScreencastTransport({
               producer: browserCdpScreencastProducer,
               contextCapture: browserSidecarContextCaptureForRecording,
@@ -1304,7 +1290,6 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     await browserDiagnosticsInteractionTransport?.dispose();
     browserDiagnosticsInteractionTransport = null;
     browserLiveCaptureRegistration?.dispose();
-    browserLiveCaptureRegistration = null;
     disposeBrowserAutomationService?.();
     disposeBrowserAutomationService = null;
     browserAutomationServiceForCapture = null;
@@ -1319,13 +1304,12 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     extensionBridgeControlAdapter?.dispose();
     extensionBridgeActionHandler?.dispose();
     contextCaptureTargetOwners.clear();
-    await browserCdpScreencastProducer?.dispose().catch((error: unknown) => {
+    await browserCdpScreencastProducer.dispose().catch((error: unknown) => {
       logger.debug(
         '[DAEMON RUN] Failed to stop browser screencast producer',
         error,
       );
     });
-    browserCdpScreencastProducer = null;
     await browserProfilePasskeys?.dispose();
     browserProfilePasskeys = null;
     await disposeBrowserSidecarControlAdapter?.();

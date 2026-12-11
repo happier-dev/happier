@@ -361,7 +361,7 @@ export default {
           label: 'Extensions and device sizes',
           icon: 'apps',
           title: 'Bring your extensions, and test at real device sizes',
-          text: 'Install extensions from the Store, paste a Chrome Web Store link, or load an unpacked folder from your machine into a saved profile. Use the Happier browser extension to start in a Session tab group or explicitly attach an existing tab, then send a tab, selected element, or console error on demand under your capture policy. You review permissions before an install or update, and switch device sizes in one tap.',
+          text: 'Install extensions from the Store, paste a Chrome Web Store link, or load an unpacked folder from your machine into a saved profile. With the Happier extension paired, open a signed-in tab in Browser for a live view and device-size controls. You can also start in a Session tab group or attach an existing tab to send a tab, selected element, or console error on demand under your capture policy. You review permissions before an install or update.',
           pic: { html: EXT_PANEL, ar: 1.15, w: 640, alt: 'A browser profile with React Developer Tools, axe DevTools and an unpacked extension, its permission review, and the device size menu with Pixel 7, Galaxy S5, Galaxy Tab S4, MacBook Air 13 inch and Full HD.' },
         },
         {

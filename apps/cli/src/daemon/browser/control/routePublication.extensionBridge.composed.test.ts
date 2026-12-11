@@ -5,6 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { BrowserEventBatchV1Schema } from '@happier-dev/protocol/browser/events/v1';
+import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
+import { MachineLiveStreamStartRequestV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
+import type { MachineLiveStreamFrameV1 } from '@happier-dev/protocol';
 
 import { startDaemonControlServer } from '@/daemon/controlServer';
 import { createDaemonSessionMutationCustody } from '@/daemon/connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
@@ -22,6 +26,7 @@ import {
 import type { BrowserSidecarControlAdapterFactory } from '../sidecar/controlAdapter';
 import { createSnapshotMaskingFixture } from '../context/cdp/snapshotMasking.testkit';
 import type { BrowserDaemonControlAdapter } from './types';
+import { createMachineLiveStreamCaptureRegistry } from '../../peer/mediation/stream/captureRegistry';
 
 const environment = vi.hoisted(() => ({ home: '' }));
 vi.mock('@/configuration', async (importOriginal) => {
@@ -622,9 +627,10 @@ describe('daemon live extension bridge wiring (composed)', () => {
     }
   });
 
-  it('delivers extension captures via canonical session.draft.append composer owner with full redaction and wires composite diagnostics on extension-only machines (BR-C1 / BR-C5 / BR-R5)', async () => {
+  it('publishes live frames and viewport for an admitted extension view and delivers a redacted draft capture', async () => {
     const custodianAccountId = 'acct-custodian-diag';
     const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
+    const captureRegistry = createMachineLiveStreamCaptureRegistry();
     const stagedMessages: Array<Record<string, unknown>> = [];
     const appendedDrafts: Array<{ sessionId: string }> = [];
     const fakeMachineClient = {
@@ -696,6 +702,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
         },
         extensionBridge,
         extensionBridgeCustodianAccountId: custodianAccountId,
+        liveStreamCaptureRegistry: captureRegistry,
         processEnv: {},
       },
       runtimeActionRouteProviderTarget: {
@@ -765,7 +772,59 @@ describe('daemon live extension bridge wiring (composed)', () => {
         },
         custodianScope,
       );
-      expect(opened).toMatchObject({ status: 'dispatched', adapterKind: 'userBrowserExtension' });
+      expect(opened).toMatchObject({
+        status: 'dispatched', adapterKind: 'userBrowserExtension',
+        events: [{ kind: 'viewOpened', viewId: 'view-diag-1', adapterKind: 'userBrowserExtension', engineKind: 'streamedSurface' }],
+      });
+      if (opened.status !== 'dispatched') throw new Error('Extension view did not open');
+      const sourceId = browserViewKey({ browserSessionId: 'sess-diag-1', viewId: 'view-diag-1' });
+      const streamFamily = 'browser.streamed';
+      expect(publishedControlRoutes!.listViews('sess-diag-1', custodianScope)).toMatchObject([
+        { viewId: 'view-diag-1', sourceId, events: opened.events,
+          captureSource: { health: { status: 'available' } } },
+      ]);
+      const admitted = publishedControlRoutes!.admitSourceViewing?.({ sourceId, streamFamily }, custodianScope);
+      if (!admitted?.ok) throw new Error('Extension stream was not admitted');
+      expect(publishedControlRoutes!.admitSourceViewing?.({ sourceId, streamFamily }, {
+        authorization: { ...custodianScope.authorization, actorAccountId: 'another-account' },
+      })).toEqual({ ok: false, reasonCode: 'capture_source_denied' });
+      expect(publishedControlRoutes!.admitSourceViewing?.({ sourceId, streamFamily }, {
+        authorization: { ...custodianScope.authorization, sessionId: 'sess-diag-1', userBrowserExtension: 'capture_only' },
+      })).toEqual({ ok: false, reasonCode: 'capture_source_denied' });
+      const streamId = 'signed-in-viewer';
+      const maxFrameBytes = 8192;
+      const startRequest = MachineLiveStreamStartRequestV1Schema.parse({
+        v: 1, streamId, sourceId, streamFamily, sourceMachineId: 'machine-ext-diag',
+        targetMachineId: 'viewer', routeKind: 'loopback_direct', maxFrameBytes,
+      });
+      const frames: MachineLiveStreamFrameV1[] = [];
+      const started = await admitted.source.adapter.start({
+        streamId, streamFamily, startRequest, callerAuthority: 'present_user',
+        sourceMachineId: 'machine-ext-diag', targetMachineId: 'viewer', caps: { maxFrameBytes },
+        nowMs: Date.now, startedAtMs: Date.now(), expiresAtMs: Date.now() + 60_000,
+        applyControl: () => ({ ok: true }), emitReceipt: () => undefined,
+        offerFrame: frame => { frames.push(frame); return { ok: true }; },
+      });
+      if (!started.ok) throw new Error(`Extension stream did not start: ${started.reasonCode}`);
+      try {
+        extensionBridge.handleIncomingBridgeMessage({
+          kind: 'cdp_event', sessionId: 'ext-diag-1', method: 'Page.screencastFrame',
+          params: { sessionId: 7, data: 'YWJj', metadata: { deviceWidth: 800, deviceHeight: 600 } },
+        });
+        await vi.waitFor(() => expect(frames).toContainEqual(expect.objectContaining({ payloadBase64: 'YWJj' })));
+        const viewport = { width: 390, height: 800, deviceScaleFactor: 2 };
+        expect(started.session.applySidebandControl?.({
+          v: 1, kind: 'browser_input', streamId, sourceId, eventId: 'resize-signed-in', controlEpoch: 0,
+          event: { kind: 'viewport', target: 'page', sequence: 1, ...viewport },
+        })).toEqual({ ok: true });
+        await vi.waitFor(() => {
+          expect(frames.filter(frame => frame.payloadKind === 'metadata').map(frame =>
+            BrowserEventBatchV1Schema.parse(JSON.parse(Buffer.from(frame.payloadBase64, 'base64').toString('utf8'))),
+          )).toContainEqual(expect.objectContaining({ viewport }));
+        });
+      } finally {
+        await started.session.stop();
+      }
 
       // Emit a CDP console error event from the extension -> reaches diagnostics store
       extensionBridge.handleIncomingBridgeMessage({

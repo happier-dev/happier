@@ -28,7 +28,7 @@ import type { BrowserLaunchpadOpenTargetOptions } from '@/components/browser/lau
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { applyBrowserControlEvent, refreshBrowserNativeViewCaptureCapabilities } from '@/sync/domains/browser/control/reducer';
 import { browserViewLifecycleEvent } from '@/sync/domains/browser/control/lifecycle';
-import { isDaemonAuthoritativeBrowserView } from '@/sync/domains/browser/control/commands';
+import { isManagedBrowserView } from '@/sync/domains/browser/control/commands';
 import type { BrowserControlCommandDispatchResult, BrowserControlCommandEffect, BrowserControlState, BrowserControlViewState, BrowserViewLifecycleSignal, BrowserViewLifecycleTarget } from '@/sync/domains/browser/control';
 import { registerBrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeControlRegistry';
 import { closeBrowserAnnotationView } from '@/sync/domains/browser/context/annotationDraft';
@@ -570,7 +570,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     const activeProfileId = focusedView ? surfaceState.browserState.sessionsById[focusedView.browserSessionId]?.profileId : undefined;
     const browserProfile = resolveLocalBrowserProfile(profileMetadata && profileMetadata.profileId === activeProfileId
         ? profileMetadata : mergedProductModels?.browserProfile?.profile ?? null);
-    const hasManagedView = isDaemonAuthoritativeBrowserView(focusedView);
+    const hasManagedView = isManagedBrowserView(focusedView);
     const profileManagement = React.useMemo(() => browserOperationScope && browserMachineId ? {
         actions: { executeValue: executeProfileAction, ready: profileActionsReady },
         source: {

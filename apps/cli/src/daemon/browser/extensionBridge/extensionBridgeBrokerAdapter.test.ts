@@ -1,4 +1,5 @@
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createBrowserDaemonControlBroker } from '../control/broker';
@@ -260,7 +261,9 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
 
     const viewsAfterDragIn = broker.listViews('sess-adopt', aliceScope);
     expect(viewsAfterDragIn).toHaveLength(2);
-    expect(viewsAfterDragIn.some((v) => v.sourceId === 'extension:tab-88')).toBe(true);
+    expect(viewsAfterDragIn.find((view) => view.viewId === 'ext-view-tab-88')).toMatchObject({
+      sourceId: browserViewKey({ browserSessionId: 'sess-adopt', viewId: 'ext-view-tab-88' }),
+    });
 
     handler.dispose();
     unregister();

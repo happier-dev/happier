@@ -102,7 +102,7 @@ import type { BrowserViewportEmulationV1 } from '@happier-dev/protocol/browser/i
 import { BrowserViewportPicker, browserViewportChoices, selectedBrowserViewportChoiceId } from './BrowserViewportPicker';
 import { BrowserViewHost } from './BrowserViewHost';
 import { useCheckoutReachability, type CheckoutMachineScope } from '@/components/workspaces/reachability/checkoutReachability';
-import { isDaemonAuthoritativeBrowserView } from '@/sync/domains/browser/control/commands';
+import { isDaemonAuthoritativeBrowserView, isManagedBrowserView } from '@/sync/domains/browser/control/commands';
 import type { BrowserOpenExternalAvailability } from '@/sync/domains/browser/actions/openExternal';
 import type { BrowserStreamedPageRect, BrowserStreamedSurfaceRuntime } from './adapters/BrowserStreamedTarget';
 import { BrowserPluginActionPlacements } from './BrowserPluginActionPlacements';
@@ -640,7 +640,7 @@ export function BrowserShell(props: Readonly<{
     const lentRows = useLentHeaderMenuRows();
     const onFloatView = useSessionViewerFloatFromDock('browser', !inViewer);
     // A managed profile the Machine runs can take imported sign-ins; an embedded or preview page cannot.
-    const importProfileId = activeView && isDaemonAuthoritativeBrowserView(activeView) ? activeSession?.profileId ?? null : null;
+    const importProfileId = isManagedBrowserView(activeView) ? activeSession?.profileId ?? null : null;
     const onImportLogins = props.onImportLogins;
     const importLogins = React.useMemo(() => (onImportLogins && activeView && importProfileId
         ? () => onImportLogins({ browserSessionId: activeView.browserSessionId, viewId: activeView.viewId, profileId: importProfileId,
