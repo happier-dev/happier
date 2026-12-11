@@ -13,6 +13,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { billingRoutes } from "./registerBillingRoutes";
 import { createPolarClient } from "./polarClient";
 import { confirmPendingTeamSeatRequest, reconcileTeamBilling } from "./reconcileTeamBilling";
+import { registerTeamBillingRoutes } from "./registerTeamBillingRoutes";
 import { drainTeamBillingCancellationOutbox } from "./teamBillingCancellation";
 import { countActiveTeamSeats } from "./teamSeats";
 
@@ -514,6 +515,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
                 payload: { v: 1, teamId: team.id },
             });
             expect((await seats(teammate.id)).statusCode).toBe(403);
+            expect(fetchImpl).not.toHaveBeenCalled();
             const initial = await seats(owner.id);
             expect(initial.statusCode).toBe(200);
             expect(initial.json()).toMatchObject({
@@ -539,8 +541,9 @@ describe("Team seats and checkout (SQLite integration)", () => {
                     ...(fromWeb ? { origin: "https://cloud.happier.dev" } : {}),
                 },
             });
+            const callsBeforeForbiddenCheckout = fetchImpl.mock.calls.length;
             expect((await checkout(teammate.id, true)).statusCode).toBe(403);
-            expect(fetchImpl).not.toHaveBeenCalled();
+            expect(fetchImpl).toHaveBeenCalledTimes(callsBeforeForbiddenCheckout);
             await expect(db.accountReferralAttribution.findUnique({ where: { accountId: teammate.id } })).resolves.toBeNull();
             const created = await checkout(owner.id, true);
             expect(created.statusCode).toBe(200);
@@ -594,12 +597,13 @@ describe("Team seats and checkout (SQLite integration)", () => {
         }
     });
 
-    it.each([3, 12])("keeps %i-month Polar subscriptions from granting Team seats", async recurringIntervalCount => {
+    it.each([3, 12])("keeps %i-month Team obligations manageable without granting paid seats", async recurringIntervalCount => {
         const team = await db.team.create({ data: { name: "Team with a non-monthly subscription" } });
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
         const env = {
             POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
+            HAPPIER_FEATURE_PLANS__ENABLED: "true",
             HAPPIER_PLANS__CONFIG: JSON.stringify({
                 v: 1, graceDays: 0, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
                 teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId,
@@ -607,19 +611,48 @@ describe("Team seats and checkout (SQLite integration)", () => {
             }),
         };
         let count = recurringIntervalCount;
-        const polar = createPolarClient({ accessToken: "fixture", baseUrl: "https://api.polar.sh", webhookSecret: null }, async input => {
-            if (new URL(String(input)).pathname === "/v1/orders/") {
+        let scheduled = false;
+        const polar = createPolarClient({ accessToken: "fixture", baseUrl: "https://api.polar.sh", webhookSecret: null }, async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === "/v1/orders/") {
                 return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
+            }
+            if (path === "/v1/checkouts/") return Response.json({ url: "https://buy.polar.sh/duplicate" });
+            if (path === "/v1/subscriptions/team-multi-month" && init?.method === "PATCH") {
+                scheduled = JSON.parse(String(init.body)).cancel_at_period_end === true;
+                return Response.json({});
             }
             return Response.json({
                 items: [{ id: "team-multi-month", product_id: productId, status: "active", units: 1,
                     recurring_interval: "month", recurring_interval_count: count, metadata: { team_id: team.id },
+                    cancel_at_period_end: scheduled,
                     product: { metadata: { happier_kind: "team" } } }],
                 pagination: { max_page: 1, total_count: 1 },
             });
         });
         await reconcileTeamBilling(team.id, { env, polar });
         await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 0 });
+        const app = createAuthenticatedTestApp();
+        registerTeamBillingRoutes(app, { env, polar, canVerifyCheckout: true });
+        const headers = { "x-test-user-id": owner.id };
+        const post = (url: string, payload?: object) => app.inject({ method: "POST", url, headers, payload });
+        const seats = () => post("/v1/teams/billing/seats", { v: 1, teamId: team.id });
+        try {
+            const checkout = await post(`/v1/teams/${team.id}/billing/checkout`);
+            expect.soft(checkout.statusCode, checkout.body).toBe(409);
+            expect.soft(checkout.json()).toEqual({ error: "checkout_unavailable" });
+            expect.soft((await seats()).json()).toMatchObject({
+                paidSeats: 0, checkoutAvailable: false,
+                billingActions: { portalAvailable: true, cancellationAvailable: true },
+            });
+            expect((await post("/v1/teams/billing/cancel", { v: 1, teamId: team.id })).json()).toEqual({ status: "scheduled" });
+            expect((await seats()).json()).toMatchObject({
+                paidSeats: 0, checkoutAvailable: false,
+                billingActions: { portalAvailable: true, cancellationAvailable: false, cancellationScheduled: true },
+            });
+        } finally {
+            await app.close();
+        }
         count = 1;
         await reconcileTeamBilling(team.id, { env, polar });
         await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 1 });

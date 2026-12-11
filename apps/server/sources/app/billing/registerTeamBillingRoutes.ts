@@ -33,7 +33,7 @@ import { isWebPlanReturnUrl, parsePlanReturnUrl } from "@/app/plans/planReturnUr
 import { readAccountReferral } from "./accountReferralAttribution";
 import { preparePolarCustomerFirstMonthDiscount, type PolarCustomerFirstMonthClient } from './customerReferralEligibility';
 import { confirmPendingTeamSeatRequest } from "./reconcileTeamBilling";
-import { enqueueTeamBillingCancellationInTx, processTeamBillingCancellation, readPendingTeamBillingCancellation } from "./teamBillingCancellation";
+import { enqueueTeamBillingCancellationInTx, processTeamBillingCancellation, readLivePolarTeamSubscriptions, readPendingTeamBillingCancellation } from "./teamBillingCancellation";
 import { readSubscriberIntakeInTx, TEAM_SUBSCRIBER_OFFER_ID } from "./subscriberIntake";
 import { countActiveTeamSeats, isTeamOfferConfiguredForCheckout, resolveTeamSubscriptionUnits, scheduleTeamSeatSyncInTx } from "./teamSeats";
 
@@ -193,7 +193,8 @@ export function registerTeamBillingRoutes(
         attachValidation: true,
         schema: {
             body: TeamRefInputV1Schema,
-            response: { 200: TeamSeatsV1Schema, ...TEAM_BILLING_FAILURES },
+            response: { 200: TeamSeatsV1Schema, ...TEAM_BILLING_FAILURES,
+                502: z.strictObject({ error: z.literal("provider_unavailable") }) },
         },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: "invalid_team_input" });
@@ -225,25 +226,45 @@ export function registerTeamBillingRoutes(
                         status: row.status, createdAt: row.createdAt.toISOString(),
                         profile: projectAccountDisplayProfileV1(row.account) }] : []);
             const monthly = billing.offer.seatPrices.find(price => price.interval === "month");
-            return { ok: true, seats: {
-                freeSeats: billing.freeSeats,
-                paidSeats: billing.paidSeats,
-                checkoutAvailable: input.canVerifyCheckout && billing.checkoutAvailable && !cancellationPending,
-                billingActions: {
-                    portalAvailable: qualified.team.paidSeats > 0,
-                    cancellationAvailable: cancellationPending || (billing.active && qualified.team.planCancellationScheduled !== true),
-                    cancellationPending,
-                    cancellationScheduled: billing.active && qualified.team.planCancellationScheduled === true,
+            return {
+                ok: true,
+                active: billing.active,
+                cancellationPending,
+                hadPaidSeats: qualified.team.paidSeats > 0,
+                cancellationScheduled: qualified.team.planCancellationScheduled === true,
+                seats: {
+                    freeSeats: billing.freeSeats,
+                    paidSeats: billing.paidSeats,
+                    checkoutAvailable: input.canVerifyCheckout && billing.checkoutAvailable,
+                    autoApproveSeats: billing.autoApproveSeats,
+                    pendingRequests,
+                    monthlyPrice: monthly ? { amountMinor: monthly.amountMinor, currency: monthly.currency } : null,
+                    activeMemberCount: roles.reduce((count, row) => count + row._count._all, 0),
+                    activeGuestCount: roles.find((row) => row.role === "guest")?._count._all ?? 0,
                 },
-                autoApproveSeats: billing.autoApproveSeats,
-                pendingRequests,
-                monthlyPrice: monthly ? { amountMinor: monthly.amountMinor, currency: monthly.currency } : null,
-                activeMemberCount: roles.reduce((count, row) => count + row._count._all, 0),
-                activeGuestCount: roles.find((row) => row.role === "guest")?._count._all ?? 0,
-            } } as const;
+            } as const;
         });
         if (!result.ok) return reply.code(teamErrorHttpStatusV1(result.error)).send({ error: result.error });
-        return reply.send(result.seats);
+        try {
+            // An inactive seat projection can still have a billable Polar contract.
+            const subscriptions = result.active ? null : await readLivePolarTeamSubscriptions(input.polar, teamId);
+            const hasObligation = subscriptions === null ? result.active : subscriptions.length > 0;
+            const scheduled = subscriptions === null ? result.cancellationScheduled
+                : hasObligation && subscriptions.every(subscription => subscription.cancel_at_period_end === true);
+            return reply.send({
+                ...result.seats,
+                checkoutAvailable: result.seats.checkoutAvailable && !hasObligation && !result.cancellationPending,
+                billingActions: {
+                    portalAvailable: result.hadPaidSeats || hasObligation,
+                    cancellationAvailable: result.cancellationPending || (hasObligation && !scheduled),
+                    cancellationPending: result.cancellationPending,
+                    cancellationScheduled: scheduled,
+                },
+            });
+        } catch (error) {
+            if (error instanceof PolarRequestError) return reply.code(502).send({ error: "provider_unavailable" });
+            throw error;
+        }
     });
     teams.post(TEAM_BILLING_CHECKOUT_PATH, {
         preHandler: app.authenticate,
@@ -285,6 +306,9 @@ export function registerTeamBillingRoutes(
             return reply.code(status).send({ error: admission.error });
         }
         try {
+            if ((await readLivePolarTeamSubscriptions(input.polar, teamId)).length > 0) {
+                return reply.code(409).send({ error: "checkout_unavailable" });
+            }
             const origin = parsePlanReturnUrl(request.headers.origin ?? "");
             const affonsoReferral = origin && isWebPlanReturnUrl(origin) ? await readAccountReferral(request.userId) : null;
             const { productId, units, price } = admission;

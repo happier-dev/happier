@@ -20,6 +20,10 @@ export function isLivePolarTeamSubscription(subscription: PolarUnitSubscription,
         && LIVE_SUBSCRIPTION_STATUSES.has(subscription.status);
 }
 
+export async function readLivePolarTeamSubscriptions(polar: Pick<PolarTeamClient, "listSubscriptionsForTeam">, teamId: string) {
+    return (await polar.listSubscriptionsForTeam(teamId)).filter(subscription => isLivePolarTeamSubscription(subscription, teamId));
+}
+
 export async function readPendingTeamBillingCancellation(
     reader: Pick<Tx, "teamBillingCancellation">, teamId: string,
 ) {
@@ -83,8 +87,7 @@ export async function processTeamBillingCancellation(
     const pending = { id: intent.id, completedAt: null, immediate: current.immediate };
     let providerOutcome: "revoked" | "scheduled" | "no_live_subscription";
     try {
-        const subscriptions = (await polar.listSubscriptionsForTeam(intent.teamId))
-            .filter(subscription => isLivePolarTeamSubscription(subscription, intent.teamId));
+        const subscriptions = await readLivePolarTeamSubscriptions(polar, intent.teamId);
         if (!await db.teamBillingCancellation.findFirst({
             where: pending, select: { id: true },
         })) return "pending";
