@@ -16,7 +16,6 @@ import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHub
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { Session } from '@/sync/domains/state/storageTypes';
 
@@ -100,20 +99,18 @@ function approval(id: string, serverId: string): DecryptedArtifact {
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, isDecrypted: true };
 }
 async function publishApprovals(approvals: readonly DecryptedArtifact[]) {
-    artifactStore.clear();
-    for (const artifact of approvals) {
-        if (!artifact.isDecrypted || !artifact.header || typeof artifact.body !== 'string') {
+    // Each Home publishes its own Artifacts, and a published row carries the Home it came from. The one fixture
+    // store cannot answer for two Homes (a fetch would stamp both rows with the active Home), so publish each
+    // approval as its own Home's inventory would: opened, with that Home as its source.
+    const published = new Set(approvals.map(approval => approval.id));
+    const state = storage.getState();
+    for (const id of Object.keys(state.artifacts)) if (!published.has(id)) state.deleteArtifact(id);
+    state.applyArtifacts(approvals.map(approval => {
+        if (!approval.isDecrypted || !approval.header || typeof approval.body !== 'string') {
             throw new Error('Approval fixture requires an opened text body and header');
         }
-        artifactStore.replaceStoredRow({ id: artifact.id, ownerAccountId: 'reader', access: 'owner', encryptionMode: 'plain',
-            publicAudience: 'none', header: encodePlainArtifactStoredContent(artifact.header),
-            body: encodePlainArtifactStoredContent({ body: artifact.body }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-            headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion,
-            seq: artifact.seq, createdAt: artifact.createdAt, updatedAt: artifact.updatedAt });
-    }
-    // A real inventory owns removal; its batch read supplies the body and matching
-    // HTTP custody needed to retain it across later header-only Sync refreshes.
-    await sync.fetchArtifactsList();
+        return { ...approval, sourceServerId: String(approval.header.serverId) };
+    }));
 }
 function publishScm(serverId: string, branch: string) {
     const snapshot = ScmWorkingSnapshotSchema.parse({
