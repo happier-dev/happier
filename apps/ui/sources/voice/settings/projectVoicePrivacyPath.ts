@@ -17,7 +17,7 @@ import {
 } from '@/voice/settings/pipeline/voicePipelineSteps';
 import type { VoiceSettingsPipelineStep } from '@/voice/settings/projectVoiceSettingsPipeline';
 
-import { projectVoiceProcessingDisclosures, type VoiceProcessingDisclosureProjection } from './projectVoiceProcessingDisclosures';
+import { localizeVoiceDisclosure, projectVoiceProcessingDisclosures, type VoiceProcessingDisclosureProjection } from './projectVoiceProcessingDisclosures';
 
 export type VoicePrivacyStop = Readonly<{ label: string; icon: IconName | null; strong: boolean }>;
 export type VoicePrivacyRowKey = 'audio' | 'dictation' | 'replies' | 'reads' | 'recordings';
@@ -32,12 +32,6 @@ type Facts = NonNullable<VoiceProcessingDisclosureProjection['facts']>;
 type Reach = Readonly<{ stops: readonly VoicePrivacyStop[]; destination: string; disclosure: VoiceProcessingDisclosureProjection | null }>;
 
 const defaultRegistry = createDefaultVoiceProviderRegistry();
-
-function localized(value: string | Readonly<{ key: string; fallback: string }>): string {
-  if (typeof value === 'string') return value;
-  const translated = tLoose(value.key);
-  return translated === value.key ? value.fallback : translated;
-}
 
 function thisDevice(strong: boolean): VoicePrivacyStop {
   return { label: t('settingsVoice.pages.privacy.pathThisDevice'), icon: 'laptop', strong };
@@ -69,7 +63,7 @@ function reachOf(
 function reachNote(reach: Reach): string | null {
   const disclosure = reach.disclosure;
   if (!disclosure?.facts) return null;
-  return disclosure.localProcessing ? t('settingsVoice.pages.privacy.staysLocal') : localized(disclosure.facts.retention);
+  return disclosure.localProcessing ? t('settingsVoice.pages.privacy.staysLocal') : localizeVoiceDisclosure(disclosure.facts.retention);
 }
 
 function withEngines(reach: Reach, names: readonly string[]): string | null {
@@ -85,7 +79,7 @@ function speechEngineName(step: VoiceSettingsPipelineStep): readonly string[] {
 function readsRow(step: VoiceSettingsPipelineStep, disclosure: VoiceProcessingDisclosureProjection | null): VoicePrivacyRow {
   const title = t('settingsVoice.pages.privacy.readsRowTitle');
   if (step.engine.kind === 'service') {
-    return { key: 'reads', title, stops: [{ label: disclosure?.facts ? localized(disclosure.facts.processor) : step.engine.title, icon: 'cloud', strong: true }], note: null };
+    return { key: 'reads', title, stops: [{ label: disclosure?.facts ? localizeVoiceDisclosure(disclosure.facts.processor) : step.engine.title, icon: 'cloud', strong: true }], note: null };
   }
   if (step.engine.kind === 'agent') {
     const where = resolveVoicePipelineWhere(step);
@@ -128,8 +122,8 @@ function conversationReach(input: PrivacyInput) {
   const hear = steps.find((step) => step.roles.includes('hear'));
   const speak = steps.find((step) => step.roles.includes('speak'));
   const think = steps.find((step) => step.roles.includes('think'));
-  const hearReach = hear ? reachOf(hear, disclosureOf(hear, 'stt'), (facts) => localized(facts.audioDestination)) : null;
-  const speakReach = speak && speak !== hear ? reachOf(speak, disclosureOf(speak, 'tts'), (facts) => localized(facts.processor)) : null;
+  const hearReach = hear ? reachOf(hear, disclosureOf(hear, 'stt'), (facts) => localizeVoiceDisclosure(facts.audioDestination)) : null;
+  const speakReach = speak && speak !== hear ? reachOf(speak, disclosureOf(speak, 'tts'), (facts) => localizeVoiceDisclosure(facts.processor)) : null;
   return { registry, voice, disclosures, disclosureOf, serviceTitle, hear, speak, think, hearReach, speakReach };
 }
 
@@ -195,7 +189,7 @@ export function projectVoicePrivacyPath(input: PrivacyInput): VoicePrivacyPath {
     registry,
   }).steps.find((step) => step.roles.includes('hear'));
   if (dictationHear) {
-    const reach = reachOf(dictationHear, disclosureOf(dictationHear, 'stt'), (facts) => localized(facts.audioDestination));
+    const reach = reachOf(dictationHear, disclosureOf(dictationHear, 'stt'), (facts) => localizeVoiceDisclosure(facts.audioDestination));
     if (!hearReach || reach.destination !== hearReach.destination) {
       rows.push({ key: 'dictation', title: t('settingsVoice.intents.dictation.title'), stops: reach.stops, note: withEngines(reach, speechEngineName(dictationHear)) });
     }
@@ -209,7 +203,7 @@ export function projectVoicePrivacyPath(input: PrivacyInput): VoicePrivacyPath {
   });
 
   const details = disclosures.flatMap((entry) => {
-    const text = [entry.disclosure, entry.facts?.details].filter((value) => value != null).map(localized).join('\n\n');
+    const text = [entry.disclosure, entry.facts?.details].filter((value) => value != null).map(localizeVoiceDisclosure).join('\n\n');
     return text ? [{ id: entry.id, title: tLoose(entry.titleKey), text }] : [];
   });
   return { serviceTitle, rows, details };

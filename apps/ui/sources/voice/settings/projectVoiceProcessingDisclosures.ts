@@ -1,4 +1,5 @@
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import { tLoose } from '@/text';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { projectVoiceDictationRuntimeSettings } from '@/voice/dictation/voiceDictationRuntimeSettings';
 import {
@@ -15,6 +16,13 @@ import { resolveSelectedVoiceProviderTitleKey } from '@/voice/registry/providerS
 import type { VoiceProviderSettings } from '@happier-dev/protocol/plugins/contributions/voice';
 
 type LocalizedDisclosure = string | Readonly<{ key: string; fallback: string }>;
+
+/** A declaration's text in the person's language, or its own fallback when this build has no translation. */
+export function localizeVoiceDisclosure(value: LocalizedDisclosure): string {
+  if (typeof value === 'string') return value;
+  const translated = tLoose(value.key);
+  return translated === value.key ? value.fallback : translated;
+}
 
 export type VoiceProcessingDisclosureProjection = Readonly<{
   id: string;

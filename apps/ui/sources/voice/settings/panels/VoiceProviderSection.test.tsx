@@ -503,6 +503,35 @@ describe('VoiceProviderSection', () => {
         await screen.unmount();
     });
 
+    it.each([false, true])('names Happier Voice processing outside end-to-end encryption before switching to it (accepted=%s)', async (accepted) => {
+        const { VoiceProviderSection } = await import('./VoiceProviderSection');
+        const { Modal } = await import('@/modal');
+        const { applyVoiceConversationsMode, resolveVoiceConversationsMode } = await import('@happier-dev/protocol/voice/settings/providerSelection');
+        const { HAPPIER_HOSTED_VOICE_CONTRIBUTION } = await import('@happier-dev/protocol/voice/settings/hostedConversation');
+        const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
+        const registry = createDefaultVoiceProviderRegistry();
+        const voice = applyVoiceConversationsMode(accountFixture.settings.voice, registry, 'local');
+        if (!voice) throw new Error('expected a local Voice selection');
+        // The person reads the disclosure in the shared confirmation; the answer is theirs.
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(accepted);
+        onTestFinished(() => confirm.mockRestore());
+        const setVoice = vi.fn();
+        const screen = await renderScreen(<VoiceProviderSection voice={voice} setVoice={setVoice} happierVoiceSupported={true} platformOs="web" />);
+        await screen.pressByTestIdAsync('settings.voice.mode.hosted');
+        // Either the person is asked, or (the defect) the selection applies straight away.
+        await vi.waitFor(() => expect(confirm.mock.calls.length + setVoice.mock.calls.length).toBeGreaterThan(0));
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(confirm.mock.calls[0]?.[1]).toBe(HAPPIER_HOSTED_VOICE_CONTRIBUTION.declaration.settings.privacyDisclosure);
+        if (accepted) {
+            await vi.waitFor(() => expect(setVoice).toHaveBeenCalledTimes(1));
+            expect(resolveVoiceConversationsMode(setVoice.mock.calls[0]![0], registry)).toBe('hosted');
+        } else {
+            await act(async () => { await Promise.resolve(); });
+            expect(setVoice).not.toHaveBeenCalled();
+        }
+        await screen.unmount();
+    });
+
     it('matches semantic inspection and the settings model for the same unavailable Agent target', async () => {
         const { useVoiceConversationsReadinessModel } = await import('./VoiceProviderSection');
         const { inspectVoiceSettingsSemanticReadiness } = await import('../voiceProviderReadinessInspection');
