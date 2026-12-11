@@ -4,7 +4,7 @@ import { configuration } from '@/configuration';
 import { runTracedExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
 import { PERSONAL_SAVED_SECRET_ACTION_IDS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
-import { projectActionFailureCauseV1, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, readActionFailureCauseV1, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionHttpErrorSchema, isExternalActionSubmittedUnknownHttpResponse,
   parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1,
   type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
@@ -20,6 +20,8 @@ export async function deliverExternalActionRequest(input: Readonly<{
 }>): Promise<ActionExecuteResult> {
   const fail = (errorCode: string, issuerPhase?: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode,
     ...(issuerPhase ? { failureCause: projectActionFailureCauseV1({ code: errorCode }, issuerPhase) } : {}) });
+  const failHttp = (errorCode: string, httpStatus: number): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode,
+    failureCause: readActionFailureCauseV1({ phase: 'dispatch.delivery', errorClass: 'HttpStatusError', errorCode, httpStatus }) });
   input.signal?.throwIfAborted();
   if (!await input.isCurrent()) return fail('target_unavailable', 'dispatch.delivery.currentness');
   const finiteSavedSecret = PERSONAL_SAVED_SECRET_ACTION_IDS_V1.some(actionId => actionId === input.actionId);
@@ -39,12 +41,19 @@ export async function deliverExternalActionRequest(input: Readonly<{
       ? withAbortTimeout(configuration.sessionControlHttpTimeoutMs, deliver, input.signal)
       : deliver(input.signal));
     // A received operation receipt remains true even when observation retired.
-    if (isExternalActionSubmittedUnknownHttpResponse(response.status, response.data)) return fail('outcome_unknown');
+    if (isExternalActionSubmittedUnknownHttpResponse(response.status, response.data)) {
+      return failHttp('outcome_unknown', response.status);
+    }
     if (response.status < 200 || response.status >= 300) {
       const refusal = ExternalActionHttpErrorSchema.safeParse(response.data);
       if (refusal.success && 'requestId' in refusal.data && refusal.data.requestId !== undefined
         && refusal.data.requestId !== input.envelope.requestId) return fail('invalid_action_output');
-      return refusal.success ? projectRelayedHomeAuthorizationFailure(projectExternalActionHttpFailureV1(refusal.data)) : fail('project_transport_unavailable');
+      if (refusal.success) return projectRelayedHomeAuthorizationFailure(projectExternalActionHttpFailureV1(refusal.data));
+      // Gateway/origin timeouts (504/524) occur after submission, so the remote
+      // effect may already be admitted. Preserve the HTTP status in failureCause.
+      const errorCode = response.status === 504 || response.status === 524
+        ? 'outcome_unknown' : 'project_transport_unavailable';
+      return failHttp(errorCode, response.status);
     }
     if (input.envelope.v === 2 && input.material && input.binding) return openExternalActionResponseV2({ envelope: response.data,
       binding: input.binding, request: input.envelope, material: input.material }) ?? fail('invalid_action_output');

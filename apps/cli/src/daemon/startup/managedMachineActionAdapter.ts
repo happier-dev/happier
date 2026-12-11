@@ -464,6 +464,12 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                 const waitForCompletion = params.waitForActionOperationCompletion;
                 const accountId = request.context.externalActionExecutionAuthorization?.binding.accountId ?? request.context.runtimeAccountId;
                 if (!waitForCompletion || !accountId) throw new ManagedMachineControllerError('admission_unavailable');
+                // Admitting the cold acquisition operation lets opted-in Session
+                // callers receive the pending operation receipt without holding
+                // the HTTP invocation open across guest boot and continuation.
+                if (operation?.actionId === 'session.spawn_new') {
+                    operation.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' });
+                }
                 const completed = await waitForCompletion({ accountId, machineId: params.machineId }, accepted.operation.operationId,
                     enrolledSession ? result => { sessionResult = result; } : undefined);
                 const terminal = completed ? readActionOperationTerminalResultV1(completed) : null;

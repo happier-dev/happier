@@ -94,3 +94,39 @@ it('preserves caller cancellation without reporting the delivery deadline', asyn
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
+
+it.each([
+  { status: 524, body: '<html>Cloudflare 524 Origin Timeout</html>', expectedCode: 'outcome_unknown' },
+  { status: 504, body: '<html>504 Gateway Time-out</html>', expectedCode: 'outcome_unknown' },
+  { status: 502, body: '', expectedCode: 'outcome_unknown' },
+  { status: 502, body: 'malformed-response', expectedCode: 'project_transport_unavailable' },
+  { status: 503, body: '', expectedCode: 'project_transport_unavailable' },
+] as const)('preserves httpStatus and typed cause on unrecognized HTTP $status ($expectedCode)', async ({ status, body, expectedCode }) => {
+  const server = createServer((_request, response) => {
+    response.writeHead(status, { 'Content-Type': 'text/html' });
+    response.end(body);
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing test listener');
+  const envelope = { v: 1 as const, requestId: `http-${status}`, input: {} };
+  try {
+    const result = await deliverExternalActionRequest({ actionId: 'session.spawn_new',
+      serverHttpBaseUrl: `http://127.0.0.1:${address.port}`, headers: {}, body: envelope, envelope,
+      isCurrent: async () => true });
+    expect(result).toEqual({
+      ok: false,
+      errorCode: expectedCode,
+      error: expectedCode,
+      failureCause: {
+        phase: 'dispatch.delivery',
+        errorClass: 'HttpStatusError',
+        errorCode: expectedCode,
+        httpStatus: status,
+      },
+    });
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});

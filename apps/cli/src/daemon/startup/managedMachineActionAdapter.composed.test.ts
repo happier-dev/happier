@@ -680,12 +680,14 @@ describe('daemon managed Machine Action factory', () => {
         { nativeSandbox: 'supported', overrideProjectFiles: false, authoredPreset: true },
         { nativeSandbox: 'failed', overrideProjectFiles: false, authoredPreset: true },
         { nativeSandbox: 'remote', overrideProjectFiles: false, authoredPreset: true },
+        { nativeSandbox: 'remote-observe', overrideProjectFiles: false, authoredPreset: true },
         { nativeSandbox: 'cloud-remote', overrideProjectFiles: false, authoredPreset: true },
         { nativeSandbox: 'cloud-sandbox', overrideProjectFiles: false, authoredPreset: false },
     ] as const)(
       'runs a reviewed Session preset through native qualification ($nativeSandbox, override=$overrideProjectFiles, authored=$authoredPreset)', async ({ nativeSandbox, overrideProjectFiles, authoredPreset }) => {
         const cloud = nativeSandbox === 'cloud-remote' || nativeSandbox === 'cloud-sandbox';
-        const remote = nativeSandbox === 'remote' || nativeSandbox === 'cloud-remote';
+        const observeCommit = nativeSandbox === 'remote-observe';
+        const remote = nativeSandbox === 'remote' || nativeSandbox === 'cloud-remote' || observeCommit;
         if (remote) await storeHome('srv_home');
         if (cloud && !remote) {
             const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
@@ -696,7 +698,7 @@ describe('daemon managed Machine Action factory', () => {
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
         const accountCredentials = { token, encryption: null };
         const settings = AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1,
-            approvalWaivedSurfaces: { 'session.spawn_new': ['cli'], 'machines.managed.acquire': ['cli'] } } });
+            approvalWaivedSurfaces: { 'session.spawn_new': ['cli', 'ui'], 'machines.managed.acquire': ['cli', 'ui'] } } });
         setActiveAccountSettingsSnapshot({ source: 'network', settings, rawSettings: {}, settingsVersion: 1,
             loadedAtMs: Date.now(), settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(accountCredentials) });
         const signing = nacl.sign.keyPair();
@@ -731,7 +733,7 @@ describe('daemon managed Machine Action factory', () => {
         const acquireAccepted = new Promise<void>(resolve => { notifyAcquireAccepted = resolve; });
         onTestFinished(() => releaseAcquire());
         if (remote) {
-            releaseAcquire();
+            if (!observeCommit) releaseAcquire();
             vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({
                 features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home' },
                     guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } },
@@ -833,6 +835,10 @@ describe('daemon managed Machine Action factory', () => {
         const guestExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
             resolveServerProfileScopeId: id => id === configuration.activeServerId ? preset.homeId : null,
             sessionSpawnNew: async input => {
+                if (observeCommit) {
+                    notifyAcquireStarted();
+                    await acquireReleased;
+                }
                 guestStarts.push(input);
                 return SessionSpawnNewResultV1Schema.parse({ type: 'success', disposition: 'created', sessionId: 'guest-session',
                     executionTarget: input.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
@@ -844,7 +850,9 @@ describe('daemon managed Machine Action factory', () => {
         const isolationQualifications: boolean[] = [];
         let isolationFailure: unknown;
         let nextIsolationOperationId = 0;
-        const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'account',
+        const operations = createHostActionOperationRuntime({ machineId: 'controller',
+            ...(observeCommit ? { serverId: configuration.activeServerId } : {}),
+            resolveAccountId: async () => 'account',
             generateOperationId: () => `isolation-operation-${nextIsolationOperationId++}` });
         const managed = adapter(true, remote ? (input, context, _machine, tag) => guestExecutor.execute('session.spawn_new', projectSessionSpawnNewActionAuthoringInputV2(input), {
             surface: context.surface, authority: context.authority, actionCaller: context.actionCaller,
@@ -915,6 +923,7 @@ describe('daemon managed Machine Action factory', () => {
         const executor = createActionExecutor({ ...deps, managedMachineAction: managed,
             runActionOperation: operations.runActionOperation });
         const input = SessionSpawnNewInputV2Schema.parse({ creationKey: 'isolation-spawn',
+            ...(observeCommit ? { observeSessionCommit: true as const } : {}),
             executionTarget: { serverId: remote ? preset.homeId : configuration.activeServerId, machineId: 'controller' },
             directory: cloud ? { kind: 'managed' } : { kind: 'path', path: '/tmp' },
             ...(cloud ? { initialInput: { text: 'Start in the saved Cloud environment.' } } : {}),
@@ -946,7 +955,7 @@ describe('daemon managed Machine Action factory', () => {
             ownCredentials: accountCredentials, isCurrent: async () => true, createExecutor: () => executor });
         if (!requester) throw new Error('The receiving host must open its admitted requester custody');
         onTestFinished(() => requester.dispose());
-        const rootContext: ActionExecutorContext = { surface: 'cli', authority: remote ? 'account_automation' : 'present_user', actionCaller: { kind: 'host' },
+        const rootContext: ActionExecutorContext = { surface: observeCommit ? 'ui' : 'cli', authority: remote && !observeCommit ? 'account_automation' : 'present_user', actionCaller: { kind: 'host' },
             actionsSettings: normalizeActionsSettingsV1(settings.actionsSettingsV1), runtimeAccountId: 'account', actionRequestId: 'isolation-spawn',
             serverId: configuration.activeServerId, serverIdentityId: preset.homeId,
             externalActionExecutionAuthorization: requester.authorization, externalActionTarget: authorization.binding.target,
@@ -965,6 +974,28 @@ describe('daemon managed Machine Action factory', () => {
                 .toMatchObject({ kind: 'found', operation: { state: 'running' } });
             launchedWhileAcquiring = [...launched];
             releaseAcquire();
+        }
+        if (observeCommit) {
+            const acceptedReceipt = await Promise.race([
+                pendingResult,
+                new Promise<'still_blocked'>(resolve => setTimeout(() => resolve('still_blocked'), 5_000)),
+            ]);
+            expect(acceptedReceipt, JSON.stringify({ acceptedReceipt, isolationFailure, isolationChildResults }))
+                .toMatchObject({ ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
+                    operation: { serverId: configuration.activeServerId, machineId: 'controller', operationId: 'isolation-operation-0' } } });
+            await acquireStarted;
+            expect(guestStarts).toEqual([]);
+            expect(await operations.handlers.getV2({ operationId: 'isolation-operation-0' }))
+                .toMatchObject({ kind: 'found', operation: { state: 'running' } });
+            releaseAcquire();
+            const settled = await operations.handlers.getV2({ operationId: 'isolation-operation-0', waitForTerminal: true });
+            expect(settled, JSON.stringify({ settled, isolationFailure, guestStarts })).toMatchObject({
+                kind: 'found', operation: { state: 'succeeded', result: { type: 'success',
+                    disposition: 'created', sessionId: 'guest-session', executionTarget: { machineId: 'actual-guest' },
+                    organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } } },
+            });
+            expect(guestStarts).toHaveLength(1);
+            return;
         }
         const result = await pendingResult;
         const isolationChildOperation = accepted

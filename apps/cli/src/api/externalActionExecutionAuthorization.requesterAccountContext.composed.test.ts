@@ -2107,11 +2107,13 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     });
 
   it.each([
-    { status: 502, body: '', expected: 'outcome_unknown' },
-    { status: 502, body: 'malformed-response', expected: 'project_transport_unavailable' },
-    { status: 503, body: '', expected: 'project_transport_unavailable' },
-    { status: 403, body: JSON.stringify({ error: 'invalid_request', code: 'target_unavailable' }), expected: 'target_unavailable' },
-  ])('distinguishes a submitted empty HTTP 502 from transport refusals ($status, $body)', async ({ status, body, expected }) => {
+    { status: 502, body: '', expected: 'outcome_unknown', expectCause: true },
+    { status: 502, body: 'malformed-response', expected: 'project_transport_unavailable', expectCause: true },
+    { status: 503, body: '', expected: 'project_transport_unavailable', expectCause: true },
+    { status: 504, body: '<html>504 Gateway Time-out</html>', expected: 'outcome_unknown', expectCause: true },
+    { status: 524, body: '<html>Cloudflare 524 Origin Timeout</html>', expected: 'outcome_unknown', expectCause: true },
+    { status: 403, body: JSON.stringify({ error: 'invalid_request', code: 'target_unavailable' }), expected: 'target_unavailable', expectCause: false },
+  ])('distinguishes a submitted empty HTTP 502 from transport refusals ($status, $body)', async ({ status, body, expected, expectCause }) => {
     const events: string[] = [];
     const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: 'agents.models.list',
       ownHttpResponse: { status, body } });
@@ -2120,7 +2122,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' },
       credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' },
       serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId,
-    })).toEqual({ ok: false, errorCode: expected, error: expected });
+    })).toEqual({
+      ok: false, errorCode: expected, error: expected,
+      ...(expectCause ? { failureCause: { phase: 'dispatch.delivery', errorClass: 'HttpStatusError', errorCode: expected, httpStatus: status } } : {}),
+    });
     expect(ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived()).envelope).toMatchObject({
       requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' }, input: ownMachineInput,
     });
