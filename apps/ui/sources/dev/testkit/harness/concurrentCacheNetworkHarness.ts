@@ -184,6 +184,11 @@ export async function createConcurrentCacheNetworkHarness(suite: string) {
             await vi.waitFor(() => expect(storage.getState().profile.id).toBe(homeA.accountId));
             await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
             await (await import('@/sync/runtime/getSyncSingleton')).getSyncSingleton().refreshMachines();
+            // The focused Home dials its socket after the held sign-in resolves, and its held
+            // authenticated observation starts cold: warm it once so a consumer borrows it.
+            const { apiSocket } = await import('@/sync/api/session/apiSocket');
+            await vi.waitFor(() => expect(apiSocket.getAccountEncryptionObservationBinding(credentials)).not.toBeNull());
+            await apiSocket.getAccountEncryptionObservationBinding(credentials)!.read();
         },
         async ready(home = homeB) {
             await vi.waitFor(() => expect(storage.getState().concurrentSessionListCacheByServerId[home.id]?.listObservation?.phase).toBe('ready'));
