@@ -161,6 +161,20 @@ async function enterText(label: string, value: string) {
 }
 
 describe('Social native surfaces', () => {
+  it('lets a new Account open connection settings when post history is unavailable', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const opened: unknown[] = [];
+    const page = await mountNative(surface, {
+      executeAction: ({ action }) => {
+        if (action === 'connectedServices.accounts.list') return { accounts: [] };
+        throw new PluginError({ code: 'machine_unavailable' });
+      },
+      openSurface: request => { opened.push(request); },
+    });
+    await page.press(await page.getByRole('button', { name: 'Open Settings → Social' }));
+    expect(opened).toHaveLength(1);
+  });
+
   it('retries the failed Social read without restarting the successful one', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     let accountReads = 0;

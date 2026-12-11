@@ -154,7 +154,7 @@ const actions = {
             const extensionsRead = value.includeExtensions && services.availability('targetedContributions').status === 'available'
                 ? readAuditExtensions(site, snapshot.crawl.crawlId, context, sourceErrors) : [];
             const [searchFindings, extensions, pageKeywords] = await Promise.all([search, extensionsRead,
-                site.keywordAttachments?.length ? auditKeywordTargets(site.id, snapshot.pages, context) : []]);
+                auditKeywordTargets(site, snapshot.pages, context)]);
             return { ...audit, findings: [...audit.findings, ...pageKeywords, ...(searchFindings ?? [])], extensions,
                 sourceErrors: [...searchErrors, ...sourceErrors] };
             });

@@ -131,12 +131,13 @@ export async function removeKeywords({ listId }: ReturnType<typeof removeKeyword
 
 const normalizePhrase = (phrase: string) => phrase.trim().replace(/\s+/gu, ' ')
     .replace(/[\u2018\u2019]/gu, "'").replace(/[\u201C\u201D]/gu, '"').toLowerCase();
-export async function auditKeywordTargets(siteId: string, pages: readonly Page[], context: PluginInvocationContext) {
-    const result = await listKeywords({ siteId }, context);
+export async function auditKeywordTargets(site: Site, pages: readonly Page[], context: KeywordReadContext) {
+    if (!site.keywordAttachments?.length) return [];
+    const lists = await readAttachedKeywordLists(site, context);
     const byUrl = new Map(pages.map(page => [page.url, page]));
     const targets = new Map<string, { keyword: string; priority: number }>();
-    for (const list of result.items) for (const term of list.terms) {
-        if (!('targetUrl' in term) || typeof term.targetUrl !== 'string') continue;
+    for (const list of lists) for (const term of list.terms) {
+        if (term.targetUrl === null) continue;
         const previous = targets.get(term.targetUrl);
         if (!previous || term.priority > previous.priority || term.priority === previous.priority && term.keyword < previous.keyword) {
             targets.set(term.targetUrl, term);

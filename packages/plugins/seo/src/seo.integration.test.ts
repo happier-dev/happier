@@ -423,6 +423,9 @@ it('roundtrips retained SEO history through Cloud and reconciles the daily trigg
             cloudGscSecret: { resourceId: 'consented-secret', revision: 1 } },
     });
     await action('gsc/local-report', { siteId: site.id });
+    await action(SEO_ACTION_IDS.keywordsSave, { name: 'Site terms', siteId: site.id,
+        terms: [{ id: 'term', keyword: 'discoverable documentation', priority: 1, source: 'manual' }],
+        targets: [{ termId: 'term', targetUrl: '/' }] });
     await sqlite.db.execute(`INSERT INTO search_daily VALUES (?,'gsc','https://move.example','2026-12-05',4,10,0.4,2,125)`, [site.id]);
     await sqlite.db.execute(`INSERT INTO search_daily VALUES (?,'gsc','https://move.example','2026-12-04',2,5,0.4,3,124)`, [site.id]);
     await sqlite.db.execute(`INSERT INTO search_daily VALUES (?,'gsc','https://move.example','2026-12-03',1,3,0.33,4,123)`, [site.id]);
@@ -447,6 +450,13 @@ it('roundtrips retained SEO history through Cloud and reconciles the daily trigg
     await expect(host.invokeAction('gsc/report', { siteId: site.id },
         { surface: 'ui', requesterAccount: { accountId: 'requester' } }))
         .resolves.toMatchObject({ daily: expect.arrayContaining([expect.objectContaining({ date: '2026-12-05', impressions: 10 })]) });
+    const portable = { surface: 'ui' as const, requesterAccount: { accountId: 'requester' } };
+    await expect(host.invokeAction(SEO_ACTION_IDS.keywordsList, { siteId: site.id }, portable))
+        .resolves.toMatchObject({ items: [{ terms: [{ keyword: 'discoverable documentation', targetUrl: 'https://move.example/' }] }] });
+    await expect(host.invokeAction(SEO_ACTION_IDS.audit, { siteId: site.id }, portable)).resolves.toMatchObject({
+        crawl: { state: 'succeeded' },
+        findings: expect.arrayContaining([expect.objectContaining({ code: 'target_keyword_missing', urls: ['https://move.example/'] })]),
+    });
     expect(triggers.size).toBe(1);
     await sqlite.db.execute('DELETE FROM search_daily WHERE site_id=?', [site.id]);
     cloudHistoryPageReads = 0;

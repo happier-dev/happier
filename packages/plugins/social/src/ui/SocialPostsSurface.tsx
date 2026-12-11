@@ -279,9 +279,11 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const telemetryFor = useCallback((post: Readonly<{ parts: readonly Readonly<{ text: string }>[] }>) =>
     socialTelemetrySource(post.parts, sites), [sites]);
 
-  if (!historyRead || !accountsRead || handoff === 'preparing') return <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;
-  if (historyRead.status === 'rejected' || accountsRead.status === 'rejected') {
+  if (accountsRead?.status === 'rejected' || (accounts.length > 0 && historyRead?.status === 'rejected')) {
     return <ErrorState title={t('plugins.social.readFailed', 'Social posts could not be loaded')} onRetry={retryFailedReads} />;
+  }
+  if (!accountsRead || (accounts.length > 0 && (!historyRead || handoff === 'preparing'))) {
+    return <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;
   }
   const result = publish.execution.status === 'success' ? publish.execution.result : null;
   const unconfirmed = result && typeof result === 'object' && 'status' in result && result.status === 'outcome_unknown';
@@ -313,7 +315,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     cloudSites={cloudSites}
     cloudCredentials={cloudCredentials}
     {...(plugins ? { plugins } : {})}
-    {...(handoff ? { initialCompose: true, initialComposeMedia: handoff.attached, ...(handoff.text ? { initialComposeText: handoff.text } : {}) } : {})}
+    {...(handoff && handoff !== 'preparing' ? { initialCompose: true, initialComposeMedia: handoff.attached, ...(handoff.text ? { initialComposeText: handoff.text } : {}) } : {})}
     composer={{
       submit: submitDraft,
       requestCloudCredentials: () => setCloudCredentialsRequested(true),

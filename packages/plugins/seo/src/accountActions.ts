@@ -7,7 +7,7 @@ import type { Finding } from './checks.js';
 import { readCloudAuditSnapshot } from './crawlRepository.js';
 import { gscAuditInput, reportPlacedSearch, gscReportInput } from './gsc.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN } from './gscContract.js';
-import { keywordLists, listKeywords, listKeywordsInput } from './keywords.js';
+import { auditKeywordTargets, keywordLists, listKeywords, listKeywordsInput } from './keywords.js';
 import { SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { moveSite, moveSiteInput, readSitePlacement } from './siteMove.js';
 import { listSites, listSitesInput, readHistoryPlacement, readSite, removeSite, siteInput, sites, type Site } from './sites.js';
@@ -61,8 +61,12 @@ const actions = {
                 const snapshot = await readCloudAuditSnapshot(service, site.id, signal, value.crawlId);
                 if (!snapshot) return { crawl: null, findings: [], extensions: [], sourceErrors: [] };
                 const sourceErrors: AuditSourceError[] = [];
-                const extensions = value.includeExtensions ? await readAuditExtensions(site, snapshot.crawl.crawlId, context, sourceErrors) : [];
-                return { ...auditCrawl(snapshot, site.checkPolicy), extensions, sourceErrors };
+                const [extensions, pageKeywords] = await Promise.all([
+                    value.includeExtensions ? readAuditExtensions(site, snapshot.crawl.crawlId, context, sourceErrors) : [],
+                    auditKeywordTargets(site, snapshot.pages, context),
+                ]);
+                const audit = auditCrawl(snapshot, site.checkPolicy);
+                return { ...audit, findings: [...audit.findings, ...pageKeywords], extensions, sourceErrors };
             }
             if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
             return services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: ids.auditLocal }, value, {
