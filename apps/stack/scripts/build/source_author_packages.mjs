@@ -150,12 +150,13 @@ export async function emitSourceAuthorPackages({ repoDir, sourceRepoDir, project
         }
         console.error(`[source-author] phase=javascript package=${bundle.packageName} elapsedMs=${Math.round(performance.now()-compilerStarted)}`);
         javascriptEmissions++;
+        const resolveFromPackageJsonPath = authorDependencies.resolveFromPackageJsonPath(bundle);
         owner.bundleWorkspacePackageWithRuntimeDependencies({...bundle,destDir,
           // Resolve external author dependencies from the runtime's captured
           // installation. Source package node_modules may point at the retained
           // install outside this source-runtime root, which the physical author
           // bundle must never capture directly.
-          resolveFromPackageJsonPath: authorDependencies.resolveFromPackageJsonPath(bundle),
+          resolveFromPackageJsonPath,
           dereferenceRootDir: authorDependencies.dereferenceRootDir,distDir:outputDir});
         removeOwnedDirectorySync(join(destDir, 'src'));
         // The author materializer owns declaration work. Retain its production
@@ -182,15 +183,15 @@ export async function emitSourceAuthorPackages({ repoDir, sourceRepoDir, project
             .filter(path=>path.startsWith(sourceDir+sep));
           if (ownTargets.length) ownPaths[specifier] = ownTargets.map(path => '../../src/'+relative(sourceDir,path).split(sep).join('/'));
         }
-        // Ambient declaration inputs must travel with the capture as well;
-        // later author operations cannot reopen the moving checkout's @types.
+        // The captured project's type roots link into the same installation
+        // that supplies the author package's external dependencies.
         for (const name of ts.getAutomaticTypeDirectiveNames(parsed.options, ts.sys)) {
           const resolved = ts.resolveTypeReferenceDirective(name, projectPath, parsed.options, ts.sys)
             .resolvedTypeReferenceDirective;
           if (!resolved?.packageId) continue;
           owner.bundleInstalledPackageWithRuntimeDependencies({packageName:resolved.packageId.name,
-            resolveFromPackageJsonPath:join(sourceRepoDir,relative(repoDir,bundle.srcDir),'package.json'),
-            destNodeModulesDir:join(declarationSource,'node_modules'),dereferenceRootDir:sourceRepoDir});
+            resolveFromPackageJsonPath,destNodeModulesDir:join(declarationSource,'node_modules'),
+            dereferenceRootDir:authorDependencies.dereferenceRootDir});
         }
         const compilerOptions = {...config.compilerOptions,rootDir:'../../src',outDir:'..',
           declaration:true,declarationMap:false,emitDeclarationOnly:true,noEmit:false,noCheck:true,

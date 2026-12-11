@@ -127,7 +127,17 @@ test('source author runtime emits the 18-package closure without native declarat
   // root holds another one that does not satisfy the SDK's declared range.
   await cp(join(installation, 'node_modules/author-external'), join(installation, 'packages/plugin-sdk/node_modules/author-external'), { recursive: true });
   await writeFile(join(installation, 'node_modules/author-external/package.json'), JSON.stringify({ name: 'author-external', version: '0.9.0', main: './index.js' }));
-  const revisionResult = await emitSourceAuthorPackages({ repoDir, sourceRepoDir: repoDir, projectDir, runtimeDir: revisionRuntime,
+  // The revision's captured workspace links its own installation. The moving
+  // checkout no longer has this ambient package, as with @types/graceful-fs.
+  const movingCheckout = fixture.path('moving-checkout');
+  await mkdir(movingCheckout);
+  const ambientPackage = join(installation, 'node_modules/@types/author-ambient');
+  const ambientDeclaration = 'declare const revisionAmbient: "captured revision";\n';
+  await mkdir(ambientPackage, { recursive: true });
+  await writeFile(join(ambientPackage, 'package.json'), JSON.stringify({ name: '@types/author-ambient', version: '1.0.0', types: 'index.d.ts' }));
+  await writeFile(join(ambientPackage, 'index.d.ts'), ambientDeclaration);
+  await symlink(join(installation, 'node_modules/@types'), join(repoDir, 'node_modules/@types'), 'junction');
+  const revisionResult = await emitSourceAuthorPackages({ repoDir, sourceRepoDir: movingCheckout, projectDir, runtimeDir: revisionRuntime,
     workspacePackages: await readWorkspacePackages(repoDir), build, sourceInputDigests: {},
     readSourceInput: path => readFile(path), env: process.env,
     authorDependencies: { resolveFromPackageJsonPath: bundle => join(installation, relative(repoDir, bundle.srcDir), 'package.json'),
@@ -136,6 +146,8 @@ test('source author runtime emits the 18-package closure without native declarat
   assert.ok(revisionResult.runtimeImports.every(item => item.resolveFrom.startsWith(installation)));
   assert.equal(await readFile(join(revisionRuntime, 'authoring/node_modules/@happier-dev/plugin-sdk/node_modules/author-external/index.js'), 'utf8'),
     'export const external = "captured-external";\n');
+  assert.equal(await readFile(join(revisionRuntime, 'authoring/node_modules/@happier-dev/plugin-sdk/dist/.happier-source/node_modules/@types/author-ambient/index.d.ts'), 'utf8'),
+    ambientDeclaration);
   assert.match(await readFile(join(sdk, 'dist/.happier-source/src/index.ts'), 'utf8'), /author-16/);
   assert.ok((await readdir(join(sdk, 'dist/.happier-source'))).includes('tsconfig.json'),
     'the existing author materializer can produce declarations later from captured inputs');
@@ -223,7 +235,11 @@ test('source author runtime emits the real plugin-sdk to agents closure for the 
 
   await emitSourceAuthorPackages({ repoDir: repositoryRoot, sourceRepoDir: repositoryRoot, projectDir, runtimeDir,
     workspacePackages, build, sourceInputDigests: {},
-    readSourceInput: path => readFile(path), env: process.env });
+    readSourceInput: path => readFile(path), env: process.env,
+    authorDependencies: {
+      resolveFromPackageJsonPath: bundle => join(bundle.srcDir, 'package.json'),
+      dereferenceRootDir: repositoryRoot, toolRootDir: repositoryRoot,
+    } });
 
   const resolverOutput = await runCapture(process.execPath, [
     '--conditions=happier-source', '--import', join(repositoryRoot, 'packages/cli-common/registerSourceRuntime.mjs'),
