@@ -53,4 +53,33 @@ describe("W86-UI-SURFACES-P4 design cost contracts", () => {
         expect(rows.length).toBeGreaterThanOrEqual(7);
         expect(stylesOf.mock.calls.length).toBeLessThanOrEqual(2);
     });
+
+    it("REGRESSION #521: placeDesignBlock keeps last binding parity for duplicate shared parameter tokens", () => {
+        const tree = importDesignHtml(
+            `<section style="--param-shared:#112233;color:var(--param-shared)">Reusable card</section>`,
+        );
+        const block = {
+            id: "card",
+            title: "Card",
+            revision: 1,
+            parameters: [
+                { kind: "color" as const, key: "first", label: "First", token: "--param-shared", defaultValue: "#112233" },
+                { kind: "color" as const, key: "second", label: "Second", token: "--param-shared", defaultValue: "#112233" },
+            ],
+            layerTree: tree,
+        };
+        let seq = 0;
+        const placed = placeDesignBlock(block, "design-library", () => `n${++seq}`);
+        const root = placed.layerTree.nodes[placed.layerTree.roots[0]!]!;
+        expect(root.kind).toBe("element");
+        if (root.kind !== "element") return;
+        expect(root.styles["--param-second-n1"]).toBe("#112233");
+        expect(root.styles["--param-first-n1"]).toBeUndefined();
+        expect(root.styles.color).toBe("var(--param-second-n1)");
+        expect(Object.hasOwn(root.styles, root.styles.color!.slice(4, -1))).toBe(true);
+        expect(placed.parameters.map(({ key, token }) => ({ key, token }))).toEqual([
+            { key: "first-n1", token: "--param-first-n1" },
+            { key: "second-n1", token: "--param-second-n1" },
+        ]);
+    });
 });

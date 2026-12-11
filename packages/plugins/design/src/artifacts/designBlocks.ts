@@ -98,18 +98,20 @@ export function placeDesignBlock(block: DesignBlockV1, systemId: string, allocat
     const rootId = tree.roots[0]!;
     const keys = new Map(block.parameters?.map(field => [field.key, designPlacementScopedKey(field.key, rootId)]));
     const cssKeys = new Map<string, string>();
-    const cssKeyList: Array<readonly [from: string, fromVar: string, toVar: string]> = [];
     const unboundTokensToCheck = new Set<string>();
     for (const field of block.parameters ?? []) {
         if (field.kind === 'color' || field.kind === 'enum' || field.kind === 'range') {
             const from = field.token ?? `--param-${field.key}`;
             const to = `--param-${keys.get(field.key)!}`;
             cssKeys.set(from, to);
-            cssKeyList.push([from, `var(${from})`, `var(${to})`]);
             if (field.kind !== 'color' && field.token === undefined) {
                 unboundTokensToCheck.add(from);
             }
         }
+    }
+    const cssKeyList: Array<readonly [from: string, fromVar: string, toVar: string]> = [];
+    for (const [from, to] of cssKeys) {
+        cssKeyList.push([from, `var(${from})`, `var(${to})`]);
     }
     const boundTokens = new Set<string>();
     for (const nodeId in tree.nodes) {
