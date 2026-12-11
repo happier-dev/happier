@@ -194,6 +194,126 @@ describe('preset collection and history through Actions', () => {
         await waitForHomeGovernance(() => expect(count.getCurrent()).toBe(2));
         expect(harness.requestsFor('/v1/machines/presets/list')).toHaveLength(4);
     });
+    it('shares one bodyless resource read for preset revision notices and each preset push', async () => {
+        const serverId = await addPresetHome({ name: 'History', serverUrl: 'https://history.example',
+            serverIdentityId: 'srv_history', accountId: 'owner', currentAccount: true });
+        harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'revisions', presets: [
+            { id: 'preset', homeId: 'srv_history', revision: 7, setupRevision: 2 },
+        ] } });
+        const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const { retainMachinePresets } = await import('@/sync/engine/machines/machinePresetsResource');
+        const scope = await renderHook(() => useServerCredentialAccountScopeBinding(serverId));
+        await waitForHomeGovernance(() => expect(scope.getCurrent().binding?.isCurrent()).toBe(true));
+        const binding = scope.getCurrent().binding!;
+        const first = retainMachinePresets(binding, 'srv_history', undefined, { projection: 'revisions' });
+        const second = retainMachinePresets(binding, 'srv_history', undefined, { projection: 'revisions' });
+        onTestFinished(() => { first(); second(); });
+        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/presets/list')).toHaveLength(1));
+        expect(harness.requestsFor('/v1/machines/presets/list')[0]?.input).toMatchObject({ projection: 'revisions' });
+        await flushHookEffects();
+        await act(async () => publishHomeAccountChange(serverId, [MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1],
+            { feedPageConsumed: true, changeKinds: ['account'] }));
+        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/presets/list')).toHaveLength(2));
+        expect(harness.requestsFor('/v1/machines/presets/list')[1]?.input).toMatchObject({ projection: 'revisions' });
+        expect(harness.requestsFor('/v1/machines/presets/recipient-census')).toHaveLength(0);
+        expect(harness.requestsFor('/v1/machines/setup/resolve')).toHaveLength(0);
+    });
+    it('reads preset revision notices without requesting a private content carrier', async () => {
+        const serverId = await addPresetHome({ name: 'History', serverUrl: 'https://history.example',
+            serverIdentityId: 'srv_history', accountId: 'owner', currentAccount: true });
+        const headers = [{ id: 'preset', homeId: 'srv_history', revision: 7, setupRevision: 2 }];
+        harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'revisions', presets: headers } });
+        const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, 'srv_history');
+        const result = await client.read('machines.presets.list', { homeId: 'srv_history', projection: 'revisions' });
+        expect(result).toEqual({ kind: 'succeeded', value: { kind: 'revisions', presets: headers } });
+        const requests = harness.requestsFor('/v1/machines/presets/list');
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.input).toMatchObject({ projection: 'revisions' });
+        expect(harness.requestsFor('/v1/machines/presets/recipient-census')).toHaveLength(0);
+    });
+    it('derives preset revision notices from setup counters while retaining an unavailable attachment', async () => {
+        const serverId = await addPresetHome({ name: 'History', serverUrl: 'https://history.example',
+            serverIdentityId: 'srv_history', accountId: 'owner', currentAccount: true });
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const attachedPresets = [{ kind: 'accountPreset' as const, presetId: 'preset', presetRevision: 3, setupRevision: 2 }];
+        const machine = createMachineFixture({ id: 'machine', daemonState: { setup: {
+            version: 1, desiredRevision: 1, status: 'satisfied', recipes: [], attachedPresets,
+        } } });
+        storage.setState({ profileScope: { serverId, accountId: 'owner' } });
+        storage.getState().applyMachines([machine], true, { sourceServerId: serverId, sourceAccountId: 'owner' });
+        let header = { id: 'preset', homeId: 'srv_history', revision: 7, setupRevision: 2 };
+        harness.answer(serverId, '/v1/machines/presets/list', { select: () => ({ body: { kind: 'revisions', presets: [header] } }) });
+        const { useMachineSetup } = await import('@/components/machines/setup/useMachineSetup');
+        const hook = await renderHook(() => useMachineSetup({ serverId, machineId: machine.id,
+            active: true, online: true, canCheck: false }));
+        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/presets/list')).toHaveLength(1));
+        await flushHookEffects();
+        expect(hook.getCurrent().presetUpdates).toEqual([]);
+        const unchanged = hook.getCurrent().presetUpdates;
+        const push = async () => {
+            await act(async () => publishHomeAccountChange(serverId, [MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1],
+                { feedPageConsumed: true, changeKinds: ['account'] }));
+            await flushHookEffects();
+        };
+        // A metadata-only Save changes the row revision without changing the setup notice.
+        header = { ...header, revision: 8 };
+        await push();
+        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/presets/list')).toHaveLength(2));
+        expect(hook.getCurrent().presetUpdates).toBe(unchanged);
+        header = { ...header, revision: 9, setupRevision: 3 };
+        await push();
+        await waitForHomeGovernance(() => expect(hook.getCurrent().presetUpdates).toEqual([
+            { kind: 'changed', presetId: 'preset', presetRevision: 9, setupRevision: 3 },
+        ]));
+        harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'revisions', presets: [] } });
+        await push();
+        await waitForHomeGovernance(() => expect(hook.getCurrent().presetUpdates).toEqual([
+            { kind: 'unavailable', presetId: 'preset', reason: 'preset_not_found' },
+        ]));
+        expect(hook.getCurrent().observation?.attachedPresets).toEqual(attachedPresets);
+        expect(harness.requestsFor('/v1/machines/setup/resolve')).toHaveLength(0);
+        expect(harness.requestsFor('/v1/machines/presets/recipient-census')).toHaveLength(0);
+        expect(harness.requestsFor('/v1/machines/presets/list').every(request =>
+            typeof request.input === 'object' && request.input !== null && 'projection' in request.input
+                && request.input.projection === 'revisions')).toBe(true);
+    });
+    it('keeps full preset copies while preset revision notices refresh, then shares a mixed-demand full read', async () => {
+        const serverId = await addPresetHome({ name: 'History', serverUrl: 'https://history.example',
+            serverIdentityId: 'srv_history', accountId: 'owner', currentAccount: true });
+        const original = createPlainManagedMachinePresetFixture({ ...preset, setupRevision: 1 });
+        harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [original] } });
+        const full = await renderHook(() => useMachinePresets([serverId]));
+        await waitForHomeGovernance(() => expect(full.getCurrent().presetsByServerId[serverId]).toEqual([original.opened]));
+        const copies = full.getCurrent().presetsByServerId[serverId];
+        await full.unmount();
+        const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const { retainMachinePresets, readMachinePresetsSnapshot, readMachinePresetRevisionsSnapshot } =
+            await import('@/sync/engine/machines/machinePresetsResource');
+        const scope = await renderHook(() => useServerCredentialAccountScopeBinding(serverId));
+        await waitForHomeGovernance(() => expect(scope.getCurrent().binding?.isCurrent()).toBe(true));
+        const release = retainMachinePresets(scope.getCurrent().binding!, 'srv_history', undefined, { projection: 'revisions' });
+        onTestFinished(release);
+        harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'revisions', presets: [
+            { id: preset.id, homeId: 'srv_history', revision: 4, setupRevision: 2 },
+        ] } });
+        await act(async () => publishHomeAccountChange(serverId, [MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1],
+            { feedPageConsumed: true, changeKinds: ['account'] }));
+        await waitForHomeGovernance(() => expect(readMachinePresetRevisionsSnapshot(serverId, 'srv_history').value?.preset?.setupRevision).toBe(2));
+        expect(readMachinePresetsSnapshot(serverId, 'srv_history').value).toBe(copies);
+        expect(harness.requestsFor('/v1/machines/presets/list')).toHaveLength(2);
+        expect(harness.requestsFor('/v1/machines/presets/list')[1]?.input).toMatchObject({ projection: 'revisions' });
+        const edited = createPlainManagedMachinePresetFixture({ ...preset, revision: 4, setupRevision: 2 });
+        harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [edited] } });
+        const reopened = await renderHook(() => useMachinePresets([serverId]));
+        await waitForHomeGovernance(() => expect(reopened.getCurrent().presetsByServerId[serverId]).toEqual([edited.opened]));
+        expect(harness.requestsFor('/v1/machines/presets/list')).toHaveLength(3);
+        expect(harness.requestsFor('/v1/machines/presets/list')[2]?.input).not.toHaveProperty('projection');
+        await act(async () => publishHomeAccountChange(serverId, [MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1],
+            { feedPageConsumed: true, changeKinds: ['account'] }));
+        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/presets/list')).toHaveLength(4));
+        expect(harness.requestsFor('/v1/machines/presets/list')[3]?.input).not.toHaveProperty('projection');
+        expect(readMachinePresetRevisionsSnapshot(serverId, 'srv_history').value?.preset?.setupRevision).toBe(2);
+    });
     it('publishes a changed preset copy and its setup revision together once', async () => {
         const homeId = 'srv_history';
         const serverId = await addPresetHome({ name: 'History', serverUrl: 'https://history.example',
