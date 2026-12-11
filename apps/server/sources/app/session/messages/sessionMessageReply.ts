@@ -1191,16 +1191,19 @@ export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Reado
     if (!terminal && lateAcceptedLocalId !== undefined) return;
     const anchors = parseStoredSessionTurnTranscriptAnchors(turn.transcriptAnchorsJson);
     const anchoredInputs = anchors?.userMessageSeqs ?? [];
-    // The accepted foreground input can be committed before a terminal turn
-    // with no transcript anchors. Its indexed turn and start witness still
-    // identify the exact reply to settle.
+    // The accepted Turn and start witness identify an unanchored starter.
+    // A provider-accepted steer can be committed after the final answer and
+    // uses the incumbent Turn's accepted ID without starting a Turn itself.
     const inputs = terminal || anchoredInputs.length > 0 ? await tx.sessionMessage.findMany({
         where: { sessionId: turn.sessionId, messageRole: 'user', targetExecutionRunId: null,
             sidechainId: null, replyDisposition: { not: null },
             ...(lateAcceptedLocalId === undefined ? {} : { localId: lateAcceptedLocalId }),
             OR: [
                 ...(anchoredInputs.length > 0 ? [{ seq: { in: [...anchoredInputs] } }] : []),
-                ...(terminal ? [{ acceptedTurnId: turn.turnId, turnStartWitnessId: turn.turnId }] : []),
+                ...(terminal ? [{ acceptedTurnId: turn.turnId, OR: [
+                    { turnStartWitnessId: turn.turnId },
+                    { acceptedTurnKind: 'steer', turnStartWitnessId: null },
+                ] }] : []),
             ] },
         select: { localId: true },
     }) : [];

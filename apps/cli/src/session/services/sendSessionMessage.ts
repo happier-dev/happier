@@ -778,6 +778,19 @@ type CliAssistantTurnTranscript = Readonly<{
     resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
 }>;
 
+async function readOriginalReplyAnswer(params: CliAssistantTurnTranscript, messageId: string): Promise<AssistantTurnOutcome> {
+    const { token, sessionId, sidechainId, ctx, signal, resolveAuthorizationHeaders } = params;
+    const page = await fetchEncryptedTranscriptMessagesPage({
+        token, sessionId, signal, resolveAuthorizationHeaders, messageId, limit: 1,
+        ...(sidechainId !== undefined ? { scope: 'sidechain', sidechainId } : {}),
+    });
+    const message = page.messages.find(row => row.id === messageId);
+    const decoded = message && decodeTranscriptBody(decryptTranscriptRowContent({ content: message.content, ctx }));
+    return decoded?.semanticRole === 'assistant' && decoded.text
+        ? { kind: 'completed', finalAssistantText: decoded.text, finalAssistantMessageId: messageId }
+        : { kind: 'missing' };
+}
+
 function assistantTurnTranscript(params: CliAssistantTurnTranscript): AssistantTurnTranscriptReader {
     const { token, sessionId, sidechainId, ctx, signal, resolveAuthorizationHeaders } = params;
     return {
@@ -977,11 +990,11 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
         // While an obligated reply is still unsettled, neither Session turns nor
         // transcript rows can satisfy this wait; wait for reply progress instead.
         const awaitingUnsettledReply = Boolean(params.reply) && !replyOutcome && !originalHasNoReply && !publishedDiscussionAnswer;
-        const outcome = awaitingUnsettledReply ? { kind: 'missing' } as const : await readAssistantTurnOutcomeAfterCurrentUserTurn({ ...params,
-          ...(acceptedTurnId ? { acceptedTurnId } : {}),
-          ...(replyOutcome && 'result' in replyOutcome
-            && replyOutcome.result.sessionId === params.sessionId
-            ? { resultMessageId: replyOutcome.result.messageId } : {}) }).catch(error => {
+        const replyMessageId = replyOutcome && 'result' in replyOutcome && replyOutcome.result.sessionId === params.sessionId
+          ? replyOutcome.result.messageId : undefined;
+        const outcome = awaitingUnsettledReply ? { kind: 'missing' } as const : await (replyMessageId
+          ? readOriginalReplyAnswer(params, replyMessageId)
+          : readAssistantTurnOutcomeAfterCurrentUserTurn({ ...params, ...(acceptedTurnId ? { acceptedTurnId } : {}) })).catch(error => {
           // Failed custody is definitive even when its optional diagnostic is unavailable.
           if (replyOutcome?.kind === 'failed') return { kind: 'missing' } as const;
           throw error;

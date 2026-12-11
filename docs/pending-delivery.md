@@ -353,7 +353,10 @@ the exact incumbent Turn recorded in its committed receipt. Its final text can
 precede the steer row in the transcript. The read uses the incumbent's
 published assistant anchor when present and leaves the Turn and start count intact.
 Only the input that started the Turn carries its start witness. A committed steer
-carries the incumbent Turn's accepted ID and result.
+carries the incumbent Turn's accepted ID and result. For a waiting Send, Home
+settles the steer’s Reply when the incumbent finishes or when the steer is
+committed after completion. The waiter reads the committed message named by
+that Reply, including when it precedes the steer in transcript order.
 
 When a person Sends with `reply: none` after Stop, an issued Resume whose
 acknowledgement times out leaves the Action's accepted Pending receipt intact.

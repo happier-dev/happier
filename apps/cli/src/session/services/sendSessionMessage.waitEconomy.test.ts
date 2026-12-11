@@ -33,7 +33,10 @@ afterEach(() => {
 });
 
 describe('waitForSessionInputResult wait economy', () => {
-  it('reuses one socket across delivery and reply completion, ignores unrelated update-session/activity wakes, and skips unused turns reads while replyOutcome is unsettled', async () => {
+  it.each([
+    { scenario: 'ordinary input', inputSeq: 1 },
+    { scenario: 'steer committed after the incumbent answer', inputSeq: 3 },
+  ])('reuses one socket and resolves the exact reply for $scenario', async ({ inputSeq }) => {
     const { waitForSessionInputResult } = await import('./sendSessionMessage');
     const sessionId = 'c333333333333333333333333';
     const localId = 'reply-wait-economy-1';
@@ -88,7 +91,7 @@ describe('waitForSessionInputResult wait economy', () => {
             message: {
               id: 'msg-user-1',
               localId,
-              seq: 1,
+              seq: inputSeq,
               createdAt: 1000,
               updatedAt: 1000,
               content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'hello' } } },
@@ -126,11 +129,13 @@ describe('waitForSessionInputResult wait economy', () => {
       }
       if (path === `/v1/sessions/${sessionId}/messages`) {
         counts.messages++;
+        const includesAnswer = parsed.searchParams.get('messageId') === 'msg-assistant-2'
+          || (!parsed.searchParams.has('messageId') && Number(parsed.searchParams.get('afterSeq')) < 2);
         return {
           status: 200,
           data: {
             hasMore: false,
-            messages: replyOutcome
+            messages: replyOutcome && includesAnswer
               ? [{
                   id: 'msg-assistant-2',
                   localId: 'asst-2',
@@ -204,5 +209,6 @@ describe('waitForSessionInputResult wait economy', () => {
     });
     expect(sockets.length).toBe(1);
     expect(counts.turns).toBeLessThanOrEqual(1);
+    expect(counts.messages).toBe(1);
   });
 });

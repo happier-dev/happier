@@ -147,16 +147,19 @@ describe('original Session input reply custody', () => {
             encryptionMode: 'plain', metadata: '{}', seq: 4 } });
         const turnId = 'incumbent-turn';
         const content = { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'Steer this turn' } } };
-        await db.sessionTurn.create({ data: { sessionId: session.id, turnId, status: 'completed',
+        const turn = await db.sessionTurn.create({ data: { sessionId: session.id, turnId, status: 'completed',
             startedAt: 10n, terminalAt: 20n, updatedAt: 20n,
             transcriptAnchorsJson: JSON.stringify({ startUserMessageSeq: 1, endSeqInclusive: 2, finalAssistantMessageSeq: 2 }) } });
         const answer = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 2, messageRole: 'agent',
             content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'ohmypi',
                 data: { type: 'text', text: 'Steer applied' } } } } } });
+        const awaitingReply = { replyDisposition: 'observing', replyProgress: { v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: turnId } };
         await db.sessionMessage.create({ data: { sessionId: session.id, seq: 3, localId: 'steer-input', messageRole: 'user',
-            content, acceptedTurnId: turnId, acceptedTurnKind: 'steer' } });
+            content, acceptedTurnId: turnId, acceptedTurnKind: 'steer', ...awaitingReply } });
         await db.sessionMessage.create({ data: { sessionId: session.id, seq: 4, localId: 'follow-up-input', messageRole: 'user',
-            content, acceptedTurnId: turnId, acceptedTurnKind: 'followUp' } });
+            content, acceptedTurnId: turnId, acceptedTurnKind: 'followUp', ...awaitingReply } });
+        await inTx(tx => projectSessionInputRepliesFromTurnInTx(tx, turn, 'steer-input'));
+        await inTx(tx => projectSessionInputRepliesFromTurnInTx(tx, turn, 'follow-up-input'));
 
         await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
             const headers = { 'x-test-user-id': account.id };
@@ -194,6 +197,17 @@ describe('original Session input reply custody', () => {
             expect(followUp.statusCode).toBe(200);
             expect(followUp.json().message).not.toHaveProperty('turn');
             expect((await read('steer-input', foreign.id)).statusCode).toBe(404);
+
+            const readReply = (localId: string) => app.inject({ method: 'GET', headers,
+                url: `/v2/sessions/${session.id}/messages/by-local-id/${localId}/reply` });
+            const steerReply = await readReply('steer-input');
+            expect(steerReply.statusCode).toBe(200);
+            expect(steerReply.json()).toMatchObject({ status: 'available', progress: { acceptedTurnId: turnId,
+                outcome: { kind: 'answer', result: { sessionId: session.id, messageId: answer.id } } } });
+            const followUpReply = await readReply('follow-up-input');
+            expect(followUpReply.statusCode).toBe(200);
+            expect(followUpReply.json()).toMatchObject({ status: 'available', progress: { disposition: 'observing' } });
+            expect(followUpReply.json().progress).not.toHaveProperty('outcome');
         });
     });
 

@@ -118,8 +118,6 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
   /** Host-owned correspondence takes precedence over transcript adjacency. */
   turn?: SessionTurnV1;
   precedingTurnEndSeq?: number;
-  /** Immutable original reply custody may select an explicit committed publication. */
-  resultMessageId?: string;
   sidechainId?: string;
 }>): Promise<Readonly<{
   failure: AssistantTurnFailure | null;
@@ -178,11 +176,10 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
       if (row.seq <= currentUserSeq && row.seq !== finalAssistantSeq) {
         continue;
       }
-      if (params.resultMessageId && row.id !== params.resultMessageId) continue;
       const endSeq = readCommittedTurnText ? undefined : params.turn?.transcriptAnchors?.endSeqInclusive;
       if (typeof endSeq === 'number' && row.seq > endSeq) break;
       const decrypted = await params.transcript.openContent(row.content);
-      if (!params.sidechainId && !params.resultMessageId && isSessionSidechainTranscriptRow(decrypted, row.sidechainId)) continue;
+      if (!params.sidechainId && isSessionSidechainTranscriptRow(decrypted, row.sidechainId)) continue;
       const meta = asRecord(asRecord(decrypted)?.meta);
       // Retained terminal projections can predate their complete anchors.
       // Only the host's exact native turn tag can fill that correspondence;
@@ -191,12 +188,12 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
       // The exact input's terminal proof closes this scan. A later input
       // starts another turn and must not become a fallback result for this
       // input when a legacy transcript lacks an explicit turn anchor.
-      if (!params.resultMessageId && !params.turn && (isSessionAgentThreadTextUserMessage(decrypted) || isSessionContextOnlyHostInput(decrypted))) {
+      if (!params.turn && (isSessionAgentThreadTextUserMessage(decrypted) || isSessionContextOnlyHostInput(decrypted))) {
         const usage = currentUsage();
         return { failure: null, sawCompletion, finalAssistantText,
           ...(finalAssistantMessageId ? { finalAssistantMessageId } : {}), ...(usage ? { usage } : {}) };
       }
-      const failure = params.turn || params.resultMessageId ? null : readAssistantTurnFailure(decrypted);
+      const failure = params.turn ? null : readAssistantTurnFailure(decrypted);
       if (failure) {
         const usage = currentUsage();
         return {
@@ -212,11 +209,11 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
       const segment = asRecord(meta?.happierStreamSegmentV1);
       const committedTurnText = readCommittedTurnText && (meta?.runtimeEventKind === 'transcript-message-committed'
         || segment?.segmentKind === 'assistant' && segment.segmentState === 'complete');
-      if (decoded?.semanticRole === 'assistant' && (params.resultMessageId || decoded.sidechainId === undefined) && decoded.text
+      if (decoded?.semanticRole === 'assistant' && decoded.sidechainId === undefined && decoded.text
         && (!params.turn || row.seq === finalAssistantSeq || committedTurnText)) {
         finalAssistantText = decoded.text;
         finalAssistantMessageId = row.id || undefined;
-        if (params.turn || params.resultMessageId) sawCompletion = true;
+        if (params.turn) sawCompletion = true;
       }
       if (params.turn) continue;
       if (isAssistantTurnCompletionProof(decrypted)) {
@@ -260,7 +257,6 @@ export async function readAssistantTurnOutcomeAfterCurrentUserTurn(params: Reado
   materializedSeq: number;
   signal?: AbortSignal;
   materializedContent?: SessionStoredMessageContent;
-  resultMessageId?: string;
   sidechainId?: string;
   /** Original input custody, never supplied by transcript content. */
   acceptedTurnId?: string;
@@ -269,7 +265,7 @@ export async function readAssistantTurnOutcomeAfterCurrentUserTurn(params: Reado
   readTurns?: () => Promise<Readonly<{ turns: readonly SessionTurnV1[] }> | null>;
 }>): Promise<AssistantTurnOutcome> {
   const projection: Readonly<{ turns: readonly SessionTurnV1[] }> | null = params.hostTurn ? { turns: [params.hostTurn] }
-    : params.resultMessageId ? null : await params.readTurns?.() ?? null;
+    : await params.readTurns?.() ?? null;
   const input = params.materializedContent
     ? asRecord(await params.transcript.openContent(params.materializedContent)) : null;
   const inputAuthority = readSessionInputAuthority(input?.meta, 'stored');
@@ -288,11 +284,10 @@ export async function readAssistantTurnOutcomeAfterCurrentUserTurn(params: Reado
       || candidate.transcriptAnchors?.startUserMessageSeq === params.materializedSeq || matchesWorkflowInput(candidate));
   // A queued input can be materialized before the current provider turn ends.
   // Neither that turn's text nor the next input's transcript position owns it.
-  if (!params.resultMessageId && (
-    params.acceptedTurnId && !turn
+  if (params.acceptedTurnId && !turn
     || !projection && (workflowInput || isSessionContextOnlyHostInput(input))
     || projection && (!turn || turn.status === 'in_progress' || turn.status === 'waiting')
-  )) return { kind: 'missing' };
+  ) return { kind: 'missing' };
   const precedingTurnEndSeq = turn && projection ? projection.turns.reduce((latest, candidate) => {
     const end = candidate.transcriptAnchors?.endSeqInclusive;
     const currentEnd = turn.transcriptAnchors?.endSeqInclusive;
