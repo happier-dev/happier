@@ -40,6 +40,8 @@ const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/
 const { addWorkflowTrigger, updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
 const { TriggerPresetCustodyRow } = await import('@/components/workflows/triggers/TriggerArmCustodyRow');
 const { t } = await import('@/text');
+const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
+const { resolveWorkflowProblemPresentation } = await import('@/components/workflows/presentation/workflowProblemPresentation');
 
 const accountId = 'arm-owner';
 const homeId = 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z';
@@ -191,6 +193,24 @@ describe('saving an unattended trigger held by Happier', () => {
             expect(home.writes.slice(1).map(write => write.method)).toEqual(['PUT']);
             const updated = home.writes[1]!.input;
             expect(readHostedArm(updated).grant).toMatchObject({ automationId: added.set.automationId, templateVersion: 2 });
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('carries the arm refusal to the person unchanged when the preset can no longer be armed', async () => {
+        // The preset was archived after the set chose it: custody is still hosted, but its arm can't be built.
+        const home = await createArmingHome('archived-e2ee');
+        try {
+            const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
+            const refused = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }) }, project, trigger: schedule }).then(() => null, (error: unknown) => error);
+            expect(refused).toBeInstanceOf(WorkflowActionError);
+            expect((refused as InstanceType<typeof WorkflowActionError>).rawCode).toBe('automation_rearm_required');
+            expect(resolveWorkflowProblemPresentation(refused)).toMatchObject({ code: 'automation_rearm_required',
+                message: t('workflows.triggers.custody.refusals.rearmRequired') });
+            expect(home.writes).toEqual([]);
         } finally {
             home.encryption.retireAccountMaterial();
         }

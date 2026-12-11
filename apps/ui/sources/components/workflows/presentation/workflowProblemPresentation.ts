@@ -134,6 +134,8 @@ const WORKFLOW_PROBLEM_SHAPES = {
     storage_unavailable: { titleKey: 'workflows.readState.storageTitle', repair: 'retry', accessibilitySemantics: 'alert' },
     placement_requires_session_machine: { repair: 'none', accessibilitySemantics: 'alert' },
     source_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
+    automation_rearm_required: { repair: 'retry', accessibilitySemantics: 'alert' },
+    automation_controller_online_required: { repair: 'retry', accessibilitySemantics: 'alert' },
     legacy_conversion_unsupported: { repair: 'none', accessibilitySemantics: 'alert' },
     native_goal_owner: { repair: 'none', accessibilitySemantics: 'alert' },
     session_already_started: { repair: 'none', accessibilitySemantics: 'alert' },

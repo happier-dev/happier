@@ -47,6 +47,21 @@ describe('workflowProblemPresentation', () => {
         });
     });
 
+    // An unattended trigger save carries Home's arm refusal unchanged through the trigger Action's envelope
+    // (HOME-CARRIER 12:05): each says its own next step, keeps the code in Technical details, and saving again
+    // rebuilds the arm from current facts.
+    it.each([
+        ['automation_rearm_required', 'workflows.triggers.custody.refusals.rearmRequired'],
+        ['automation_controller_online_required', 'workflows.triggers.custody.refusals.controllerOnlineRequired'],
+    ] as const)('presents the %s arm save refusal with its own next step', (errorCode, messageKey) => {
+        const error = new WorkflowActionError({ message: errorCode, rawCode: errorCode });
+        const presentation = resolveWorkflowProblemPresentation(error);
+        expect(presentation).toMatchObject({ code: errorCode, message: messageKey, repair: 'retry' });
+        expect(presentation.technicalDetails).toEqual(expect.arrayContaining([
+            expect.objectContaining({ key: 'code', value: errorCode }),
+        ]));
+    });
+
     it.each([
         ['workspace_unavailable', 'workflows.problem.workspaceUnavailable'],
         ['ACP_CATALOG_UNAVAILABLE', 'settings.acpCatalogUnavailable'],

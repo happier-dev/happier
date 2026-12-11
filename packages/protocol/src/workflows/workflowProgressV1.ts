@@ -1032,6 +1032,8 @@ const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'continuation_unavailable',
   'review_reviewer_retry_unavailable',
   'workflow_workspace_restore_unavailable', 'workflow_workspace_restore_failed',
+  // Home's arm refusals on an unattended trigger save: renew the arm, or bring its controller online.
+  'automation_rearm_required', 'automation_controller_online_required',
   'ineligible_state', 'custody_pending', 'requester_custody_unavailable', 'recipient_key_unavailable',
   'source_unavailable',
   'github_webhook_home_unreachable',
@@ -1098,6 +1100,8 @@ const workflowProblemCopy = {
     key: 'workflows.problem.eventDeclarationNotCurrent',
     text: 'The plugin declaration for this Event has changed. Update Happier and the plugin on the watcher Machine, then choose the Event again.',
   },
+  armRenewalRequired: { key: 'workflows.triggers.custody.refusals.rearmRequired', text: "This workflow’s unattended access is out of date. Save the trigger again to renew it." },
+  armControllerOnlineRequired: { key: 'workflows.triggers.custody.refusals.controllerOnlineRequired', text: "The computer that runs this workflow must be online to set up unattended runs. Open Happier on it, then save again." },
 } as const;
 
 export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
@@ -1155,6 +1159,8 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   bot_paused: workflowProblemCopy.botPaused,
   pull_request_link_required: workflowProblemCopy.needsRepair,
   present_user_required: workflowProblemCopy.presentUserRequired,
+  automation_rearm_required: workflowProblemCopy.armRenewalRequired,
+  automation_controller_online_required: workflowProblemCopy.armControllerOnlineRequired,
 } as const satisfies Record<WorkflowOperationErrorCodeV1, { key: string; text: string }>;
 
 export function readWorkflowOperationProblemCopyV1(code: WorkflowOperationErrorCodeV1, details?: unknown) {
