@@ -62,7 +62,7 @@ import type {
 import { getProjectSourceSharingAudience } from './projectSourcesController';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { formatProjectSourceAddress, formatProjectSourceLocation } from './projectSourceAddress';
-import { presentProjectSourceAddressRefusal } from './resolveProjectSourceAddress';
+import { presentProjectSourceAddressRefusalText } from './resolveProjectSourceAddress';
 import {
   readSourceTeamId,
 } from './ProjectSourcesRail';
@@ -311,7 +311,7 @@ function describeAddressResolution(
       text: formatProjectSourceAddress(resolution.selector),
     };
   return state.addressSaveDisabledReason
-    ? { tone: 'error', text: presentProjectSourceAddressRefusal(resolution, state.addressSaveDisabledReason, machineName) }
+    ? { tone: 'error', text: presentProjectSourceAddressRefusalText(resolution, state.addressSaveDisabledReason, machineName) }
     : null;
 }
 

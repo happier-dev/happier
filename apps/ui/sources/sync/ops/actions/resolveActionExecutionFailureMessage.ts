@@ -15,7 +15,7 @@ import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/a
 import { MachineElevationFailureV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MachineReachabilityNativeFailureDetailsV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { readDeploymentInstallationReplacementRefusalV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { FeatureDecisionSchema } from '@happier-dev/protocol/features/decision';
 import { readTeamCreationPolicyRefusalV1 } from '@happier-dev/protocol/teams';
@@ -137,7 +137,8 @@ export type FailurePresentationOptions = Readonly<{ safeToRetry?: boolean; notAp
 
 /** The Machine itself did not answer: its daemon is offline or its socket is gone. */
 export function isMachineUnreachableFailureCode(code: unknown): boolean {
-    return code === 'machine_unavailable' || code === 'machine_offline' || code === 'machine_socket_unavailable';
+    return code === 'machine_unavailable' || code === 'machine_offline' || code === 'machine_socket_unavailable'
+        || code === MACHINE_RPC_UNREACHABLE_ERROR_CODE;
 }
 
 /** A refused read needs its prerequisite resolved, rather than another identical attempt. */

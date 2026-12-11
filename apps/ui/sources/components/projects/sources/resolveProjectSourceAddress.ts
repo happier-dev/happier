@@ -176,3 +176,14 @@ export function presentProjectSourceAddressRefusalCause(resolution: ProjectSourc
   if (resolution.kind !== 'unavailable' || !resolution.errorCode) return null;
   return resolveActionExecutionErrorMessage({ code: resolution.errorCode }, '', { closedCodesOnly: true }) || null;
 }
+
+/** The refusal and its cause as one sentence, for a surface with a single message slot. */
+export function presentProjectSourceAddressRefusalText(
+  resolution: ProjectSourceAddressResolution,
+  refusal: ProjectSourceSaveDisabledReason,
+  machineName: (machineId: string) => string,
+): string {
+  const cause = presentProjectSourceAddressRefusalCause(resolution);
+  const title = presentProjectSourceAddressRefusal(resolution, refusal, machineName);
+  return cause ? `${title} ${cause}` : title;
+}

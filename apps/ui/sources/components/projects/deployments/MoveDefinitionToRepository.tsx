@@ -26,7 +26,7 @@ import { createActionInputForm } from '@/components/plugins/actions/actionInputF
 import { presentActionInputForm } from '@/components/plugins/actions/presentActionInputForm';
 import { localizeBuiltinInputHints } from '@/text/builtinInputPrompts';
 import { useProjectSourceAddress } from '@/components/projects/sources/useProjectSourceAddress';
-import { presentProjectSourceAddressRefusal } from '@/components/projects/sources/resolveProjectSourceAddress';
+import { presentProjectSourceAddressRefusal, presentProjectSourceAddressRefusalCause } from '@/components/projects/sources/resolveProjectSourceAddress';
 import type { createDeploymentActions } from './deploymentActions';
 import { readDeploymentActionError, type DeploymentActionOutcome } from './deploymentActionOutcome';
 import type { DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
@@ -181,7 +181,8 @@ function MoveRepositoryFields(props: Props & Readonly<{ lifetime: ServerAccountS
                                     disabled={running || !repositoryAddress.trim()} onPress={() => { void address.resolve(repositoryAddress, selection.workspace?.machineId); }} />
                             </View>} />
                         {address.refusal ? <SurfaceStateCard size="line" kind="warning"
-                            title={presentProjectSourceAddressRefusal(address.resolution, address.refusal, props.machineName)} /> : null}
+                            title={presentProjectSourceAddressRefusal(address.resolution, address.refusal, props.machineName)}
+                            reason={presentProjectSourceAddressRefusalCause(address.resolution)} /> : null}
                     </> : null}
                     {!selection.source.repository ? <Item title={createRepository?.repositoryName ?? t(`${COPY}.newRepository`)}
                         subtitle={createRepository ? undefined : t(`${COPY}.newRepositoryBody`)} showChevron={false}

@@ -17,6 +17,7 @@ import type { SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionD
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { t } from '@/text';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -290,7 +291,8 @@ it.each(['existing', 'attach', 'create', 'create-new', 'resume'] as const)('revi
             expect(screen.findByTestId(`${id}.preview`)?.props.disabled).toBe(true);
             await act(async () => screen.findByTestId(`${id}.repositoryAddress`)!.props.onChangeText('https://github.com/acme/app'));
             await screen.pressByTestIdAsync(`${id}.chooseRepository`);
-            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('MACHINE_RPC_UNREACHABLE'));
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('errors.daemonUnavailableBody')));
+            expect(screen.getTextContent()).not.toContain('MACHINE_RPC_UNREACHABLE');
             expect(screen.findByTestId(`${id}.preview`)?.props.disabled).toBe(true);
             addressResolved = true;
             await screen.pressByTestIdAsync(`${id}.chooseRepository`);
