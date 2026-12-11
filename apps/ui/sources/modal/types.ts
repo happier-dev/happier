@@ -142,6 +142,8 @@ export type CustomModalChromeCardConfig = Readonly<{
     /**
      * A flow's way back one step (`header: 'question'`): the frame draws it as a phone sheet's head chevron, or hands it to
      * the footer (`ModalCardFooterActions`) as the ghost Back beside the primary.
+     * Unlike the other fields it does not carry over: a publication without `back` has no Back, so the step that
+     * returns to a flow's first screen need not clear the previous step's.
      */
     back?: ModalCardFlowBack;
     title?: ReactNode;

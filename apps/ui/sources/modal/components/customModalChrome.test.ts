@@ -25,6 +25,16 @@ describe('custom modal chrome ownership', () => {
         expect(merged).toMatchObject({ anchor, subtitle: 'Workflow' });
         expect(areChromeConfigsEqual(merged, { ...card, subtitle: 'Workflow', anchor: { kind: 'view', ref: { current: null } } })).toBe(false);
     });
+    it('keeps the way back to the step that published it: a step without one has none', () => {
+        const back = { onPress: () => {}, testID: 'flow.back' };
+        const reviewing = mergeChromeConfig({ kind: 'card', title: 'Connect' }, { kind: 'card', footer: 'review', back });
+        expect(reviewing).toMatchObject({ back });
+        // Back to the first step: it publishes its footer and no `back`, and the review step's must not survive.
+        const firstStep = mergeChromeConfig(reviewing, { kind: 'card', footer: 'choose' });
+        expect(firstStep).toMatchObject({ title: 'Connect', footer: 'choose' });
+        expect(firstStep).not.toHaveProperty('back', back);
+        expect((firstStep as { back?: unknown }).back).toBeUndefined();
+    });
     it('anchors content that draws its own phone sheet to the bottom edge on a phone only', () => {
         expect(resolveCustomModalPresentation(null, 'phone', 'sheet')).toMatchObject({ card: null, placement: 'bottom', showBackdrop: true });
         expect(resolveCustomModalPresentation(null, 'tablet', 'sheet')).toMatchObject({ placement: 'center' });

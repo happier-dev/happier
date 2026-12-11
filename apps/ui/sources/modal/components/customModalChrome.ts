@@ -99,7 +99,9 @@ export function mergeChromeConfig(
             headerInset: override.headerInset !== undefined ? override.headerInset : base.headerInset,
             leading: override.leading !== undefined ? override.leading : base.leading,
             leadingPlacement: override.leadingPlacement !== undefined ? override.leadingPlacement : base.leadingPlacement,
-            back: override.back !== undefined ? override.back : base.back,
+            // The way back is the published step's own: a step that publishes none has none, so a later step never
+            // inherits a Back that goes nowhere.
+            back: override.back,
             title: override.title !== undefined ? override.title : base.title,
             subtitle: override.subtitle !== undefined ? override.subtitle : base.subtitle,
             subtitleLines: override.subtitleLines !== undefined ? override.subtitleLines : base.subtitleLines,

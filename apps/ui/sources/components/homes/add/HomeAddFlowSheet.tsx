@@ -297,12 +297,8 @@ export function HomeAddFlowSheet(
           ? t('addFlows.homeSignInSubtitle')
           : '';
 
-  const hadBack = React.useRef(false);
   React.useLayoutEffect(() => {
     if (step === 'result') return;
-    // A step without Back retires the previous step's: chrome merges, so the card starts again from its opening.
-    if (hadBack.current && !flowBack) setChrome(null);
-    hadBack.current = flowBack !== undefined;
     setChrome({
       kind: 'card',
       header: 'question',
@@ -328,7 +324,6 @@ export function HomeAddFlowSheet(
         profile={connected}
         flow={flow}
         setChrome={setChrome}
-        hadBack={hadBack}
         onClose={onClose}
         onFocusedHome={props.onFocusedHome}
         onShowAllHomes={props.onShowAllHomes}
@@ -387,7 +382,6 @@ function AddHomeSheetResult(
     profile: ServerProfile;
     flow: AddHomeFlow;
     setChrome: NonNullable<CustomModalInjectedProps['setChrome']>;
-    hadBack: React.MutableRefObject<boolean>;
     onClose: () => void;
     onFocusedHome?: () => void;
     onShowAllHomes?: () => void;
@@ -422,8 +416,6 @@ function AddHomeSheetResult(
   const name = useHomeDisplayName(profile);
   const buttonHome = name ?? t('common.homeProductName');
   React.useLayoutEffect(() => {
-    if (props.hadBack.current) setChrome(null);
-    props.hadBack.current = false;
     setChrome({
       kind: 'card',
       header: 'question',
@@ -461,7 +453,7 @@ function AddHomeSheetResult(
         </ModalCardFooterActions>
       ),
     });
-  }, [buttonHome, name, opening, props.hadBack, setChrome, theme]);
+  }, [buttonHome, name, opening, setChrome, theme]);
   const facts = props.signedInWith
     ? [{ key: 'signedInWith', label: t('addFlows.resultSignedInWith'), value: props.signedInWith }]
     : [];

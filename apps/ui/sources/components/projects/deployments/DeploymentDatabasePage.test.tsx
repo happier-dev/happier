@@ -2598,6 +2598,83 @@ describe('Environment → Data → Database page (P9)', () => {
     } finally { await view.dispose(); }
   });
 
+  it('returns to the choose step with no Back: the review step\u2019s way back does not outlive it (r4 D1)', async () => {
+    await homes.reset();
+    const serverId = await homes.addHome({
+      name: 'Connect back',
+      serverUrl: 'https://connect-back.test',
+      serverIdentityId: `srv_connect_back_${++homeCount}`,
+      accountId: 'account-owner',
+      currentAccount: true,
+    });
+    const account = await captureLazyActionAccountContext(serverId);
+    const { DeploymentDatabaseConnectSheet } = await import('./DeploymentDatabaseConnectSheet');
+    const { ModalChromeHost } = await import('@/dev/testkit/harness/modalChromeHost');
+    const base = createDeploymentEnvironmentDetailV1();
+    const source = createDeploymentEnvironmentDetailV1({
+      environment: { ...base.environment, serverId, controllerMachineId: `machine-${homeCount}` },
+      content: {
+        ...base.content,
+        ownServer: {
+          rollout: 'recreate',
+          autoRestorePreviousRelease: true,
+          serviceExports: [{ key: 'database', service: 'postgres', containerPort: 5432, scheme: 'postgres', exposure: 'privateNetwork', privateNetwork: 'shop-net' }],
+        },
+        template: {
+          templateRef: { sourceId: 'apps', itemId: 'postgres', version: '17', ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },
+          definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}` },
+          services: ['postgres'],
+          data: [{ engine: 'postgres', version: '17', service: 'postgres', port: 5432 }],
+        },
+      },
+    });
+    const data = source.content.template!.data![0]!;
+    const controller = createDeploymentReadControllerV1({
+      scope: { serverId, accountId: 'account-owner', projectSourceId: source.environment.projectSourceId },
+      transport: {
+        listEnvironments: async () => ({
+          ok: true,
+          value: {
+            items: [
+              { environment: source.environment, title: 'Shop database' },
+              { environment: createDeploymentEnvironmentHeaderV1({ id: 'environment-web', revision: 4, serverId, projectSourceId: source.environment.projectSourceId }), title: 'Shop web' },
+            ],
+            nextCursor: null,
+          },
+        }),
+        readEnvironment: async () => ({ ok: true, value: source }),
+        listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+        readReceipt: async () => ({ ok: true, value: createDeploymentReceiptDetailV1() }),
+      },
+    });
+    // The host merges what the sheet publishes the way CustomModal does, so the last chrome is what the person sees.
+    let shown: Parameters<NonNullable<NonNullable<React.ComponentProps<typeof ModalChromeHost>['onChrome']>>>[0] = null;
+    const backOf = () => (shown?.kind === 'card' ? shown.back : undefined);
+    const screen = await renderScreen(
+      <ModalChromeHost onChrome={(chrome) => { shown = chrome; }}>
+        {(setChrome) => (
+          <DeploymentDatabaseConnectSheet
+            controller={controller}
+            source={source}
+            data={data}
+            lifetime={account.accountLifetime}
+            onClose={() => {}}
+            setChrome={setChrome}
+          />
+        )}
+      </ModalChromeHost>,
+    );
+    await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.connect.destination:environment-web')).not.toBeNull());
+    expect(backOf()).toBeUndefined();
+    await screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+    await screen.pressByTestIdAsync('project-deployments.connect.review');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.connect.reviewCard')).not.toBeNull());
+    expect(backOf()?.testID).toBe('project-deployments.connect.back');
+    await act(async () => { backOf()!.onPress(); });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.connect.reviewCard')).toBeNull());
+    expect(backOf()).toBeUndefined();
+  });
+
   it('says so when the database is no longer in the Environment and leads back to Overview', async () => {
     const view = await renderDatabase({ database: 'gone' });
     try {

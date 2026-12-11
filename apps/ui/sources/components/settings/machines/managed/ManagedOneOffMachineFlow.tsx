@@ -126,12 +126,8 @@ export function ManagedOneOffMachineFlow(
   // A preset already says where: it is the flow's only step, so it has no dots and no Back.
   const stepCount = props.preset ? 1 : leadingSteps + ONE_OFF_STEPS.length;
   const forSession = managedFlowIsForSession(props);
-  // The chrome merges what each step sets: a step without Back clears the last one's first.
-  const hadBack = React.useRef(false);
   React.useLayoutEffect(() => {
     if (!setChrome) return;
-    if (hadBack.current && !back) setChrome(null);
-    hadBack.current = back !== undefined;
     setChrome({
       kind: 'card',
       header: 'question',

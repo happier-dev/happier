@@ -429,11 +429,7 @@ export function MachineAddFlowSheet(
     [arrived, backToWhich, onClose, running, step, testID],
   );
 
-  const hadBack = React.useRef(false);
   React.useLayoutEffect(() => {
-    // A step without Back retires the previous step's: chrome merges, so the card starts again from its opening.
-    if (hadBack.current && !flowBack) setChrome(null);
-    hadBack.current = flowBack !== undefined;
     setChrome({
       kind: 'card',
       header: 'question',

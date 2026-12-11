@@ -167,6 +167,8 @@ describe('Add a Home as a flow sheet', () => {
       screen.findByTestId('already-use-happier.pane.direct'),
     ).not.toBeNull();
     expect(chromes.at(-1)).toMatchObject({ screenKey: 'where' });
+    // The first step again has no Back: the sign-in step's did not outlive it.
+    expect(chromes.at(-1)?.back).toBeUndefined();
 
     // Cancel is the footer's quiet dismissal.
     await screen.pressByTestIdAsync('add-home-sheet.cancel');
