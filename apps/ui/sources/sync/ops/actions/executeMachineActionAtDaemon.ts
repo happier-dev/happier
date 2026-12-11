@@ -66,6 +66,11 @@ function readCarriedReview(result: Extract<ActionExecuteResult, { ok: false }>):
  * only while the reviewed consequences still hold. It never creates a self-approval request. A press that already carried a confirmation,
  * a refusal without a carried review, or any request that is not the person's own (Agent, Session, plugin, another
  * person) keeps the refusal and its own approval path.
+ *
+ * `buildPreview` completes the carried review with what only this device knows (the requester disclosure of a
+ * Session or Workflow start on another person's Machine). The Action executor passes its own builder. Plugin Resource
+ * reads and `action.invoke` pass none: their reviews never describe such a start, and a foreign Workflow start is
+ * refused at the Home mint without the confirmation the builder's disclosure carries.
  */
 export async function confirmOwnUiRefusal(actionId: ActionId, input: unknown, context: ActionExecutorContext,
     result: ActionExecuteResult, confirm: ConfirmPresentUserAction | undefined,
