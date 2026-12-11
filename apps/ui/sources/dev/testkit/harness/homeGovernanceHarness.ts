@@ -35,6 +35,7 @@ import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/accoun
 import { parseToken } from '@/utils/auth/parseToken';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { waitForNetworkResponseForTests } from '../mocks/runtimeFetch';
+import { resolveRunnerTestTimeoutMs } from '../runnerTestTimeout';
 import { loadSyncSingletonForTests } from './syncSingletonLoader';
 import { setSocketInitialCurrentnessBoundary } from './serverAccountConnectionHarness';
 import { testResetsForTests } from '@/dev/vitestTestResets';
@@ -1001,19 +1002,3 @@ const HOME_GOVERNANCE_QUIET_MS = 20_000;
 // Captured at module evaluation so a case that installs fake timers later
 // still measures quiet in real time, the same clock `vi.waitFor` bounds with.
 const readWallClock = Date.now;
-
-function resolveRunnerTestTimeoutMs(): number {
-    // Vitest keeps the resolved project config on the worker that runs the
-    // case, and bounds the case with `config.testTimeout` from it. Reading the
-    // same field is what makes this an inherited deadline instead of a second
-    // copy of the number.
-    const configured = (globalThis as {
-        __vitest_worker__?: { config?: { testTimeout?: unknown } };
-    }).__vitest_worker__?.config?.testTimeout;
-    if (typeof configured !== 'number' || !Number.isFinite(configured) || configured <= 0) {
-        // Failing here is deliberate: a local default would reintroduce exactly
-        // the second, shorter deadline this helper exists to remove.
-        throw new Error('home governance harness: the runner exposed no test timeout to inherit');
-    }
-    return configured;
-}
