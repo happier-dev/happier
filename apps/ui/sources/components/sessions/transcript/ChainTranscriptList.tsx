@@ -1,3 +1,4 @@
+import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { groupAdjacentThinkingRows, transcriptMessageRowOwnsId } from '@/components/sessions/transcript/thinking/thinkingGroupRows';
 import * as React from 'react';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
@@ -308,10 +309,16 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
     });
 
     const getChainMessage = React.useCallback((id: string) => messagesById[id] ?? null, [messagesById]);
+    const previousItemsRef = React.useRef<ChainTranscriptListItem[] | null>(null);
     const items = React.useMemo<ChainTranscriptListItem[]>(() => {
-        const groupThoughts = (rows: ChainTranscriptListItem[]) => sessionThinkingDisplayMode === 'inline'
-            ? groupAdjacentThinkingRows({ items: rows, getMessageById: getChainMessage })
-            : rows;
+        const groupThoughts = (rows: ChainTranscriptListItem[]) => {
+            const grouped = sessionThinkingDisplayMode === 'inline'
+                ? groupAdjacentThinkingRows({ items: rows, getMessageById: getChainMessage })
+                : rows;
+            const retained = retainKeyedRows(previousItemsRef.current, grouped, (row) => row.id, { freeze: false });
+            previousItemsRef.current = retained;
+            return retained;
+        };
         if (groupingMode === 'turns') {
             // N2c stable virtualization units: turns decompose into per-unit rows so
             // intra-row tool-group growth becomes between-row insertion.

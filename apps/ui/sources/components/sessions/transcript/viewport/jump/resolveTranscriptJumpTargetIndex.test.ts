@@ -61,6 +61,18 @@ function resolveTranscriptBlockIndexForMessageId(messageId: string): number | nu
 }
 
 describe('resolveTranscriptJumpTargetIndex', () => {
+    it('finds a loaded non-leading thought by its own route and sequence', () => {
+        expect(resolveTranscriptJumpTargetIndex({
+            target: { kind: 'route-message-id', routeMessageId: 'server:msg-2300', seqHint: 2300 },
+            items: [{ kind: 'message', messageId: 'msg-2200', seq: 2200,
+                thinkingGroupMessageIds: ['msg-2200', 'msg-2300'] }],
+            resolveSeqForMessageId,
+            resolveRouteMessageIdForMessageId,
+            hasMoreOlder: true,
+            hasMoreNewer: false,
+        })).toMatchObject({ status: 'found', index: 0, seq: 2300, routeMessageId: 'server:msg-2300' });
+    });
+
     it('resolves a seq target to the mounted transcript item', () => {
         const result = resolveTranscriptJumpTargetIndex({
             target: { kind: 'seq', seq: 2400 },

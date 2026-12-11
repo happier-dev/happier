@@ -19,9 +19,12 @@ export const SELECTION_CHECK_GLYPH_SIZE_PX: Readonly<Record<SelectionCheckSize, 
  * It is only the mark: the row or control around it owns the press, the checked state and the row tint.
  * A form's opt-in and a tree's include box are choices, not a selection mode; they keep `SelectionCheckGlyph`.
  */
-export function ListSelectionMark(props: Readonly<{ selected: boolean; size?: SelectionCheckSize }>): React.ReactElement {
+export function ListSelectionMark(props: Readonly<{ selected: boolean; partiallySelected?: boolean; size?: SelectionCheckSize }>): React.ReactElement {
     const { theme } = useUnistyles();
     const size = SELECTION_CHECK_GLYPH_SIZE_PX[props.size ?? 'regular'];
+    if (props.partiallySelected) {
+        return <Icon name="minus-circle" weight="fill" size={size} color={theme.colors.text.primary} />;
+    }
     return props.selected
         ? <Icon name="check-circle" weight="fill" size={size} color={theme.colors.text.primary} />
         : <Icon name="circle" size={size} color={theme.colors.text.tertiary} />;

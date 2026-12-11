@@ -157,11 +157,11 @@ export function MessageSelectionCheckbox(props: Readonly<{
                 testID={props.testID}
                 onPress={row.toggle}
                 accessibilityRole="checkbox"
-                checked={row.isSelected}
+                checked={row.isPartiallySelected ? 'mixed' : row.isSelected}
                 accessibilityLabel={accessibilityLabel}
                 style={[styles.checkbox, markPosition]}
             >
-                <ListSelectionMark selected={row.isSelected} />
+                <ListSelectionMark selected={row.isSelected} partiallySelected={row.isPartiallySelected} />
             </HappierPressable>
         </>
     );
