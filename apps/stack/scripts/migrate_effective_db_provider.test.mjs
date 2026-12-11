@@ -95,7 +95,7 @@ test('light-to-server preserves the target master secret when it cannot admit th
   assert.equal(await readFile(targetSecretPath, 'utf8'), 'target-secret\n');
 });
 
-async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0) {
+async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0, { managedDatabase = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'hstack-migrate-copy-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repositoryDir = join(root, 'repo');
@@ -136,11 +136,15 @@ async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0) 
   });
   const pnpm = writeLoggedJsonBin({
     root, name: 'pnpm',
-    body: 'if (process.argv.includes("--version")) console.log("12.28.0");',
+    body: `
+      if (process.argv.includes("--version")) console.log("12.28.0");
+      if (process.argv.includes("migrate:deploy") && process.env.HAPPIER_DB_PROVIDER === "postgres"
+          && process.env.DIRECT_URL === "postgresql://db.example.test/unrelated") process.exit(1);
+    `,
   });
   const fixture = await createMigrationFixture(t, {
     repositoryDir, sourceProvider: 'pglite', targetProvider: 'postgres',
-    targetDatabaseUrl: 'postgresql://db.example.test/target',
+    targetDatabaseUrl: managedDatabase ? undefined : 'postgresql://db.example.test/target',
   });
   fixture.env = buildStackHarnessEnv({
     baseEnv: fixture.env,
@@ -190,12 +194,25 @@ test('light-to-server refuses an account-only target without copying or changing
 
 test('light-to-server refuses a forced merge into an account-only target with a different effective master secret', { skip: process.platform === 'win32' }, async (t) => {
   const fixture = await createCopyFixture(t, 0, 1);
+  fixture.env.HANDY_MASTER_SECRET = 'source-secret';
   const result = await runMigration(fixture, '--force');
 
   assert.notEqual(result.code, 0);
   assert.match(result.stderr, /cannot merge.*effective master secret/);
   await assert.rejects(readFile(fixture.copiedSessionPath), { code: 'ENOENT' });
   assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'target-secret\n');
+});
+
+test('light-to-server selects the named stack database when the shell has a different database configured', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0, 0, { managedDatabase: true });
+  fixture.env.DATABASE_URL = 'mysql://db.example.test/unrelated';
+  fixture.env.DIRECT_URL = 'postgresql://db.example.test/unrelated';
+
+  const result = await runMigration(fixture);
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).migrated.sessions, 1);
+  assert.match(await readFile(join(fixture.targetDataDir, 'infra', 'docker-compose.yml'), 'utf8'), /postgres:18-alpine/);
 });
 
 test('light-to-server allows a forced merge into an account-only target with a matching fallback master secret', { skip: process.platform === 'win32' }, async (t) => {

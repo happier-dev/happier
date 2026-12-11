@@ -93,17 +93,16 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
     }
   }
 
-  const targetEnv = { ...process.env, ...toEnv };
-  if (includeFiles && resolveServerFilesBackend({ env: targetEnv, serverComponentName: toFlavor }) === 's3') {
+  if (includeFiles && resolveServerFilesBackend({ env: toEnv, serverComponentName: toFlavor }) === 's3') {
     throw new Error('[migrate] For an external S3 backend, copy public files to your bucket separately and omit --include-files.');
   }
   const sourceSecret = readExistingLightMasterSecret({ env: fromEnv, dataDir: fromDataDir, sourceLabel: '[migrate] source' });
-  const managedTarget = targetEnv.HAPPIER_STACK_MANAGED_INFRA !== '0';
+  const managedTarget = toEnv.HAPPIER_STACK_MANAGED_INFRA !== '0';
   // Light uses a configured sealing secret verbatim. Managed targets trim both input forms.
   if (managedTarget && sourceSecret !== sourceSecret.trim()) {
     throw new Error('[migrate] the managed target cannot preserve the source master secret verbatim');
   }
-  const configuredTargetSecret = managedTarget ? getEnvValue(targetEnv, 'HANDY_MASTER_SECRET') : toEnv.HANDY_MASTER_SECRET;
+  const configuredTargetSecret = managedTarget ? getEnvValue(toEnv, 'HANDY_MASTER_SECRET') : toEnv.HANDY_MASTER_SECRET;
   if (!managedTarget && !configuredTargetSecret?.trim()) {
     throw new Error('[migrate] an unmanaged target must configure HANDY_MASTER_SECRET in its stack env');
   }
@@ -125,7 +124,7 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
     serverPort: toPort,
     envPath: to.envPath,
     env: {
-      ...targetEnv,
+      ...toEnv,
       ...(toEphemeral ? { HAPPIER_STACK_EPHEMERAL_PORTS: '1' } : {}),
     },
     dbProvider: toProvider.provider,
@@ -133,7 +132,7 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
   });
   await applyHappyServerMigrations({
     serverDir: fullDir,
-    env: { ...process.env, ...infra.env },
+    env: { ...process.env, ...toEnv, ...infra.env, DIRECT_URL: toEnv.DIRECT_URL ?? '' },
     dbProvider: toProvider.provider,
   });
 
@@ -190,7 +189,7 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
   let toFilesDir;
   if (includeFiles) {
     ({ publicFilesDir: toFilesDir } = resolvePersonalHomeRuntimeLayout({
-      env: { ...targetEnv, ...infra.env, DATABASE_URL: '' },
+      env: { ...toEnv, ...infra.env, DATABASE_URL: '' },
     }));
     await cp(fromFilesDir, toFilesDir, { recursive: true, force: true });
   }

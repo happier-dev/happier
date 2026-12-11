@@ -133,6 +133,7 @@ For an external S3 destination, copy public files to the configured bucket separ
 Notes:
 - This preserves IDs (session URLs remain valid on the target server).
 - If a database write fails during the copy, PostgreSQL rolls back the rows from that copy attempt.
+- Set the destination database and encryption settings in the named target stack's configuration. The migration uses that stack's managed PostgreSQL instance when the stack has no explicit database URL.
 - The source needs its existing master secret, either as `HANDY_MASTER_SECRET` in the source stack configuration or in its light data directory. If the managed target uses a secret file, hstack installs the source secret there after copying the database. An unmanaged target requires `HANDY_MASTER_SECRET` in its stack configuration. A directly configured target secret must match the source before the copy can start.
 - A target with existing Accounts, sessions, or messages requires `--force`. The target's effective master secret must also match the source for that merge so existing target data remains readable.
 - Current limitation: the migration tool expects the source light stack to be `--db-provider=pglite` (SQLite light stacks are not supported yet).
