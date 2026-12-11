@@ -26,7 +26,7 @@ function plainReadLabel(value: string) {
 }
 
 describe('API token encryption credentials', () => {
-  it('admits a sealed full-content reissue on direct HTTP only', () => {
+  it('admits a sealed full-content reissue through both creation inputs', () => {
     const request = {
       tokenId: CREDENTIAL_ID,
       label: plainStoredLabel('Direct SDK'),
@@ -40,8 +40,13 @@ describe('API token encryption credentials', () => {
         },
       },
     };
-    expect(tokens.AccountApiTokensCreateHttpInputV1Schema.safeParse(request).success).toBe(true);
-    expect(tokens.AccountApiTokensCreateActionInputV1Schema.safeParse(request).success).toBe(false);
+    for (const schema of [tokens.AccountApiTokensCreateHttpInputV1Schema, tokens.AccountApiTokensCreateActionInputV1Schema]) {
+      expect(schema.parse(request)).toEqual(request);
+      expect(schema.safeParse({ ...request, encryption: {
+        ...request.encryption,
+        wrappingSecret: encodeBase64(new Uint8Array(32), 'base64url'),
+      } }).success).toBe(false);
+    }
   });
 
   it('carries private labels as stored writes and reader-only projections', () => {

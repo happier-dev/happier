@@ -430,6 +430,13 @@ export class Encryption {
         return this.contentKeyPair.privateKey;
     }
 
+    /** A copy for a trusted credential export. The caller clears it after wrapping. */
+    async copyCurrentAccountContentRoot(): Promise<Uint8Array | undefined> {
+        const rotatedRoot = await this.readRotatedContentRoot();
+        if (!this.isAccountMaterialCurrent() || (this.loadRotatedContentRoot && !rotatedRoot)) return undefined;
+        return this.deriveFromContentRoot(root => root.slice(), rotatedRoot);
+    }
+
     openStoredAccountSettingsSecret(input: SecretStringV1): string | null {
         if (!this.isAccountMaterialCurrent()) return null;
         const rotatedRoot = this.rotatedContentRoot instanceof Uint8Array ? this.rotatedContentRoot : undefined;

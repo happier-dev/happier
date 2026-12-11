@@ -90,7 +90,6 @@ const ApiTokenAuthoredOrPreparedLabelV1Schema = lazyZodSchema(() =>
 export const AccountApiTokensCreateActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...AccountApiTokensCreateHttpInputV1Schema.shape,
   label: ApiTokenAuthoredOrPreparedLabelV1Schema,
-  encryption: z.optional(z.strictObject({ access: AccountApiTokenEncryptionAccessV1Schema })),
 }));
 export type AccountApiTokensCreateHttpInputV1 = z.infer<typeof AccountApiTokensCreateHttpInputV1Schema>;
 export type AccountApiTokensCreateActionInputV1 = z.infer<typeof AccountApiTokensCreateActionInputV1Schema>;

@@ -32,11 +32,11 @@ separately from your signed-in sessions.
    On an E2EE account, you can also enable **Encryption access** from a trusted
    signed-in device. Happier verifies the current Account content key before it
    creates the token; it never exports your recovery or signing key.
-   With full access, a token with Encryption access can decrypt all encrypted
-   content in that Account, including content created later. With limited
-   access, it receives only the Account's original content key. It can decrypt
-   content saved with that key, which is everything until the Account switches
-   to its current encryption format, and nothing saved after the switch.
+   After the Account switches to its current encryption format, a newly issued
+   token with full access and Encryption access can decrypt all encrypted content
+   in that Account, including content created later. Tokens issued before the
+   switch keep the original content key. Tokens with limited access receive only
+   that original key, which can decrypt content saved with it.
    Either way, the token's grant still controls what it can request from
    Happier. Revoking the token stops its access but cannot take back content it
    already opened (see [Revoke access](#revoke-access)).
@@ -93,7 +93,11 @@ Environment, and nothing else about it.
 If your Account uses end-to-end encryption, create the token with **Encryption
 access** and store the complete `hapc_v1` credential as `HAPPIER_TOKEN`. A token
 without encryption access is refused with `client_required` and a note naming
-the missing encryption access.
+the missing encryption access. If your Account has switched to the v2 Account
+encryption format, this limited-token setup cannot run an encrypted deploy.
+The Environment grant gives the token permission to deploy, while **Encryption
+access** on a limited token does not carry the v2 Account content root that
+the deploy needs.
 
 Choose **Automatic** when authoring the token to save consent for those deploys.
 The corresponding grant field is `deployApproval: 'automatic'`. Saving that

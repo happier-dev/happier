@@ -4936,15 +4936,13 @@ still-unrun composed live journey.
 A fresh top-level full-content token issued with explicit content-access consent
 after the Account has switched can open direct SDK SELF records. Its local
 compound credential pins the Home, Account and both recipient public keys.
-Scope, expiry and revocation still apply. The SDK keeps the reissued wrapping
-secret and the Account content root in the direct content path. For a tagged
-recovery credential after rotation, explicit CLI reissue reads the signed
-recovery-history capsule for that Home, Account and original locator. It uses
-the original Account content key and the current content root only after
-checking both public recipient pins. Current-root-only terminal custody
-continues to permit exact historical opens. Full credential reissue requires
-tagged recovery custody after rotation. Delegated Actions continue to accept
-the predecessor content-access projection.
+Scope, expiry and revocation still apply. For a tagged recovery credential
+after rotation, explicit CLI reissue reads the signed recovery-history capsule
+for that Home, Account and original locator. The trusted app uses the scoped
+Account recovery-history reader, which also admits paired current custody with
+verified history. Both issuers wrap the original Account content key and the
+current content root and verify both public recipient pins. Current-root-only
+terminal custody continues to permit exact historical opens.
 
 A full PAT credential supplies its own wrapped Account encryption access in the
 existing protected V2 request only when the operation consumes requester Account

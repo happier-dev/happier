@@ -1,5 +1,5 @@
 import { AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionOutputV1Schema, formatAccountApiTokenCredentialV1, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, parseAccountApiTokenBearerV1, type AccountApiTokenSummaryV1, type AccountApiTokensUpdateActionInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { ApiTokenGrantV1Schema, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ApiTokenGrantV1Schema, isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { EmbedConfigV1 } from '@happier-dev/protocol/embed';
 
@@ -478,11 +478,13 @@ export function createApiTokenSettingsController(
         try {
             if (!lifetime.isCurrent() || signal.aborted) throw new Error('account_unavailable');
             const credentials = authority.context.credentials;
-            const serverIdentityId = getServerProfileById(lifetime.scope.serverId)?.serverIdentityId;
-            if (!credentials || !serverIdentityId) throw new Error('api_token_encryption_not_ready');
+            const serverId = lifetime.scope.serverId;
+            const profile = getServerProfileById(serverId);
+            if (!credentials || !profile?.serverIdentityId) throw new Error('api_token_encryption_not_ready');
             const currentness = await fetchAccountEncryptionCurrentness(credentials, { request: authority.request, signal });
             if (!lifetime.isCurrent() || signal.aborted) throw new Error('account_unavailable');
-            return { credentials, currentness, serverIdentityId, accountId: lifetime.scope.accountId };
+            return { credentials, currentness, serverId, serverUrl: profile.serverUrl,
+                serverIdentityId: profile.serverIdentityId, accountId: lifetime.scope.accountId };
         } finally {
             await authority.release();
         }
@@ -650,7 +652,8 @@ export function createApiTokenSettingsController(
                     const pending = new AbortController();
                     activeRequest = pending;
                     const context = await readEncryptionContext(lifetime, pending.signal);
-                    prepared = await prepareApiTokenEncryptionAccess({ ...context, tokenId: attempt.tokenId });
+                    prepared = await prepareApiTokenEncryptionAccess({ ...context, tokenId: attempt.tokenId,
+                        restricted: grant !== null && isApiTokenGrantRestrictedV1(grant), signal: pending.signal });
                     binding = { serverIdentityId: context.serverIdentityId, accountId: context.accountId };
                     if (activeRequest === pending) activeRequest = null;
                 }
@@ -700,6 +703,7 @@ export function createApiTokenSettingsController(
                 const token = prepared && binding ? formatAccountApiTokenCredentialV1({
                     bearer: created.token, wrappingSecret: encodeBase64(prepared.wrappingSecret, 'base64url'),
                     ...binding, contentPublicKey: prepared.encryptionAccess.contentPublicKey,
+                    ...(prepared.encryptionAccess.v === 2 ? { accountXWingPublicKey: prepared.encryptionAccess.accountXWingPublicKey } : {}),
                 }) : created.token;
                 revealCreatedToken({ token: created.token, apiToken: opened[0]! }, token);
             } catch (error) {

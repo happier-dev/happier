@@ -13,6 +13,7 @@ import { AccountEncryptionMaterialUnavailableError } from '@/auth/encryption/cre
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { clearRecoverySelectedResealHistory, sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { openApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -23,12 +24,13 @@ import { projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSession
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { Encryption, deriveLegacyAccountContentKey } from './encryption';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { prepareApiTokenEncryptionAccess } from '@/sync/ops/account/prepareApiTokenEncryptionAccess';
 
 
 afterEach(() => { invalidateAccountEncryptionModeCache(); resetRuntimeFetch(); });
 
 describe('Home Account encryption material lifetime', () => {
-    it('admits rotated current custody without fetching history and borrows verified material only for older envelopes', async () => {
+    it.each(['Session history', 'API token reissue'] as const)('admits rotated current custody for %s', async (journey) => {
         const locks = installWebLockManagerMock();
         const oldSecret = new Uint8Array(32).fill(54);
         const currentSecret = new Uint8Array(32).fill(55);
@@ -43,6 +45,12 @@ describe('Home Account encryption material lifetime', () => {
         const oldRoot = deriveAccountContentRootV2(oldSecret);
         const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(root));
         const legacyContentKey = await deriveLegacyAccountContentKey(oldSecret);
+        const keyPair = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(59));
+        const pairedCredentials = {
+            token: pairedToken,
+            encryption: { type: 'dataKey' as const, publicKey: encodeBase64(keyPair.publicKey, 'base64'),
+                machineKey: encodeBase64(keyPair.secretKey, 'base64'), contentRoot: encodeBase64(root, 'base64') },
+        };
         const accountCurrentness = { ...createLegacyAccountEncryptionCurrentnessFixture({ secret: oldSecret }),
             accountScopedWriteV2At: 2, signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(locator),
             rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey) };
@@ -85,6 +93,20 @@ describe('Home Account encryption material lifetime', () => {
             const home = await adoptHomeProfile({ source: 'manual',
                 descriptor: { v: 1, revision: 1, homeServerIdentityId: homeId, canonicalServerUrl: url,
                     endpoints: [{ kind: 'https', url }] } });
+            if (journey === 'API token reissue') {
+                const tokenContext = { serverIdentityId: homeId, accountId, tokenId: '11111111-1111-4111-8111-111111111111' };
+                const issuance = { credentials: pairedCredentials, currentness: accountCurrentness,
+                    serverId: home.id, serverUrl: url, ...tokenContext };
+                const prepared = await prepareApiTokenEncryptionAccess(issuance);
+                expect(await openApiTokenEncryptionAccessV2({
+                    context: { ...tokenContext, contentPublicKey: encodeBase64(nacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey),
+                        accountXWingPublicKey: binding.xWingDraft11Pk },
+                    wrappingSecret: prepared.wrappingSecret, encryptionAccess: prepared.encryptionAccess,
+                })).toEqual({ contentPrivateKey: legacyContentKey, contentRoot: root });
+                historyCapsule = encodeBase64(new Uint8Array(capsule.length).fill(1), 'base64url');
+                await expect(prepareApiTokenEncryptionAccess(issuance)).rejects.toThrow('api_token_encryption_not_ready');
+                return;
+            }
             const encryption = await resolveScopedAccountEncryption({ serverId: home.id, serverUrl: url, credentials });
             if (!encryption) throw new Error('Current recovery custody did not resolve');
             const dataKey = new Uint8Array(32).fill(81);
@@ -218,17 +240,13 @@ describe('Home Account encryption material lifetime', () => {
                 expect(requests).toHaveLength(startupRequests);
 
                 historyCapsule = encodeBase64(capsule, 'base64url');
-                const keyPair = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(59));
-                const paired = await resolveScopedAccountEncryption({ serverId: home.id, serverUrl: url, credentials: {
-                    token: pairedToken,
-                    encryption: { publicKey: encodeBase64(keyPair.publicKey, 'base64'),
-                        machineKey: encodeBase64(keyPair.secretKey, 'base64'), contentRoot: encodeBase64(root, 'base64') },
-                } });
+                const paired = await resolveScopedAccountEncryption({ serverId: home.id, serverUrl: url, credentials: pairedCredentials });
                 if (!paired) throw new Error('Expected the paired Account encryption to attach');
                 const history = await paired.readAdmittedAccountResealHistory(computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey));
                 try {
                     expect(history).toEqual({ legacyContentKey, predecessorContentRoots: [oldRoot] });
                 } finally { clearRecoverySelectedResealHistory(history); }
+
             } finally { predecessor.retireAccountMaterial(); }
         } finally { locks.restore(); }
     });

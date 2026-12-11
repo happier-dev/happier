@@ -62,6 +62,8 @@ import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machine
 import { ChangesResponseSchema, CurrentCursorResponseSchema } from '@happier-dev/protocol/changes';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema,
     PluginAvailabilityIntentsListActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 
 export type SecretSettingsTestHarness = {
     credentials: AuthCredentials;
@@ -103,6 +105,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
     serverUrl?: string;
     features?: ReturnType<typeof createRootLayoutFeaturesResponse>;
     mode?: 'plain' | 'e2ee';
+    accountScopedWriteV2At?: number;
     sharedEnabled?: boolean;
     plaintextStorageEnabled?: boolean;
     settings?: Settings;
@@ -179,6 +182,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
         const artifactResponse = artifacts.handle(`${path}${url.search}`, init);
         if (artifactResponse) return await artifactResponse;
         if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+        const automationIndex = createEmptyActionAutomationIndexHttpResponse(path); if (automationIndex) return automationIndex;
         if (path === '/v2/cursor') return Response.json(CurrentCursorResponseSchema.parse({ cursor: 0, changesFloor: 0 }));
         if (path === '/v2/changes') return Response.json(ChangesResponseSchema.parse({ changes: [], nextCursor: 0 }));
         if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
@@ -209,6 +213,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
         if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 1 });
         if (path === '/v1/account/encryption/currentness') return Response.json({ mode, version: 1, updatedAt: 1,
             settingsVersion,
+            ...(options.accountScopedWriteV2At === undefined ? {} : { accountScopedWriteV2At: options.accountScopedWriteV2At, pqEnrollmentAvailable: true }),
             signingKeyFingerprint: encryption ? 'signing' : null,
             contentKeyFingerprint: encryption ? computeAccountEncryptionMigrateKeyFingerprintV1(encryption.contentDataKey) : null,
             recipientEnvelopeReadiness: encryption ? { status: 'available' } : { status: 'unavailable', reason: 'plain_account' },
@@ -339,6 +344,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
             return Response.json({ resourceId: body.resourceId });
         }
         if (path === '/v2/sessions' || path === '/v2/sessions/active') return Response.json({ sessions: [], nextCursor: null, hasNext: false });
+        if (path === '/v1/machines') return createEmptyAccountBootstrapHttpResponse(path, init) ?? new Response('{}', { status: 404 });
         return new Response('{}', { status: 404 });
     };
     const request = vi.fn(async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {

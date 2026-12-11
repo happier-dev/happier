@@ -4,15 +4,14 @@ import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1 } from '@happier-dev/protocol/auth
 import 'fake-indexeddb/auto';
 import {
     API_TOKEN_FULL_GRANT_V1} from '@happier-dev/protocol/auth/apiTokenGrant';
-import {
-    computeAccountEncryptionMigrateKeyFingerprintV1,
-} from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { projectPrivateLabelForRecipientV1, PrivateLabelStoredV1Schema } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { renderScreen } from '@/dev/testkit';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 
 /**
@@ -30,6 +29,7 @@ export type ApiTokenSettingsControllerHarnessOptions = Readonly<{
     /** Holds the encryption currentness read. */
     holdCurrentness?: Promise<void>;
     mode?: 'plain' | 'e2ee';
+    accountScopedWriteV2At?: number;
     readiness?: 'available' | 'unavailable';
     /** Token rows the Home already holds, as its list returns them. */
     rows?: readonly Record<string, unknown>[];
@@ -63,8 +63,10 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
     const requests: ApiTokenSettingsControllerHarnessRequest[] = [];
     const rows: Record<string, unknown>[] = [...(options.rows ?? [])];
     let listAvailable = true;
+    const homeId = `srv_${String(++nextHome).padStart(32, '0')}`;
     const account = await createSecretSettingsTestHarness({
-        mode: options.mode ?? 'e2ee', sharedEnabled: false, serverIdentityId: `srv_token-ui-${++nextHome}`,
+        mode: options.mode ?? 'e2ee', sharedEnabled: false, serverIdentityId: homeId,
+        accountScopedWriteV2At: options.accountScopedWriteV2At,
         async handleRequest(path, init) {
             if (path !== ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1) return null;
             requests.push({ path, body: init?.body ? JSON.parse(String(init.body)) : {} });
@@ -75,6 +77,11 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
     });
     accounts.push(account);
     const { credentials, encryption } = account;
+    const signedRecipient = 'secret' in credentials && typeof credentials.secret === 'string'
+        ? (await makeSignedAccountResourceRecipient({
+            homeId, accountId: account.scope.accountId, recoverySecret: decodeBase64(credentials.secret, 'base64url'),
+        })).projection
+        : null;
     // Complete the mounted client's real credential projection before observing
     // controller traffic or holding one of its optional currentness reads.
     const { InjectedAuthProvider, getCurrentAuth } = await import('@/auth/context/AuthContext');
@@ -82,7 +89,8 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
         credentials, children: React.createElement(React.Fragment),
     })));
     expect(getCurrentAuth()?.credentialAuthorityKind).toBe('account');
-    let currentnessAvailable = true;
+    let holdNextCurrentness = options.holdCurrentness;
+    let failNextCurrentness = false;
     let failure = options.failure;
     let revokeFailure = options.revokeFailure;
     let readiness = options.readiness ?? 'available';
@@ -98,18 +106,17 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
         requests.push({ path: url.pathname, body });
         let response: unknown = { ok: true };
         if (url.pathname === '/v1/account/encryption/currentness') {
-            await options.holdCurrentness;
-            if (!currentnessAvailable) throw new Error('Home unavailable');
-            response = options.mode === 'plain' ? {
-                mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
-                recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
-            } : {
-                mode: 'e2ee', version: 1, updatedAt: 1, signingKeyFingerprint: 'signing',
-                contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(encryption!.contentDataKey),
-                recipientEnvelopeReadiness: readiness === 'unavailable'
-                    ? { status: 'unavailable', reason: 'encryption_setup_required' }
-                    : { status: 'available' },
-            };
+            const hold = holdNextCurrentness;
+            holdNextCurrentness = undefined;
+            await hold;
+            if (failNextCurrentness) {
+                failNextCurrentness = false;
+                return new Response(null, { status: 503 });
+            }
+            const currentness = AccountEncryptionCurrentnessResponseSchema.parse(await (await requestAccount(input, init)).json());
+            response = currentness.mode === 'e2ee' && readiness === 'unavailable'
+                ? { ...currentness, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' } }
+                : currentness;
         }
         if (privateLabelCensusRequest) {
             response = options.mode === 'plain' ? {
@@ -126,6 +133,7 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
                         contentPublicKey: encodeBase64(encryption!.contentDataKey, 'base64'),
                         contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption!.contentDataKey),
                     },
+                    ...signedRecipient,
                     envelopeStatus: 'missing',
                 }],
             };
@@ -235,7 +243,7 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
             const rowIndex = rows.findIndex((row) => row.tokenId === tokenId);
             if (rowIndex >= 0) rows.splice(rowIndex, 1);
         },
-        withdrawCurrentness: () => { currentnessAvailable = false; },
+        withdrawCurrentness: () => { failNextCurrentness = true; },
         /** Whether the Home answers the token list from the next read on. */
         setListAvailable: (next: boolean) => { listAvailable = next; },
         /** The Account's recipient-envelope readiness the Home reports from the next read on. */

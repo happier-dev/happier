@@ -8,10 +8,9 @@ vi.mock('@/modal', async () => {
 });
 import {
     parseAccountApiTokenCredentialV1,
-    type AccountApiTokenEncryptionAccessV1,
+    AccountApiTokenEncryptionAccessSchema,
 } from '@happier-dev/protocol/auth/accountApiTokens';
-import {
-    openApiTokenEncryptionAccessV1} from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { decodeBase64 } from '@/encryption/base64';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
@@ -47,7 +46,7 @@ describe('trusted token UI encryption lifecycle', () => {
             expiresAt: null, lastUsedAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
             grant: API_TOKEN_FULL_GRANT_V1, parentTokenId: null, activeChildCount: 0, embedConfig: null,
         };
-        const { controller, requests } = await harness({ mode, rows: [row] });
+        const { controller } = await harness({ mode, rows: [row] });
         await controller.refresh();
         if (mode === 'plain') {
             expect(controller.getState()).toMatchObject({ phase: 'ready', tokens: [{ ...row, label: 'Build runner' }] });
@@ -55,7 +54,7 @@ describe('trusted token UI encryption lifecycle', () => {
             expect(controller.getState().tokens).toEqual([]);
             expect(controller.getState().listError).toBe('unavailable');
         }
-        expect(requests.some((request) => request.path.endsWith('/currentness'))).toBe(false);
+        expect(controller.getState().encryptionAvailability).toBe('unchecked');
         controller.retire();
     }, 180_000);
 
@@ -233,9 +232,10 @@ describe('trusted token UI encryption lifecycle', () => {
         controller.retire();
     }, 180_000);
 
-    it('prepares locally, dispatches once, and reveals only a correctly bound combined credential', async () => {
-        const { controller, requests, encryption } = await harness();
+    it.each([undefined, 1])('reveals only a correctly bound compound credential (switch witness %s)', async (accountScopedWriteV2At) => {
+        const { controller, requests, encryption } = await harness({ accountScopedWriteV2At });
         await controller.createToken();
+        expect(controller.getState().createError, requests.map(({ path }) => path).join(', ')).toBeNull();
         const created = requests.find((request) => request.path === '/v1/auth/api-tokens/create');
         expect(created).toBeDefined();
         // The canonical create input carries the selector once, at the top level,
@@ -248,10 +248,20 @@ describe('trusted token UI encryption lifecycle', () => {
         expect(parsed).not.toBeNull();
         expect(JSON.stringify(requests)).not.toContain(reveal!.token);
         expect(JSON.stringify(requests)).not.toContain(parsed!.wrappingSecret);
-        expect(openApiTokenEncryptionAccessV1({
-            context: { serverIdentityId: parsed!.serverIdentityId, accountId: parsed!.accountId, tokenId: String(created!.body.tokenId), contentPublicKey: parsed!.contentPublicKey },
-            wrappingSecret: decodeBase64(parsed!.wrappingSecret, 'base64url'), encryptionAccess: (created!.body.encryption as { access: AccountApiTokenEncryptionAccessV1 }).access,
-        })).toEqual(encryption!.getContentPrivateKey());
+        const encryptionAccess = AccountApiTokenEncryptionAccessSchema.parse(Reflect.get(created!.body.encryption as object, 'access'));
+        const context = { serverIdentityId: parsed!.serverIdentityId, accountId: parsed!.accountId,
+            tokenId: String(created!.body.tokenId), contentPublicKey: parsed!.contentPublicKey };
+        const wrappingSecret = decodeBase64(parsed!.wrappingSecret, 'base64url');
+        expect(encryptionAccess.v).toBe(accountScopedWriteV2At === undefined ? 1 : 2);
+        if (encryptionAccess.v === 2) {
+            expect(parsed!.accountXWingPublicKey).toBe(encryptionAccess.accountXWingPublicKey);
+            expect(await openApiTokenEncryptionAccessV2({
+                context: { ...context, accountXWingPublicKey: parsed!.accountXWingPublicKey! }, wrappingSecret, encryptionAccess,
+            })).toEqual({ contentPrivateKey: encryption!.getContentPrivateKey(), contentRoot: await encryption!.copyCurrentAccountContentRoot() });
+        } else {
+            expect(parsed!.accountXWingPublicKey).toBeUndefined();
+            expect(openApiTokenEncryptionAccessV1({ context, wrappingSecret, encryptionAccess })).toEqual(encryption!.getContentPrivateKey());
+        }
         controller.clearReveal();
         expect(controller.getState().reveal).toBeNull();
         controller.retire();
