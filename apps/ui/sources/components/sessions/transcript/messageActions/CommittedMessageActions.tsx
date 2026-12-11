@@ -184,7 +184,7 @@ export function CommittedMessageActions(props: Props) {
         invertTimestampAndActions={props.invertTimestampAndActions}
     >
         {rowActions.map((action) => {
-            if (action.id === 'select') return <SelectMessageButton key={action.id} messageId={props.message.id}
+            if (action.id === 'select') return <SelectMessageButton key={action.id} messageId={props.message.id} memberMessageIds={props.memberMessageIds}
                 enabled visible role={props.selectableText?.role} previewText={props.selectableText?.text}
                 testID={`transcript-message-select:${props.message.id}`} invertedActionsLayout={props.invertTimestampAndActions}
                 onFocusChange={focusChange} />;

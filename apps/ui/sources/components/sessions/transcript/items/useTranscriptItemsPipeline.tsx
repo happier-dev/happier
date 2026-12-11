@@ -1,3 +1,5 @@
+import type { SessionRollbackRangeV1 } from '@/sync/domains/sessionRollback/rollbackUiSupport';
+import { groupAdjacentThinkingRows } from '@/components/sessions/transcript/thinking/thinkingGroupRows';
 import * as React from 'react';
 
 import type { Message, ToolCallMessage } from "@happier-dev/session-core/messages";
@@ -110,6 +112,9 @@ export type TranscriptItemsPipelineDeps = Readonly<{
      */
     resolveSuggestedRepliesAnswered: (message: Message) => boolean;
     resolveThinkingExpanded: (messageId: string) => boolean;
+    groupThinking?: boolean;
+    rollbackRanges?: readonly SessionRollbackRangeV1[];
+    rollbackActionsByMessageId?: Readonly<Record<string, unknown>>;
     /** An inline thought folded to its one line joins its run (`transcriptRowRhythm.ts`). */
     resolveThinkingFolded?: (messageId: string) => boolean;
     rowFontScaleKey: string;
@@ -238,6 +243,8 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             }),
         };
     }, [getTurnMessageById, newDividerAfterSeq, newDividerThroughSeq, planSteps, resolvePlanStepDisclosure, runningTurnId]);
+    // History windows address individual sequences. Group the tail only after markers are placed.
+    const groupThinking = deps.groupThinking === true && !findActive && !(targetWindowState ?? jumpWindowFacts.sessionTargetWindowState).isWindowMode;
     // Turn units are rebuilt on each list change; an unchanged unit keeps its identity, so the list and its
     // cells see only the rows that actually changed.
     const previousDecomposedItemsRef = React.useRef<readonly ChatTranscriptListItem[] | null>(null);
@@ -263,10 +270,19 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             latestNonRenderableSeq,
             isSeqRangeLoaded,
         });
-        const retained = retainKeyedRows(previousDecomposedItemsRef.current, marked, (item) => item.id, { freeze: false });
+        const grouped = groupThinking ? groupAdjacentThinkingRows({
+            items: marked,
+            getMessageById: getTurnMessageById,
+            rollbackRanges: deps.rollbackRanges,
+            rollbackActionsByMessageId: deps.rollbackActionsByMessageId,
+        }) : marked;
+        const retained = retainKeyedRows(previousDecomposedItemsRef.current, grouped, (item) => item.id, { freeze: false });
         previousDecomposedItemsRef.current = retained;
         return retained as ChatTranscriptListItem[];
     }, [
+        groupThinking,
+        deps.rollbackActionsByMessageId,
+        deps.rollbackRanges,
         expandedToolCallsAnchorMessageIds,
         forkMessageMetadataById,
         getTurnMessageById,

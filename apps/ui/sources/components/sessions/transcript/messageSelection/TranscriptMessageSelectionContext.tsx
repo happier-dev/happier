@@ -7,10 +7,12 @@ export type TranscriptMessageSelectionSnapshot = Readonly<{
     count: number;
 }>;
 
+type RowMessageIds = string | readonly string[];
+
 export type TranscriptMessageSelectionActions = Readonly<{
-    enter: (preselectMessageId?: string | null) => void;
+    enter: (preselectMessageId?: RowMessageIds | null) => void;
     exit: () => void;
-    toggle: (messageId: string) => void;
+    toggle: (messageId: RowMessageIds) => void;
     selectAll: (allEligibleIds: ReadonlyArray<string>) => void;
     deselectAll: () => void;
     isSelected: (messageId: string) => boolean;
@@ -24,7 +26,7 @@ type TranscriptMessageSelectionStore = TranscriptMessageSelectionActions & Reado
      * selection. Read on its own, so folding re-renders only what draws the fold, never the selection's readers.
      */
     getComposerCollapsed: () => boolean;
-    getRowSnapshot: (messageId: string) => string;
+    getRowSnapshot: (messageId: RowMessageIds) => string;
     subscribe: (listener: () => void) => () => void;
     updateEligibleIds: (eligibleMessageIdsInOrder: ReadonlyArray<string>) => void;
     resetForSession: (sessionId: string, eligibleMessageIdsInOrder: ReadonlyArray<string>) => void;
@@ -90,6 +92,10 @@ const INERT_SELECTION_ACTIONS: TranscriptMessageSelectionActions = Object.freeze
     setComposerCollapsed: noopSelectionAction,
 });
 
+function asMessageIds(ids: RowMessageIds): readonly string[] {
+    return typeof ids === 'string' ? [ids] : ids;
+}
+
 function normalizeIds(ids: ReadonlyArray<string>): string[] {
     return ids.map((id) => id.trim()).filter((id) => id.length > 0);
 }
@@ -145,7 +151,13 @@ function createSelectionStore(sessionId: string, eligibleMessageIdsInOrder: Read
     const store: TranscriptMessageSelectionStore = {
         getSnapshot: () => state.snapshot,
         getComposerCollapsed: () => state.composerCollapsed,
-        getRowSnapshot: (messageId: string) => `${state.isSelectionMode ? '1' : '0'}:${state.selectedIds.has(messageId) ? '1' : '0'}`,
+        getRowSnapshot: (messageIds: RowMessageIds) => {
+            const eligible = typeof messageIds === 'string' ? null : messageIds.filter((id) => state.eligibleIds.has(id));
+            const checked = typeof messageIds === 'string'
+                ? state.selectedIds.has(messageIds)
+                : Boolean(eligible?.length && eligible.every((id) => state.selectedIds.has(id)));
+            return `${state.isSelectionMode ? '1' : '0'}:${checked ? '1' : '0'}`;
+        },
         subscribe: (listener: () => void) => {
             listeners.add(listener);
             return () => {
@@ -166,22 +178,21 @@ function createSelectionStore(sessionId: string, eligibleMessageIdsInOrder: Read
             state.eligibleIds = new Set(normalizeIds(eligibleMessageIdsInOrder));
             commit({ isSelectionMode: false, selectedIds: new Set() });
         },
-        enter: (preselectMessageId?: string | null) => {
-            const selectedIds = preselectMessageId && state.eligibleIds.has(preselectMessageId)
-                ? new Set([preselectMessageId])
-                : new Set<string>();
+        enter: (preselectMessageId?: RowMessageIds | null) => {
+            const selectedIds = preselectMessageId ? filterEligible(asMessageIds(preselectMessageId)) : new Set<string>();
             commit({ isSelectionMode: true, selectedIds });
         },
         exit: () => {
             commit({ isSelectionMode: false, selectedIds: new Set() });
         },
-        toggle: (messageId: string) => {
-            if (!state.eligibleIds.has(messageId)) return;
+        toggle: (messageId: RowMessageIds) => {
+            const eligibleIds = asMessageIds(messageId).filter((id) => state.eligibleIds.has(id));
+            if (eligibleIds.length === 0) return;
             const selectedIds = new Set(state.selectedIds);
-            if (selectedIds.has(messageId)) {
-                selectedIds.delete(messageId);
-            } else {
-                selectedIds.add(messageId);
+            const remove = eligibleIds.every((id) => selectedIds.has(id));
+            for (const id of eligibleIds) {
+                if (remove) selectedIds.delete(id);
+                else selectedIds.add(id);
             }
             commit({ isSelectionMode: true, selectedIds });
         },
@@ -289,7 +300,7 @@ export function useInertTranscriptSelectionActions(): TranscriptMessageSelection
 }
 
 function useTranscriptSelectionRowFromStore(
-    messageId: string,
+    messageId: RowMessageIds,
     store: TranscriptMessageSelectionStore | null,
 ): Readonly<{
     isSelectionMode: boolean;
@@ -317,7 +328,7 @@ export function useTranscriptSelectionRow(messageId: string): Readonly<{
     return useTranscriptSelectionRowFromStore(messageId, useTranscriptSelectionStore());
 }
 
-export function useOptionalTranscriptSelectionRow(messageId: string): Readonly<{
+export function useOptionalTranscriptSelectionRow(messageId: RowMessageIds): Readonly<{
     isSelectionMode: boolean;
     isSelected: boolean;
     toggle: () => void;

@@ -58,6 +58,7 @@ export type CommittedMessageAction = Readonly<{
     menuItems?: readonly ContextMenuItem[];
 }>;
 export type CommittedMessageActionInput = Readonly<{
+    memberMessageIds?: readonly string[];
     message: UserTextMessage | AgentTextMessage;
     sessionId: string;
     serverId?: string | null;
@@ -119,7 +120,7 @@ export function useCommittedMessageActions(input: CommittedMessageActionInput, p
     const makeRepeatable = makeRepeatableSource && makeRepeatableCapability?.source === makeRepeatableSource
         ? makeRepeatableCapability : null;
     const selectionActions = useOptionalTranscriptSelectionActions();
-    const selectionRow = useOptionalTranscriptSelectionRow(message.id);
+    const selectionRow = useOptionalTranscriptSelectionRow(input.memberMessageIds ?? message.id);
     const seq = typeof message.seq === 'number' && Number.isFinite(message.seq) ? Math.trunc(message.seq) : null;
     const sourceMessageRole = message.kind === 'user-text' ? 'user' : 'agent';
     const forkSemantics = seq == null ? null : resolveForkFromMessageSemantics({ message, messageSeqInclusive: seq });
@@ -187,7 +188,7 @@ export function useCommittedMessageActions(input: CommittedMessageActionInput, p
             icon: copied ? 'check' : 'copy', title: t('common.copy'), onPress: copy },
         { id: 'select', placement: 'row', available: settings.transcriptMessageSelectionEnabled === true && input.selectableText != null && selectionActions != null,
             icon: 'check-circle', title: t('transcript.selection.enterA11y'), onPress: () => {
-                if (selectionRow.isSelectionMode) selectionRow.toggle(); else selectionActions?.enter(message.id);
+                if (selectionRow.isSelectionMode) selectionRow.toggle(); else selectionActions?.enter(input.memberMessageIds ?? message.id);
             } },
         { id: 'rollback', placement: 'row', available: input.rollbackAction != null && settings.transcriptMessageRollbackActionEnabled !== false,
             icon: 'arrow-arc-left', title: input.rollbackAction?.target?.type === 'before_user_message'

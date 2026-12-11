@@ -100,6 +100,7 @@ function tintSides(placement: MessageSelectionMarkPlacement, textEdgeInset: numb
  */
 export function MessageSelectionCheckbox(props: Readonly<{
     messageId: string;
+    memberMessageIds?: readonly string[];
     role: TranscriptSelectableMessageRole;
     previewText: string;
     edge: MessageSelectionEdge;
@@ -111,7 +112,7 @@ export function MessageSelectionCheckbox(props: Readonly<{
     const placement = React.useContext(MessageSelectionMarkPlacementContext);
     const leadAbove = React.useContext(MessageSelectionLeadAboveContext);
     const textStyle = useTranscriptMarkdownTextStyle();
-    const row = useOptionalTranscriptSelectionRow(props.messageId);
+    const row = useOptionalTranscriptSelectionRow(props.memberMessageIds ?? props.messageId);
     if (!row.isSelectionMode) return null;
 
     const accessibilityLabel = formatMessageSelectionRowAccessibilityLabel({

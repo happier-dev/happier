@@ -97,7 +97,7 @@ import { resolveToolRowPinAction } from '@/components/sessions/transcript/toolCa
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { StreamingTextContent } from '@/components/sessions/transcript/streaming/StreamingTextContent';
-import { useStreamedAgentMessage } from '@/components/sessions/transcript/streaming/streamedAgentText';
+import { useStreamedAgentMessages } from '@/components/sessions/transcript/streaming/streamedAgentText';
 import { readStreamSegmentMetaV1 } from "@happier-dev/session-core/reducer";
 import { resolveTranscriptMessageServerId } from '@/components/sessions/transcript/source/resolveTranscriptMessageServerId';
 import { useTranscriptFileLinks } from '@/components/sessions/transcript/useTranscriptFileLinks';
@@ -555,6 +555,8 @@ type MessageViewProps = {
   approvalRequests?: readonly OpenApprovalArtifactForSession[];
   activeThinkingMessageId?: string | null;
   thinkingExpanded?: boolean;
+  thinkingGroupMessageIds?: readonly string[];
+  getThinkingGroupMessageById?: (messageId: string) => Message | null;
   onThinkingExpandedChange?: (next: boolean) => void;
   getMessageById?: (id: string) => Message | null;
   rollbackAction?: TranscriptRollbackAction | null;
@@ -660,6 +662,8 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
           approvalRequests={props.approvalRequests}
           activeThinkingMessageId={props.activeThinkingMessageId ?? null}
           thinkingExpanded={props.thinkingExpanded}
+          thinkingGroupMessageIds={props.thinkingGroupMessageIds}
+          getThinkingGroupMessageById={props.getThinkingGroupMessageById}
           onThinkingExpandedChange={props.onThinkingExpandedChange}
           getMessageById={props.getMessageById}
           rollbackAction={props.rollbackAction}
@@ -716,6 +720,8 @@ function RenderBlock(props: {
   approvalRequests?: readonly OpenApprovalArtifactForSession[];
   activeThinkingMessageId: string | null;
   thinkingExpanded?: boolean;
+  thinkingGroupMessageIds?: readonly string[];
+  getThinkingGroupMessageById?: (messageId: string) => Message | null;
   onThinkingExpandedChange?: (next: boolean) => void;
   getMessageById?: (id: string) => Message | null;
   interaction: TranscriptInteraction;
@@ -804,6 +810,8 @@ function RenderBlock(props: {
           canFork={props.canFork}
           activeThinkingMessageId={props.activeThinkingMessageId}
           thinkingExpanded={props.thinkingExpanded}
+          thinkingGroupMessageIds={props.thinkingGroupMessageIds}
+          getThinkingGroupMessageById={props.getThinkingGroupMessageById}
           onThinkingExpandedChange={props.onThinkingExpandedChange}
           rollbackAction={props.rollbackAction}
           messagePins={props.messagePins}
@@ -1369,6 +1377,9 @@ function UserTextBlock(props: {
 /** The one part of an agent row that follows its streamed text; the row draws the message it holds. */
 function AgentStreamedText(props: Readonly<{
   message: AgentTextMessage;
+  thinkingGroupMessageIds?: readonly string[];
+  getThinkingGroupMessageById?: (messageId: string) => Message | null;
+  groupedCopyRef: React.MutableRefObject<string | null>;
   sessionId: string;
   resolveMarkdown: (message: AgentTextMessage) => string;
   hidePartialOutput: boolean;
@@ -1378,11 +1389,21 @@ function AgentStreamedText(props: Readonly<{
   onStreamingChange: (streaming: boolean) => void;
   children: (streaming: Parameters<React.ComponentProps<typeof StreamingTextContent>['children']>[0], markdown: string) => React.ReactNode;
 }>) {
-  const message = useStreamedAgentMessage(props.message, props.sessionId);
-  const markdown = React.useMemo(() => props.resolveMarkdown(message), [message, props.resolveMarkdown]);
+  const { getThinkingGroupMessageById, resolveMarkdown, sessionId, thinkingGroupMessageIds } = props;
+  const { message, groupMessages } = useStreamedAgentMessages(
+    props.message, sessionId, getThinkingGroupMessageById ? undefined : thinkingGroupMessageIds,
+  );
+  const markdown = React.useMemo(() => {
+    if (!thinkingGroupMessageIds) return resolveMarkdown(message);
+    return thinkingGroupMessageIds.flatMap((id, index) => {
+      const current = index === 0 ? message : getThinkingGroupMessageById?.(id) ?? groupMessages[index];
+      return current?.kind === 'agent-text' ? [resolveMarkdown(current)] : [];
+    }).join('\n\n');
+  }, [getThinkingGroupMessageById, groupMessages, message, resolveMarkdown, thinkingGroupMessageIds]);
   React.useLayoutEffect(() => {
     props.streamedMessageRef.current = message;
-  }, [message, props.streamedMessageRef]);
+    props.groupedCopyRef.current = thinkingGroupMessageIds ? markdown : null;
+  }, [markdown, message, props.groupedCopyRef, props.streamedMessageRef, thinkingGroupMessageIds]);
   return (
     <StreamingTextContent
       enabled={props.enabled}
@@ -1407,6 +1428,8 @@ function AgentTextBlock(props: {
   canFork: boolean;
   activeThinkingMessageId: string | null;
   thinkingExpanded?: boolean;
+  thinkingGroupMessageIds?: readonly string[];
+  getThinkingGroupMessageById?: (messageId: string) => Message | null;
   onThinkingExpandedChange?: (next: boolean) => void;
   rollbackAction?: TranscriptRollbackAction | null;
   messagePins?: readonly PersistedSessionMessagePinV1[];
@@ -1456,6 +1479,7 @@ function AgentTextBlock(props: {
     thinkingDisplayMode: props.messageDisplayCommon.sessionThinkingDisplayMode,
   }).text ?? message.text, [props.messageDisplayCommon.debugInformationEnabled, props.messageDisplayCommon.sessionThinkingDisplayMode]);
   const streamedMessageRef = React.useRef<AgentTextMessage | null>(null);
+  const groupedCopyRef = React.useRef<string | null>(null);
   const {
     sessionThinkingDisplayMode,
     sessionThinkingInlineChrome,
@@ -1509,6 +1533,7 @@ function AgentTextBlock(props: {
   const selectionEnabled = props.messageDisplayCommon.transcriptMessageSelectionEnabled === true && selectableMessage != null;
   const copyText = selectableMessage?.text ?? (isStructuredOnly ? props.message.text : markdown);
   const readCopyText = () => {
+    if (groupedCopyRef.current !== null) return groupedCopyRef.current;
     const streamed = streamedMessageRef.current;
     if (streamed === null || streamed === props.message || streamed.id !== props.message.id) return copyText;
     return resolveSelectableText(streamed)?.text ?? (isStructuredOnly ? streamed.text : resolveMarkdown(streamed));
@@ -1557,7 +1582,7 @@ function AgentTextBlock(props: {
     return true;
   }, [writeClipboard]);
 
-  const selectionRow = useOptionalTranscriptSelectionRow(props.message.id);
+  const selectionRow = useOptionalTranscriptSelectionRow(props.thinkingGroupMessageIds ?? props.message.id);
   const selectionModeActionsVisible = selectionEnabled && selectionRow.isSelectionMode;
 
   const messagePinAvailability = React.useMemo(() => resolveMessagePinAvailability({
@@ -1748,6 +1773,7 @@ function AgentTextBlock(props: {
 
   return (
     <CommittedMessageActions
+      memberMessageIds={props.thinkingGroupMessageIds}
       message={props.message} sessionId={props.sessionId} serverId={props.serverId}
       selectableText={selectableMessage} copyText={copyText} readCopyText={readCopyText} isStructuredOnly={isStructuredOnly}
       openDiscussionSource={navigateFromTranscript ? openDiscussionSource : undefined}
@@ -1786,6 +1812,7 @@ function AgentTextBlock(props: {
         {selectionEnabled && selectableMessage ? (
           <MessageSelectionCheckbox
             messageId={props.message.id}
+            memberMessageIds={props.thinkingGroupMessageIds}
             role={selectableMessage.role}
             previewText={selectableMessage.text}
             testID={`transcript-message-select-checkbox:${props.message.id}`}
@@ -1797,6 +1824,9 @@ function AgentTextBlock(props: {
         {isStructuredOnly ? null : (
           <AgentStreamedText
             message={props.message}
+            thinkingGroupMessageIds={props.thinkingGroupMessageIds}
+            getThinkingGroupMessageById={props.getThinkingGroupMessageById}
+            groupedCopyRef={groupedCopyRef}
             sessionId={props.sessionId}
             resolveMarkdown={resolveMarkdown}
             hidePartialOutput={shouldHidePartialStreamingOutput}
@@ -1837,7 +1867,9 @@ function AgentTextBlock(props: {
                 <ThinkingTimelineRow
                   id={props.message.id}
                   createdAt={props.message.createdAt}
-                  label={thinkingFold.label}
+                  label={props.thinkingGroupMessageIds
+                    ? t('sessionInfo.thinkingGroupCount', { count: props.thinkingGroupMessageIds.length })
+                    : thinkingFold.label}
                   summary={deriveThinkingSummary(thinkingRenderMarkdown)}
                   expandedByDefault={normalizedThinkingInlinePresentation === 'full'}
                   pulseEnabled={thinkingPulseEnabled}
@@ -1850,7 +1882,8 @@ function AgentTextBlock(props: {
                     findActive={findActive} findSourceRanges={findSourceRanges}
                     markdown={thinkingRenderMarkdown}
                     agentTexMath
-                    renderCacheKey={buildMessageMarkdownRenderCacheKey(props.message.id, props.messageRevision)}
+                    renderCacheKey={props.thinkingGroupMessageIds ? undefined
+                      : buildMessageMarkdownRenderCacheKey(props.message.id, props.messageRevision)}
                     onOptionPress={handleOptionPress}
                     onOptionLongPress={handleOptionLongPress}
                     onLinkPress={handleMarkdownLinkPress}

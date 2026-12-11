@@ -15,6 +15,7 @@ import { MessageActionIconButton } from '../messageActions/MessageActionIconButt
  */
 export function SelectMessageButton(props: Readonly<{
     messageId: string;
+    memberMessageIds?: readonly string[];
     enabled: boolean;
     visible: boolean;
     role?: TranscriptSelectableMessageRole;
@@ -27,7 +28,7 @@ export function SelectMessageButton(props: Readonly<{
 }>): React.ReactElement | null {
     const { theme } = useUnistyles();
     const actions = useOptionalTranscriptSelectionActions();
-    const row = useOptionalTranscriptSelectionRow(props.messageId);
+    const row = useOptionalTranscriptSelectionRow(props.memberMessageIds ?? props.messageId);
     const visible = props.visible || row.isSelectionMode;
 
     if (!actions || !props.enabled || !visible) return null;
@@ -48,7 +49,7 @@ export function SelectMessageButton(props: Readonly<{
             accessibilityLabel={accessibilityLabel}
             invertedActionsLayout={props.invertedActionsLayout === true}
             onFocusChange={props.onFocusChange}
-            onPress={isSelectionToggle ? row.toggle : () => actions.enter(props.messageId)}
+            onPress={isSelectionToggle ? row.toggle : () => actions.enter(props.memberMessageIds ?? props.messageId)}
             shortcutCommandId="transcript.message.select"
         />
     );

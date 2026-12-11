@@ -9503,6 +9503,7 @@ export const ru: TranslationStructure = {
     pendingRequests: "Ожидающие запросы",
     activity: "Активность",
     thinking: "Думает",
+    thinkingGroupCount: ({ count }: { count: number }) => `Размышления ×${count}`,
     thinkingSince: "Думает с",
     thinkingLevel: "Уровень размышлений",
     peerReportFrom: ({ name }: { name: string }) => `Отчёт от ${name}`,

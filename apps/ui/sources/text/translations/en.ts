@@ -12394,6 +12394,7 @@ const enSessionInfo = {
   pendingRequests: 'Pending requests',
   activity: 'Activity',
   thinking: 'Thinking',
+  thinkingGroupCount: ({ count }: { count: number }) => `Thinking ×${count}`,
   thinkingSince: 'Thinking since',
   thinkingLevel: 'Thinking level',
   peerReportFrom: ({ name }: { name: string }) => `Report from ${name}`,

@@ -16,6 +16,7 @@ export function collectTranscriptNavigationMessageIdsForItem(
 
     if (item.kind === 'message') {
         add(item.messageId);
+        for (const id of item.thinkingGroupMessageIds ?? []) add(id);
     } else if (item.kind === 'tool-calls-group') {
         for (const messageId of item.toolMessageIds) add(messageId);
     } else if (item.kind === 'turn') {
@@ -86,8 +87,10 @@ export function resolveTranscriptLiveTailAnchor(params: Readonly<{
     const sessionActive = params.sessionActive;
     for (const item of params.items) {
         if (item.kind === 'message') {
-            const reason = classifyLiveTailAnchorMessage(params.getMessageById(item.messageId), sessionActive);
-            if (reason) return { messageId: item.messageId, reason };
+            for (const messageId of item.thinkingGroupMessageIds ?? [item.messageId]) {
+                const reason = classifyLiveTailAnchorMessage(params.getMessageById(messageId), sessionActive);
+                if (reason) return { messageId, reason };
+            }
             continue;
         }
 

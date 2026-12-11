@@ -9251,6 +9251,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         pendingRequests: '待處理請求',
         activity: '活動',
         thinking: '思考中',
+        thinkingGroupCount: ({ count }: { count: number }) => `思考中 ×${count}`,
         thinkingSince: '思考開始時間',
         thinkingLevel: '思考等級',
         peerReportFrom: ({ name }: { name: string }) => `來自${name}的報告`,

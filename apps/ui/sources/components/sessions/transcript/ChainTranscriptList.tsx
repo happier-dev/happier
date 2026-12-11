@@ -1,3 +1,4 @@
+import { groupAdjacentThinkingRows, transcriptMessageRowOwnsId } from '@/components/sessions/transcript/thinking/thinkingGroupRows';
 import * as React from 'react';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { readSessionOwnerMetadataViewPreferences } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -148,7 +149,7 @@ function findLatestThinkingMessage(messages: readonly Message[]): Extract<Messag
 /** Exact ownership: rows that render the message themselves (N2c: a tool unit owns its tool message). */
 function doesItemOwnMessageId(item: ChainTranscriptListItem, messageId: string): boolean {
     if (item.kind === 'message') {
-        return item.messageId === messageId;
+        return transcriptMessageRowOwnsId(item, messageId);
     }
     if (item.kind === 'tool-group-tool') {
         return item.toolMessageId === messageId;
@@ -306,7 +307,11 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
         prepareExpansionStateChange: prepareRowLayoutMutation,
     });
 
+    const getChainMessage = React.useCallback((id: string) => messagesById[id] ?? null, [messagesById]);
     const items = React.useMemo<ChainTranscriptListItem[]>(() => {
+        const groupThoughts = (rows: ChainTranscriptListItem[]) => sessionThinkingDisplayMode === 'inline'
+            ? groupAdjacentThinkingRows({ items: rows, getMessageById: getChainMessage })
+            : rows;
         if (groupingMode === 'turns') {
             // N2c stable virtualization units: turns decompose into per-unit rows so
             // intra-row tool-group growth becomes between-row insertion.
@@ -323,16 +328,16 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
                 isGroupExpanded: (toolMessageIds) => toolMessageIds.some((id) => expandedToolCallsAnchorMessageIds.has(id)),
                 collapsedPreviewCount: resolveTranscriptToolCallsCollapsedPreviewCount(transcriptToolCallsCollapsedPreviewCountSetting),
             });
-            return turnUnits;
+            return groupThoughts(turnUnits);
         }
-        return linearCache?.items ?? buildChatListItems({
+        return groupThoughts(linearCache?.items ?? buildChatListItems({
             messageIdsOldestFirst,
             messagesById,
             pendingMessages: targetPendingMessages,
             discardedMessages: targetDiscardedMessages,
             groupConsecutiveToolCalls: groupToolCalls,
-        });
-    }, [expandedToolCallsAnchorMessageIds, groupToolCalls, groupingMode, linearCache, messageIdsOldestFirst, messagesById, targetDiscardedMessages, targetPendingMessages, transcriptToolCallsCollapsedPreviewCountSetting, turnsCache]);
+        }));
+    }, [getChainMessage, sessionThinkingDisplayMode, expandedToolCallsAnchorMessageIds, groupToolCalls, groupingMode, linearCache, messageIdsOldestFirst, messagesById, targetDiscardedMessages, targetPendingMessages, transcriptToolCallsCollapsedPreviewCountSetting, turnsCache]);
     const renderedItems = React.useMemo<ChainTranscriptListItem[]>(() => {
         if (shellFrame.dataOrder === 'newest-first') {
             return [...items].reverse();
@@ -684,7 +689,9 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
                     sessionId={props.sessionId}
                     forcePermissionPromptsInTranscript={props.forcePermissionPromptsInTranscript}
                     interaction={props.interaction}
-                    activeThinkingMessageId={activeThinkingMessageId}
+                    activeThinkingMessageId={transcriptMessageRowOwnsId(item, activeThinkingMessageId) ? message.id : null}
+                    thinkingGroupMessageIds={item.thinkingGroupMessageIds}
+                    getThinkingGroupMessageById={getChainMessage}
                     thinkingExpanded={isThinking ? resolveThinkingExpanded(message.id) : undefined}
                     onThinkingExpandedChange={isThinking ? (next) => setThinkingExpanded(message.id, next) : undefined}
                     forkCommon={transcriptSessionCommon.fork}
@@ -697,6 +704,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
     }, [
         activeThinkingMessageId,
         expandedToolCallsAnchorMessageIds,
+        getChainMessage,
         messagesById,
         props.forcePermissionPromptsInTranscript,
         props.interaction,

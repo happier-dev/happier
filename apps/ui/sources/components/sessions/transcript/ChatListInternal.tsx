@@ -1027,6 +1027,9 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     );
     const resolveSuggestedRepliesAnswered = useSuggestedRepliesAnsweredResolver(props.sessionId);
     const itemsPipeline = useTranscriptItemsPipeline({
+        groupThinking: props.messageDisplayCommon?.sessionThinkingDisplayMode === 'inline',
+        rollbackActionsByMessageId: props.rollbackActionsByMessageId,
+        rollbackRanges: props.rollbackRanges,
         showToolCalls: props.toolChromeCommon.showToolCalls,
         toolRowsAreRuns: toolCallsGroupChromeVariant !== 'cards',
         activeTargetWindowTargetRef,

@@ -35,7 +35,7 @@ function createRef<T>(current: T): { current: T } {
     return { current };
 }
 
-const inactiveWindowState = {
+const inactiveWindowState: NonNullable<ItemsPipelineDeps['targetWindowState']> = {
     activatedAtMs: null,
     hasMoreNewer: null,
     hasMoreOlder: null,
@@ -100,6 +100,31 @@ function buildDeps(members: ReturnType<typeof createStableMembers>): ItemsPipeli
 }
 
 describe('useTranscriptItemsPipeline identity stability', () => {
+    it('groups the tail by presentation while preserving separately addressed history rows', async () => {
+        const first = { kind: 'agent-text', isThinking: true, id: 'm1', seq: 1, createdAt: 1, localId: null, text: 'first thought' } as const;
+        const second = { ...first, id: 'm2', seq: 2, createdAt: 2, text: 'second thought' };
+        const reply: Message = { kind: 'agent-text', id: 'm3', localId: null, createdAt: 3, seq: 3, text: 'answer' };
+        const messagesById: Record<string, Message> = { m1: first, m2: second, m3: reply };
+        const members = createStableMembers();
+        const getMessageById = (id: string) => messagesById[id] ?? null;
+        const deps = { ...buildDeps(members), messagesById, getMessageById, groupThinking: true };
+        const hook = await renderHook(useTranscriptItemsPipeline, { initialProps: deps, wrapper: ({ children }) => (
+            <AppSessionTranscriptSourceProvider sessionId="s1" serverId={null} readOnly>{children}</AppSessionTranscriptSourceProvider>
+        ) });
+        const before = hook.getCurrent().decomposedItems;
+        expect(before).toHaveLength(1);
+        expect(before[0]).toMatchObject({ messageId: 'm1', thinkingGroupMessageIds: ['m1', 'm2'] });
+
+        const next = { ...deps, items: [...deps.items, { kind: 'message' as const, id: 'm3', messageId: 'm3', createdAt: 3, seq: 3 }] };
+        await hook.rerender(next);
+        expect(hook.getCurrent().decomposedItems[0]).toBe(before[0]);
+
+        await hook.rerender({ ...next, targetWindowState: { ...inactiveWindowState, isWindowMode: true,
+            windowId: 'history', targetSeq: 2, windowMinSeq: 2, windowMaxSeq: 3 } });
+        expect(hook.getCurrent().decomposedItems).toEqual(expect.arrayContaining([expect.objectContaining({ messageId: 'm2' })]));
+        await hook.unmount();
+    });
+
     it.each(['full', 'cached-rebuild', 'cached-append', 'turns'] as const)(
         'idleCompaction.F2 keeps one mounted lifecycle row and quiet neighbors through %s projection',
         async (path) => {

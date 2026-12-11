@@ -33,6 +33,7 @@ export type ChatListItem =
         kind: 'message';
         id: string;
         messageId: string;
+        thinkingGroupMessageIds?: readonly string[];
         /**
          * When rendering a forked transcript, committed messages can originate from ancestor sessions.
          * These rows should be treated as read-only context in the child session.

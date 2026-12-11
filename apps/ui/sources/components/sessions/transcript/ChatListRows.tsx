@@ -55,6 +55,7 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
     getMessageRevisionById?: (messageId: string) => number | null;
     metadata: Metadata | null;
     activeThinkingMessageId: string | null;
+    thinkingGroupMessageIds?: readonly string[];
     resolveThinkingExpanded: (messageId: string) => boolean;
     setThinkingExpanded: (messageId: string, expanded: boolean) => void;
     interaction: TranscriptInteraction;
@@ -94,6 +95,7 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
             sessionId={originSessionId}
             serverId={props.toolChromeCommon?.serverId}
             activeThinkingMessageId={props.activeThinkingMessageId}
+            thinkingGroupMessageIds={props.thinkingGroupMessageIds}
             thinkingExpanded={isThinking ? props.resolveThinkingExpanded(message.id) : undefined}
             onThinkingExpandedChange={isThinking ? handleThinkingExpandedChange : undefined}
             interaction={readOnlyInteraction}
@@ -118,6 +120,7 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
             sessionId={originSessionId}
             serverId={props.toolChromeCommon?.serverId}
             activeThinkingMessageId={props.activeThinkingMessageId}
+            thinkingGroupMessageIds={props.thinkingGroupMessageIds}
             thinkingExpanded={isThinking ? props.resolveThinkingExpanded(message.id) : undefined}
             onThinkingExpandedChange={isThinking ? handleThinkingExpandedChange : undefined}
             interaction={readOnlyInteraction}

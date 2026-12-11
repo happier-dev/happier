@@ -1,3 +1,4 @@
+import { transcriptMessageRowOwnsId } from '@/components/sessions/transcript/thinking/thinkingGroupRows';
 import type { SessionViewportAnchorSnapshot } from '@/sync/sync';
 
 type TranscriptViewportAnchorMessageContent = Readonly<
@@ -21,6 +22,7 @@ export type TranscriptViewportAnchorResolvableItem = Readonly<{
     kind?: unknown;
     messageId?: unknown;
     seq?: unknown;
+    thinkingGroupMessageIds?: unknown;
     toolMessageId?: unknown;
     toolMessageIds?: unknown;
     turn?: TranscriptViewportAnchorTurn;
@@ -51,7 +53,7 @@ export function resolveTranscriptViewportAnchorFocusOffsetPx(viewportHeightPx: n
  */
 function itemOwnsMessageId(item: TranscriptViewportAnchorResolvableItem, messageId: string): boolean {
     if (item.kind === 'message') {
-        return item.messageId === messageId;
+        return transcriptMessageRowOwnsId(item, messageId);
     }
     if (item.kind === 'tool-group-tool') {
         return item.toolMessageId === messageId;

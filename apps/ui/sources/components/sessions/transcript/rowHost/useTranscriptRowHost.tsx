@@ -802,6 +802,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                         getMessageRevisionById={getMessageRevisionById}
                         metadata={metadata}
                         activeThinkingMessageId={rowActiveThinkingMessageId}
+                        thinkingGroupMessageIds={item.thinkingGroupMessageIds}
                         resolveThinkingExpanded={resolveThinkingExpanded}
                         setThinkingExpanded={setThinkingExpanded}
                         interaction={transcriptInteraction}
