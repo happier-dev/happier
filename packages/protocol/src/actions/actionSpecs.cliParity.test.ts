@@ -13,6 +13,26 @@ const clientOperations = [
 ] as const satisfies readonly ActionId[];
 
 describe('CLI parity for existing UI operations', () => {
+  it.each([
+    'billing.refresh', 'supporter.profile.get', 'supporter.profile.update', 'supporter.credits.list',
+    'supporter.ring.set', 'session.retention.leaving.list', 'session.retention.leaving.dismiss',
+    'session.retention.summary.get',
+  ] as const)('exposes %s to the CLI, agent and MCP', id => {
+    for (const surface of ['cli', 'agent', 'mcp'] as const) {
+      expect(getSerializedActionSpecForSurface({ id, surface })?.id).toBe(id);
+    }
+  });
+
+  it.each([
+    ['session.export', 'cli'],
+    ['supporter.ask.close', 'agent'],
+  ] as const)('exposes %s on its approved non-UI surface', (id, allowed) => {
+    for (const surface of ['cli', 'agent', 'mcp'] as const) {
+      expect(getSerializedActionSpecForSurface({ id, surface })?.id).toBe(surface === allowed ? id : undefined);
+      expect(getSerializedActionSpecForSurface({ id: 'github.star', surface })).toBeNull();
+    }
+  });
+
   it.each(clientOperations)('advertises %s through its canonical CLI projection', id => {
     expect(getSerializedActionSpecForSurface({ id, surface: 'cli' })).toMatchObject({ id, surfaces: { cli: true } });
   });

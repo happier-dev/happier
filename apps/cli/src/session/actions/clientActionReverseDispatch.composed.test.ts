@@ -46,6 +46,10 @@ describe('client Action reverse delivery', () => {
     { actionId: 'billing.manage.open', input: {}, execution: { ok: true, result: { opened: true } } },
     { actionId: 'billing.restore', input: {},
       execution: { ok: false, errorCode: 'billing_restore_unavailable', error: 'billing_restore_unavailable' } },
+    { actionId: 'billing.refresh', input: {}, execution: { ok: true, result: { ok: true } } },
+    { actionId: 'supporter.ring.set', input: { visible: true }, execution: { ok: true, result: { visible: true } } },
+    { actionId: 'session.retention.leaving.list', input: {},
+      execution: { ok: true, result: { count: 1, sessions: [{ id: 'due-session', title: 'Private title', leavesAt: 1000 }] } } },
   ] as const)('delivers $actionId to the same Account app from a standalone CLI and a background Session', async ({ actionId, input, execution }) => {
     const actions = executor({
       hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,

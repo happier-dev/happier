@@ -268,6 +268,7 @@ import { ACCOUNT_PROFILE_ACTION_SPECS_V1 } from './specs/accountProfile.js';
 import { HOME_IDENTITY_ACTION_SPECS } from './specs/homeIdentity.js';
 import { SESSION_ORGANIZATION_RESOURCE_ACTION_SPECS } from './specs/sessionOrganization.js';
 import { PLANS_ACTION_SPECS } from './specs/plans.js';
+export { isPlanClientActionId } from './specs/plans.js';
 import { SCOPE_ACTION_SPECS } from './specs/scope.js';
 import { DIAGNOSTICS_ACTION_SPECS } from './specs/diagnostics.js';
 import { HOME_HUB_LAYOUT_ACTION_SPECS } from './specs/homeHub.js';
