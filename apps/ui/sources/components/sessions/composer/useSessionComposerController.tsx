@@ -8960,7 +8960,7 @@ export function useSessionComposerController({
                 }
                 onAbort={handleAgentInputAbort}
                 showAbortButton={
-                    session.agentState?.capabilities?.explicitTurnCancellationSupported !== false
+                    (session.agentState?.capabilities?.explicitTurnCancellationSupported ?? !cloudSession)
                     && shouldShowAbortButtonForSessionState(sessionStatus.state, sessionStatus.actionRequiredReason)
                 }
                 onFileViewerPress={openFileViewer}

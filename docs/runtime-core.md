@@ -1241,8 +1241,10 @@ for withdrawn permission requests must not delay the native interrupt. The Stop
 operation joins both outcomes before acknowledging success. A rejected native
 interrupt returns `runtime_cancel_failed` to the foreground cancellation caller.
 Session AgentState publishes whether the opened runtime installed turn cancellation.
-The composer uses this capability for Stop. If an older runner omits it, the composer
-uses the active-turn status and the receiver still decides whether Stop can run.
+The composer uses the published boolean and the active-turn status to show Stop.
+If an older runner omits the boolean, the active-turn status governs local Sessions
+and the composer hides Stop for Cloud Sessions. The receiving runtime owns whether
+turn cancellation can run.
 Physical runner retirement still proceeds through runtime disposal. Once the
 native runtime reports cancellation, the host publishes its cancellation marker
 and cancelled turn independently of pending transcript finalization. It still

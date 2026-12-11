@@ -365,11 +365,20 @@ describe('SessionView composer typing', () => {
     })).kind).toBe('available');
   });
 
-  it.each([true, false])('offers Stop in a Cloud Session when its opened runtime supports cancellation: %s', async (supported) => {
-    publishSessionOwnerMetadata(metadata => ({
-      ...metadata,
-      runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } },
-    }));
+  it.each([
+    { placement: 'Cloud', supported: true, showsStop: true },
+    { placement: 'Cloud', supported: false, showsStop: false },
+    { placement: 'Cloud', supported: undefined, showsStop: false },
+    { placement: 'local', supported: undefined, showsStop: true },
+  ])('offers composer Stop=$showsStop for a thinking $placement Session with cancellation capability $supported', async ({
+    placement, supported, showsStop,
+  }) => {
+    if (placement === 'Cloud') {
+      publishSessionOwnerMetadata(metadata => ({
+        ...metadata,
+        runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } },
+      }));
+    }
     const current = storage.getState().sessions.s1;
     const activeAt = Date.now();
     storage.getState().applySessions([{
@@ -377,14 +386,14 @@ describe('SessionView composer typing', () => {
       agentStateVersion: current.agentStateVersion + 1,
       agentState: AgentStateSchema.parse({
         controlledByUser: false,
-        capabilities: { explicitTurnCancellationSupported: supported },
+        ...(supported === undefined ? {} : { capabilities: { explicitTurnCancellationSupported: supported } }),
       }),
     }]);
 
     const screen = await renderScreen();
     const input = findAgentInput(screen);
-    expect(input.props.showAbortButton).toBe(supported);
-    if (supported) {
+    expect(input.props.showAbortButton).toBe(showsStop);
+    if (showsStop) {
       await renderer.act(async () => { await input.props.onAbort(); });
       expect(stoppedSessions).toEqual(['s1']);
     } else {
