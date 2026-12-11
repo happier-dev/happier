@@ -16485,6 +16485,7 @@ const it: SessionGitBranchesTranslations = {
     newBranchSubtitle: 'Scrivi il nome nel campo di ricerca',
     newWorktree: 'Nuovo worktree…',
     newWorktreeSubtitle: 'Lavora su un altro branch in una nuova sessione',
+    mergedByPatchId: 'Unito (corrispondenza squash/rebase)',
     keepAside: 'Metti da parte le modifiche',
     keepAsideSubtitle: ({ count }) => `Metti via ${count} modifiche e riparti pulito`,
     keepAsideNothing: 'Nessuna modifica da tenere',

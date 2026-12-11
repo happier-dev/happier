@@ -16426,6 +16426,7 @@ const ja: SessionGitBranchesTranslations = {
     newBranchSubtitle: '検索欄に名前を入力します',
     newWorktree: '新しいワークツリー…',
     newWorktreeSubtitle: '新しいセッションで別のブランチを作業',
+    mergedByPatchId: 'マージ済み（squash/rebase の変更が一致）',
     keepAside: '変更を退避',
     keepAsideSubtitle: ({ count }) => `${count} 件の変更を退避してきれいな状態から始める`,
     keepAsideNothing: '退避する変更はありません',

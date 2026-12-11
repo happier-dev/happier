@@ -16518,6 +16518,7 @@ const ru: SessionGitBranchesTranslations = {
     newBranchSubtitle: 'Введите её имя в поле поиска',
     newWorktree: 'Новый worktree…',
     newWorktreeSubtitle: 'Работать в другой ветке в новой сессии',
+    mergedByPatchId: 'Слито (совпадение после squash/rebase)',
     keepAside: 'Отложить изменения',
     keepAsideSubtitle: ({ count }) => `Отложить изменения (${count}) и начать с чистого листа`,
     keepAsideNothing: 'Нечего откладывать',

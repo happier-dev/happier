@@ -16377,6 +16377,7 @@ const es: SessionGitBranchesTranslations = {
     newBranchSubtitle: 'Escribe su nombre en el campo de búsqueda',
     newWorktree: 'Worktree nuevo…',
     newWorktreeSubtitle: 'Trabaja en otra rama en una sesión nueva',
+    mergedByPatchId: 'Fusionado (coincidencia de squash/rebase)',
     keepAside: 'Apartar los cambios',
     keepAsideSubtitle: ({ count }) => `Guarda ${count} cambios y empieza de cero`,
     keepAsideNothing: 'No hay cambios que guardar',

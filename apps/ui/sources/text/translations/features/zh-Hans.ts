@@ -16366,6 +16366,7 @@ const zhHans: SessionGitBranchesTranslations = {
     newBranchSubtitle: '在搜索框中输入名称',
     newWorktree: '新建工作树…',
     newWorktreeSubtitle: '在新会话中处理另一个分支',
+    mergedByPatchId: '已合并（squash/rebase 后的改动匹配）',
     keepAside: '暂存更改',
     keepAsideSubtitle: ({ count }) => `暂存 ${count} 项更改，从干净的状态开始`,
     keepAsideNothing: '没有可暂存的更改',

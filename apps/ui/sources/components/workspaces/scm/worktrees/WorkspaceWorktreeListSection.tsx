@@ -5,7 +5,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
-import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -13,6 +12,7 @@ import { t } from '@/text';
 import type { RepoWorktreeRow } from '../branches/buildWorkspaceScmBranchPopoverItems';
 import { filterVisibleRepoWorktreeRows } from './filterVisibleRepoWorktreeRows';
 import { sortRepoWorktreeRows } from './sortRepoWorktreeRows';
+import { renderWorktreePatchMergeBadge } from './WorktreePatchMergeBadge';
 import { Icon } from '@/components/ui/icons/Icon';
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -82,30 +82,25 @@ export const WorkspaceWorktreeListSection = React.memo((props: Readonly<{
                     </Text>
                 </View>
             ) : (
-                filteredWorktrees.map((worktree) => (
-                    <Item
+                filteredWorktrees.map((worktree) => {
+                    const mergeBadge = renderWorktreePatchMergeBadge(worktree);
+                    return <Item
                         key={worktree.path}
                         testID={`workspace-worktree-row:${worktree.path}`}
                         title={worktree.branch ?? worktree.path}
                         subtitle={worktree.path}
                         selected={props.selectedRootPath === worktree.path}
                         onPress={() => props.onSelectRootPath(worktree.path)}
-                        rightElement={(worktree.mergedByPatchId === true || worktree.mergeStatus === 'merged_patch_id' || worktree.isCurrent) ? (
+                        rightElement={(mergeBadge || worktree.isCurrent) ? (
                             <View style={styles.rightAccessory}>
-                                {worktree.mergedByPatchId === true || worktree.mergeStatus === 'merged_patch_id' ? (
-                                    <StatusPill
-                                        testID={`workspace-worktree-merged-patch-id:${worktree.path}`}
-                                        variant="success"
-                                        label="Merged (patch-id)"
-                                    />
-                                ) : null}
+                                {mergeBadge}
                                 {worktree.isCurrent ? (
                                     <Icon name="check" size={14} color={theme.colors.text.secondary} />
                                 ) : null}
                             </View>
                         ) : null}
-                    />
-                ))
+                    />;
+                })
             )}
         </ItemGroup>
     );

@@ -130,8 +130,10 @@ describe('GitBranchButton worktrees', () => {
         publishSession('/repo', false);
         const screen = await openMenu(snapshot([
             { path: '/repo', branch: 'main', isCurrent: true, isMain: true },
-            { path: '/repo/.worktrees/feature-auth', branch: 'feature/auth', isCurrent: false },
+            { path: '/repo/.worktrees/feature-auth', branch: 'feature/auth', isCurrent: false, mergeStatus: 'merged_patch_id' },
         ]));
+        expect(screen.findHostByTestId('workspace-worktree-merged-patch-id:/repo/.worktrees/feature-auth')).not.toBeNull();
+        expect(screen.findHostByTestId('workspace-worktree-merged-patch-id:/repo')).toBeNull();
         await screen.pressByTestIdAsync('dropdown-option-worktree_open__repo__worktrees_feature-auth');
         await assertDraft({ selectedPath: '/repo/.worktrees/feature-auth', selectedMachineId: null });
     });

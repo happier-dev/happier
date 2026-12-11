@@ -10,6 +10,8 @@ import { formatExactCount } from '@/components/ui/navigation/tabBadge/tabBadgeMo
 import { formatScmTimelineWhen } from '@/scm/history/historyPresentation';
 import { resolveScmStashIconName, resolveScmStashOrigin, resolveScmStashTitle } from '@/scm/stash/stashPresentation';
 
+import { renderWorktreePatchMergeBadge } from '../worktrees/WorktreePatchMergeBadge';
+
 export type RepoWorktreeRow = Readonly<{
     path: string;
     branch: string | null;
@@ -93,6 +95,7 @@ export function buildWorkspaceScmBranchPopoverItems(input: Readonly<{
                 subtitle: worktree.path,
                 category: t('sessionGitBranches.category.worktrees'),
                 left: glyph('git-branch'),
+                right: renderWorktreePatchMergeBadge(worktree),
                 disabled: worktree.isCurrent === true,
                 checked: worktree.isCurrent === true,
             });

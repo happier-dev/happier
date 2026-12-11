@@ -16508,6 +16508,7 @@ const pl: SessionGitBranchesTranslations = {
     newBranchSubtitle: 'Wpisz jej nazwę w polu wyszukiwania',
     newWorktree: 'Nowy worktree…',
     newWorktreeSubtitle: 'Pracuj na innej gałęzi w nowej sesji',
+    mergedByPatchId: 'Scalono (zgodność squash/rebase)',
     keepAside: 'Odłóż zmiany',
     keepAsideSubtitle: ({ count }) => `Odłóż ${count} zmian i zacznij od czystego stanu`,
     keepAsideNothing: 'Brak zmian do odłożenia',

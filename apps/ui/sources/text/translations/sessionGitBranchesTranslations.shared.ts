@@ -25,6 +25,7 @@ export const en = {
     newBranchSubtitle: 'Type its name in the search field',
     newWorktree: 'New worktree…',
     newWorktreeSubtitle: 'Work on another branch in a new session',
+    mergedByPatchId: 'Merged (squash/rebase match)',
     keepAside: 'Keep changes aside',
     keepAsideSubtitle: ({ count }: { count: string }) => `Put ${count} changes away and start clean`,
     keepAsideNothing: 'No changes to keep',

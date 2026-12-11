@@ -16478,6 +16478,7 @@ const ca: SessionGitBranchesTranslations = {
     newBranchSubtitle: 'Escriu-ne el nom al camp de cerca',
     newWorktree: 'Worktree nou…',
     newWorktreeSubtitle: 'Treballa en una altra branca en una sessió nova',
+    mergedByPatchId: 'Fusionat (coincidència de squash/rebase)',
     keepAside: 'Aparta els canvis',
     keepAsideSubtitle: ({ count }) => `Guarda ${count} canvis i comença de zero`,
     keepAsideNothing: 'No hi ha canvis per guardar',

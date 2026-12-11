@@ -16481,6 +16481,7 @@ const de: SessionGitBranchesTranslations = {
     newBranchSubtitle: 'Gib seinen Namen ins Suchfeld ein',
     newWorktree: 'Neuer Worktree…',
     newWorktreeSubtitle: 'In einer neuen Sitzung an einem anderen Branch arbeiten',
+    mergedByPatchId: 'Zusammengeführt (Squash-/Rebase-Übereinstimmung)',
     keepAside: 'Änderungen zurücklegen',
     keepAsideSubtitle: ({ count }) => `${count} Änderungen weglegen und sauber beginnen`,
     keepAsideNothing: 'Keine Änderungen zum Zurücklegen',

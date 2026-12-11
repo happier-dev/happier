@@ -16386,6 +16386,7 @@ const zhHant: SessionGitBranchesTranslations = {
     newBranchSubtitle: '在搜尋欄輸入名稱',
     newWorktree: '新增工作樹…',
     newWorktreeSubtitle: '在新的工作階段處理另一個分支',
+    mergedByPatchId: '已合併（squash/rebase 後的變更相符）',
     keepAside: '暫存變更',
     keepAsideSubtitle: ({ count }) => `暫存 ${count} 項變更，從乾淨的狀態開始`,
     keepAsideNothing: '沒有可暫存的變更',
