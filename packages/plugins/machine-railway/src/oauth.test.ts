@@ -114,10 +114,12 @@ describe('Railway public OAuth lifecycle', () => {
   });
 
   it.each([
-    { status: 200, body: new TextEncoder().encode('<html>synthetic-sensitive-description</html>'), code: 'railway_invalid_response' },
-    { status: 503, body: new TextEncoder().encode('synthetic-sensitive-description'), code: 'railway_http_503' },
-    { status: 200, body: { errors: [{ message: 'Not Authorized' }] }, code: 'railway_graphql_access_denied' },
-  ])('returns $code when Railway cannot list the granted projects after exchange', async ({ status, body, code }) => {
+    { status: 401, body: 'synthetic-sensitive-description', expectedStatus: 'rejected', code: 'railway_oauth_reconnect_required' },
+    { status: 403, body: 'synthetic-sensitive-description', expectedStatus: 'rejected', code: 'railway_oauth_reconnect_required' },
+    { status: 200, body: new TextEncoder().encode('<html>synthetic-sensitive-description</html>'), expectedStatus: 'unavailable', code: 'railway_invalid_response' },
+    { status: 503, body: new TextEncoder().encode('synthetic-sensitive-description'), expectedStatus: 'unavailable', code: 'railway_http_503' },
+    { status: 200, body: { errors: [{ message: 'Not Authorized' }] }, expectedStatus: 'unavailable', code: 'railway_graphql_access_denied' },
+  ])('reports $code for a project discovery refusal with HTTP $status', async ({ status, body, expectedStatus, code }) => {
     const probe = fixture(true);
     const mode = connectedAccountRuntime.authentication.modes.oauth;
     if (mode?.kind !== 'oauthAuthorizationCode') throw new Error('OAuth mode missing');
@@ -125,7 +127,7 @@ describe('Railway public OAuth lifecycle', () => {
     probe.replyAt('/graphql/v2', status, body);
     await mode.begin({ callbackUrl, state: 'synthetic-state', pkce: { method: 'S256', challenge: 'challenge' } }, probe.attempt);
     const result = await mode.complete({ callbackUrl, state: 'synthetic-state', code: 'synthetic-code', pkceVerifier: 'synthetic-verifier' }, probe.attempt);
-    expect(result).toMatchObject({ status: 'unavailable', diagnostic: { code } });
+    expect(result).toMatchObject({ status: expectedStatus, diagnostic: { code } });
     expect(JSON.stringify(result)).not.toContain('synthetic-sensitive-description');
     expect(await probe.attempt.attemptCredentials.get('token')).toBeNull();
   });

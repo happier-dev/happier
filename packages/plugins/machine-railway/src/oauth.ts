@@ -45,6 +45,7 @@ function failure(error: unknown, signal: AbortSignal): Failure {
   signal.throwIfAborted();
   if (error instanceof GrantFailure) return error.result;
   if (error instanceof RailwayNativeError) {
+    if (error.code === 'credential_unavailable') return reconnect;
     return { status: 'unavailable', diagnostic: { code: error.code, severity: 'error',
       message: 'Railway could not verify access to the selected workspace, project, or environment. Try signing in again.' } };
   }
