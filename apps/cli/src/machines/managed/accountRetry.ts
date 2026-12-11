@@ -2,6 +2,7 @@ import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTar
 import { captureManagedPendingNativeIdentity, readManagedIssuedNativeFact, createManagedNativeObservationWait,
     ManagedMachineControllerError, reconcileManagedMachine } from '@happier-dev/cli-common/machines/managed';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveHostStampedAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveManagedMachineEnrollmentAdminAccessV1,
@@ -96,7 +97,7 @@ export async function executeCliManagedAccountRetry(input: Parameters<typeof ope
                 const preset = hydrator.readPresetDefinition(current);
                 const readCurrentManagedRow = () => home.row('current', home.correlation(current));
                 const enrolled = await runManagedMachineEnrollment({ correlation, homeCorrelation, carrier, target, guestCli,
-                    replacePayload: !resumeSetup, accountCredentials: credentials, reviewedChild: context.hostReviewedChild, onInstalled,
+                    replacePayload: !resumeSetup, accountCredentials: credentials, invocationAuthority: resolveHostStampedAuthority(context), reviewedChild: context.hostReviewedChild, onInstalled,
                     supportsAgentNativeSandbox: readMachineProvisionerAgentNativeSandboxSupportV1(provisioner, current.launch.choices),
                     presetCredentialBroker: preset?.credentialBroker, guestHostPublicKey, operationId, signal,
                 }, {
