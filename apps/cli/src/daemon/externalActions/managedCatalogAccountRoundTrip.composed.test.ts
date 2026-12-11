@@ -2139,34 +2139,17 @@ describe('managed catalog original Account transport', () => {
               .toMatchObject({ ok: true, result: { run: { id: runId, machineId } } });
             await automationWorker!.catchUp();
             await software.waitForWorkflowCoordinator();
-            const queue = await ui.execute('approval.request.list', { workflowRunId: runId,
-              actionId: 'machines.setup.apply', status: 'open' }, context);
-            expect(queue, JSON.stringify(queue)).toMatchObject({ ok: true });
-            if (!queue.ok) throw new Error(queue.errorCode);
-            const cards = ApprovalQueueListResultV1Schema.parse(queue.result).items;
-            expect(cards, JSON.stringify(queue)).toHaveLength(1);
-            workflowAdmitted = new Promise<void>(resolve => { signalWorkflowAdmitted = resolve; });
-            const setupWake = workflowAdmitted.then(() => automationWorker!.catchUp());
-            void setupWake.catch(() => {});
-            const approved = await ui.executeConfirmed('approval.request.decide',
-              { artifactId: cards[0]!.artifactId, decision: 'approve' }, context);
-            expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true,
-              result: { status: 'executed', execution: { ok: true } } });
-            await setupWake;
-            await automationWorker!.catchUp();
-            await software.waitForWorkflowCoordinator();
-            // This fixture coordinates worker claims but has no parked-Run
-            // recovery subscription. Assert the actual Setup child effect,
-            // rather than the parent's later approval-settlement observation.
-            expect(admittedRunIds).toHaveLength(3);
-            const childRunId = admittedRunIds.find(id => id !== originalRunId && id !== runId)!;
-            expect(claimedRunIds).toContain(childRunId);
-            const completed = await ui.execute('workflow.run.get', { runId: childRunId }, context);
+            // Own-UI confirmation on `workflow.run.start` already admitted the
+            // Setup rerun directly; verify the rerun Run settled and installed
+            // the package while the original failed Run remains interrupted.
+            expect(admittedRunIds).toEqual([originalRunId, runId]);
+            expect(claimedRunIds).toEqual([originalRunId, runId]);
+            const completed = await ui.execute('workflow.run.get', { runId }, context);
             expect(completed).toMatchObject({ ok: true,
-              result: { run: { id: childRunId, machineId, state: 'succeeded' } } });
+              result: { run: { id: runId, machineId, state: 'succeeded' } } });
             expect(await software.readInstalled()).toMatchObject({ installed: true, effects: ['apt-get'] });
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: originalRunId } }))
-              .toMatchObject({ state: 'failed' });
+              .toMatchObject({ state: 'interrupted' });
             return;
           }
           retryInstallerGate = new Promise<void>(resolve => { releaseRetryInstaller = resolve; });
