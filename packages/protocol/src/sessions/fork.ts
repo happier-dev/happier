@@ -2,12 +2,13 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { LlmTaskRunnerConfigV1Schema } from '../llm/tasks/llmTaskRunnerConfigV1.js';
-import { SessionForkPointSchema, type SessionForkPoint } from './forkPoint.js';
+import { isFirstPromptForkTarget, SessionForkPointSchema, type SessionForkPoint } from './forkPoint.js';
 import { HappierReplayWireMaxSeedCharsSchema } from './replaySeedBudget.js';
 import { SpawnSessionErrorDetailSchema } from './spawnSession.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfiles.js';
 import { readSessionCreationCorrespondence } from './creation/sessionCreationCorrespondenceV1.js';
 import { readSessionDirectoryKind } from './metadata/sessionDirectoryV1.js';
+import { FIRST_PROMPT_FORK_STRATEGY } from './metadata/sessionForkV1.js';
 import type { PluginAgentSessionCapabilitiesV2 } from '../plugins/contributions/agentSessionCapabilities.js';
 
 /** Replay requires the Account's enabled preference, including in local chooser projections. */
@@ -31,7 +32,7 @@ export function requiresReplayForSessionForkWorkspace(
  * entry are unchanged. One import, one re-export — no duplicate module
  * specifier for tooling to trip on.
  */
-export { SessionForkPointSchema, type SessionForkPoint };
+export { isFirstPromptForkTarget, SessionForkPointSchema, type SessionForkPoint };
 
 /**
  * `native` is the generic user intent: "fork natively, and do NOT silently fall
@@ -41,6 +42,8 @@ export { SessionForkPointSchema, type SessionForkPoint };
  *
  * `auto`, `provider_native`, and `acp_fork_latest` remain as compatibility and
  * diagnostic strategies for existing non-UI callers.
+ * `first_prompt` requires an exact first user prompt. Older runtimes reject
+ * this intent at validation rather than branching or replaying history.
  *
  * Mixed-version note: this enum sits inside a `.strict()` params object, so a
  * daemon that predates `native` REJECTS the whole request rather than
@@ -56,6 +59,7 @@ export const SessionForkStrategySchema = lazyZodSchema(() => z.enum([
   'provider_native',
   'acp_fork_latest',
   'replay',
+  FIRST_PROMPT_FORK_STRATEGY,
 ]));
 export type SessionForkStrategy = z.infer<typeof SessionForkStrategySchema>;
 

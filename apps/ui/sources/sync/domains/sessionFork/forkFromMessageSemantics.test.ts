@@ -49,12 +49,12 @@ describe('resolveForkFromMessageSemantics', () => {
     expect(result).toEqual({ upToSeqInclusive: 7, restoredDraftText: null });
   });
 
-  it('does not restore draft for the first message (no prior context to fork)', () => {
+  it('restores the editable text of the first committed user prompt', () => {
     const result = resolveForkFromMessageSemantics({
       message: { id: 'm1', kind: 'user-text', localId: null, createdAt: 0, text: 'hello fork' } as any,
       messageSeqInclusive: 1,
     });
-    expect(result).toEqual({ upToSeqInclusive: 1, restoredDraftText: null });
+    expect(result).toEqual({ upToSeqInclusive: 1, restoredDraftText: 'hello fork' });
   });
 });
 

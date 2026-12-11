@@ -1,5 +1,13 @@
 # Compatibility and version skew
 
+## First-prompt Fork (unreleased 0.3)
+
+The mounted transcript sends the `first_prompt` strategy through the existing Fork Action. The
+daemon verifies that the exact selected row is the first user prompt and creates a child with the
+stored unsent draft and an empty transcript. Earlier validators reject the strategy before a fork
+starts. Load matching 0.3 Web, Home and daemon builds for the mounted flow. The existing strategies
+remain valid, and earlier lineage remains readable by current builds.
+
 ## Managed MCP webhook replay (unreleased 0.3)
 
 Home stores the last accepted replay watermark in the existing endpoint policy.

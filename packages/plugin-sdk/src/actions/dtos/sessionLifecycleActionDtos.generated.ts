@@ -67,7 +67,7 @@ export type SessionLifecycleActionInputById = {
     };
     readonly "session.fork": {
         requestId?: string | undefined;
-        strategy?: 'acp_fork_latest' | 'auto' | 'native' | 'provider_native' | 'replay' | undefined;
+        strategy?: 'acp_fork_latest' | 'auto' | 'first_prompt' | 'native' | 'provider_native' | 'replay' | undefined;
         approvalProfileId?: null | string | undefined;
         replaySummaryRunner?: unknown;
         replayMaxSeedChars?: number | undefined;

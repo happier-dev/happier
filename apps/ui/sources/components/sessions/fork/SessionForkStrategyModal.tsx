@@ -1,5 +1,6 @@
 import type { Router } from 'expo-router';
 import * as React from 'react';
+import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -204,7 +205,7 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
         fireAndForget(flow.submit(route), { tag: 'SessionForkStrategyModal.submit' });
     }, [flow]);
 
-    const { native: nativeAvailable, replay: replayAvailable } = props.availability;
+    const { firstPrompt, native: nativeAvailable, replay: replayAvailable } = props.availability;
     const bothSameEngineRoutes = nativeAvailable && replayAvailable;
 
     // An unavailable route is shown disabled with the reason in place of its
@@ -263,7 +264,7 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
     };
     useCurrentUiContextLocalCommands([
         ...(onConfigureNewSession && !choicesDisabled ? [{ key: 'configure', title: t('session.forking.strategy.configure.title'), invoke: handleConfigureNewSession }] : []),
-        ...(!replayAvailable && !choicesDisabled ? [{ key: 'replay-settings', title: t('session.forking.strategy.unavailable.replaySettingsAction'), invoke: handleOpenReplaySettings }] : []),
+        ...(!firstPrompt && !replayAvailable && !choicesDisabled ? [{ key: 'replay-settings', title: t('session.forking.strategy.unavailable.replaySettingsAction'), invoke: handleOpenReplaySettings }] : []),
         ...(failurePresentation?.technicalDetails ? [{ key: 'details', title: t('approvals.technicalDetails'), invoke: openFailureDetails }] : []),
         ...(phase.type === 'unknown' && !phase.checking ? [{ key: 'check', title: t('session.forking.strategy.unknown.checkAction'), invoke: checkForFork }] : []),
         ...(phase.type === 'opening' && phase.stalled ? [{ key: 'open', title: t('session.forking.strategy.progress.openAction'), invoke: retryOpen }] : []),
@@ -283,7 +284,19 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
                 </View>
             ) : null}
 
-            <ItemGroup accessibilityLabel={t('session.forking.strategy.title')}>
+            {firstPrompt ? (
+                <ItemGroup>
+                    <Item
+                        testID="session-fork-strategy-first-prompt"
+                        title={t('session.forking.forkFromMessageA11y')}
+                        icon={<Icon name="git-branch" size={20} color={theme.colors.text.secondary} />}
+                        showChevron
+                        loading={busyRoute === FIRST_PROMPT_FORK_STRATEGY}
+                        disabled={choicesDisabled && busyRoute !== FIRST_PROMPT_FORK_STRATEGY}
+                        onPress={() => submit(FIRST_PROMPT_FORK_STRATEGY)}
+                    />
+                </ItemGroup>
+            ) : <ItemGroup accessibilityLabel={t('session.forking.strategy.title')}>
                 <Item
                     testID="session-fork-strategy-native"
                     title={t('session.forking.strategy.native.title')}
@@ -313,9 +326,9 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
                     disabled={!replayAvailable || (choicesDisabled && busyRoute !== 'replay')}
                     onPress={() => submit('replay')}
                 />
-            </ItemGroup>
+            </ItemGroup>}
 
-            {!replayAvailable ? (
+            {!firstPrompt && !replayAvailable ? (
                 <View style={styles.replaySettingsAction}>
                     <RoundButton
                         size="small"
@@ -427,9 +440,9 @@ function resolveStatusLine(
             return {
                 tone: 'progress',
                 title: null,
-                body: phase.route === 'native'
-                    ? t('session.forking.strategy.progress.creatingNative')
-                    : t('session.forking.strategy.progress.creatingReplay'),
+                body: t(phase.route === FIRST_PROMPT_FORK_STRATEGY ? 'session.forking.strategy.progress.opening'
+                    : phase.route === 'native' ? 'session.forking.strategy.progress.creatingNative'
+                    : 'session.forking.strategy.progress.creatingReplay'),
             };
         case 'opening':
             return phase.stalled

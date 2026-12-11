@@ -1,6 +1,7 @@
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
 import { readMessageDisplayText } from '@happier-dev/session-core/messages';
+import { isFirstPromptForkTarget } from '@happier-dev/protocol/sessions/forkPoint';
 
 import { createAuthenticationHttpStatusError, isAuthenticationStatus } from '@/api/client/httpStatusError';
 import type { StoredCredentials } from '@/persistence';
@@ -82,18 +83,18 @@ export async function resolveForkCutoffSeqInclusive(params: Readonly<{
   const decrypted = decryptTranscriptRows({ crypto, rows: [row] })[0] ?? null;
   if (!decrypted) return { cutoffSeqInclusive: targetSeqInclusive, targetRole: null };
 
+  if (decrypted.seq === targetSeqInclusive && isFirstPromptForkTarget(targetSeqInclusive, decrypted.role)) {
+    const body = decrypted.content;
+    const meta = decrypted.meta;
+    const text = readMessageDisplayText({
+      text: body && typeof body === 'object' && 'text' in body ? body.text : undefined,
+      displayText: meta && typeof meta === 'object' && 'displayText' in meta ? meta.displayText : undefined,
+    });
+    return { cutoffSeqInclusive: 0, targetRole: 'user', firstPrompt: {
+      text, ...(typeof row.id === 'string' ? { sourceMessageId: row.id } : {}),
+    } };
+  }
   if (decrypted.role === 'user') {
-    if (targetSeqInclusive === 1 && decrypted.seq === 1) {
-      const body = decrypted.content;
-      const meta = decrypted.meta;
-      const text = readMessageDisplayText({
-        text: body && typeof body === 'object' && 'text' in body ? body.text : undefined,
-        displayText: meta && typeof meta === 'object' && 'displayText' in meta ? meta.displayText : undefined,
-      });
-      return { cutoffSeqInclusive: 0, targetRole: 'user', firstPrompt: {
-        text, ...(typeof row.id === 'string' ? { sourceMessageId: row.id } : {}),
-      } };
-    }
     return { cutoffSeqInclusive: targetSeqInclusive >= 2 ? targetSeqInclusive - 1 : targetSeqInclusive, targetRole: 'user' };
   }
   return { cutoffSeqInclusive: targetSeqInclusive, targetRole: 'agent' };

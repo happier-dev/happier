@@ -11,6 +11,7 @@ import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encrypti
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { isSessionReplayEnabled, SessionForkRpcParamsSchema } from '@happier-dev/protocol/sessions/fork';
+import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 import { ACCOUNT_SETTING_ARTIFACTS } from '@happier-dev/protocol/account/settings/accountSettings';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -158,19 +159,6 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
             };
         }
 
-        const forkAgentId = forkBackendResolution.catalogAgentId;
-        const sessionCapabilities = forkAgentId === null ? null : readAgentSessionCapabilities(
-            readAgentCatalogSnapshot().agentDefinitionsById.get(forkAgentId)?.richDefinition?.definition,
-        );
-        const inPlaceFork = readSessionCreationCorrespondence(parentMetadata)?.recipe.inPlaceWorkspace !== undefined;
-        const nativeFork = evaluateNativeForkEligibility({
-            agentId: forkAgentId,
-            metadata: parentMetadata,
-            forkPoint,
-            sessionCapabilities,
-            action: { requestedStrategy, inPlaceWorkspace: inPlaceFork },
-        });
-        const nativeRefusal = nativeFork.strategy === 'replay' ? nativeFork.reason : null;
         const inheritedForkOverrides = resolveForkInheritedOverridesFromMetadata(
             parentMetadata,
             forkBackendResolution.backendTargetV2,
@@ -200,7 +188,23 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
 
         const effectiveCutoffSeqInclusive = resolvedCutoff?.cutoffSeqInclusive ?? targetSeqInclusive;
         const firstPrompt = resolvedCutoff?.firstPrompt;
-        if (!firstPrompt && requestedStrategy !== 'auto' && requestedStrategy !== 'replay') {
+        if (requestedStrategy === FIRST_PROMPT_FORK_STRATEGY && !firstPrompt) {
+            return { ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+                errorMessage: 'The selected message is not the first prompt of this session', effectAttempted: false };
+        }
+        const forkAgentId = forkBackendResolution.catalogAgentId;
+        const inPlaceFork = readSessionCreationCorrespondence(parentMetadata)?.recipe.inPlaceWorkspace !== undefined;
+        const nativeFork = firstPrompt ? null : evaluateNativeForkEligibility({
+            agentId: forkAgentId,
+            metadata: parentMetadata,
+            forkPoint,
+            sessionCapabilities: forkAgentId === null ? null : readAgentSessionCapabilities(
+                readAgentCatalogSnapshot().agentDefinitionsById.get(forkAgentId)?.richDefinition?.definition,
+            ),
+            action: { requestedStrategy, inPlaceWorkspace: inPlaceFork },
+        });
+        const nativeRefusal = nativeFork?.strategy === 'replay' ? nativeFork.reason : null;
+        if (requestedStrategy !== 'auto' && requestedStrategy !== 'replay') {
             if (nativeRefusal === 'workspace') {
                 return { ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
                     errorMessage: 'This agent can only fork natively in the source workspace. Use Replay to fork into a new managed workspace.' };
@@ -251,8 +255,8 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                     forkBackendResolution, inheritedForkOverrides, forkSurface: null, spawnSession, firstPrompt,
                 });
             }
-            let surfaceRoute = nativeFork.strategy === 'native' && nativeFork.route !== 'open' ? nativeFork.route : null;
-            if (nativeFork.strategy === 'native' && nativeFork.route === 'open') {
+            let surfaceRoute = nativeFork?.strategy === 'native' && nativeFork.route !== 'open' ? nativeFork.route : null;
+            if (nativeFork?.strategy === 'native' && nativeFork.route === 'open') {
                 const nativeForkOpen = await attemptNativeForkOpen({
                     credentials,
                     parentSessionId,

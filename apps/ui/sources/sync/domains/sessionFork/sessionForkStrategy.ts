@@ -5,13 +5,12 @@ import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions
 import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 
 /**
- * The three routes the fork strategy modal offers. `native` and `replay` are
- * same-engine fork operations owned by the existing `session.fork` lifecycle;
+ * First-prompt, Native and Replay fork operations all go through `session.fork`;
  * `configure` leaves the modal entirely and hands authoring to New Session.
  */
-export type SessionForkStrategyRoute = 'native' | 'replay' | 'configure';
+export type SessionForkStrategyRoute = typeof FIRST_PROMPT_FORK_STRATEGY | 'native' | 'replay' | 'configure';
 
-/** The two routes that actually issue a fork request. */
+/** The routes that issue a fork request. */
 export type SessionForkOperationRoute = Exclude<SessionForkStrategyRoute, 'configure'>;
 
 export type SessionForkRpcOutcomeV1 =
@@ -156,6 +155,7 @@ export function isForkChildOfRequest(
     if (lineage.parentSessionId !== match.parentSessionId) return false;
     const requestId = normalizeNonEmptyString(match.requestId);
     if (lineage.strategy === FIRST_PROMPT_FORK_STRATEGY) return requestId !== null && lineage.requestId === requestId;
+    if (match.route === FIRST_PROMPT_FORK_STRATEGY) return false;
     const acceptedStrategies = match.route === 'native'
         ? NATIVE_RESOLVED_STRATEGIES
         : REPLAY_RESOLVED_STRATEGIES;

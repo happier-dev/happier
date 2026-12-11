@@ -129,8 +129,14 @@ describe('fork workspace path through the lifecycle RPC', () => {
     });
     const method = family === 'continue' ? RPC_METHODS.SESSION_CONTINUE_WITH_REPLAY : RPC_METHODS.SESSION_FORK;
     const profileSelection = approvalProfileId === undefined ? {} : { approvalProfileId };
+    if (family === 'firstPrompt' && mode === 'e2ee') {
+      await expect(manager.invokeLocal(method, {
+        v: 1, parentSessionId, forkPoint: { type: 'seq', upToSeqInclusive: 2 }, strategy: 'first_prompt',
+      })).resolves.toMatchObject({ ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, effectAttempted: false });
+      expect(createdOwnerMetadata).toBeUndefined();
+    }
     const input = family === 'firstPrompt'
-      ? { v: 1, parentSessionId, forkPoint: { type: 'seq', upToSeqInclusive: 1 }, strategy: 'auto' }
+      ? { v: 1, parentSessionId, forkPoint: { type: 'seq', upToSeqInclusive: 1 }, strategy: mode === 'e2ee' ? 'first_prompt' : 'auto' }
       : family === 'fork'
       ? { v: 1, parentSessionId, forkPoint: { type: 'latest' }, strategy: 'replay', ...profileSelection }
       : { directory: '/host/project', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },

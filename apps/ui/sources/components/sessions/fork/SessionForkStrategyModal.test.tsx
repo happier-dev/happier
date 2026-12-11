@@ -9,7 +9,7 @@ import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 
@@ -132,9 +132,9 @@ beforeEach(async () => {
     await storage.getState().activateSettingsScope({ serverId, accountId: 'alice' });
     homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
     storage.getState().applySettingsLocal({ sessionReplayEnabled: true });
-    const machine = createMachineFixture({ id: 'machine_1' });
+    const machine = createHydratedPlainMachineFixture({ id: 'machine_1', accountId: 'alice' });
     storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } });
-    homes.answer(serverId, '/v1/machines/machine_1', { body: { machine: createPlainMachineRowFixture({ id: machine.id, accountId: 'alice' }) } });
+    homes.answer(serverId, '/v1/machines/machine_1', { body: { machine: createPlainMachineRowFixture({ id: machine.id, accountId: 'alice', machine }) } });
     installSessionActionFixture({ homes, storage, serverId, session: { id: 'parent_1' } });
     outgoing.length = 0;
     hydrateChild = true;
@@ -158,6 +158,25 @@ afterEach(async () => {
 });
 
 describe('SessionForkStrategyModal', () => {
+    it('submits the first prompt through the real Fork Action without exposing history routes', async () => {
+        storage.getState().applySettingsLocal({ sessionReplayEnabled: false });
+        forkSessionMock.mockResolvedValue({ ok: true, childSessionId: 'child_1' });
+        const forkPoint = { type: 'seq', upToSeqInclusive: 1 } as const;
+        const { screen, navigate } = await renderModal({
+            request: { ...REQUEST, serverId, forkPoint },
+            availability: { native: false, replay: false, configure: false, nativeUnavailableReason: null, firstPrompt: true },
+            onConfigureNewSession: null,
+        });
+
+        expect(screen.findByTestId('session-fork-strategy-native')).toBeNull();
+        expect(screen.findByTestId('session-fork-strategy-replay-settings')).toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId('session-fork-strategy-first-prompt')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('session-fork-strategy-first-prompt');
+
+        await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('child_1', { serverId }));
+        expect(forkSessionMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ forkPoint, strategy: 'first_prompt' }));
+    });
+
     it('offers every available route before any fork effect', async () => {
         const { screen } = await renderModal();
         expect(screen.findByTestId('session-fork-strategy-native')).toBeTruthy();

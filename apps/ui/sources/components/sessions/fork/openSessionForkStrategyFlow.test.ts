@@ -39,7 +39,8 @@ const FORK_SOURCE = {
     serverId: 'server-1',
 } as never;
 
-function openFlow(agentSwitchingEnabled: boolean, replayEnabled = true) {
+function openFlow(agentSwitchingEnabled: boolean, replayEnabled = true,
+    overrides: Partial<Parameters<typeof openSessionForkStrategyFlow>[0]> = {}) {
     const navigateToNewSession = vi.fn();
     const modalId = openSessionForkStrategyFlow({
         sessionId: SESSION_ID,
@@ -54,6 +55,7 @@ function openFlow(agentSwitchingEnabled: boolean, replayEnabled = true) {
         navigateToSession: vi.fn(),
         navigation: { push: vi.fn() },
         navigateToNewSession,
+        ...overrides,
     });
     return { modalId, navigateToNewSession, opened: openedModals.at(-1) ?? null };
 }
@@ -101,5 +103,14 @@ describe('openSessionForkStrategyFlow source-context gate', () => {
 
         expect(modalId).toBeNull();
         expect(opened).toBeNull();
+    });
+
+    it('opens the first-prompt route when Replay and Configure are unavailable', () => {
+        const { modalId, opened } = openFlow(false, false, {
+            forkPoint: { type: 'seq', upToSeqInclusive: 1 }, sourceMessageRole: 'user',
+        });
+
+        expect(modalId).toBe('modal-1');
+        expect(opened?.availability).toMatchObject({ firstPrompt: true, native: false, replay: false, configure: false });
     });
 });

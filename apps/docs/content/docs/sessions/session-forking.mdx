@@ -25,6 +25,9 @@ Muse's native fork keeps the source workspace. Choose **Replay fork** when the c
 managed workspace. Replay starts the child with a bounded transcript seed. **Configure a new
 session** brings the conversation to the normal new-session screen.
 
+When you fork from the first user prompt, the chooser offers **Fork from this message** even with
+Replay off. The new session opens with that prompt ready to edit and an empty transcript.
+
 In the current 0.3 development source, sending `/fork` in the session composer forks from the latest
 conversation using Native or Replay according to session support and your replay settings, then opens
 the child. This command starts the fork directly. If the request is refused or fails, Happier reports

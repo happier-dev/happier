@@ -1,6 +1,6 @@
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
-import { isSessionReplayEnabled, type SessionForkPoint } from '@happier-dev/protocol/sessions/fork';
+import { isFirstPromptForkTarget, isSessionReplayEnabled, type SessionForkPoint } from '@happier-dev/protocol/sessions/fork';
 import {
   areSameAgentRoutingIdentity,
   evaluateNativeForkEligibility,
@@ -31,6 +31,8 @@ export type SessionForkNativeUnavailableReason = Exclude<NativeForkUnavailableRe
  * point deletes itself while the modal it would have opened still had a route.
  */
 export type SessionForkStrategyAvailability = Readonly<{
+  /** Opening the first prompt as a draft carries no previous conversation. */
+  firstPrompt?: true;
   /** The Agent can fork this cutoff through its own conversation history. */
   native: boolean;
   /**
@@ -60,6 +62,7 @@ function isUsableForkPoint(forkPoint: SessionForkPoint): boolean {
 export function resolveSessionForkStrategyAvailability(params: Readonly<{
     session: SessionForkSupportSource | null | undefined;
     forkPoint: SessionForkPoint;
+    sourceMessageRole?: 'user' | 'agent';
     replayEnabled: boolean | null | undefined;
     /**
      * The caller's already-resolved `sessions.agentSwitching` decision for THIS
@@ -73,6 +76,9 @@ export function resolveSessionForkStrategyAvailability(params: Readonly<{
   const session = params.session ?? null;
   if (!session) return UNAVAILABLE;
   if (!isUsableForkPoint(params.forkPoint)) return UNAVAILABLE;
+  if (params.forkPoint.type === 'seq' && isFirstPromptForkTarget(params.forkPoint.upToSeqInclusive, params.sourceMessageRole)) {
+    return { ...UNAVAILABLE, firstPrompt: true };
+  }
 
   const metadata = 'ownerMetadataView' in session
     ? readSessionOwnerMetadataView(session)
@@ -98,8 +104,8 @@ export function resolveSessionForkStrategyAvailability(params: Readonly<{
   };
 }
 
-function offersAnyRoute(availability: SessionForkStrategyAvailability): boolean {
-  return availability.native || availability.replay || availability.configure;
+export function offersAnySessionForkRoute(availability: SessionForkStrategyAvailability): boolean {
+  return availability.firstPrompt === true || availability.native || availability.replay || availability.configure;
 }
 
 export function canForkConversation(params: {
@@ -108,7 +114,7 @@ export function canForkConversation(params: {
   agentSwitchingEnabled: boolean;
   currentAgentCapabilities?: CurrentProjectedAgentCapabilities | null;
 }): boolean {
-  return offersAnyRoute(resolveSessionForkStrategyAvailability({
+  return offersAnySessionForkRoute(resolveSessionForkStrategyAvailability({
     session: params.session,
     forkPoint: { type: 'latest' },
     replayEnabled: params.replayEnabled,
@@ -120,15 +126,17 @@ export function canForkConversation(params: {
 export function canForkFromMessage(params: {
   session: SessionForkSupportSource | null | undefined;
   messageSeq: number | null;
+  sourceMessageRole?: 'user' | 'agent';
   replayEnabled: boolean | null | undefined;
   agentSwitchingEnabled: boolean;
   currentAgentCapabilities?: CurrentProjectedAgentCapabilities | null;
 }): boolean {
   const messageSeq = params.messageSeq;
   if (messageSeq == null) return false;
-  return offersAnyRoute(resolveSessionForkStrategyAvailability({
+  return offersAnySessionForkRoute(resolveSessionForkStrategyAvailability({
     session: params.session,
     forkPoint: { type: 'seq', upToSeqInclusive: messageSeq },
+    sourceMessageRole: params.sourceMessageRole,
     replayEnabled: params.replayEnabled,
     agentSwitchingEnabled: params.agentSwitchingEnabled,
     currentAgentCapabilities: params.currentAgentCapabilities,

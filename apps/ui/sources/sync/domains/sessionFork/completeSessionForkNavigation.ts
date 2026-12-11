@@ -1,4 +1,4 @@
-import { writeForkInitialPromptV1 } from '@/sync/domains/sessionFork/forkInitialPromptV1';
+import { readForkInitialPromptV1, writeForkInitialPromptV1 } from '@/sync/domains/sessionFork/forkInitialPromptV1';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
@@ -9,6 +9,7 @@ import { sync } from '@/sync/sync';
 import { requireLocalSessionVisibleForRoute } from '@/sync/runtime/orchestration/serverScopedRpc/localSessionRouteReadiness';
 import { hydrateComposerDraftReferencesFromMessage } from '@/components/sessions/composer/composerScopeAdapters';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 
 type ForkNavigationOptions = Readonly<{ serverId?: string }>;
 
@@ -88,25 +89,29 @@ async function writeForkInitialPromptMetadata(params: Readonly<{
 export async function completeSessionForkNavigation(
     params: CompleteSessionForkNavigationParams,
 ): Promise<void> {
-    const restoredDraftText = normalizeRestoredDraftText(params.restoredDraftText);
     const serverId = normalizeServerId(params.serverId);
-    await requireLocalSessionVisibleForRoute({
+    const child = await requireLocalSessionVisibleForRoute({
         sessionId: params.childSessionId,
         serverId,
         getStoredSession: (sessionId) => storage.getState().sessions[sessionId] ?? null,
         ensureSessionVisibleForMessageRoute: sync.ensureSessionVisibleForMessageRoute,
         isLocalSessionReady: (session) => isExpectedForkChild(session, params.parentSessionId),
     });
+    const metadata = readSessionOwnerMetadataView(child);
+    const firstPrompt = metadata?.forkV1?.strategy === FIRST_PROMPT_FORK_STRATEGY;
+    const ownerPrompt = firstPrompt ? readForkInitialPromptV1(metadata) : null;
+    const restoredDraftText = firstPrompt ? ownerPrompt?.text : normalizeRestoredDraftText(params.restoredDraftText);
     // A wrong or still-unhydrated child must never receive the parent's draft.
     // Keep this immediately before navigation, after the canonical route owner
     // proved the expected child and without a fork-specific polling loop.
-    if (restoredDraftText) writeRestoredDraft({ ...params, restoredDraftText });
+    if (restoredDraftText) writeRestoredDraft({ ...params, restoredDraftText,
+        sourceMessageId: firstPrompt ? ownerPrompt?.sourceMessageId : params.sourceMessageId });
     await params.navigate(
         params.childSessionId,
         serverId ? { serverId } : undefined,
     );
 
-    if (restoredDraftText && params.writeForkInitialPrompt === true) {
+    if (!firstPrompt && restoredDraftText && params.writeForkInitialPrompt === true) {
         await writeForkInitialPromptMetadata({
             childSessionId: params.childSessionId,
             restoredDraftText,

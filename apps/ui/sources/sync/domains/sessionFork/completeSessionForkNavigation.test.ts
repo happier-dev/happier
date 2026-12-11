@@ -8,6 +8,7 @@ import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } f
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createReducer } from '@happier-dev/session-core/reducer';
 import { MessageMetaSchema, type UserTextMessage } from '@happier-dev/session-core/messages';
+import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -99,7 +100,7 @@ describe('completeSessionForkNavigation', () => {
         } finally { unsubscribe(); }
     });
 
-    it('restores exact inline reference ranges from the source message envelope', async () => {
+    it.each(['replay', FIRST_PROMPT_FORK_STRATEGY])('restores inline references from the source envelope for %s', async (strategy) => {
         const token = '[Auth fix](happier-ref:session:auth)';
         const attachmentToken = '[Issue #42](happier-ref:attachment:issue-42)';
         const attachment = { v: 1, instanceId: 'issue-42', attachment: { pluginId: 'acme.issues', localId: 'issue' },
@@ -113,8 +114,15 @@ describe('completeSessionForkNavigation', () => {
             messagesById, messagesMap: messagesById, messageIdsOldestFirst: [message.id], messagesVersion: 1,
             reducerState: createReducer(), latestThinkingMessageId: null, latestThinkingMessageActivityAtMs: null, isLoaded: true,
         } } }));
+        const firstPrompt = strategy === FIRST_PROMPT_FORK_STRATEGY;
+        const ownerPrompt = { v: 1, text: message.text, createdAtMs: 1, sourceMessageId: message.id };
+        if (firstPrompt) row = createPlainSessionCurrentProjectionRecordFixture({ id: 'child', metadata: {
+            path: '/repo', host: 'test', forkInitialPromptV1: ownerPrompt,
+            forkV1: { v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 0, createdAtMs: 1, strategy },
+        } });
         await completeSessionForkNavigation({ childSessionId: 'child', parentSessionId: 'parent', serverId,
-            navigate: () => {}, restoredDraftText: message.text, sourceMessageId: message.id });
+            navigate: () => {}, restoredDraftText: firstPrompt ? 'stale local preview' : message.text,
+            sourceMessageId: message.id, writeForkInitialPrompt: true });
         const snapshot = getSessionDraftSnapshot(scope(), address);
         if (!snapshot) throw new Error('Expected the restored fork draft');
         const composer = requireComposerDraftDocument(snapshot.document).composer;
@@ -125,6 +133,11 @@ describe('completeSessionForkNavigation', () => {
                 end: 15 + token.length * 2 + attachmentToken.length }),
         ]);
         expect(composer.attachments?.value).toEqual([attachment]);
+        if (firstPrompt) {
+            expect(draftText()).toBe(message.text);
+            expect(readSessionOwnerMetadataView(storage.getState().sessions.child!)?.forkInitialPromptV1).toEqual(ownerPrompt);
+            expect(events).not.toContain('persist');
+        }
     });
 
     it('does not write a restored draft, navigate, or persist prompt metadata for a wrong child', async () => {

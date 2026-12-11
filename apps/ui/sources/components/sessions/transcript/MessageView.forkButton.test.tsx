@@ -395,6 +395,23 @@ describe('MessageView historical fork', () => {
     expect(findForkMenu(screen.tree.root, 'm1')).toBeDefined();
   });
 
+  it('offers Fork for the first user prompt with Replay off, while later prompts still need a history route', async () => {
+    replayEnabled = false;
+    const { MessageView } = await import('./MessageView');
+    const first = { kind: 'user-text', id: 'first', createdAt: 1, text: '  Draft this  ', seq: 1, localId: null } as const;
+    const later = { ...first, seq: 3, id: 'later' } as const;
+    const screen = await renderScreen(<>
+      <MessageView message={first} metadata={null} sessionId="s1" />
+      <MessageView message={later} metadata={null} sessionId="s1" />
+    </>);
+
+    await selectFork(screen, first.id);
+    expect(openSessionForkStrategyFlowSpy).toHaveBeenCalledWith(expect.objectContaining({
+      forkPoint: { type: 'seq', upToSeqInclusive: 1 }, restoredDraftText: '  Draft this  ',
+    }));
+    expect(findForkMenu(screen.tree.root, later.id)).toBeUndefined();
+  });
+
   it.each([
     ['user', { kind: 'user-text', id: 'm1', createdAt: 1, text: 'hi', seq: 5 }],
     ['agent', { kind: 'agent-text', id: 'm1', createdAt: 1, text: 'hi', isThinking: false, seq: 5 }],

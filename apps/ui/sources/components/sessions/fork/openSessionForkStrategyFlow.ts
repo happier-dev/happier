@@ -8,6 +8,7 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import {
+    offersAnySessionForkRoute,
     resolveSessionForkStrategyAvailability,
     type SessionForkSupportSource,
 } from '@/sync/domains/sessionFork/forkUiSupport';
@@ -29,6 +30,7 @@ export type OpenSessionForkStrategyFlowParams = Readonly<{
     serverId: string | null;
     machineId: string | null;
     forkPoint: SessionForkPoint;
+    sourceMessageRole?: 'user' | 'agent';
     settings: SessionForkReplaySettingsSource | null | undefined;
     replayEnabled: boolean | null | undefined;
     /** Exact current external Agent declaration, when this Session has one. */
@@ -67,11 +69,12 @@ export function openSessionForkStrategyFlow(params: OpenSessionForkStrategyFlowP
     const availability = resolveSessionForkStrategyAvailability({
         session: params.forkSupportSource,
         forkPoint: params.forkPoint,
+        sourceMessageRole: params.sourceMessageRole,
         replayEnabled: params.replayEnabled,
         agentSwitchingEnabled: params.agentSwitchingEnabled,
         currentAgentCapabilities: params.currentAgentCapabilities,
     });
-    if (!availability.native && !availability.replay && !availability.configure) return null;
+    if (!offersAnySessionForkRoute(availability)) return null;
 
     const replayOptions = resolveSessionForkReplayOptions({
         settings: params.settings,

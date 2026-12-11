@@ -25,3 +25,8 @@ export const SessionForkPointSchema = lazyZodSchema(() => z.discriminatedUnion('
     }),
 ]));
 export type SessionForkPoint = z.infer<typeof SessionForkPointSchema>;
+
+/** A committed user row at the start has no preceding checkpoint to carry. */
+export function isFirstPromptForkTarget(sequence: number | null, role: 'user' | 'agent' | null | undefined): boolean {
+  return sequence === 1 && role === 'user';
+}
