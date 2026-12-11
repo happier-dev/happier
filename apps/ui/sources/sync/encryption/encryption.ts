@@ -1,5 +1,5 @@
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
-import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { clearRecoverySelectedResealHistory, createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { AccountEncryptionMaterialUnavailableError } from './accountEncryptionMaterialUnavailable';
 import type { ScopedRecoveryHistoryReader } from './readScopedRecoveryHistory';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveDataKeySelfWrappingKeyV1, type EncryptedDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -965,11 +965,29 @@ export class Encryption {
     }>): Promise<Readonly<{ row: MachinePublishedRowV1; encryptionMode: 'plain' | 'e2ee'; encryptionKey?: Uint8Array }>> {
         type Opened = Readonly<{ row: MachinePublishedRowV1; encryptionMode: 'plain' | 'e2ee'; encryptionKey?: Uint8Array; legacy?: boolean }>;
         const scope = { accountId: params.custodianAccountId, signal: params.signal, shouldContinue: params.isCurrent };
+        const rotatedFingerprint = this.rotatedContentKeyFingerprint;
+        const history = createRecoverySelectedResealHistoryReader(rotatedFingerprint
+            ? () => this.readAdmittedAccountResealHistory(rotatedFingerprint, params.signal)
+            : undefined);
+        const stillCurrent = () => this.isAccountMaterialCurrent() && params.isCurrent() && !params.signal?.aborted;
         const decodeStored = async (opened: Opened, ciphertext: string): Promise<unknown> => {
             if (opened.encryptionMode === 'plain') return decodePlainMachineStoredContent(ciphertext);
-            const codec = await this.openEncryption(opened.legacy ? null : opened.encryptionKey ?? null, scope);
-            const [value] = await codec.decrypt([decodeBase64(ciphertext)], { signal: params.signal });
-            return value;
+            const bytes = decodeBase64(ciphertext);
+            const decrypt = async (codec: AES256Encryption | SecretBoxEncryption) =>
+                (await codec.decrypt([bytes], { signal: params.signal }))[0] ?? null;
+            if (!opened.legacy || opened.encryptionKey) {
+                const codec = await this.openEncryption(opened.legacy ? null : opened.encryptionKey ?? null, scope);
+                const [value] = await codec.decrypt([bytes], { signal: params.signal });
+                if (value !== null || !opened.legacy) return value;
+            }
+            // Only exact owner rows with no published envelope may use the predecessor Account bytes.
+            const predecessor = await history.read();
+            if (!predecessor || !stillCurrent()) return null;
+            const aesValue = await decrypt(new AES256Encryption(predecessor.legacyContentKey));
+            if (!stillCurrent()) return null;
+            if (aesValue !== null || !predecessor.legacySecretboxKey) return aesValue;
+            const secretboxValue = await decrypt(new SecretBoxEncryption(predecessor.legacySecretboxKey));
+            return stillCurrent() ? secretboxValue : null;
         };
         const targetMode = await params.readAccountMode();
         // The shared producer seals a current-format owner proposal from the admitted content root.
@@ -1002,7 +1020,8 @@ export class Encryption {
                     let opened: Opened;
                     if (resolution.status === 'plain') opened = { row, encryptionMode: 'plain' };
                     else if (resolution.status === 'e2ee') opened = { row, encryptionMode: 'e2ee', encryptionKey: resolution.dataKey };
-                    else if (historicalKey) opened = { row, encryptionMode: 'e2ee', encryptionKey: historicalKey, legacy: true };
+                    else if (historicalKey || rotatedFingerprint) opened = { row, encryptionMode: 'e2ee',
+                        ...(historicalKey ? { encryptionKey: historicalKey } : {}), legacy: true };
                     else throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
                     if ((row.metadata !== null && await decodeStored(opened, row.metadata) === null)
                         || (row.daemonState !== null && await decodeStored(opened, row.daemonState) === null)) throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
@@ -1012,6 +1031,7 @@ export class Encryption {
                 encodeStored: async (key, value) => encodeBase64((await new AES256Encryption(key).encrypt([value]))[0]!),
             });
         } finally {
+            history.dispose();
             contentRoot?.fill(0);
         }
     }

@@ -9,7 +9,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
-import { AES256Encryption } from './encryptor';
+import { AES256Encryption, SecretBoxEncryption } from './encryptor';
 import type { MachineAccessRecipientCensusResponseV1, MachineRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { prepareCurrentMachineDataKeyEnvelopes } from './prepareCurrentMachineDataKeyEnvelopes';
 import { Encryption } from './encryption';
@@ -94,6 +94,57 @@ describe('Machine current key preparation', () => {
             transition: async () => { throw new Error('a current owner key is never transitioned'); }, isCurrent: () => true });
         expect(prepared).toMatchObject({ encryptionMode: 'e2ee', encryptionKey: current });
     });
+    it.each([
+        { scenario: 'converts unwrapped AES with paired custody', format: 'dataKey', recovery: false, allowed: true },
+        { scenario: 'converts unwrapped SecretBox with Recovery Key custody', format: 'secretbox', recovery: true, allowed: true },
+        { scenario: 'withholds unwrapped SecretBox with paired custody only', format: 'secretbox', recovery: false, allowed: false },
+    ] as const)('$scenario', async ({ format, recovery, allowed }) => {
+        const homeId = 'srv_machine-home';
+        const recoverySecret = new Uint8Array(32).fill(44);
+        const { projection } = await makeSignedAccountResourceRecipient({ homeId, accountId: 'owner', recoverySecret });
+        const predecessor = new Uint8Array(32).fill(17);
+        const historical = format === 'dataKey' ? new AES256Encryption(predecessor) : new SecretBoxEncryption(predecessor);
+        const readContent = async () => ({ legacyContentKey: format === 'dataKey' ? predecessor.slice() : key.slice(), predecessorContentRoots: [] });
+        const encryption = Encryption.createForRotatedAccount({
+            readContentRoot: async () => deriveAccountContentRootV2(recoverySecret),
+            contentKeyFingerprint: 'verified-rotation-fingerprint',
+            readHistory: {
+                readContent,
+                ...(recovery ? { readSelected: async () => ({ ...await readContent(), legacySecretboxKey: predecessor.slice() }) } : {}),
+            },
+        });
+        const metadata = { host: 'host', privateWorkspace: { value: 'retained' } };
+        const daemonState = { status: 'running' };
+        const [encodedMetadata, encodedState] = await historical.encrypt([metadata, daemonState]);
+        let row: MachinePublishedRowV1 = {
+            id: 'machine', managedMachineRef: null, dataEncryptionKey: null, storageMode: 'e2ee',
+            metadata: encodeBase64(encodedMetadata!), daemonState: encodeBase64(encodedState!),
+            metadataVersion: 3, daemonStateVersion: 4,
+        };
+        const prepare = encryption.prepareMachineContentKey({
+            machineId: row.id, custodianAccountId: 'owner', readAccountMode: async () => 'e2ee',
+            accountE2eeCustody: 'active', observe: async () => row,
+            accountRecipient: { homeId, read: async () => projection }, isCurrent: () => true,
+            transition: async input => {
+                row = { ...row, ...input.next, metadataVersion: 4, daemonStateVersion: 5 };
+                return { kind: 'committed', machine: row };
+            },
+        });
+        if (!allowed) {
+            await expect(prepare).rejects.toMatchObject({ code: 'encryption_material_unavailable' });
+            expect(row.dataEncryptionKey).toBeNull();
+            expect(row.metadata).toBe(encodeBase64(encodedMetadata!));
+            expect(row.daemonState).toBe(encodeBase64(encodedState!));
+            return;
+        }
+        const prepared = await prepare;
+        expect(prepared.encryptionKey).toBeDefined();
+        expect(prepared.encryptionKey).not.toEqual(predecessor);
+        expect(await encryption.readTransferableMachineDataKey(row.dataEncryptionKey!)).toEqual(prepared.encryptionKey);
+        expect(await new AES256Encryption(prepared.encryptionKey!).decrypt([decodeBase64(row.metadata!), decodeBase64(row.daemonState!)]))
+            .toEqual([metadata, daemonState]);
+    });
+
     it('custodian material selection rejects Account borrowing and opens an independent current owner key', async () => {
         const encryption = await Encryption.createFromContentKeyPair({ publicKey: holder.publicKey, machineKey: holder.secretKey });
         const borrowedEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: holder.secretKey, recipientPublicKey: holder.publicKey, randomBytes: nacl.randomBytes }));
