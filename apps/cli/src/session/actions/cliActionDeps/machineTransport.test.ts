@@ -32,8 +32,99 @@ import { SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machi
 import { prepareSessionAgentReadiness } from '@/session/creation/prepareSessionAgentReadiness';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { CapabilitiesDetectRequest } from '@happier-dev/protocol/capabilities';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { retainVerifiedExternalActionRequester, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { createCliActionDeps } from '../createCliActionDeps';
 
 afterEach(() => vi.restoreAllMocks());
+
+it('keeps spawn mode choices with the admitted Session requester and refuses a different Account', async () => {
+  const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+    runtimeOptions: { pluginIds: ['happier.agent.codex'], scopedActionRuntime: {
+      credentials: null, actionsSettingsProvider: createActionSettingsProvider(),
+    } },
+  });
+  try {
+    const target = { kind: 'machine' as const, machineId: 'installed-machine' };
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'options-proof', binding: {
+      accountId: 'requester', custodianAccountId: 'custodian',
+      authentication: { kind: 'account', tokenEpoch: 0 },
+      accountEncryptionMode: 'plain', serverIdentityId: 'home', actionId: 'action.options.resolve',
+      requestId: 'modes-options', machineId: target.machineId, installationId: 'installation',
+      target, requestEnvelopeDigest: 'a'.repeat(43),
+    } });
+    const isCurrent = async () => true;
+    const authorization = retainVerifiedExternalActionRequester({ authorization: root, isCurrent });
+    const machineAdmission = {
+      actorAccountId: 'requester', custodianAccountId: 'custodian', machineId: target.machineId,
+      installationId: 'installation', role: 'use', encryptionMode: 'plain',
+    } as const;
+    const actionCaller = { kind: 'session' as const, sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 };
+    const context: RpcActionExecutorContext = {
+      surface: 'agent', authority: 'account_automation', serverId: 'home',
+      actionCaller,
+      approvalProfileId: null,
+      externalActionExecutionAuthorization: authorization,
+      externalActionTarget: target,
+      verifyMachineAdmissionCurrent: isCurrent,
+      verifiedExternalActionRequester: { authorization, isCurrent },
+      machineAdmission,
+    };
+    const network = vi.spyOn(machineRpc, 'callMachineRpc').mockRejectedValue(new RpcError('Machine access refused', 'permission_denied'));
+    // Stub the native mode observation and remote transport. The local receiving
+    // boundary uses the same requester identity selector as the native handler.
+    const invoke: MachineActionDirectTargetTransport['invoke'] = async (method, request, options) => {
+      expect(method).toBe(RPC_METHODS.CAPABILITIES_INVOKE);
+      expect(request).toMatchObject({ id: 'cli.codex', method: 'probeModes' });
+      const receiving = options?.rpcContext;
+      if (receiving) {
+        expect(receiving.callerInputAuthorization).toBe(authorization);
+        expect(options?.localActionContext?.actionCaller).toEqual(actionCaller);
+      }
+      const identity = selectHostRequesterExecutionIdentity({
+        hostHomeServerIdentityId: 'home', hostCustodianAccountId: 'custodian',
+        hostExecutionTarget: { machineId: target.machineId, installationId: 'installation' },
+        ...(receiving ? { rpcContext: { ...receiving, signal: new AbortController().signal,
+          localActionContext: options?.localActionContext } } : {}),
+      });
+      if (receiving && (identity.kind !== 'isolated' || identity.requester.accountId !== 'requester')) {
+        return { ok: false, error: { code: 'permission_denied', message: 'Requester custody refused' } };
+      }
+      return { ok: true, result: { agentId: 'codex', source: 'dynamic', availableModes: receiving
+        ? [{ id: 'plan', name: 'Plan' }] : [{ id: 'custodian-only', name: 'Custodian only' }] } };
+    };
+    const credentials = { token: 'custodian', encryption: null, credentialProvenance: 'stored_session' as const };
+    const executor = createActionExecutor(createCliActionDeps({
+      token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
+      serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://options-home.test',
+      externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: new Uint8Array(64),
+      machineActionDirectTargetTransport: { machineId: target.machineId, invoke },
+    }));
+    const input = {
+      actionId: 'session.spawn_new', fieldPath: 'agentModeId', optionsSourceId: 'agents.session_modes.available',
+      draftInput: {
+        executionTarget: { serverId: 'home', machineId: target.machineId },
+        directory: { kind: 'path', path: '/repo' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      },
+    };
+    const admitted = await executor.execute('action.options.resolve', input, context);
+    expect(admitted, JSON.stringify(admitted)).toMatchObject({
+      ok: true, result: { options: [{ value: 'plan', label: 'Plan' }] },
+    });
+    expect(network).not.toHaveBeenCalled();
+
+    await expect(executor.execute('action.options.resolve', input, {
+      ...context,
+      machineAdmission: { ...machineAdmission, actorAccountId: 'other-account' },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'permission_denied' });
+    expect(network).not.toHaveBeenCalled();
+  } finally {
+    await runtime.dispose();
+  }
+});
 
 it('sends a linked cloud transcript read with the CLI requester sealed to its exact receiver', async () => {
   const { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID: actionId } = await import('@happier-dev/protocol/actions/actionIds');

@@ -967,7 +967,7 @@ export async function resolveInputOptions(params: Readonly<{
       ...(machineId === undefined ? {} : { machineId }),
       ...(serverId === undefined ? {} : { serverId }),
       ...(typeof input.limit === 'number' ? { limit: input.limit } : {}),
-    });
+    }, ctx);
     const failure = params.readFailure(result);
     if (failure) return failure;
     return { ok: true, result: normalizeResolvedOptions(result) };
