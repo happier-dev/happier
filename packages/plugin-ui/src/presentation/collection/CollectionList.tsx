@@ -288,6 +288,8 @@ export const HAPPIER_COLLECTION_LIST_METRICS = Object.freeze({
     /** Air between a page directory's two columns. */
     directoryColumnGap: 40,
   }),
+  /** A column row's glyph: one 14 px glyph beside the 13 px row text (owner, 2026-12-10); the phone keeps its page row's mark. */
+  rowGlyph: PHONE_COLUMN ? 16 : 14,
   /** The glyph column; on the phone it is the page row's (22 + 14), so a list glyph and a sheet glyph match. */
   rowGlyphBox: PHONE_COLUMN ? HAPPIER_PAGE_METRICS.rowLeadingColumnPx : 20,
   /**
