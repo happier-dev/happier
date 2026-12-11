@@ -848,8 +848,10 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
         const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
         const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
         const { createCustomMcpClientTransport } = await import('@/agent/tools/happierTools/customMcp/createCustomMcpClientTransport');
-        const client = new Client({ name: 'legacy-owner-test', version: '1' }, { capabilities: {} });
-        const transport = await createCustomMcpClientTransport(params.mcpServers.selected!, process.env);
+        const clientInfo = { name: 'legacy-owner-test', version: '1' };
+        const capabilities = {};
+        const client = new Client(clientInfo, { capabilities });
+        const transport = await createCustomMcpClientTransport(params.mcpServers.selected!, process.env, { clientInfo, capabilities });
         const codes = new Set<string>();
         if (transport instanceof StdioClientTransport) transport.stderr?.on('data', chunk => {
           for (const code of ['MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND', 'plugin_exec_system_tool_denied',

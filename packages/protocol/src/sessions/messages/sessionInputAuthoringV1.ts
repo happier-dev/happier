@@ -29,6 +29,18 @@ export function hasSessionInputContentV1(input: Readonly<{
   return input.text.trim().length > 0 || input.attachmentCount > 0;
 }
 
+export function countSessionStructuredInputAttachmentsV1(value: unknown): number {
+  const structured = value && typeof value === 'object'
+    ? value as { composerAttachments?: unknown; sessionAttachments?: unknown; browserContext?: unknown }
+    : null;
+  const browser = structured?.browserContext && typeof structured.browserContext === 'object'
+    ? structured.browserContext as { attachments?: unknown }
+    : null;
+  return (Array.isArray(structured?.composerAttachments) ? structured.composerAttachments.length : 0)
+    + (Array.isArray(structured?.sessionAttachments) ? structured.sessionAttachments.length : 0)
+    + (Array.isArray(browser?.attachments) ? browser.attachments.length : 0);
+}
+
 /** Applies the canonical content rule to Session-input authoring shapes. */
 export function requireSessionInputContent(
   value: Readonly<{ text?: unknown; message?: unknown; attachments?: unknown; structuredInput?: unknown }>,
@@ -36,13 +48,8 @@ export function requireSessionInputContent(
 ): void {
   const raw = typeof value.text === 'string' ? value.text : value.message;
   const text = typeof raw === 'string' ? raw : '';
-  const structuredInput = value.structuredInput;
-  const structuredAttachments = structuredInput !== null && typeof structuredInput === 'object'
-    ? structuredInput as { composerAttachments?: unknown; sessionAttachments?: unknown }
-    : null;
   const attachmentCount = (Array.isArray(value.attachments) ? value.attachments.length : 0)
-    + (Array.isArray(structuredAttachments?.composerAttachments) ? structuredAttachments.composerAttachments.length : 0)
-    + (Array.isArray(structuredAttachments?.sessionAttachments) ? structuredAttachments.sessionAttachments.length : 0);
+    + countSessionStructuredInputAttachmentsV1(value.structuredInput);
   if (hasSessionInputContentV1({ text, attachmentCount })) return;
   context.addIssue({
     code: 'custom',

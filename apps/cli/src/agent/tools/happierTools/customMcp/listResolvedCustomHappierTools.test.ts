@@ -1,56 +1,42 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import { describe, expect, it } from 'vitest';
 
-const connectMock = vi.fn();
-const listToolsMock = vi.fn();
-const closeMock = vi.fn();
+import { listResolvedCustomHappierTools } from './listResolvedCustomHappierTools';
 
-// Failure is injected at the external SDK connection boundary; the transport
-// and subprocess cleanup use their production owners.
-vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
-  Client: class MockClient {
-    transport?: Transport;
-    async connect(transport: Transport) {
-      this.transport = transport;
-      await transport.start();
-      return await connectMock(transport);
-    }
-
-    async listTools() {
-      return await listToolsMock();
-    }
-
-    async close() {
-      await this.transport?.close();
-      return await closeMock();
-    }
-  },
-}));
+const legacyServer = String.raw`
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const request = JSON.parse(line);
+  if (request.id === undefined) return;
+  let response;
+  if (request.method === 'initialize') {
+    response = { result: { protocolVersion: request.params.protocolVersion, capabilities: { tools: {} },
+      serverInfo: { name: 'request-fixture', version: '1' } } };
+  } else if (request.method === 'tools/list') {
+    response = process.env.FIXTURE_REFUSES_LIST === '1'
+      ? { error: { code: -32603, message: 'Fixture tool catalog unavailable' } }
+      : { result: { tools: [{ name: 'get_marker', description: 'Read QA marker', inputSchema: { type: 'object' } }] } };
+  } else {
+    response = { error: { code: -32601, message: 'Method not found' } };
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, ...response }) + '\n');
+});
+`;
 
 describe('listResolvedCustomHappierTools', () => {
-  beforeEach(() => {
-    connectMock.mockReset();
-    listToolsMock.mockReset();
-    closeMock.mockReset();
-  });
-
   it('skips failed MCP sources and keeps listing remaining tools', async () => {
-    connectMock.mockRejectedValueOnce(new Error('Connection closed'));
-
-    listToolsMock.mockResolvedValue({
-      tools: [{ name: 'get_marker', description: 'Read QA marker', inputSchema: { type: 'object' } }],
-    });
-
-    const { listResolvedCustomHappierTools } = await import('./listResolvedCustomHappierTools');
-
     const result = await listResolvedCustomHappierTools({
       mcpServers: {
-        failing: { command: process.execPath, args: ['-e', 'process.stdin.resume()'] },
-        qa_marker_stdio_20260306: { command: process.execPath, args: ['-e', 'process.stdin.resume()'] },
+        failing: { command: process.execPath, args: ['-e', legacyServer], env: { FIXTURE_REFUSES_LIST: '1' } },
+        qa_marker_stdio_20260306: { command: process.execPath, args: ['-e', legacyServer] },
       },
       processEnv: {},
     });
 
+    expect(result.warnings).toEqual([
+      {
+        source: 'failing',
+        error: expect.stringContaining('-32603'),
+      },
+    ]);
     expect(result.tools).toEqual([
       expect.objectContaining({
         source: 'qa_marker_stdio_20260306',
@@ -58,12 +44,5 @@ describe('listResolvedCustomHappierTools', () => {
         description: 'Read QA marker',
       }),
     ]);
-    expect(result.warnings).toEqual([
-      {
-        source: 'failing',
-        error: 'Connection closed',
-      },
-    ]);
-    expect(closeMock).toHaveBeenCalledTimes(2);
   });
 });

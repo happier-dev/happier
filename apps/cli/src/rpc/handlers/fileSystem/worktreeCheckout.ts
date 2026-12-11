@@ -9,6 +9,7 @@ import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { authorizeFilesystemPath, authorizeFilesystemPathWithinRoot } from './accessPolicy/filesystemPathAuthorization';
 import type { FilesystemAccessPolicy } from './accessPolicy/filesystemAccessPolicy';
 import { commitGuardedFileReplace, type GuardedFileReplaceInput, type GuardedFileReplaceResult } from './commitGuardedFileReplace';
+import { readFileRange } from './readFileRange';
 
 export type WorktreeCheckout = NonNullable<Awaited<ReturnType<NonNullable<NonNullable<PluginServices['worktreeEnvironment']>['admitCheckout']>>>>;
 export type WorktreeCheckoutReplaceInput = Parameters<NonNullable<WorktreeCheckout['replaceFile']>>[0];
@@ -89,6 +90,26 @@ export async function openLocalWorktreeCheckout(input: Readonly<{
             }));
             input.signal?.throwIfAborted();
             return files;
+        },
+        async readFileRange({ path, offset, length }: Parameters<NonNullable<WorktreeCheckout['readFileRange']>>[0]) {
+            input.signal?.throwIfAborted();
+            let file;
+            try { file = await localWorkspaceSource.open(resolvePath(path)); }
+            catch (error) {
+                if (missing(error) || (error as NodeJS.ErrnoException).code === 'workspace_file_not_regular') return undefined;
+                throw error;
+            }
+            try {
+                const stats = await file.stat();
+                if (!stats.isFile()) return undefined;
+                const sizeBytes = stats.size;
+                const bytes = await readFileRange(file, offset, Math.min(length, Math.max(0, sizeBytes - offset)),
+                    () => input.signal?.throwIfAborted());
+                input.signal?.throwIfAborted();
+                return { bytes, sizeBytes };
+            } finally {
+                await file.close();
+            }
         },
         async listDirectory(path: string) {
             input.signal?.throwIfAborted();

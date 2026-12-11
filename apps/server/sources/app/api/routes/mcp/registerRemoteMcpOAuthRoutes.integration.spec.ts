@@ -94,7 +94,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         await harness.close();
     });
 
-    it("serves RFC 9728 protected-resource metadata, RFC 8414 authorization-server metadata, server-card oauth2 auth, and 401 WWW-Authenticate on POST /mcp", async () => {
+    it("serves RFC 9728 and RFC 8414 metadata, the public Server Card, and 401 WWW-Authenticate on POST /mcp", async () => {
         const app = createTestApp();
         await app.ready();
         try {
@@ -141,11 +141,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             });
             expect(serverCard.statusCode).toBe(200);
             expect(serverCard.json()).toMatchObject({
-                authentication: {
-                    required: true,
-                    schemes: expect.arrayContaining(["oauth2", "bearer"]),
-                    oauthProtectedResource: "https://home.happier.example/.well-known/oauth-protected-resource",
-                },
+                remotes: [{ type: "streamable-http", url: "https://home.happier.example/mcp" }],
             });
 
             const unauthMcp = await app.inject({

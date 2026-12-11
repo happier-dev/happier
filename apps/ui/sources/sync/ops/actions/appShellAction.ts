@@ -1,5 +1,6 @@
 import { AppShellActionInputSchemas, mutateAccountNoticeArtifactV1,
     readNoticeInboxAccountIdV1 } from '@happier-dev/protocol/actions/appShellActionFamily';
+import { buildBrowserCaptureComposerAttachment } from '@happier-dev/protocol/browser/context/composerAttachment';
 import { isAccountNoticeMutationActionIdV1, isNewSessionDraftEditActionIdV1, SESSION_DRAFT_AGENT_SET_ACTION_ID_V1,
     SESSION_DRAFT_DIRECTORY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -19,7 +20,7 @@ import {
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { runWithSessionDraftRepositoryScopedRuntime } from '@/sync/ops/sessionDrafts/runWithSessionDraftRepositoryScopedRuntime';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
-import { applyRegisteredNewSessionAgentIntent, applyRegisteredNewSessionDirectoryIntent, applyRegisteredNewSessionModelIntent } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+import { appendHostComposerAttachment, applyRegisteredNewSessionAgentIntent, applyRegisteredNewSessionDirectoryIntent, applyRegisteredNewSessionModelIntent } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { invokeMountedWorkRead } from './mountedWorkReadAction';
 import { sync } from '@/sync/sync';
@@ -28,7 +29,10 @@ import { navigateToSavedNewSessionDraft } from '@/components/sessions/drafts/new
 import { resolveRuntimeFeatureDecisionOrThrow } from '@/sync/domains/features/featureDecisionInputs';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { SessionComposerDocumentBinding } from '@/components/sessions/composer/existingSessionComposerDocumentOwner';
+import { randomUUID } from '@/platform/randomUUID';
+import { t } from '@/text';
 import { isSideChatActionId } from '@happier-dev/protocol/actions/sideChatActionIds';
 import { invokeSideChatAction } from '@/components/sessions/sideChat/sideChatActionOwner';
 
@@ -40,16 +44,32 @@ export async function openMaterializedNewSessionDraft(
     return opened ? { status: 'opened' as const, draftId } : { status: 'unavailable' as const };
 }
 
+type SessionDraftAppendActionInput = ReturnType<typeof AppShellActionInputSchemas['session.draft.append']['parse']>;
+
+function appendActionInputToSessionDraft(
+    input: SessionDraftAppendActionInput,
+    scope: ServerAccountScope,
+    sessionBinding?: SessionComposerDocumentBinding,
+) {
+    if ('browserContext' in input) {
+        return appendHostComposerAttachment({ scope, ref: { kind: 'session', sessionId: input.sessionId },
+            attachment: buildBrowserCaptureComposerAttachment(input.browserContext, randomUUID(), t('browserSurface.title')),
+            sessionBinding });
+    }
+    return appendToSessionDraft({ sessionTarget: { ...scope, sessionId: input.sessionId },
+        items: [{ kind: 'text', text: input.text }], sessionBinding, discussionSource: input.discussionSource });
+}
+
 export async function appendToActiveSessionDraft(
-    { sessionId, text, discussionSource }: ReturnType<typeof AppShellActionInputSchemas['session.draft.append']['parse']>,
+    input: SessionDraftAppendActionInput,
     lifetime: ServerAccountScopeLifetime, createdAtMs: number, signal?: AbortSignal, assertCurrent?: () => void,
 ) {
+    const { sessionId } = input;
     await sync.materializeExistingSessionDraft(sessionId, lifetime);
     signal?.throwIfAborted();
     if (assertCurrent) assertCurrent();
     else if (!lifetime.isCurrent()) return { status: 'unavailable' as const };
-    const appended = await appendToSessionDraft({ sessionTarget: { ...lifetime.scope, sessionId },
-        items: [{ kind: 'text', text }], discussionSource });
+    const appended = await appendActionInputToSessionDraft(input, lifetime.scope);
     return appended.status === 'applied' ? { status: 'appended' as const, sessionId, createdAtMs } : { status: 'unavailable' as const };
 }
 
@@ -98,7 +118,9 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                 account.assertCurrent();
                 if ((context.serverId && !areServerProfileIdentifiersEquivalent(account.serverId, context.serverId))
                     || (context.runtimeAccountId && context.runtimeAccountId !== account.accountId)) return { status: 'unavailable' };
-                const { sessionId, text, discussionSource } = AppShellActionInputSchemas[actionId].parse(input);
+                const parsed = AppShellActionInputSchemas[actionId].parse(input);
+                const { sessionId } = parsed;
+                const discussionSource = 'discussionSource' in parsed ? parsed.discussionSource : undefined;
                 if (discussionSource && !areServerProfileIdentifiersEquivalent(discussionSource.serverId, account.serverId)) {
                     return { status: 'unavailable' };
                 }
@@ -112,15 +134,14 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                             if (syncEnabled) await materializeExactSessionDraftWithScopedRuntime({ scope, address, runtime, isCurrent });
                             else await ensureSessionDraftRepositoryHydrated(scope);
                             account.assertCurrent();
-                            const appended = await appendToSessionDraft({ sessionTarget: { ...scope, sessionId },
-                                items: [{ kind: 'text', text }], sessionBinding: { scope, session, isCurrent }, discussionSource });
+                            const appended = await appendActionInputToSessionDraft(parsed, scope, { scope, session, isCurrent });
                             if (appended.status !== 'applied') return { status: 'unavailable' as const };
                             if (syncEnabled) await flushSessionDraft({ scope, address, scoped: { runtime, isCurrent } });
                             else await flushSessionDraftLocally({ scope });
                             return { status: 'appended' as const, sessionId, createdAtMs };
                         } }) ?? { status: 'unavailable' };
                 }
-                return await appendToActiveSessionDraft({ sessionId, text, discussionSource },
+                return await appendToActiveSessionDraft(parsed,
                     account.accountOnlyLifetime, createdAtMs, context.signal, account.assertAccountCurrent);
             } finally { if (!accountContext) account.dispose(); }
         }

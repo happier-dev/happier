@@ -597,13 +597,13 @@ describe('daemon live extension bridge wiring (composed)', () => {
     const custodianAccountId = 'acct-custodian-diag';
     const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
     const stagedMessages: Array<Record<string, unknown>> = [];
-    const appendedDrafts: Array<{ sessionId: string; text: string }> = [];
+    const appendedDrafts: Array<{ sessionId: string }> = [];
     const fakeMachineClient = {
       hasConnectedClientRpcHandler: () => true,
       callConnectedClientRpc: async (_method: string, params: unknown) => {
         const req = params as Record<string, unknown>;
         if (req.actionId === 'session.draft.append') {
-          const input = req.input as { sessionId: string; text: string };
+          const input = req.input as { sessionId: string };
           appendedDrafts.push(input);
           return {
             ok: true as const,
@@ -772,6 +772,8 @@ describe('daemon live extension bridge wiring (composed)', () => {
         title: 'Diag Page CENSUSED-TITLE-SECRET',
         payload: {
           kind: 'element',
+          tagName: 'a',
+          text: 'Reset',
           outerHTML: '<a href="/reset?token=rel-markup-secret&mode=1">Reset</a>',
           sensitiveValues: ['CENSUSED-TITLE-SECRET'],
         },
@@ -784,7 +786,18 @@ describe('daemon live extension bridge wiring (composed)', () => {
       expect(serialized).not.toContain('secret-val');
       expect(serialized).not.toContain('CENSUSED-TITLE-SECRET');
       expect(serialized).not.toContain('rel-markup-secret');
-      expect(appendedDrafts[0]!.text).toContain('/reset?mode');
+      expect(appendedDrafts[0]).toMatchObject({
+        browserContext: {
+          contexts: expect.arrayContaining([
+            expect.objectContaining({ kind: 'browserPageReference', sourceAdapterKind: 'userBrowserExtension',
+              url: 'https://app.example.com/diag' }),
+            expect.objectContaining({ kind: 'browserSelectedElement', selectorPath: 'a', accessibleName: 'Reset' }),
+            expect.objectContaining({ kind: 'browserDomSnapshotSummary', summary: expect.stringContaining('/reset?mode') }),
+          ]),
+          attachments: expect.arrayContaining([expect.objectContaining({ state: 'available' })]),
+        },
+      });
+      expect(appendedDrafts[0]).not.toHaveProperty('text');
 
       // Capture without an explicit sessionId MUST NOT fall back blindly to the first bound Browser Session.
       const missingSession = await extensionBridge.handleCaptureSubmit({
@@ -944,8 +957,11 @@ describe('daemon live extension bridge wiring (composed)', () => {
       const unboundAppend = clientRpcCalls.find((c) => c.params.actionId === 'session.draft.append');
       expect(unboundAppend?.params.input).toMatchObject({
         sessionId: 'sess-active-from-ui',
+        browserContext: {
+          contexts: expect.arrayContaining([expect.objectContaining({ kind: 'browserPageTextSummary', summary: 'Unbound active capture' })]),
+        },
       });
-      expect(String((unboundAppend?.params.input as { text?: string })?.text)).not.toContain('SECRET_UNBOUND');
+      expect(JSON.stringify(unboundAppend?.params.input)).not.toContain('SECRET_UNBOUND');
 
       // 2. Bound Active Session capture (explicit sessionId) appends to composer draft, NOT stageTranscriptMessage
       clientRpcCalls.length = 0;
@@ -973,11 +989,11 @@ describe('daemon live extension bridge wiring (composed)', () => {
       clientRpcCalls.length = 0;
       const sideChatDelivery = await extensionBridge.handleCaptureSubmit({
         kind: 'capture_submit',
-        mode: 'tab',
+        mode: 'console',
         destination: 'side_chat',
         url: 'https://app.example.com/side',
         title: 'Side Chat Page',
-        payload: { kind: 'tab', textExcerpt: 'Captured for side chat' },
+        payload: { kind: 'console', errors: [{ text: 'Captured for side chat' }] },
       });
       expect(sideChatDelivery).toEqual({ captured: true });
       expect(stagedMessages).toHaveLength(0);
@@ -986,7 +1002,10 @@ describe('daemon live extension bridge wiring (composed)', () => {
         expect.objectContaining({
           params: expect.objectContaining({
             actionId: 'session.draft.append',
-            input: expect.objectContaining({ sessionId: 'sess-sidechat-1' }),
+            input: expect.objectContaining({ sessionId: 'sess-sidechat-1', browserContext: {
+              contexts: expect.arrayContaining([expect.objectContaining({ kind: 'browserConsoleSummary', summary: 'Captured for side chat' })]),
+              attachments: expect.arrayContaining([expect.objectContaining({ state: 'available' })]),
+            } }),
           }),
         }),
       );
@@ -1167,7 +1186,9 @@ describe('daemon live extension bridge wiring (composed)', () => {
               v: 1,
               execution: {
                 ok: true,
-                result: { status: sideChatOpenStatus },
+                result: sideChatOpenStatus === 'applied'
+                  ? { status: 'applied' }
+                  : { status: 'unavailable', reason: 'side_chat_unmounted' },
               },
             },
           };
@@ -1304,7 +1325,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
       );
 
       // 3b. Explicit New Side Chat (popup "New Side Chat" option with newSideChat: true) invokes ui.side_chat.open
-      // in canonical fresh-draft form (`{ fresh: true, prompt }`) instead of reusing an already-open Side Chat
+      // in canonical fresh-draft form with the capture attachment instead of reusing an already-open Side Chat
       // or binding to the active session's existing Side Chat!
       clientRpcCalls.length = 0;
       sideChats.push({
@@ -1329,14 +1350,17 @@ describe('daemon live extension bridge wiring (composed)', () => {
             actionId: 'ui.side_chat.open',
             input: {
               fresh: true,
-              prompt: expect.stringContaining('Must open fresh side chat'),
+              browserContext: {
+                contexts: expect.arrayContaining([expect.objectContaining({ kind: 'browserPageTextSummary', summary: 'Must open fresh side chat' })]),
+                attachments: expect.arrayContaining([expect.objectContaining({ state: 'available' })]),
+              },
             },
           }),
         }),
       );
       sideChats.length = 0;
 
-      // 4. When ui.side_chat.open returns unavailable, fail closed without staging transcript messages
+      // 4. A missing Side Chat host falls back to the currently active Session.
       clientRpcCalls.length = 0;
       sideChatOpenStatus = 'unavailable';
       const unavailableSideChat = await extensionBridge.handleCaptureSubmit({
@@ -1347,7 +1371,30 @@ describe('daemon live extension bridge wiring (composed)', () => {
         title: 'Unavailable Side Chat',
         payload: { kind: 'tab', textExcerpt: 'Should fail closed' },
       });
-      expect(unavailableSideChat).toMatchObject({ captured: false, errorCode: 'capture_target_unavailable' });
+      expect(unavailableSideChat).toEqual({ captured: true });
+      expect(clientRpcCalls).toContainEqual(expect.objectContaining({
+        params: expect.objectContaining({
+          actionId: 'session.draft.append',
+          input: expect.objectContaining({ sessionId: 'sess-from-target' }),
+        }),
+      }));
+
+      clientRpcCalls.length = 0;
+      const unavailableFreshSideChat = await extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit',
+        mode: 'tab',
+        destination: 'side_chat',
+        newSideChat: true,
+        url: 'https://app.example.com/fresh-side-fail',
+        payload: { kind: 'tab', textExcerpt: 'Falls back to the active Session' },
+      });
+      expect(unavailableFreshSideChat).toEqual({ captured: true });
+      expect(clientRpcCalls).toContainEqual(expect.objectContaining({
+        params: expect.objectContaining({
+          actionId: 'session.draft.append',
+          input: expect.objectContaining({ sessionId: 'sess-from-target' }),
+        }),
+      }));
 
       // 5. Non-session current context fails closed for unbound active_session
       currentContextSnapshot = {

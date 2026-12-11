@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { DEFAULT_SPAWN_INITIAL_INPUT_ADMISSION_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
-import { hasSessionInputContentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAuthoringV1';
+import { countSessionStructuredInputAttachmentsV1, hasSessionInputContentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAuthoringV1';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { sanitizeSessionUserMessageSendMeta } from '@happier-dev/protocol/sessions/userMessageRpc';
@@ -42,7 +42,7 @@ export async function submitSpawnInitialInput(params: SubmitSpawnInitialInputPar
 async function submitInitialInput(params: SubmitSpawnInitialInputParams): Promise<SessionSpawnNewInitialInputDispositionV1> {
   const text = typeof params.initialInput?.text === 'string' ? params.initialInput.text : '';
   const attachmentCount = (params.initialInput?.attachments?.length ?? 0)
-    + (params.initialInput?.structuredInput?.composerAttachments?.length ?? 0);
+    + countSessionStructuredInputAttachmentsV1(params.initialInput?.structuredInput);
   if (!hasSessionInputContentV1({ text, attachmentCount })) return { status: 'notRequested' };
   // Session identity is already settled at this call site. A caller that
   // retired before Message admission began has a definite nested rejection,

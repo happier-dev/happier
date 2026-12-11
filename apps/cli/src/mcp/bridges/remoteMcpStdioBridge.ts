@@ -17,6 +17,7 @@ import { readFile } from 'node:fs/promises';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { McpServerDiscoverRequestSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { RemoteMcpAuthenticationRequiredError } from './remoteMcpAuthenticationFailure';
 import {
   addRemoteMcpRedactionValues, connectRemoteMcpClient, createRemoteMcpOutputRedaction,
@@ -71,15 +72,15 @@ async function main(): Promise<void> {
   try { remoteClient = await connectRemoteMcpClient(config, outputRedaction); }
   catch (error) {
     if (!(error instanceof RemoteMcpAuthenticationRequiredError)) throw error;
-    // The Agent-facing stdio client needs the challenge as an initialize result,
-    // rather than a child exit or stderr heuristic. stdin buffers until start.
+    // Both client eras receive the same typed challenge over stdio.
     const stdio = new StdioServerTransport();
     try {
       await new Promise<void>((resolve, reject) => {
         stdio.onclose = resolve;
         stdio.onerror = reject;
         stdio.onmessage = message => {
-          if (!('method' in message) || message.method !== 'initialize' || !('id' in message)) return;
+          if (!('method' in message) || !('id' in message)) return;
+          if (message.method !== 'initialize' && message.method !== McpServerDiscoverRequestSchema.shape.method.value) return;
           void stdio.send({ jsonrpc: '2.0', id: message.id, error: {
             code: ErrorCode.InternalError, message: error.message, data: error.data,
           } }).then(resolve, reject);

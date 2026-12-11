@@ -119,6 +119,7 @@ const uploadAbortResponseSchema = z.strictObject({ aborted: z.boolean() });
 const stageIdResponseSchema = z.strictObject({ stageId: z.string() });
 const worktreeOpenResponseSchema = z.boolean();
 const worktreeReadFilesResponseSchema = z.array(z.nullable(z.string()));
+const worktreeReadFileRangeResponseSchema = z.nullable(z.strictObject({ sizeBytes: z.number(), contentBase64: z.string() }));
 const worktreeListDirectoryResponseSchema = z.nullable(
   z.array(z.strictObject({ name: z.string(), kind: z.enum(['file', 'directory']) })),
 );
@@ -201,6 +202,10 @@ export async function openFilesystemEffectWorktreeCheckout(channel: FilesystemEf
     async readFiles(paths) {
       const entries = worktreeReadFilesResponseSchema.parse(await channel.request({ kind: 'worktree.readFiles', paths }));
       return entries.map(value => value === null ? undefined : Buffer.from(value, 'base64'));
+    },
+    async readFileRange(input) {
+      const range = worktreeReadFileRangeResponseSchema.parse(await channel.request({ kind: 'worktree.readFileRange', ...input }));
+      return range ? { sizeBytes: range.sizeBytes, bytes: Buffer.from(range.contentBase64, 'base64') } : undefined;
     },
     async listDirectory(path) {
       const entries = worktreeListDirectoryResponseSchema.parse(await channel.request({ kind: 'worktree.listDirectory', path }));

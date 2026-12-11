@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { invalidateProcessLaunchDiscovery } from "@/processes/launchNotification";
 import { join, resolve } from "node:path";
 import type { ActionExecutorContext } from "@happier-dev/protocol";
+import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 import type { ApiMachineClient } from "@/api/apiMachine";
 import { createClientActionReverseDispatcher } from "@/session/actions/clientActionReverseDispatch";
 import { configuration } from "@/configuration";
@@ -15,6 +16,8 @@ import { createBrowserDaemonControlRoutes, type BrowserDaemonControlRoutes } fro
 import type { BrowserDaemonControlAdapter } from "@/daemon/browser/control/types";
 import { createExtensionBridgeControlAdapter } from "@/daemon/browser/extensionBridge/extensionBridgeBrokerAdapter";
 import { createExtensionBridgeActionHandler, type CreateExtensionBridgeActionHandlerInput } from "@/daemon/browser/extensionBridge/extensionBridgeActionHandler";
+import { captureBrowserContext } from "@/daemon/browser/extensionBridge/captureBrowserContext";
+import type { BrowserContextMessagePayloadV1 } from "@happier-dev/protocol/browser/context/v1";
 import type { ExtensionCdpControlTransport } from "@/daemon/browser/extensionBridge/extensionCdpControlTransport";
 import { createBrowserContextRoutes, type BrowserContextRoutes } from "@/daemon/browser/context/routes";
 import { createUnavailableBrowserContextSource, type BrowserContextSource } from "@/daemon/browser/context/source";
@@ -232,36 +235,6 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     };
   }
 
-  function formatExtensionBridgeCaptureText(
-    capture: Parameters<NonNullable<CreateExtensionBridgeActionHandlerInput['onCaptureAccepted']>>[0],
-  ): string {
-    const label = capture.title?.trim() || capture.url || `Browser ${capture.mode} capture`;
-    const payloadObj =
-      capture.payload && typeof capture.payload === 'object' && !Array.isArray(capture.payload)
-        ? (capture.payload as Record<string, unknown>)
-        : null;
-    const bodyParts: string[] = [`[Browser ${capture.mode} capture] ${label}`];
-    if (capture.url) bodyParts.push(`URL: ${capture.url}`);
-    if (typeof payloadObj?.selection === 'string' && payloadObj.selection.trim()) {
-      bodyParts.push(`Selection:\n${payloadObj.selection.trim()}`);
-    }
-    if (typeof payloadObj?.textExcerpt === 'string' && payloadObj.textExcerpt.trim()) {
-      bodyParts.push(payloadObj.textExcerpt.trim());
-    } else if (typeof payloadObj?.text === 'string' && payloadObj.text.trim()) {
-      bodyParts.push(payloadObj.text.trim());
-    }
-    if (typeof payloadObj?.outerHTML === 'string' && payloadObj.outerHTML.trim()) {
-      bodyParts.push(`\`\`\`html\n${payloadObj.outerHTML.trim()}\n\`\`\``);
-    }
-    if (Array.isArray(payloadObj?.errors) && payloadObj.errors.length > 0) {
-      const lines = payloadObj.errors
-        .map((e) => (e && typeof e === 'object' && 'text' in e ? String((e as { text?: unknown }).text ?? '') : String(e)))
-        .filter(Boolean);
-      if (lines.length > 0) bodyParts.push(`Console errors:\n${lines.join('\n')}`);
-    }
-    return bodyParts.join('\n\n');
-  }
-
   function extractSessionIdFromRecord(value: unknown, depth = 0): string | undefined {
     if (!value || typeof value !== 'object' || Array.isArray(value) || depth > 2) return undefined;
     const record = value as Record<string, unknown>;
@@ -344,41 +317,31 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       },
       context: buildExtensionBridgeReverseContext(sessionId),
     });
-    if (!outcome.ok || !outcome.result || typeof outcome.result !== 'object' || Array.isArray(outcome.result)) {
-      return undefined;
-    }
-    const openResult = outcome.result as {
-      status?: unknown;
-      sessionId?: unknown;
-      target?: { sessionId?: unknown };
-    };
-    if (openResult.status !== 'applied') return undefined;
-    if (typeof openResult.sessionId === 'string' && openResult.sessionId.trim()) {
-      return openResult.sessionId.trim();
-    }
-    if (typeof openResult.target?.sessionId === 'string' && openResult.target.sessionId.trim()) {
-      return openResult.target.sessionId.trim();
-    }
-    return sessionId;
+    if (!outcome.ok) return undefined;
+    const result = AppShellActionOutputSchemas['ui.side_chat.open'].parse(outcome.result);
+    return result.status === 'applied' || result.reason === 'side_chat_unmounted' ? sessionId : undefined;
   }
 
-  async function openFreshSideChatDraft(prompt: string): Promise<boolean> {
-    if (!params.getApiMachineForSessions()) return false;
+  async function openFreshSideChatDraft(browserContext: BrowserContextMessagePayloadV1): Promise<'applied' | 'unmounted'> {
     const outcome = await extensionBridgeClientActionDispatch({
       actionId: 'ui.side_chat.open',
-      input: { fresh: true, prompt },
+      input: { fresh: true, browserContext },
       context: buildExtensionBridgeReverseContext(),
     });
-    if (!outcome.ok || !outcome.result || typeof outcome.result !== 'object' || Array.isArray(outcome.result)) {
-      return false;
+    if (outcome.ok) {
+      const result = AppShellActionOutputSchemas['ui.side_chat.open'].parse(outcome.result);
+      if (result.status === 'applied') return 'applied';
+      if (result.reason === 'side_chat_unmounted') return 'unmounted';
     }
-    return (outcome.result as { status?: unknown }).status === 'applied';
+    throw new Error('No open Side Chat target is available for capture delivery.');
   }
 
-  async function deliverCaptureToSessionDraft(sessionId: string, text: string, destinationLabel: string): Promise<void> {
+  async function deliverCaptureToSessionDraft(
+    sessionId: string, browserContext: BrowserContextMessagePayloadV1, destinationLabel: string,
+  ): Promise<void> {
     const outcome = await extensionBridgeClientActionDispatch({
       actionId: 'session.draft.append',
-      input: { sessionId, text },
+      input: { sessionId, browserContext },
       context: buildExtensionBridgeReverseContext(sessionId),
     });
     const status =
@@ -393,7 +356,11 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
   const extensionBridgeCaptureSink: CreateExtensionBridgeActionHandlerInput['onCaptureAccepted'] =
     params.onExtensionBridgeCapture ??
     (async (capture) => {
-      if (capture.destination === 'side_chat') {
+      if (capture.destination === 'side_chat' && capture.newSideChat === true && !capture.sessionId?.trim()
+        && !params.deliverExtensionBridgeSideChatCapture) {
+        if (await openFreshSideChatDraft(captureBrowserContext(capture)) === 'applied') return;
+        // A known missing Side Chat host leaves the capture unconsumed. Use the ordinary Session route.
+      } else if (capture.destination === 'side_chat') {
         const explicitSessionId = capture.sessionId?.trim();
         if (explicitSessionId && params.extensionBridgeCustodianAccountId) {
           const sessionOwnerAccountId = readSessionAccountId(explicitSessionId);
@@ -403,13 +370,6 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         }
         if (params.deliverExtensionBridgeSideChatCapture) {
           await params.deliverExtensionBridgeSideChatCapture(capture);
-          return;
-        }
-        if (capture.newSideChat === true && !explicitSessionId) {
-          const opened = await openFreshSideChatDraft(formatExtensionBridgeCaptureText(capture));
-          if (!opened) {
-            throw new Error('No open Side Chat target is available for capture delivery.');
-          }
           return;
         }
         let sideChatSessionId: string | undefined;
@@ -442,7 +402,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
             throw new Error('Capture target session does not belong to the Machine custodian account.');
           }
         }
-        await deliverCaptureToSessionDraft(sideChatSessionId, formatExtensionBridgeCaptureText(capture), 'Side Chat');
+        await deliverCaptureToSessionDraft(sideChatSessionId, captureBrowserContext(capture), 'Side Chat');
         return;
       }
 
@@ -464,7 +424,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         await params.deliverExtensionBridgeSessionComposerCapture({ sessionId: targetSessionId, capture });
         return;
       }
-      await deliverCaptureToSessionDraft(targetSessionId, formatExtensionBridgeCaptureText(capture), 'Active session');
+      await deliverCaptureToSessionDraft(targetSessionId, captureBrowserContext(capture), 'Active session');
     });
   const extensionBridgeActionHandler = params.extensionBridge
     ? createExtensionBridgeActionHandler({

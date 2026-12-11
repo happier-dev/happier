@@ -3,7 +3,7 @@ import type { View } from 'react-native';
 
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ComposerContentHandleV1Schema, type ComposerContentHandleV1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
-import { ComposerInstanceIdSchema, MAX_COMPOSER_ATTACHMENT_INSTANCES_V1, type ComposerAttachmentViewV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { ComposerInstanceIdSchema, MAX_COMPOSER_ATTACHMENT_INSTANCES_V1, type ComposerAttachmentViewV1, type PortableComposerAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { ComposerOperationV1Schema, ComposerTransactionV1Schema, type ComposerDecorationSetV1, type ComposerSnapshotV1, type ComposerTransactionResultV1, type ComposerInputLockRequestV1 } from '@happier-dev/protocol/plugins/ui/composer';
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
@@ -775,6 +775,12 @@ function invalidOperation(operationIndex: number, reason: string): ComposerTrans
     return { status: 'invalidOperation', operationIndex, reason };
 }
 
+function composerAttachmentLimit(actual: number): ComposerTransactionResultV1 | null {
+    return actual > MAX_COMPOSER_ATTACHMENT_INSTANCES_V1
+        ? { status: 'limitExceeded', limit: 'composerAttachments', maximum: MAX_COMPOSER_ATTACHMENT_INSTANCES_V1, actual }
+        : null;
+}
+
 function rangeIsWithinText(
     range: Readonly<{ start: number; end: number }>,
     text: string,
@@ -1223,16 +1229,9 @@ function resolveAttachments(input: Readonly<{
             // key is still remove-plus-add: it must not inherit the superseded
             // record's host identity, staged content, or availability.
             const sameIdentity = sameKeyIndex >= 0 ? attachments[sameKeyIndex]! : null;
-            if (replacementIndex < 0 && attachments.length >= MAX_COMPOSER_ATTACHMENT_INSTANCES_V1) {
-                return {
-                    ok: false,
-                    result: {
-                        status: 'limitExceeded',
-                        limit: 'composerAttachments',
-                        maximum: MAX_COMPOSER_ATTACHMENT_INSTANCES_V1,
-                        actual: attachments.length + 1,
-                    },
-                };
+            if (replacementIndex < 0) {
+                const limit = composerAttachmentLimit(attachments.length + 1);
+                if (limit) return { ok: false, result: limit };
             }
             const generatedId = sameIdentity?.instanceId ?? input.target.createAttachmentInstanceId?.();
             if (!generatedId || !ComposerInstanceIdSchema.safeParse(generatedId).success) {
@@ -1964,6 +1963,30 @@ export function applyMountedComposerPresentationTransaction(request: ComposerPre
             ? readScopedMountedComposerTarget(request.ref, request.scope) === candidate
             : isComposerPresentationTargetCurrent(candidate)),
     });
+}
+
+/** Appends admitted host content through the same revisioned composer as text and plugin attachments. */
+export function appendHostComposerAttachment(input: Readonly<{
+    ref: ComposerRefV1;
+    scope: ServerAccountScope;
+    attachment: PortableComposerAttachmentV1;
+    sessionBinding?: SessionComposerDocumentBinding;
+}>): ComposerTransactionResultV1 {
+    const target = readTarget(input.ref, input.scope, input.sessionBinding);
+    if (!isCommittableComposerPresentationTarget(target)) return { status: 'composerUnavailable' };
+    const snapshot = target.readSnapshot();
+    if (!snapshot.state.editable) return { status: 'notEditable' };
+    if (!snapshot.capabilities.attachments) return { status: 'composerUnavailable' };
+    const limit = composerAttachmentLimit(snapshot.attachments.length + 1);
+    if (limit) return limit;
+    const result = target.commitDocument({ expectedRevision: snapshot.revision, mutation: {
+        text: snapshot.text,
+        selection: snapshot.selection,
+        references: snapshot.references,
+        attachments: [...snapshot.attachments, { ...input.attachment, availability: { status: 'ready' } }],
+    } });
+    if (result.status === 'applied' && target.commitDocumentEmitsChange !== true) emit(input.ref);
+    return result;
 }
 
 export function insertComposerAttachmentReferences(input: Readonly<{

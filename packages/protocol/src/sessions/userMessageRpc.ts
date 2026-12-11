@@ -15,7 +15,7 @@ import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdent
 import { SessionExecutionTargetV1Schema } from './creation/sessionExecutionTargetV1.js';
 import { SessionIdSchema } from './idsV1.js';
 import { PendingLocalIdSchema } from './pending/pendingLocalId.js';
-import { hasSessionInputContentV1 } from './messages/sessionInputAuthoringV1.js';
+import { countSessionStructuredInputAttachmentsV1, hasSessionInputContentV1 } from './messages/sessionInputAuthoringV1.js';
 import { SessionAttachmentsMessageMetaV1Schema } from '../messages/structured/sessionAttachmentsInputV1.js';
 
 type MetadataRecord = Record<string, unknown>;
@@ -73,9 +73,7 @@ export const SessionUserMessageSendRequestSchema = lazyZodSchema(() => z.looseOb
   // Read the boundary's own preserved ingress arm, not the persisted projection: a staged
   // media attachment is a submitted attachment, and the persisted projection cannot hold one.
   const ingress = RawIngressStructuredInputV1Schema.safeParse(request.meta[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]);
-  const attachmentCount = ingress.success
-    ? (ingress.data.composerAttachments?.length ?? 0) + (ingress.data.sessionAttachments?.length ?? 0)
-    : 0;
+  const attachmentCount = ingress.success ? countSessionStructuredInputAttachmentsV1(ingress.data) : 0;
   if (hasSessionInputContentV1({ text: request.text, attachmentCount })) return;
   context.addIssue({
     code: "custom",

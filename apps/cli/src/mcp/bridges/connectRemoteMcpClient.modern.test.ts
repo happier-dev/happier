@@ -1,0 +1,278 @@
+import { createServer } from 'node:http';
+import { EventEmitter, once } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+
+import { resolveNodeBackedMcpServerCommand } from '@/mcp/runtime/resolveNodeBackedMcpServerCommand';
+import { createStableDeclaredMcpTransportConnector } from '@/plugins/runtime/invocation/services/mcpDeclaredTransport';
+import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
+import type { DeclaredTransportConnector } from '@/plugins/runtime/invocation/services/mcp';
+import { connectRemoteMcpClient, createRemoteMcpOutputRedaction } from './connectRemoteMcpClient';
+
+const version = '2026-07-28';
+const fixtureTool = { name: 'say_hello', inputSchema: { type: 'object' }, description: 'Say hello' };
+
+const stdioPeer = String.raw`
+const fs = require('node:fs');
+const active = new Map();
+const send = payload => process.stdout.write(JSON.stringify({jsonrpc:'2.0', ...payload}) + '\n');
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params } = JSON.parse(line);
+  fs.appendFileSync(process.argv[1], method + '\n');
+  if (method === 'notifications/cancelled') { active.delete(params.requestId); return; }
+  const meta = params?._meta;
+  if (meta?.['io.modelcontextprotocol/protocolVersion'] !== '2026-07-28'
+    || meta['io.modelcontextprotocol/clientInfo']?.name !== 'happier-plugin-mcp'
+    || !meta['io.modelcontextprotocol/clientCapabilities']) {
+    send({id, error: {code: -32020, message: 'Missing modern metadata'}});
+    return;
+  }
+  const result = result => send({id, result: {resultType: 'complete', ...result}});
+  const notify = (subscriptionId, method, input) => send({method, params: {
+    ...input, _meta: {'io.modelcontextprotocol/subscriptionId': subscriptionId},
+  }});
+  if (method === 'server/discover') return result({supportedVersions: ['2026-07-28'], capabilities: {tools: {}, resources: {}},
+    _meta: {'io.modelcontextprotocol/serverInfo': {name: 'stdio-fixture', version: '1'}}});
+  if (method === 'tools/list') return result({tools: [${JSON.stringify(fixtureTool)}]});
+  if (method === 'subscriptions/listen') {
+    active.set(id, params.notifications.resourceSubscriptions[0]);
+    return notify(id, 'notifications/subscriptions/acknowledged', {notifications: params.notifications});
+  }
+  if (method === 'tools/call') {
+    for (const [subscriptionId, uri] of active) notify(subscriptionId, 'notifications/resources/updated', {uri});
+    return result({content: [{type: 'text', text: 'Hello'}]});
+  }
+  send({id, error: {code: -32601, message: 'Method not found'}});
+});
+`;
+
+async function withMcpEndpoint(
+  mode: 'modern' | 'legacy' | 'newer' | 'unauthorized' | 'discovery-failed',
+  run: (url: string, wire: string[], events: EventEmitter) => Promise<void>,
+) {
+  const wire: string[] = [];
+  const events = new EventEmitter();
+  const server = createServer(async (request, reply) => {
+    if (request.method !== 'POST') {
+      wire.push(request.method ?? '');
+      reply.writeHead(405).end();
+      return;
+    }
+    let raw = '';
+    for await (const chunk of request) raw += chunk;
+    const body = JSON.parse(raw);
+    wire.push(body.method);
+    function respond(status: number, payload: object) {
+      reply.writeHead(status, { 'content-type': 'application/json' });
+      reply.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, ...payload }));
+    }
+    if (mode === 'unauthorized') return respond(401, { error: { code: -32600, message: 'Invalid credentials' } });
+    if (mode === 'discovery-failed') return respond(400, { error: { code: -32603, message: 'Discovery failed' } });
+    if (mode === 'legacy') {
+      if (body.method === 'server/discover') return respond(400, { error: { code: -32600, message: 'Initialize first' } });
+      if (body.method === 'initialize') return respond(200, {
+        result: { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'legacy-fixture', version: '1' } },
+      });
+      if (body.method === 'notifications/initialized') {
+        reply.writeHead(202).end();
+        return;
+      }
+      if (body.method === 'tools/list') return respond(200, { result: { tools: [fixtureTool] } });
+    } else {
+      const meta = body.params?._meta;
+      if (request.headers['mcp-protocol-version'] !== version || request.headers['mcp-method'] !== body.method
+        || meta?.['io.modelcontextprotocol/protocolVersion'] !== version
+        || !meta['io.modelcontextprotocol/clientInfo'] || !meta['io.modelcontextprotocol/clientCapabilities']) {
+        return respond(400, { error: { code: -32020, message: 'Missing modern metadata' } });
+      }
+      if (mode === 'newer') return respond(400, { error: {
+        code: -32022, message: 'Unsupported protocol version', data: { supported: ['2027-07-28'], requested: version },
+      } });
+      if (body.method === 'server/discover') return respond(200, {
+        result: {
+          resultType: 'complete', supportedVersions: [version], capabilities: { tools: {} },
+          _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'modern-fixture', version: '1' } },
+        },
+      });
+      if (body.method === 'tools/list') return respond(200, { result: { resultType: 'complete', tools: [fixtureTool] } });
+      if (body.method === 'events/list') {
+        reply.writeHead(200, { 'content-type': 'text/event-stream' });
+        reply.end(`data: ${JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { resultType: 'complete', events: [] } })}\n\n`);
+        return;
+      }
+      if (body.method === 'subscriptions/listen') {
+        reply.writeHead(200, { 'content-type': 'text/event-stream' });
+        const send = (method: string, params: object = {}) => {
+          reply.write(`data: ${JSON.stringify({ jsonrpc: '2.0', method, params: {
+            ...params, _meta: { 'io.modelcontextprotocol/subscriptionId': body.id },
+          } })}\r\n\r\n`);
+        };
+        send('notifications/subscriptions/acknowledged', { notifications: body.params.notifications });
+        const uri = body.params.notifications?.resourceSubscriptions?.[0];
+        if (uri) events.once('update', () => send('notifications/resources/updated', { uri }));
+        reply.once('close', () => events.emit('stream-closed'));
+        return;
+      }
+      if (body.method === 'tools/call' && request.headers['mcp-name'] === body.params.name) {
+        return respond(200, { result: { resultType: 'complete', content: [{ type: 'text', text: 'Hello' }] } });
+      }
+    }
+    respond(404, { error: { code: -32601, message: 'Method not found' } });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected TCP address');
+  try {
+    await run(`http://127.0.0.1:${address.port}/mcp`, wire, events);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+function connect(url: string) {
+  return connectRemoteMcpClient(
+    { transport: 'http', url, headers: {}, redactionValues: [] },
+    createRemoteMcpOutputRedaction(),
+  );
+}
+
+function connectPlugin(transport: Extract<Parameters<DeclaredTransportConnector>[0]['declaration']['definition'], { kind: 'static' }>['transport'],
+  resolveExecutable?: NonNullable<Parameters<typeof createStableDeclaredMcpTransportConnector>[0]>['resolveExecutable']) {
+  return createStableDeclaredMcpTransportConnector(resolveExecutable ? { resolveExecutable } : undefined)({
+    declaration: {
+      provenance: 'external', source: { kind: 'path' }, pluginId: 'fixture.mcp',
+      manifestPath: '/fixture/plugin.json', daemonEntryPath: '/fixture/daemon.js',
+      definition: { id: 'modern', title: 'Modern MCP', kind: 'static', transport },
+    },
+    ref: { pluginId: 'fixture.mcp', localId: 'modern' },
+    elicitation: { mode: 'reject' },
+    seed: {
+      plugin: { id: 'fixture.caller', version: '1.0.0' },
+      contribution: { id: 'run', qualifiedId: 'fixture.caller/actions/run' },
+      occurrenceId: createPluginRuntimeOccurrenceId('fixture.caller'),
+      correlationId: 'fixture-request', surface: 'agent', signal: new AbortController().signal,
+      isOccurrenceCurrent: () => true,
+    },
+  });
+}
+
+describe('outbound MCP wire era negotiation', () => {
+  it('uses discovery and modern metadata with JSON and POST SSE on the real HTTP bridge', async () => {
+    await withMcpEndpoint('modern', async (url, wire) => {
+      const client = await connect(url);
+      try {
+        expect(client.getServerVersion()).toEqual({ name: 'modern-fixture', version: '1' });
+        expect((await client.listTools()).tools).toEqual([fixtureTool]);
+        expect((await client.callTool({ name: fixtureTool.name })).content).toEqual([{ type: 'text', text: 'Hello' }]);
+        await expect(client.request({ method: 'events/list' }, z.object({ events: z.array(z.unknown()) })))
+          .resolves.toEqual({ events: [] });
+        expect(wire).toEqual(['server/discover', 'tools/list', 'tools/call', 'events/list']);
+      } finally {
+        await client.close();
+      }
+    });
+  });
+
+  it('keeps the legacy SDK handshake after legacy rejects discovery', async () => {
+    await withMcpEndpoint('legacy', async (url, wire) => {
+      const client = await connect(url);
+      try {
+        expect(client.getServerVersion()).toEqual({ name: 'legacy-fixture', version: '1' });
+        expect((await client.listTools()).tools).toEqual([fixtureTool]);
+        expect(wire.filter(method => method !== 'GET')).toEqual(['server/discover', 'initialize', 'notifications/initialized', 'tools/list']);
+      } finally {
+        await client.close();
+      }
+    });
+  });
+
+  it('surfaces the typed response from a modern peer with no mutually supported version', async () => {
+    await withMcpEndpoint('newer', async (url, wire) => {
+      await expect(connect(url)).rejects.toMatchObject({ code: -32022, data: { supported: ['2027-07-28'] } });
+      expect(wire).toEqual(['server/discover']);
+    });
+  });
+
+  it.each([['unauthorized', 401], ['discovery-failed', -32603]] as const)('preserves %s without trying a legacy handshake', async (mode, code) => {
+    await withMcpEndpoint(mode, async (url, wire) => {
+      await expect(connect(url)).rejects.toMatchObject({ code });
+      expect(wire).toEqual(['server/discover']);
+    });
+  });
+
+  it('uses the modern endpoint through the public STDIO bridge', async () => {
+    await withMcpEndpoint('modern', async (url, wire) => {
+      const config = await resolveNodeBackedMcpServerCommand({
+        distEntrypointSegments: ['mcp', 'bridges', 'happierMcpStdioBridge.mjs'],
+        sourceEntrypointSegments: ['mcp', 'bridges', 'happierMcpStdioBridge.ts'],
+        preferSourceEntrypoint: true,
+        args: ['--url', url],
+      });
+      const client = new Client({ name: 'public-bridge-fixture', version: '1' });
+      try {
+        await client.connect(new StdioClientTransport(config));
+        expect((await client.listTools()).tools.map(tool => tool.name)).toEqual([fixtureTool.name]);
+        expect((await client.callTool({ name: fixtureTool.name })).content).toEqual([{ type: 'text', text: 'Hello' }]);
+        expect(wire).toEqual(['server/discover', 'tools/list', 'tools/call']);
+      } finally {
+        await client.close();
+      }
+    });
+  });
+
+  it('lists and calls tools and closes an acknowledged watch through a declared plugin', async () => {
+    await withMcpEndpoint('modern', async (url, wire, events) => {
+      const client = await connectPlugin({ kind: 'http', url });
+      try {
+        expect((await client.listTools()).items).toEqual([fixtureTool]);
+        expect(await client.callTool(fixtureTool.name, {})).toMatchObject({ content: [{ type: 'text', text: 'Hello' }] });
+        const notifications = new EventEmitter();
+        const uri = 'file:///watched';
+        const subscription = await client.subscribeResource(uri, event => { notifications.emit('update', event); });
+        const update = once(notifications, 'update');
+        events.emit('update');
+        await expect(update).resolves.toEqual([{ uri }]);
+        const closed = once(events, 'stream-closed');
+        await subscription.dispose();
+        await closed;
+        expect(wire).toEqual(['server/discover', 'tools/list', 'tools/call', 'subscriptions/listen']);
+      } finally {
+        await client.dispose();
+      }
+    });
+  });
+
+  it('lists and calls tools and cancels an acknowledged watch on real declared STDIO', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-modern-mcp-stdio-'));
+    const wire = join(directory, 'wire');
+    try {
+      const client = await connectPlugin({ kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture-mcp' } }, async () => ({
+        command: process.execPath, args: ['-e', stdioPeer, wire],
+      }));
+      try {
+        expect((await client.listTools()).items).toEqual([fixtureTool]);
+        const updates: Array<{ uri: string }> = [];
+        const uri = 'file:///watched';
+        const subscription = await client.subscribeResource(uri, event => { updates.push(event); });
+        expect(await client.callTool(fixtureTool.name, {})).toMatchObject({ content: [{ type: 'text', text: 'Hello' }] });
+        await subscription.dispose();
+        await client.callTool(fixtureTool.name, {});
+        expect(updates).toEqual([{ uri }]);
+        expect((await readFile(wire, 'utf8')).trim().split('\n')).toEqual([
+          'server/discover', 'tools/list', 'subscriptions/listen', 'tools/call', 'notifications/cancelled', 'tools/call',
+        ]);
+      } finally {
+        await client.dispose();
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});

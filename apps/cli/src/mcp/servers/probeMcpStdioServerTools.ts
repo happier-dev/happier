@@ -7,6 +7,7 @@ import { readMcpToolVisibilityV1, type McpToolVisibilityV1 } from '@happier-dev/
 import type { McpServerConfig } from '@/agent';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { RemoteMcpAuthenticationFailureSchema } from '../bridges/remoteMcpAuthenticationFailure';
+import { createOutboundMcpStdioTransport, type OutboundMcpTransport } from '../bridges/outboundMcpTransport';
 import { withMcpTimeout } from '@/mcp/runtime/withMcpTimeout';
 import { MCP_APP_CLIENT_CAPABILITIES } from '@/mcp/mcpAppClientCapabilities';
 import { appendBoundedStderrTail, sanitizeChildStderrTail } from '@/daemon/spawn/childStderrDiagnostic';
@@ -63,8 +64,7 @@ export async function probeMcpStdioServerTools(params: Readonly<{
   const baseEnv = params.baseEnv ?? sessionProcessEnvironment();
   const env = buildScopedProcessEnv({ baseEnv, explicitEnv: params.config.env });
 
-  let protocolVersion: string | undefined;
-  let transport: Transport | undefined;
+  let transport: OutboundMcpTransport | undefined;
   let stderr: Stream | undefined;
   let prepared: Awaited<ReturnType<NonNullable<typeof params.prepareTransport>>> | undefined;
   let capturedStderr = '';
@@ -74,7 +74,9 @@ export async function probeMcpStdioServerTools(params: Readonly<{
   };
   const stderrTail = () => sanitizeChildStderrTail(capturedStderr, params.sanitizeDiagnosticText ?? (value => value)) ?? undefined;
 
-  const client = new Client({ name: 'happier-mcp-test', version: '1.0.0' }, { capabilities: MCP_APP_CLIENT_CAPABILITIES });
+  const clientInfo = { name: 'happier-mcp-test', version: '1.0.0' };
+  const capabilities = MCP_APP_CLIENT_CAPABILITIES;
+  const client = new Client(clientInfo, { capabilities });
   let closing: Promise<void> | undefined;
   const close = () => closing ??= (async () => {
     if (!prepared) return await client.close().catch(() => {});
@@ -91,17 +93,12 @@ export async function probeMcpStdioServerTools(params: Readonly<{
 
   let phase: 'connect' | 'list_tools' = 'connect';
   try {
-    // Installed SDK 1.25.3 has no server/discover contract. Its connect owner
-    // performs the supported initialize fallback and reports the negotiated version.
-    // Keep the caller's cancellation and the SDK request lifetime authoritative.
-    // A Test-only default cutoff can expire while the shared remote bridge is
-    // still within its startup and per-request credential lookup lifetimes.
     await params.assertCurrent?.();
     params.signal?.throwIfAborted();
     prepared = params.prepareTransport ? await params.prepareTransport()
       : await prepareHostMcpStdioTransport({ command: params.config.command, args: params.config.args,
         environment: env, signal: params.signal });
-    transport = Object.assign(prepared.transport, { setProtocolVersion: (version: string) => { protocolVersion = version; } });
+    transport = createOutboundMcpStdioTransport(prepared.transport, { clientInfo, capabilities, signal: params.signal });
     stderr = prepared.stderr;
     stderr?.on('data', onStderr);
     await params.assertCurrent?.();
@@ -140,6 +137,7 @@ export async function probeMcpStdioServerTools(params: Readonly<{
     } while (cursor !== undefined);
     const server = client.getServerVersion();
     const instructions = client.getInstructions();
+    const protocolVersion = transport.protocolVersion;
     await close();
     finishStderr();
     params.signal?.throwIfAborted();

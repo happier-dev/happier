@@ -245,13 +245,14 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
         };
         assertCurrent();
         const [
-            { Client }, { StreamableHTTPClientTransport },
+            { Client }, { createOutboundMcpHttpTransport }, { createOutboundMcpStdioTransport },
             { ElicitRequestSchema, ResourceUpdatedNotificationSchema },
             { McpSubscriptionUpdatedNotificationSchema },
             { mcpElicitationFormContent, mcpElicitationFormRequest },
         ] = await Promise.all([
             import('@modelcontextprotocol/sdk/client/index.js'),
-            import('@modelcontextprotocol/sdk/client/streamableHttp.js'),
+            import('@/mcp/bridges/outboundMcpHttpTransport'),
+            import('@/mcp/bridges/outboundMcpTransport'),
             import('@modelcontextprotocol/sdk/types.js'),
             import('@happier-dev/protocol/mcp/protocol2026V1'),
             import('./mcpElicitationForm'),
@@ -259,6 +260,9 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
         assertCurrent();
         const transportDefinition = declaration.definition.transport;
         const lifetimeSignal = composeSignals(seed.signal, signal);
+        const clientInfo = { name: 'happier-plugin-mcp', version: '1.0.0' };
+        const capabilities = elicitation.mode === 'hostMediated' ? { elicitation: { form: {} } } : {};
+        const peer = { clientInfo, capabilities, signal: lifetimeSignal };
         let preparedStdio: PreparedMcpStdioTransport | undefined;
         let releaseExecutable: (() => void) | null = null;
         const release = () => {
@@ -268,7 +272,7 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
         };
         const transport = await (async () => {
             if (transportDefinition.kind === 'http') {
-                return new StreamableHTTPClientTransport(new URL(transportDefinition.url));
+                return createOutboundMcpHttpTransport(new URL(transportDefinition.url), peer);
             }
             if (transportDefinition.kind !== 'stdio' || !params?.resolveExecutable || !declaration.pluginId) {
                 throw new PluginError({ code: 'plugin_mcp_transport_unavailable', message: 'Declared MCP transport is unavailable' });
@@ -285,16 +289,13 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
                     environment: executable.env ?? {}, signal: lifetimeSignal,
                 });
                 preparedStdio.stderr?.resume();
-                return preparedStdio.transport;
+                return createOutboundMcpStdioTransport(preparedStdio.transport, peer);
             } catch (error) {
                 release();
                 throw error;
             }
         })();
-        const client = new Client(
-            { name: 'happier-plugin-mcp', version: '1.0.0' },
-            { capabilities: elicitation.mode === 'hostMediated' ? { elicitation: { form: {} } } : {} },
-        );
+        const client = new Client(clientInfo, { capabilities });
         const close = async () => {
             try { await client.close(); }
             finally {

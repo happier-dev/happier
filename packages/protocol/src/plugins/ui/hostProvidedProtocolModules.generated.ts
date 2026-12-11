@@ -920,6 +920,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/browser/capabilities/index': () => import('../../browser/capabilities/index.js'),
     '@happier-dev/protocol/browser/capabilities/v1': () => import('../../browser/capabilities/v1.js'),
     '@happier-dev/protocol/browser/context/annotationStructuredBlock': () => import('../../browser/context/annotationStructuredBlock.js'),
+    '@happier-dev/protocol/browser/context/composerAttachment': () => import('../../browser/context/composerAttachment.js'),
     '@happier-dev/protocol/browser/context/index': () => import('../../browser/context/index.js'),
     '@happier-dev/protocol/browser/context/kinds': () => import('../../browser/context/kinds.js'),
     '@happier-dev/protocol/browser/context/privacy': () => import('../../browser/context/privacy.js'),

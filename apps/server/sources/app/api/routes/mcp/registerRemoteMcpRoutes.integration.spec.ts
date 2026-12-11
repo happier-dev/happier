@@ -295,24 +295,50 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             const cardResponse = await app.inject({
                 method: "GET",
                 url: "/.well-known/mcp/server-card.json",
+                headers: { accept: "application/mcp-server-card+json", host: "home.happier.example" },
             });
             expect(cardResponse.statusCode).toBe(200);
-            expect(cardResponse.headers["content-type"]).toContain("application/json");
-            expect(cardResponse.json()).toMatchObject({
-                protocolVersion: MCP_PROTOCOL_VERSION_2026_07_28,
-                supportedProtocolVersions: [
-                    MCP_PROTOCOL_VERSION_2026_07_28,
-                    MCP_PROTOCOL_VERSION_2025_11_25,
-                ],
-                transport: {
+            expect(cardResponse.headers["content-type"]).toContain("application/mcp-server-card+json");
+            const card = cardResponse.json();
+            expect(card).toMatchObject({
+                $schema: "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+                description: expect.stringMatching(/^.{1,100}$/u),
+                name: expect.stringMatching(/^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/u),
+                version: expect.any(String),
+                remotes: [{
                     type: "streamable-http",
-                    endpoint: "/mcp",
-                    stateless: true,
+                    url: "http://home.happier.example/mcp",
+                    supportedProtocolVersions: [
+                        MCP_PROTOCOL_VERSION_2026_07_28,
+                        MCP_PROTOCOL_VERSION_2025_11_25,
+                    ],
+                }],
+            });
+            const account = await db.account.create({ data: { encryptionMode: "plain" } });
+            const token = await auth.createToken(account.id, undefined, {
+                signIn: "new", kind: "account", authority: "present_user",
+            });
+            const discover = await app.inject({
+                method: "POST",
+                url: new URL(card.remotes[0].url).pathname,
+                headers: {
+                    authorization: `Bearer ${token}`,
+                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                    "mcp-method": "server/discover",
                 },
-                authentication: {
-                    required: true,
-                    schemes: expect.arrayContaining(["bearer"]),
+                payload: {
+                    jsonrpc: "2.0", id: 1, method: "server/discover",
+                    params: { _meta: {
+                        "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION_2026_07_28,
+                        "io.modelcontextprotocol/clientInfo": { name: "server-card-fixture", version: "1" },
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                    } },
                 },
+            });
+            expect(discover.statusCode, discover.body).toBe(200);
+            expect(discover.json().result).toMatchObject({
+                serverInfo: { name: card.name, version: card.version },
+                supportedVersions: card.remotes[0].supportedProtocolVersions,
             });
 
             const getMcp = await app.inject({

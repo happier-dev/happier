@@ -74,9 +74,6 @@ function mapDeliveryModesToObservationTransports(
     else if (mode === 'poll') pushUnique('checkpointedPull');
     else if (mode === 'webhook' && hasWebhookContribution) pushUnique('durablePush');
   }
-  if (result.length === 0) {
-    pushUnique('checkpointedPull');
-  }
   return result;
 }
 
@@ -137,13 +134,16 @@ export function projectMcpEventsToAutomationCatalog(
   const serverLabel = params.serverTitle?.trim() || params.serverId.trim();
 
   const usedLocalIds = new Set<string>();
-  const entries: AutomationEligibleEventCatalogEntryV1[] = params.events.map((rawEvent) => {
+  const entries: AutomationEligibleEventCatalogEntryV1[] = [];
+  for (const rawEvent of params.events) {
     const event = McpEventDefinitionV1Schema.parse(rawEvent);
     const localId = buildUniqueContributionLocalId(params.serverId, event.name, usedLocalIds);
     const transports = mapDeliveryModesToObservationTransports(
       event.delivery,
       webhookContributionRef !== undefined,
     );
+    // The eligible catalog requires a transport we can actually configure.
+    if (transports.length === 0) continue;
     const supportsDurablePush = transports.includes('durablePush');
     const supportsHistoryGapReset =
       transports.includes('checkpointedPull') || supportsDurablePush;
@@ -157,7 +157,7 @@ export function projectMcpEventsToAutomationCatalog(
       ? { pluginId, localId: historyGapResetActionLocalId }
       : undefined;
 
-    return {
+    entries.push({
       event: {
         id: `${pluginId}/${localId}`,
         identity: { pluginId, localId },
@@ -213,8 +213,8 @@ export function projectMcpEventsToAutomationCatalog(
         ? { webhookEndpointSetup: params.webhookEndpointSetup }
         : {}),
       ...(params.observationBinding ? { observationBinding: params.observationBinding } : {}),
-    };
-  });
+    });
+  }
 
   return AutomationEligibleEventsCatalogV1Schema.parse(
     projectAutomationEligibleEventsCatalogV1(entries),

@@ -56,7 +56,6 @@ import {
     formatRemoteMcpWwwAuthenticateHeader,
     isMcpOAuthResourceAllowedForHome,
     MCP_OAUTH_DEFAULT_SCOPE,
-    OAUTH_PROTECTED_RESOURCE_PATH,
     registerRemoteMcpOAuthRoutes,
     resolveRemoteMcpPublicBaseUrl,
     type RegisterRemoteMcpOAuthRoutesDependencies,
@@ -73,7 +72,7 @@ export const REMOTE_MCP_HTTP_PATH = "/mcp" as const;
 export const REMOTE_MCP_SERVER_CARD_PATH = "/.well-known/mcp/server-card.json" as const;
 
 const REMOTE_MCP_SERVER_INFO = Object.freeze({
-    name: "happier-home-mcp",
+    name: "dev.happier/home-mcp",
     title: "Happier Home MCP",
     version: "0.3.0",
 });
@@ -87,11 +86,6 @@ const REMOTE_MCP_CAPABILITIES = Object.freeze({
 export type RegisterRemoteMcpRoutesDependencies = Readonly<{
     dispatch?: ExternalActionDaemonDispatcher;
     oauth?: RegisterRemoteMcpOAuthRoutesDependencies;
-    serverCardAuthentication?: Readonly<{
-        required: boolean;
-        schemes: readonly string[];
-        oauthProtectedResource?: string;
-    }>;
 }>;
 
 const FALLBACK_OBJECT_JSON_SCHEMA = Object.freeze({
@@ -642,27 +636,19 @@ export function registerRemoteMcpRoutes(
             request,
             dependencies.oauth?.resolvePublicBaseUrl,
         );
-        const serverCardAuthentication = dependencies.serverCardAuthentication ?? {
-            required: true,
-            schemes: ["oauth2", "bearer"],
-            oauthProtectedResource: `${publicBaseUrl}${OAUTH_PROTECTED_RESOURCE_PATH}`,
-        };
         return reply
             .code(200)
             .header("cache-control", "no-cache")
-            .header("content-type", "application/json; charset=utf-8")
+            .type("application/mcp-server-card+json")
             .send({
-                version: "1.0",
-                protocolVersion: MCP_PROTOCOL_VERSION_2026_07_28,
-                supportedProtocolVersions: [...SUPPORTED_MCP_PROTOCOL_VERSIONS],
-                serverInfo: REMOTE_MCP_SERVER_INFO,
-                transport: {
+                $schema: "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+                ...REMOTE_MCP_SERVER_INFO,
+                description: "Use Happier Home account and session tools from an MCP client.",
+                remotes: [{
                     type: "streamable-http",
-                    endpoint: REMOTE_MCP_HTTP_PATH,
-                    stateless: true,
-                },
-                capabilities: REMOTE_MCP_CAPABILITIES,
-                authentication: serverCardAuthentication,
+                    url: `${publicBaseUrl}${REMOTE_MCP_HTTP_PATH}`,
+                    supportedProtocolVersions: SUPPORTED_MCP_PROTOCOL_VERSIONS,
+                }],
             });
     });
 

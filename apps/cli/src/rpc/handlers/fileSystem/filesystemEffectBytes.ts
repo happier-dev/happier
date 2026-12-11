@@ -64,6 +64,7 @@ const commandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('upload.prepareStage') }),
   z.strictObject({ kind: z.literal('worktree.open'), rootPath: z.string() }),
   z.strictObject({ kind: z.literal('worktree.readFiles'), paths: z.array(z.string()) }),
+  z.strictObject({ kind: z.literal('worktree.readFileRange'), path: z.string(), offset: integer, length: integer }),
   z.strictObject({ kind: z.literal('worktree.listDirectory'), path: z.string() }),
   z.strictObject({ kind: z.literal('worktree.replaceFile'), path: z.string(), expectedHash: z.nullable(z.string()),
     expectedOperandHashes: z.optional(z.record(z.string(), z.nullable(z.string()))),
@@ -318,6 +319,11 @@ export function createFilesystemEffectByteOwner(configuration: FilesystemEffectC
           if (!checkout) throw invalidOperation();
           const files = await checkout.readFiles(command.paths);
           return files.map(bytes => bytes ? Buffer.from(bytes).toString('base64') : null);
+        }
+        case 'worktree.readFileRange': {
+          if (!checkout) throw invalidOperation();
+          const result = await checkout.readFileRange(command);
+          return result ? { sizeBytes: result.sizeBytes, contentBase64: Buffer.from(result.bytes).toString('base64') } : null;
         }
         case 'worktree.listDirectory': {
           if (!checkout) throw invalidOperation();

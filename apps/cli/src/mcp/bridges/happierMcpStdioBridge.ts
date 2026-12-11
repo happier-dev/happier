@@ -1,8 +1,7 @@
 /**
  * Happier MCP STDIO Bridge
  *
- * STDIO MCP server that forwards tools to an existing Happier HTTP MCP server
- * using the StreamableHTTPClientTransport.
+ * STDIO MCP server that forwards tools to an existing HTTP MCP server.
  *
  * Configure the target HTTP MCP URL via env var `HAPPIER_HTTP_MCP_URL` or
  * via CLI flag `--url <http://127.0.0.1:PORT>`.
@@ -15,9 +14,9 @@
 import '../../configureZodLocale';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { runMcpStdioBridgeLifecycle } from '@/mcp/runtime/runMcpStdioBridgeLifecycle';
 import { createForwardingMcpServer } from './forwardingMcpServer';
+import { createOutboundMcpHttpTransport } from './outboundMcpHttpTransport';
 
 function parseArgs(argv: string[]): { url: string | null; toolNameMaxLength?: number } {
   let url: string | null = null;
@@ -55,12 +54,10 @@ async function main() {
     if (httpClient) return httpClient;
     if (httpClientPromise) return await httpClientPromise;
     const pending = (async () => {
-      const client = new Client(
-        { name: 'happier-stdio-bridge', version: '1.0.0' },
-        { capabilities: {} }
-      );
-      const transport = new StreamableHTTPClientTransport(new URL(baseUrl), {
-        requestInit: { headers: { "accept-encoding": "br, gzip, deflate" } },
+      const peer = { clientInfo: { name: 'happier-stdio-bridge', version: '1.0.0' }, capabilities: {} };
+      const client = new Client(peer.clientInfo, { capabilities: peer.capabilities });
+      const transport = createOutboundMcpHttpTransport(new URL(baseUrl), peer, {
+        headers: { 'accept-encoding': 'br, gzip, deflate' },
       });
       try {
         await client.connect(transport);

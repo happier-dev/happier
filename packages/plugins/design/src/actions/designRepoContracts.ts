@@ -101,11 +101,12 @@ export function encodeDesignRepoActionMedia(media: Readonly<{
  */
 export function encodeDesignRepoActionMediaForEnvelope(
     envelopeWithoutMedia: Readonly<Record<string, JsonValue>>,
-    media: Readonly<{ assets: Iterable<DesignPackageAssetV1>; fontFaces?: readonly DesignPackageFontFaceV1[] }>,
+    media: Readonly<{ assets: Iterable<DesignPackageAssetV1 & { sha256?: string }>; fontFaces?: readonly DesignPackageFontFaceV1[] }>,
+    deferred: readonly z.infer<typeof DesignRepoDeferredAssetSchema>[] = [],
 ): DesignRepoActionMedia {
-    const assets: DesignRepoActionMedia['assets'] = [];
+    const assets: DesignRepoActionMedia['assets'] = [...deferred];
     const fontFaces = media.fontFaces === undefined ? undefined : [...media.fontFaces];
-    for (const { assetId, mime, bytes } of media.assets) {
+    for (const { assetId, mime, bytes, sha256 } of media.assets) {
         const estimatedBase64Bytes = Math.ceil(bytes.length / 3) * 4;
         const inlineEntry = estimatedBase64Bytes < EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES
             ? { assetId, mime, base64: encodeBase64(bytes) }
@@ -130,12 +131,21 @@ export function encodeDesignRepoActionMediaForEnvelope(
             transfer: {
                 kind: 'repo_asset_chunks',
                 sizeBytes: bytes.length,
-                sha256: computeSha256HexDigest(bytes),
+                sha256: sha256 ?? computeSha256HexDigest(bytes),
                 chunkBytes: DESIGN_REPO_MEDIA_CHUNK_BYTES,
             },
         });
     }
     return { assets, ...(fontFaces === undefined ? {} : { fontFaces }) };
+}
+
+export function fitDesignRepoActionMediaForEnvelope(envelope: Readonly<Record<string, JsonValue>>, media: DesignRepoActionMedia) {
+    if (isExternalActionResultWithinResponseEnvelopeLimitV1({ ...envelope, media })) return media;
+    return encodeDesignRepoActionMediaForEnvelope(envelope, {
+        assets: media.assets.flatMap(entry => 'base64' in entry
+            ? [{ assetId: entry.assetId, mime: entry.mime, bytes: decodeBase64(entry.base64) }] : []),
+        fontFaces: media.fontFaces,
+    }, media.assets.filter(entry => 'transfer' in entry));
 }
 
 export function decodeDesignRepoActionMedia(media: DesignRepoActionMedia) {
@@ -164,29 +174,30 @@ export async function resolveDesignRepoActionMedia(
             continue;
         }
         const { sizeBytes, sha256: expectedHash, chunkBytes } = entry.transfer;
-        const assembled = new Uint8Array(sizeBytes);
+        let assembled: Uint8Array | undefined;
         let offset = 0;
         while (offset < sizeBytes) {
-            const length = Math.min(chunkBytes, sizeBytes - offset);
+            const length = Math.min(chunkBytes, DESIGN_REPO_MEDIA_CHUNK_BYTES, sizeBytes - offset);
             const chunk = await readChunk({ assetId: entry.assetId, offset, length, expectedHash });
             const decoded = decodeBase64(chunk.base64);
-            if (chunk.offset !== offset || chunk.sizeBytes !== sizeBytes || chunk.sha256 !== expectedHash
-                || decoded.length === 0 || offset + decoded.length > sizeBytes) {
+            if (chunk.assetId !== entry.assetId || chunk.mime !== entry.mime || chunk.offset !== offset
+                || chunk.sizeBytes !== sizeBytes || chunk.sha256 !== expectedHash || decoded.length !== length) {
                 throw new PluginError({
                     code: 'design_content_unavailable',
                     message: 'The repository media transfer returned an unexpected chunk.',
                 });
             }
-            assembled.set(decoded, offset);
+            (assembled ??= new Uint8Array(sizeBytes)).set(decoded, offset);
             offset += decoded.length;
         }
-        if (computeSha256HexDigest(assembled) !== expectedHash) {
+        const bytes = assembled ?? new Uint8Array(0);
+        if (computeSha256HexDigest(bytes) !== expectedHash) {
             throw new PluginError({
                 code: 'version_mismatch',
                 message: 'The repository media asset changed during transfer. Refresh to open the current version.',
             });
         }
-        assets.set(entry.assetId, { assetId: entry.assetId, mime: entry.mime, bytes: assembled });
+        assets.set(entry.assetId, { assetId: entry.assetId, mime: entry.mime, bytes });
     }
     return { assets, fontFaces: media.fontFaces ?? [] };
 }

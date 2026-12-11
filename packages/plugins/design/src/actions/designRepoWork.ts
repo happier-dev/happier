@@ -150,7 +150,9 @@ export async function openDesignRepoWork(checkout: DesignRepoCheckout, ref: Desi
         }
     }
     const media = includeAssets && mediaAssets.length ? {
-        assets: new Map(mediaAssets.map(([assetId, { file, mime }]) => [assetId, { assetId, mime, bytes: files.get(file)! }])),
+        assets: new Map(mediaAssets.map(([assetId, { file, mime }]) => [assetId, {
+            assetId, mime, bytes: files.get(file)!, sha256: hashes.get(file)!,
+        }])),
         fontFaces: manifest.fontFaces,
     } : undefined;
     return { ref, title: manifest.title, work, diagnostics, media, designSystemRef: manifest.designSystemRef,
@@ -166,22 +168,21 @@ export async function readDesignRepoAssetChunk(
     const { value: manifest } = await readManifest(checkout, ref);
     const entry = Object.hasOwn(manifest.assets, request.assetId) ? manifest.assets[request.assetId] : undefined;
     if (!entry) return missing(`assets/${request.assetId}`);
-    const [raw] = await checkout.readFiles([folderPath(ref) + entry.file]);
-    if (raw === undefined) return missing(entry.file);
-    const actualHash = computeSha256HexDigest(raw);
-    if (actualHash !== request.expectedHash) return conflict(entry.file);
-    if (request.offset > raw.length) {
+    if (!checkout.readFileRange) return fail('source_unavailable', 'This Machine does not support repository media transfer.');
+    const range = await checkout.readFileRange({ path: folderPath(ref) + entry.file, offset: request.offset,
+        length: Math.min(request.length, DESIGN_REPO_MEDIA_CHUNK_BYTES) });
+    if (!range) return missing(entry.file);
+    if (request.offset > range.sizeBytes) {
         return fail('design_invalid_edit', 'Requested media offset exceeds the asset size.');
     }
-    const clampedLength = Math.min(request.length, DESIGN_REPO_MEDIA_CHUNK_BYTES);
-    const end = Math.min(raw.length, request.offset + clampedLength);
     return {
         assetId: request.assetId,
         mime: entry.mime,
         offset: request.offset,
-        sizeBytes: raw.length,
-        sha256: actualHash,
-        base64: encodeBase64(raw.subarray(request.offset, end)),
+        sizeBytes: range.sizeBytes,
+        // The transfer receiver verifies the advertised digest against the complete bytes.
+        sha256: request.expectedHash,
+        base64: encodeBase64(range.bytes),
     };
 }
 

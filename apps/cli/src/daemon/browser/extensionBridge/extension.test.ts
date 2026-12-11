@@ -3,6 +3,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createExtensionCdpControlTransport } from './extensionCdpControlTransport';
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const EXTENSION_DIR = join(__dirname, '../../../../../browser-extension');
 
@@ -166,10 +168,17 @@ function createMockChrome() {
 
   return {
     chrome,
+    nativePort,
     tabs,
     groups,
     alarms,
     postedNativeMessages,
+    sendPopupMessage: (msg: unknown) =>
+      new Promise<unknown>((resolve) => {
+        const [listener] = chrome.runtime.onMessage.addListener.mock.calls[0] ?? [];
+        if (typeof listener !== 'function') throw new Error('Extension runtime listener was not registered');
+        if (!listener(msg, {}, resolve)) resolve(undefined);
+      }),
     emitNativeMessage: (msg: unknown) => nativePortMessageListeners.forEach((fn) => fn(msg)),
     emitDebuggerDetach: (tabId: number, reason: string) =>
       debuggerDetachListeners.forEach((fn) => fn({ tabId }, reason)),
@@ -319,6 +328,106 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       }),
     );
     expect(mock.alarms.size).toBe(0);
+  });
+
+  it('publishes the cancelled target before storage cleanup and leaves another target attached', async () => {
+    const mock = createMockChrome();
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+    await controller.handleNativeMessage({ kind: 'open_tab', requestId: 'first', url: 'https://example.com/a' });
+    await controller.handleNativeMessage({ kind: 'open_tab', requestId: 'second', url: 'https://example.com/b' });
+
+    let finishStorage!: () => void;
+    mock.chrome.storage.session.set.mockImplementationOnce(() => new Promise<void>(resolve => {
+      finishStorage = resolve;
+    }));
+    try {
+      mock.emitDebuggerDetach(10, 'canceled_by_user');
+      expect(mock.postedNativeMessages.filter(msg => (msg as { event?: string }).event === 'detached')).toEqual([
+        expect.objectContaining({ targetId: 'tab-10', reason: 'user_revoked' }),
+      ]);
+      expect([...controller.getAttachedTabs().keys()]).toEqual([11]);
+      expect(mock.tabs.has(10)).toBe(true);
+      expect(mock.alarms.size).toBe(1);
+    } finally {
+      finishStorage();
+    }
+  });
+
+  it('settles a daemon command with user_revoked when Chrome rejects the pending command before emitting Cancel', async () => {
+    const mock = createMockChrome();
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'owner' });
+    const requester = { actorAccountId: 'owner', custodianAccountId: 'owner' };
+    let handling = Promise.resolve();
+    bridge.attachBridgeWriter(frame => {
+      handling = controller.handleNativeMessage(frame);
+    }, { id: 'test-extension', close() {} });
+    mock.nativePort.postMessage.mockImplementation(message => bridge.handleIncomingBridgeMessage(message));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const first = await bridge.openPage({ requester, url: 'https://example.com/a', focus: false });
+      const second = await bridge.openPage({ requester, url: 'https://example.com/b', focus: false });
+      // Chromium rejects the pending API call before it emits onDetach with the reason.
+      mock.chrome.debugger.sendCommand.mockRejectedValueOnce(new Error('Detached while handling command.'));
+      const result = bridge.dispatchPageCommand({ ...first, requester, method: 'Page.captureScreenshot' }).catch(error => error);
+      await handling;
+      mock.chrome.storage.session.set.mockRejectedValueOnce(new Error('Session storage unavailable'));
+      mock.emitDebuggerDetach(10, 'canceled_by_user');
+      await expect(result).resolves.toMatchObject({ code: 'user_revoked' });
+      await expect(bridge.dispatchPageCommand({ ...second, requester, method: 'Page.reload' })).resolves.toEqual({});
+      expect(mock.tabs.has(10)).toBe(true);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('attachment inventory'));
+    } finally {
+      warn.mockRestore();
+      bridge.dispose();
+    }
+  });
+
+  it('hands a cancelled tab back only when the person explicitly selects that target', async () => {
+    const mock = createMockChrome();
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+    await controller.handleNativeMessage({
+      kind: 'open_tab',
+      requestId: 'open',
+      browserSessionId: 'browser-session',
+      viewId: 'browser-view',
+      sessionLabel: 'Auth refactor',
+      url: 'https://example.com/a',
+    });
+
+    mock.emitDebuggerDetach(10, 'canceled_by_user');
+    await expect(mock.sendPopupMessage({ kind: 'popup_status' })).resolves.toMatchObject({
+      attachedCount: 0,
+      pausedNotice: { targetId: 'tab-10' },
+    });
+    expect(controller.getAttachedTabs().size).toBe(0);
+    await expect(mock.sendPopupMessage({ kind: 'popup_handback', targetId: 'tab-11' })).resolves.toMatchObject({
+      ok: false, errorCode: 'debugger_detached',
+    });
+    await expect(mock.sendPopupMessage({ kind: 'popup_handback', targetId: 'tab-10' })).resolves.toEqual({ ok: true });
+    expect(mock.postedNativeMessages).toContainEqual(expect.objectContaining({
+      kind: 'tab_lifecycle',
+      event: 'attached',
+      targetId: 'tab-10',
+      browserSessionId: 'browser-session',
+      viewId: 'browser-view',
+      mine: true,
+    }));
+    expect(controller.getAttachedTabs().get(10)).toMatchObject({ mine: true, ownerSessionId: 'browser-session' });
+    const status = await mock.sendPopupMessage({ kind: 'popup_status' });
+    expect(status).toMatchObject({ attachedCount: 1 });
+    expect(status).not.toHaveProperty('pausedNotice');
+  });
+
+  it('opens Happier Desktop directly from the popup through its registered protocol', () => {
+    const html = readFileSync(join(EXTENSION_DIR, 'popup.html'), 'utf8');
+    expect(html).toMatch(/<a\b[^>]*\bid="openHappierBtn"[^>]*\bhref="happier:\/\/\/"[^>]*>/);
   });
 
   it('chunks outbound native messages by UTF-8 byte length rather than UTF-16 char length', async () => {
@@ -812,6 +921,18 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(disconnectResp).toMatchObject({ ok: true });
     expect(nativePort.disconnect).toHaveBeenCalledTimes(1);
     expect(controller.isConnected()).toBe(false);
+    const readStatus = () => new Promise<unknown>((resolve) => {
+      onMessageListeners[0]!({ kind: 'popup_status' }, {}, resolve);
+    });
+    await expect(readStatus()).resolves.toMatchObject({ connected: false });
+    await expect(readStatus()).resolves.toMatchObject({ connected: false });
+    expect(mock.chrome.runtime.connectNative).toHaveBeenCalledTimes(1);
+    const reconnect = await new Promise<unknown>((resolve) => {
+      onMessageListeners[0]!({ kind: 'popup_connect' }, {}, resolve);
+    });
+    expect(reconnect).toMatchObject({ ok: true });
+    await expect(readStatus()).resolves.toMatchObject({ connected: true });
+    expect(mock.chrome.runtime.connectNative).toHaveBeenCalledTimes(2);
   });
 
   it('awaits correlated capture_ack from native host and propagates typed failure instead of returning ok:true (BR-C1 / BR-R2)', async () => {

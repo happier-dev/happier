@@ -1,4 +1,4 @@
-import type { ComposerAttachmentAuthorValueV1} from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import type { ComposerAttachmentAuthorValueV1, PortableComposerAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import type { HappierSceneId } from '@happier-dev/plugin-ui/presentation';
@@ -37,14 +37,15 @@ import type {
  * empty", because a caller that only wants to add a prompt must not silently
  * clear a directory the reader had already picked.
  *
- * Composer ATTACHMENTS are deliberately not written into the draft here. The
+ * Plugin composer attachments are deliberately not authored here. The
  * persisted draft carries finished `ComposerAttachmentDraftV1` records —
  * host-minted instance id, host-qualified contribution identity, host-resolved
  * type label — and only a mounted composer target resolves those. A seeder that
  * wrote them would be a second, unauthoritative attachment owner. A seed
  * therefore carries the author-shaped REQUEST, which the existing
  * Account+draft keyed attachment owner holds until the real composer mounts
- * and applies it through the one attachment authority.
+ * and applies it through the one attachment authority. Core host attachments
+ * arrive already admitted, using the same portable Composer records.
  */
 
 export type NewSessionDraftPromptSeedV1 = Readonly<{
@@ -259,10 +260,13 @@ export function seedNewSessionDraftV1(input: Readonly<{
     attachmentSeeds?: readonly NewSessionComposerAttachmentSeedV1[];
     /** Host-admitted media references and text, never plugin-authored seed data. */
     composerItems?: readonly ComposerAttachmentInsertionItem[];
+    /** Portable content already admitted by the host. */
+    hostAttachments?: readonly PortableComposerAttachmentV1[];
 }>): string | null {
     // Credited pending attachments are a complete intent even when the public
     // seed has no prompt or placement. Their mounted admission stays separate.
-    const hasComposerContent = input.composerItems?.some(item => 'draft' in item || item.text.trim().length > 0) === true;
+    const hasComposerItems = input.composerItems?.some(item => 'draft' in item || item.text.trim().length > 0) === true;
+    const hasComposerContent = hasComposerItems || (input.hostAttachments?.length ?? 0) > 0;
     if ((!newSessionDraftSeedDeclaresChangeV1(input.seed) && (input.attachmentSeeds?.length ?? 0) === 0 && !hasComposerContent) || !input.scope) return null;
     const scope = input.scope;
     const draftId = (input.createDraftId ?? randomUUID)();
@@ -280,11 +284,13 @@ export function seedNewSessionDraftV1(input: Readonly<{
         scope,
         draftId,
         materializationIntent: seedsContent ? 'seeded' : 'seededContext',
-        draft: input.attachmentSeeds === undefined
-            ? draft
-            : { ...draft, composerAttachmentSeeds: input.attachmentSeeds },
+        draft: {
+            ...draft,
+            ...(input.attachmentSeeds ? { composerAttachmentSeeds: input.attachmentSeeds } : {}),
+            ...(input.hostAttachments ? { composerAttachments: input.hostAttachments } : {}),
+        },
     });
-    if (hasComposerContent) {
+    if (hasComposerItems) {
         const owner = createNewSessionComposerDocumentOwner({ scope, ref: { kind: 'newSession', instanceId: draftId } });
         const document = owner.read().document;
         const next = planComposerAttachmentAppend({ snapshot: { text: document.text,

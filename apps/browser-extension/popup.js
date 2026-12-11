@@ -132,11 +132,13 @@ export function derivePopupViewModel(status, ui = {}) {
       tabId: typeof status.policyNotice.tabId === 'number' ? status.policyNotice.tabId : null,
     };
   } else if (connected && status?.pausedNotice && typeof status.pausedNotice === 'object') {
+    const targetId = typeof status.pausedNotice.targetId === 'string' ? status.pausedNotice.targetId : null;
     notice = {
       tone: 'amber',
       title: String(status.pausedNotice.title || 'You took back control'),
       body: String(status.pausedNotice.body || ''),
-      actionLabel: typeof status.pausedNotice.actionLabel === 'string' ? status.pausedNotice.actionLabel : 'Hand back',
+      actionLabel: targetId ? 'Hand back' : '',
+      targetId,
       tabId: null,
     };
   }
@@ -311,7 +313,6 @@ async function initPopup() {
   const consoleErrorBadge = document.getElementById('consoleErrorBadge');
   const feedbackText = document.getElementById('feedbackText');
   const privacyFooterText = document.getElementById('privacyFooterText');
-  const openHappierBtn = document.getElementById('openHappierBtn');
 
   const uiState = {
     destination: 'active_session',
@@ -396,6 +397,7 @@ async function initPopup() {
 
     detachAllBtn.hidden = !(vm.connected && vm.supportsCdpAutomation && vm.attachedCount > 0);
     disconnectBtn.hidden = !vm.connected;
+    refreshStatusBtn.textContent = vm.connected ? 'Refresh status' : 'Reconnect';
 
     if (vm.mode === 'offline') {
       connectSection.hidden = false;
@@ -417,9 +419,13 @@ async function initPopup() {
               } catch {
                 setFeedback('Could not focus that tab.', true);
               }
-            } else {
+            } else if (n.targetId) {
               try {
-                await chrome.runtime.sendMessage({ kind: 'popup_handback' });
+                const outcome = await chrome.runtime.sendMessage({ kind: 'popup_handback', targetId: n.targetId });
+                setFeedback(
+                  outcome?.ok ? 'Handed back to Happier.' : outcome?.error || 'Could not hand back control.',
+                  !outcome?.ok,
+                );
                 await refreshStatus();
               } catch {
                 setFeedback('Could not reach Happier.', true);
@@ -548,22 +554,8 @@ async function initPopup() {
 
   newGroupBtn?.addEventListener('click', () => void runCapture('tab'));
 
-  installHelperBtn?.addEventListener('click', async () => {
-    setFeedback('Run `happier browser install-helper` or open Happier Desktop to connect.');
-    try {
-      await chrome.runtime.sendMessage({ kind: 'popup_status' });
-    } catch {
-      // Expected while offline.
-    }
-  });
-
-  openHappierBtn?.addEventListener('click', async () => {
-    try {
-      await chrome.runtime.sendMessage({ kind: 'popup_open_app' });
-    } catch {
-      // Non-fatal if background handler is absent.
-    }
-    setFeedback('Opening Happier…');
+  installHelperBtn?.addEventListener('click', () => {
+    setFeedback('In Happier Desktop, open the Browser target menu and choose Install native host.');
   });
 
   moreMenuBtn?.addEventListener('click', (e) => {
@@ -595,6 +587,14 @@ async function initPopup() {
 
   refreshStatusBtn?.addEventListener('click', async () => {
     setMenuOpen(false);
+    if (!uiState.lastStatus?.connected) {
+      try {
+        const outcome = await chrome.runtime.sendMessage({ kind: 'popup_connect' });
+        if (!outcome?.ok) setFeedback(outcome?.error || 'Could not connect to Happier.', true);
+      } catch {
+        setFeedback('Could not connect to Happier.', true);
+      }
+    }
     await refreshStatus();
   });
 

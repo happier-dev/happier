@@ -586,6 +586,28 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     expect(AutomationEligibleEventsCatalogV1Schema.parse(catalog)).toEqual([]);
   });
 
+  it('only offers webhook delivery when the server event has a webhook contribution', () => {
+    const descriptors = {
+      serverId: 'incident-mcp',
+      events: [
+        { name: 'incident.created', delivery: ['webhook'] },
+        { name: 'incident.resolved', delivery: ['webhook', 'push', 'poll'] },
+        { name: 'legacy.event' },
+      ],
+    } satisfies Parameters<typeof projectMcpEventsToAutomationCatalog>[0];
+
+    const configured = projectMcpEventsToAutomationCatalog({ ...descriptors, webhookContributionLocalId: 'ingress' });
+    expect(configured.map(({ event }) => event.automation.source.supportedObservationTransports)).toEqual([
+      ['durablePush'], ['durablePush', 'socket', 'checkpointedPull'], ['socket', 'checkpointedPull'],
+    ]);
+
+    const catalog = projectMcpEventsToAutomationCatalog(descriptors);
+    expect(catalog.map(({ event }) => [event.identity.localId, event.automation.source.supportedObservationTransports])).toEqual([
+      ['mcp/incident-mcp/incident-resolved', ['socket', 'checkpointedPull']],
+      ['mcp/incident-mcp/legacy-event', ['socket', 'checkpointedPull']],
+    ]);
+  });
+
   it('starts multiple subscriptions concurrently during reconcileSubscriptions without serializing handshakes', async () => {
     const checkpointStore = createInMemoryCheckpointStore();
     let inFlightOpens = 0;

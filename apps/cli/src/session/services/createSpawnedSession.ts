@@ -14,7 +14,7 @@ import { prepareSessionMemoryInheritance } from '@/agent/prompting/coding/sessio
 import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
 import { SessionForkFilesNotCopiedV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionAttestedContextV1Schema, type SessionAttestedContextV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { hasSessionInputContentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAuthoringV1';
+import { countSessionStructuredInputAttachmentsV1, hasSessionInputContentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAuthoringV1';
 import { SessionRolesV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { supportsMachineSessionSpawnProtocolVersionV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import type { BackendTargetRefV2, MachinePoolSelectionOriginV1, SessionCreationCorrespondenceV1, SessionCreationTagV1, SessionSpawnNewInitialInputDispositionV1, SessionSpawnSourceContextV1, SessionOrganizationPlacementV1, SpawnSessionNonceResolution, PluginSessionInputAttachmentV1, RawIngressStructuredInputV1, SessionForkFilesNotCopiedV1 } from '@happier-dev/protocol';
@@ -1066,7 +1066,7 @@ async function createSpawnedSessionInTransportScope(
   const initialInputRequested = hasSessionInputContentV1({
     text: initialInputText,
     attachmentCount: (params.initialInput?.attachments?.length ?? 0)
-      + (params.initialInput?.structuredInput?.composerAttachments?.length ?? 0),
+      + countSessionStructuredInputAttachmentsV1(params.initialInput?.structuredInput),
   });
   const initialInputLocalId = params.sessionCreationTag
     ? buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: params.sessionCreationTag })

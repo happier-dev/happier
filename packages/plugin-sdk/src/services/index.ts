@@ -402,6 +402,9 @@ export type WorktreeEnvironmentServiceV1 = Readonly<{
     admitCheckout?(input: Readonly<{ workspaceId: string; machineId: string; access: 'read' | 'write' }>): Promise<Readonly<{
         /** Batch of checkout-relative files; missing files retain their input position. */
         readFiles(paths: readonly string[]): Promise<readonly (Uint8Array | undefined)[]>;
+        /** Read a bounded byte range inside the same admitted checkout. */
+        readFileRange?(input: Readonly<{ path: string; offset: number; length: number }>): Promise<
+            Readonly<{ bytes: Uint8Array; sizeBytes: number }> | undefined>;
         /** Metadata for the immediate entries of one checkout-relative directory. Use `.` for the root. */
         listDirectory(path: string): Promise<readonly Readonly<{ name: string; kind: 'file' | 'directory' }>[] | undefined>;
         /** Only available for write admission. Related hashes are checked at the same publication boundary. */

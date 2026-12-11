@@ -29,7 +29,12 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       : { tools: [{ name: 'first_page', title: 'Read records', description: 'Lists records.',
           annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
           inputSchema: { type: 'object' } }], nextCursor: 'second' };
-  } else return;
+  } else {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: {
+      code: -32601, message: 'Method not found',
+    } }) + '\n');
+    return;
+  }
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
 });
 `;

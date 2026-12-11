@@ -150,10 +150,11 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
     // the child's real stdio. The pool changes only the connection lifetime.
     let transport: Transport | undefined;
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
-    const client = new Client({ name: 'happier-session-tools', version: '1.0.0' }, { capabilities });
+    const clientInfo = { name: 'happier-session-tools', version: '1.0.0' };
+    const client = new Client(clientInfo, { capabilities });
     try {
       transport = await createCustomMcpClientTransport(resolved.config, input.processEnv,
-        { signal, prepareTransport: input.prepareTransport });
+        { clientInfo, capabilities, signal, prepareTransport: input.prepareTransport });
       await client.connect(transport, { signal });
     } catch (error) {
       await Promise.allSettled([client.close(), transport?.close(), disposeResolved()]);

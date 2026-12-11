@@ -147,7 +147,8 @@ export async function connectRemoteMcpClient(
   signal?: AbortSignal,
   capabilities: ClientCapabilities = {},
 ): Promise<Client> {
-  const client = new Client({ name: 'happier-remote-bridge', version: '1.0.0' }, { capabilities });
+  const clientInfo = { name: 'happier-remote-bridge', version: '1.0.0' };
+  const client = new Client(clientInfo, { capabilities });
 
   const url = new URL(config.url);
   const headers = { ...config.headers };
@@ -267,13 +268,15 @@ export async function connectRemoteMcpClient(
 
   const transport =
     config.transport === 'http'
-      ? new (await import('@modelcontextprotocol/sdk/client/streamableHttp.js')).StreamableHTTPClientTransport(
+      ? (await import('./outboundMcpHttpTransport')).createOutboundMcpHttpTransport(
           url,
-          { requestInit: { headers }, ...(fetchRemote ? { fetch: fetchRemote } : {}) },
+          { clientInfo, capabilities, signal },
+          { headers, fetch: fetchRemote },
         )
       : new (await import('@modelcontextprotocol/sdk/client/sse.js')).SSEClientTransport(url, {
         requestInit: { headers },
-        ...(fetchRemote ? { fetch: fetchRemote, eventSourceInit: { fetch: fetchRemote } } : {}),
+        fetch: fetchRemote,
+        eventSourceInit: { fetch: fetchRemote },
       });
 
   try {

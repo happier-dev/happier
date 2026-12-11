@@ -45,7 +45,7 @@ export function bindWorktreeCheckoutAdmission(input: Readonly<{
         if (!ref || isManagedWorkspaceRefV2(ref) || ref.machineId !== machineId) return undefined;
         const checkout = await input.openFilesystem({ rootPath: ref.rootPath, context, signal, retainCleanup });
         if (!checkout) return undefined;
-        const { readFiles, listDirectory, replaceFile } = checkout;
-        return Object.freeze({ readFiles, listDirectory, ...(access === 'write' && replaceFile ? { replaceFile } : {}) });
+        const { readFiles, readFileRange, listDirectory, replaceFile } = checkout;
+        return Object.freeze({ readFiles, readFileRange, listDirectory, ...(access === 'write' && replaceFile ? { replaceFile } : {}) });
     };
 }

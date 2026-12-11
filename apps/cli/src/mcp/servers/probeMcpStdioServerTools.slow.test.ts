@@ -21,7 +21,12 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     result = request.params?.cursor === 'second'
       ? { tools: [{ name: 'later_page', inputSchema: { type: 'object' } }] }
       : { tools: [{ name: 'first_page', inputSchema: { type: 'object' } }], nextCursor: 'second' };
-  } else return;
+  } else {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: {
+      code: -32602, message: 'Initialize first',
+    } }) + '\n');
+    return;
+  }
   const respond = () => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
   const slow = (request.method === 'initialize' && process.argv[1] === 'slow-initialize')
     || (request.method === 'tools/list' && !request.params?.cursor && process.argv[1] === 'slow-list');

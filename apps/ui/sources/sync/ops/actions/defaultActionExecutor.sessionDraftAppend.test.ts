@@ -475,6 +475,70 @@ describe('Session draft append through the real Action executor', () => {
         expect(homes.requestsFor('/v2/sessions/lead').filter(request => request.input != null).length).toBe(0);
     });
 
+    it.each(['existing Session', 'fresh Side Chat'] as const)('attaches a Browser capture to the exact %s draft and sends it as structured context', async (destination) => {
+        const scope = { serverId, accountId: 'alice' };
+        const ref = { kind: 'session' as const, sessionId: 'lead' };
+        writeExistingSessionDraft({ scope, sessionId: ref.sessionId, patch: { text: 'Existing draft' } });
+        const browserContext = {
+            contexts: [{ v: 1, kind: 'browserPageReference', contextId: 'page', sourceViewId: 'capture',
+                sourceAdapterKind: 'userBrowserExtension', fidelity: 'injectedPage', redactionLevel: 'metadataOnly',
+                lifecycleState: 'available', capturedAtMs: 1, navigationGeneration: 0,
+                title: 'Captured page', url: 'https://example.test/a' }],
+            attachments: [{ v: 1, attachmentId: 'attachment', contextId: 'page', sourceViewId: 'capture',
+                capturedNavigationGeneration: 0, currentNavigationGeneration: 0, state: 'available',
+                requiresReconfirmBeforeSend: false }],
+        };
+        const executeCaptureAction = createUiClientActionReverseHandler({ serverId, accountId: 'alice', isCurrent: () => true });
+        const context = { surface: 'ui', authority: 'account_automation' } as const;
+        const rpcContext = { signal: new AbortController().signal };
+        const { buildComposerSnapshotStructuredInputMetaOverrides, composerAttachmentDraftToView } = await import('@/components/sessions/composer/composerScopeAdapters');
+        let snapshot: Parameters<typeof buildComposerSnapshotStructuredInputMetaOverrides>[0] | null;
+        if (destination === 'existing Session') {
+            const { execution: result } = await executeCaptureAction(
+                { v: 1, actionId, input: { sessionId: ref.sessionId, browserContext }, context }, rpcContext);
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'appended', sessionId: ref.sessionId } });
+            snapshot = readComposerPresentationSnapshot(ref);
+        } else {
+            const { SIDE_CHAT_ACTION_IDS } = await import('@happier-dev/protocol/actions/sideChatActionIds');
+            const { registerSideChatActionOwner } = await import('@/components/sessions/sideChat/sideChatActionOwner');
+            const { createSideChatPresentation } = await import('@/components/sessions/sideChat/sideChatPresentation');
+            const { createNewSessionComposerDocumentOwner } = await import('@/components/sessions/composer/newSessionComposerDocumentOwner');
+            let instanceId = '';
+            const presentation = createSideChatPresentation(serverId, true);
+            const stop = registerSideChatActionOwner({
+                lifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+                presentation, isWindowPresented: () => true,
+                open: async () => ({ status: 'unavailable' }),
+                openDraft: ({ draftId }) => { instanceId = draftId; return true; },
+                close: presentation.close,
+            });
+            try {
+                const { execution: result } = await executeCaptureAction(
+                    { v: 1, actionId: SIDE_CHAT_ACTION_IDS.open, input: { fresh: true, browserContext }, context }, rpcContext);
+                expect(result, JSON.stringify(result)).toEqual({ ok: true, result: { status: 'applied' } });
+                expect(instanceId).not.toBe('');
+                const { document } = createNewSessionComposerDocumentOwner({ scope, ref: { kind: 'newSession', instanceId } }).read();
+                snapshot = { text: document.text, references: [], attachments: document.composerAttachments
+                    .map(attachment => composerAttachmentDraftToView(attachment, { entriesById: null })) };
+                expect(readComposerPresentationSnapshot(ref)).toMatchObject({ text: 'Existing draft', attachments: [] });
+            } finally { stop(); }
+        }
+        expect(snapshot).toMatchObject({ text: destination === 'existing Session' ? 'Existing draft' : '', attachments: [
+            { presentation: { label: 'Captured page' }, availability: { status: 'ready' } },
+        ] });
+        const { projectComposerAttachmentRowItems } = await import('@/components/sessions/composer/composerAttachmentProjection');
+        expect(projectComposerAttachmentRowItems({ attachments: snapshot!.attachments
+            .map(attachment => ({ ...attachment, availability: { status: 'ready' } })) }))
+            .toMatchObject([{ kind: 'badge', label: 'Captured page' }]);
+        const meta = buildComposerSnapshotStructuredInputMetaOverrides(snapshot!);
+        expect(meta).toEqual({ happierStructuredInputV1: { v: 1, browserContext } });
+        const { SessionUserMessageSendRequestSchema } = await import('@happier-dev/protocol/sessions/userMessageRpc');
+        expect(SessionUserMessageSendRequestSchema.parse({ text: snapshot!.text, meta }).meta).toEqual(meta);
+        const { SessionSpawnNewInitialInputV1Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+        expect(SessionSpawnNewInitialInputV1Schema.parse({ structuredInput: meta.happierStructuredInputV1 }))
+            .toEqual({ structuredInput: meta.happierStructuredInputV1 });
+    });
+
     it('refuses provenance from another Home before appending', async () => {
         const scope = { serverId, accountId: 'alice' };
         writeExistingSessionDraft({ scope, sessionId: 'lead', patch: { text: 'Existing draft' } });

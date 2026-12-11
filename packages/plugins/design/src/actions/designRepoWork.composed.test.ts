@@ -4,13 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { computeSha256HexDigest, type JsonValue } from '@happier-dev/plugin-sdk';
-import { isExternalActionResultWithinResponseEnvelopeLimitV1, type ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { isExternalActionResultWithinResponseEnvelopeLimitV1, type ActionExecutionOptions, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout';
-import { createDesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
+import { isExternalActionRequestWithinLimit } from '../../../../protocol/src/actions/externalActionApi';
+import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { projectDesignTokensCss } from '../artifacts/designSystemV1.js';
 import { decodeDesignRepoManifest, encodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
 import { DesignWorkV1Schema, editDesignWorkLayers, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
@@ -18,7 +19,7 @@ import * as design from '../manifest.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { readRepoDesignEditor } from '../ui/repoDesignEditor.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { DesignRepoListResultSchema, DesignRepoReadResultSchema } from './designRepoContracts.js';
+import { DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoListResultSchema, DesignRepoReadResultSchema } from './designRepoContracts.js';
 import { copyDesignWorkToRepo, listDesignRepoWorks, openDesignRepoWork, saveDesignRepoWork, type DesignRepoCheckout } from './designRepoWork.js';
 
 const ref = { kind: 'repo', workspaceId: 'site', machineId: 'laptop', path: '.happier/designs/launch/work.json' } as const;
@@ -50,6 +51,7 @@ async function checkout(rootPath = root, signal?: AbortSignal) {
     const admitted = await openLocalWorktreeCheckout({ rootPath, signal, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
     if (!admitted) throw new Error('Temporary Git checkout could not be opened.');
     const reads: string[][] = [];
+    const ranges: { path: string; size: number }[] = [];
     const writes: string[] = [];
     const listings: string[] = [];
     let beforeWrite: ((path: string) => Promise<void>) | undefined;
@@ -57,6 +59,11 @@ async function checkout(rootPath = root, signal?: AbortSignal) {
         async readFiles(paths) {
             reads.push([...paths]);
             return admitted.readFiles(paths);
+        },
+        async readFileRange(input) {
+            const result = await admitted.readFileRange(input);
+            if (result) ranges.push({ path: input.path, size: result.bytes.byteLength });
+            return result;
         },
         async replaceFile(input) {
             writes.push(input.path);
@@ -68,7 +75,7 @@ async function checkout(rootPath = root, signal?: AbortSignal) {
             return admitted.listDirectory(path);
         },
     };
-    return { port, reads, writes, listings, beforeWrite(effect: typeof beforeWrite) { beforeWrite = effect; } };
+    return { port, reads, ranges, writes, listings, beforeWrite(effect: typeof beforeWrite) { beforeWrite = effect; } };
 }
 
 async function seed(port: DesignRepoCheckout) {
@@ -628,8 +635,104 @@ it('transfers a 20 MiB repo media asset through the chunked carrier within the p
         const recovered = opened.media?.assets.get(largeImage.assetId)?.bytes;
         expect(recovered?.length).toBe(largeBytes.length);
         expect(computeSha256HexDigest(recovered!)).toBe(computeSha256HexDigest(largeBytes));
+        const largePath = folder + manifest.assets[largeImage.assetId]!.file;
+        expect(io.reads.flat().filter(path => path === largePath)).toHaveLength(1);
+        expect(io.ranges.filter(range => range.path === largePath).reduce((sum, range) => sum + range.size, 0)).toBe(largeBytes.length);
         // Undemanded asset was never read from disk.
         expect(io.reads.flat()).not.toContain(folder + manifest.assets[unused.assetId]!.file);
+    } finally {
+        await account.dispose();
+        await daemon.dispose();
+    }
+});
+
+it('saves a large recovered draft through the public Action and Artifact binary upload', async () => {
+    const { port } = await checkout();
+    const bytes = new Uint8Array(26 * 1024 * 1024).fill(41);
+    const asset = createDesignPackageAssetV1('image/png', bytes);
+    const draft = {
+        ...work, assets: [asset.assetId],
+        frames: Object.fromEntries(Object.entries(work.frames).map(([id, frame]) => [id, {
+            ...frame, layerTree: { ...frame.layerTree, nodes: {
+                ...frame.layerTree.nodes, image: { ...frame.layerTree.nodes.image, assetId: asset.assetId },
+            } },
+        }])),
+    };
+    const draftWork = DesignWorkV1Schema.parse(draft);
+    await copyDesignWorkToRepo(port, { ref, title: 'Source', work: draftWork, media: { assets: [asset] } });
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
+        services: { worktreeEnvironment: { admitCheckout: async () => port, readDotenv: async () => undefined, listDotenv: async () => undefined } } });
+    let uploaded: Uint8Array | undefined;
+    const actions = {
+        async execute(id: string | { localId: string }, input: JsonValue, options?: ActionExecutionOptions) {
+            if (typeof id === 'object' && id.localId === DESIGN_ACTION_IDS.repoRead) {
+                return daemon.invokeAction(DESIGN_ACTION_IDS.repoRead, input, { surface: 'plugin' });
+            }
+            if (id === 'artifact.create' && input && typeof input === 'object' && 'uploadHandle' in input
+                && typeof input.uploadHandle === 'string' && 'artifactId' in input && typeof input.artifactId === 'string') {
+                uploaded = options?.artifactBinaryTransfer?.consume?.({ artifactId: input.artifactId, uploadHandle: input.uploadHandle })?.bytes;
+                return { artifactId: input.artifactId };
+            }
+            throw new Error(`Unexpected action ${JSON.stringify(id)}`);
+        },
+    } as ActionsService;
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions } });
+    try {
+        const digest = computeSha256HexDigest(bytes);
+        const input = { ref, title: 'Recovered', draft: draftWork, media: { assets: [{ assetId: asset.assetId, mime: asset.mime,
+            transfer: { kind: 'repo_asset_chunks', sizeBytes: bytes.length, sha256: digest, chunkBytes: DESIGN_REPO_MEDIA_CHUNK_BYTES },
+        }] } } as const;
+        expect(isExternalActionRequestWithinLimit({ v: 1, requestId: 'draft-copy', target: { kind: 'account' }, input })).toBe(true);
+        await expect(account.invokeAction(DESIGN_ACTION_IDS.copyToAccount, input, { surface: 'ui',
+            accountScope: { serverId: 'home', accountId: 'designer' } })).resolves.toMatchObject({ ref: { serverId: 'home' } });
+        expect(uploaded).toBeDefined();
+        const saved = decodeDesignPackageV1(uploaded!);
+        expect(computeSha256HexDigest(saved.assets.get(asset.assetId)!.bytes)).toBe(digest);
+        expect(JSON.parse(saved.snapshot).assets).toEqual([asset.assetId]);
+    } finally {
+        await account.dispose();
+        await daemon.dispose();
+    }
+});
+
+it('copies a large Artifact into the admitted checkout without carrying asset bytes in the Action relay', async () => {
+    const { port } = await checkout();
+    const bytes = new Uint8Array(26 * 1024 * 1024).fill(41);
+    const asset = createDesignPackageAssetV1('image/png', bytes);
+    const artifactRef = { serverId: 'home', artifactId: 'source' };
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const workWithLargeAsset = DesignWorkV1Schema.parse({ ...work, assets: [...work.assets, asset.assetId] });
+    const body = encodeDesignPackageV1({ snapshot: JSON.stringify(workWithLargeAsset), assets: [image, asset] });
+    const artifactActions = { async execute(id: string, value: JsonValue, options?: ActionExecutionOptions) {
+        if (id !== 'artifact.get') throw new Error(`Unexpected action ${JSON.stringify(id)}`);
+        expect(value).toMatchObject({ artifactId: artifactRef.artifactId });
+        expect(options?.artifactBinaryTransfer?.expectedHomeServerId).toBe('home');
+        options?.artifactBinaryTransfer?.opened?.(artifactRef.artifactId, body);
+        return { artifact: { artifactId: artifactRef.artifactId, revision,
+            header: { kind: work.kind, title: 'Source' }, body: { mime: DESIGN_PACKAGE_MIME_V1 } } };
+    } } as ActionsService;
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
+        services: { actions: artifactActions, worktreeEnvironment: {
+            admitCheckout: async input => {
+                expect(input).toEqual({ workspaceId: ref.workspaceId, machineId: ref.machineId, access: 'write' });
+                return port;
+            }, readDotenv: async () => undefined, listDotenv: async () => undefined,
+        } } });
+    const actions: ActionsService = {
+        async execute(id, input) {
+            if (typeof id !== 'object') throw new Error('Artifact content must be opened on the admitted Machine');
+            const target = { kind: 'machine', machineId: ref.machineId } as const;
+            expect(isExternalActionRequestWithinLimit({ v: 1, requestId: 'repo-copy', target, input })).toBe(true);
+            return daemon.invokeAction(id.localId, input, { surface: 'plugin', requesterAccount: { accountId: 'designer' } });
+        },
+    };
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions } });
+    try {
+        await expect(account.invokeAction(DESIGN_ACTION_IDS.copyToRepo, { ref: artifactRef, target: ref }, { surface: 'cli',
+            accountScope: { serverId: 'home', accountId: 'designer' } })).resolves.toMatchObject({ ref });
+        const manifest = decodeDesignRepoManifest(await readFile(join(root, ref.path))).value;
+        const written = await readFile(join(root, folder, manifest.assets[asset.assetId]!.file));
+        expect(computeSha256HexDigest(written)).toBe(computeSha256HexDigest(bytes));
     } finally {
         await account.dispose();
         await daemon.dispose();

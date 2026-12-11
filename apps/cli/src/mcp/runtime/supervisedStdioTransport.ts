@@ -51,6 +51,10 @@ export function createSupervisedMcpStdioTransport(process: SupervisedPluginProce
   let closed = false;
   let closing: Promise<void> | undefined;
   const error = (value: unknown) => value instanceof Error ? value : new Error('mcp_stdio_transport_failed');
+  const connectionClosed = async () => {
+    const { ErrorCode, McpError } = await import('@modelcontextprotocol/sdk/types.js');
+    return new McpError(ErrorCode.ConnectionClosed, 'Connection closed');
+  };
   const receive = (chunk: Buffer) => {
     if (!codec) return;
     codec.buffer.append(chunk);
@@ -71,10 +75,11 @@ export function createSupervisedMcpStdioTransport(process: SupervisedPluginProce
   };
   const transport: Transport = {
     async start() {
-      if (started || closed) throw new Error('mcp_stdio_transport_already_started');
+      if (closed) throw await connectionClosed();
+      if (started) throw new Error('mcp_stdio_transport_already_started');
       started = true;
       const { ReadBuffer, serializeMessage } = await import('@modelcontextprotocol/sdk/shared/stdio.js');
-      if (closed) throw new Error('mcp_stdio_transport_not_open');
+      if (closed) throw await connectionClosed();
       codec = { buffer: new ReadBuffer(), serializeMessage };
       process.child.stdout.on('data', receive);
       process.child.on('error', onError);
@@ -86,7 +91,7 @@ export function createSupervisedMcpStdioTransport(process: SupervisedPluginProce
       }, cause => { if (!closed) transport.onerror?.(error(cause)); finish(); });
     },
     async send(message) {
-      if (!codec || closed) throw new Error('mcp_stdio_transport_not_open');
+      if (!codec || closed) throw await connectionClosed();
       await process.handle.write(Buffer.from(codec.serializeMessage(message), 'utf8'));
     },
     close() {

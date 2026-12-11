@@ -25,6 +25,7 @@ import { AccountNoticeReminderSetInputV1Schema, AccountNoticeReminderSetResultV1
 import { AttentionRemindAtV1Schema } from '../activity/attentionReminderV1.js';
 import { AutomationV3RunListResponseSchema } from '../automations/automationApiV3.js';
 import { SIDE_CHAT_ACTION_IDS } from './sideChatActionIds.js';
+import { BrowserCaptureComposerContextV1Schema } from '../browser/context/composerAttachment.js';
 export { mutateAccountNoticeArtifactV1 } from '../activity/accountNoticeDismissalV1.js';
 
 /** One host-enforced Account admission for private notices and headless Inbox reads. */
@@ -170,6 +171,7 @@ const SideChatOpenInputSchema = lazyZodSchema(() => z.union([
     fresh: z.literal(true),
     prompt: z.optional(z.string().check(z.refine(text => text.trim().length > 0))),
   }),
+  z.strictObject({ fresh: z.literal(true), browserContext: BrowserCaptureComposerContextV1Schema }),
 ]));
 const SideChatMutationResultSchema = lazyZodSchema(() => z.strictObject({ status: z.enum(['applied', 'unavailable']) }));
 
@@ -194,9 +196,12 @@ export const AppShellActionInputSchemas = lazyActionSpecRecord(() => ({
     model: NewSessionDraftModelIntentSchema }),
   'session.draft.agent.set': z.strictObject({ ref: asProtocolZod(ComposerRefV1Schema).check(zMini.refine(ref => ref.kind === 'newSession' || ref.kind === 'session')),
     agent: NewSessionDraftAgentIntentSchema }),
-  'session.draft.append': z.strictObject({ sessionId: z.string().check(z.trim(), z.minLength(1)),
-    text: z.string().check(z.refine(text => text.trim().length > 0)), sourceSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-    discussionSource: z.optional(z.omit(DiscussionSelectionSourceV1Schema, { draftCorrelationId: true })) }),
+  'session.draft.append': z.union([
+    z.strictObject({ sessionId: z.string().check(z.trim(), z.minLength(1)),
+      text: z.string().check(z.refine(text => text.trim().length > 0)), sourceSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+      discussionSource: z.optional(z.omit(DiscussionSelectionSourceV1Schema, { draftCorrelationId: true })) }),
+    z.strictObject({ sessionId: z.string().check(z.trim(), z.minLength(1)), browserContext: BrowserCaptureComposerContextV1Schema }),
+  ]),
 } as const));
 export const AppShellActionOutputSchemas = lazyActionSpecRecord(() => ({
   [SIDE_CHAT_ACTION_IDS.open]: z.discriminatedUnion('status', [

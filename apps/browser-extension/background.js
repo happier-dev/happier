@@ -4,6 +4,7 @@ const STORAGE_SESSION_KEY = 'happierAttachedTabsV1';
 const CHUNK_THRESHOLD_BYTES = 900 * 1024;
 const CHUNK_DATA_CHARS = 600 * 1024;
 const MAX_CONSOLE_ERRORS_PER_TAB = 50;
+const CDP_COMMAND_INTERRUPTED_BY_DETACH = 'Detached while handling command.';
 
 const BLOCKED_CDP_PREFIXES = ['Browser.', 'Target.', 'SystemInfo.'];
 const BLOCKED_CDP_EXACT = new Set([
@@ -203,6 +204,7 @@ export function createExtensionController(chromeApi) {
   // The persisted ownerSessionId is a Browser group key. sessionId belongs to CDP.
   /** @type {Map<number, { tabId: number, targetId: string, sessionId: string, ownerSessionId: string, captureSessionId?: string, sessionLabel: string, groupId: number, mine: boolean }>} */
   const attachedTabs = new Map();
+  const pausedTabs = new Map();
   /** @type {Map<string, { groupId: number, sessionLabel: string, captureSessionId?: string }>} */
   const sessionGroups = new Map();
   /** @type {Map<string, { total: number, parts: Array<string | undefined>, received: number }>} */
@@ -211,7 +213,7 @@ export function createExtensionController(chromeApi) {
   const tabConsoleErrors = new Map();
   /** @type {Map<string, (ack: Record<string, unknown>) => void>} */
   const pendingCaptureAcks = new Map();
-  /** @type {Map<string, (ack: { allowed: boolean, policy?: string }) => void>} */
+  /** @type {Map<string, (ack: { allowed: boolean, policy?: string } | null) => void>} */
   const pendingDragInAcks = new Map();
   let unscopedSessionSeq = 0;
   let captureSeq = 0;
@@ -254,6 +256,14 @@ export function createExtensionController(chromeApi) {
     if (!chromeApi.storage?.session) return;
     const entries = [...attachedTabs.values()];
     await chromeApi.storage.session.set({ [STORAGE_SESSION_KEY]: entries });
+  }
+
+  async function persistDetachedTabs() {
+    try {
+      await persistAttachedTabs();
+    } catch {
+      console.warn('Happier could not update the browser session attachment inventory.');
+    }
   }
 
   async function restoreAttachedTabs() {
@@ -323,7 +333,7 @@ export function createExtensionController(chromeApi) {
   function settleAllPendingDragInAcks() {
     for (const [requestId, resolve] of [...pendingDragInAcks.entries()]) {
       pendingDragInAcks.delete(requestId);
-      resolve({ allowed: false });
+      resolve(null);
     }
   }
 
@@ -344,18 +354,8 @@ export function createExtensionController(chromeApi) {
   }
 
   function releaseIdleNativeConnection() {
-    if (explicitlyConnected || attachedTabs.size > 0 || popupOpenCount > 0 || !nativePort) return;
-    const port = nativePort;
-    nativePort = null;
-    connected = false;
-    inboundChunks.clear();
-    settleAllPendingCaptureAcks('daemon_unavailable', 'Happier daemon is unavailable.');
-    settleAllPendingDragInAcks();
-    try {
-      port.disconnect?.();
-    } catch {
-      // Already disconnected.
-    }
+    if (explicitlyConnected || attachedTabs.size > 0 || pausedTabs.size > 0 || popupOpenCount > 0 || !nativePort) return;
+    disconnectNativePort();
   }
 
   function ensureNativeConnection() {
@@ -366,6 +366,7 @@ export function createExtensionController(chromeApi) {
     connected = true;
 
     port.onMessage.addListener((rawMessage) => {
+      if (nativePort !== port) return;
       const assembled = reassembleChunk(rawMessage);
       if (assembled !== undefined) {
         void handleNativeMessage(assembled);
@@ -373,6 +374,7 @@ export function createExtensionController(chromeApi) {
     });
 
     port.onDisconnect.addListener(() => {
+      if (nativePort !== port) return;
       nativePort = null;
       connected = false;
       explicitlyConnected = false;
@@ -399,6 +401,17 @@ export function createExtensionController(chromeApi) {
     });
 
     return port;
+  }
+
+  function connectFromPopup() {
+    try {
+      explicitlyConnected = Boolean(ensureNativeConnection());
+    } catch {
+      disconnectNativePort();
+    }
+    return explicitlyConnected
+      ? { ok: true }
+      : { ok: false, errorCode: 'daemon_unavailable', error: 'Happier daemon is unavailable.' };
   }
 
   function reassembleChunk(raw) {
@@ -575,6 +588,7 @@ export function createExtensionController(chromeApi) {
         });
       throw error;
     }
+    if (attachedTabs.get(tabId) === record) pausedTabs.delete(tabId);
     return record;
   }
 
@@ -586,17 +600,45 @@ export function createExtensionController(chromeApi) {
     sessionGroups.delete(ownerSessionId);
   }
 
-  async function detachTabRecord(tabId, { reason, closeIfMine, skipSync = false, skipRelease = false }) {
+  function publishAttachedTab(record, url) {
+    postToNativeHost({
+      kind: 'tab_lifecycle',
+      event: 'attached',
+      targetId: record.targetId,
+      sessionId: record.sessionId,
+      browserSessionId: record.ownerSessionId,
+      ...(record.viewId ? { viewId: record.viewId } : {}),
+      ...(typeof url === 'string' ? { url } : {}),
+      mine: record.mine,
+    });
+  }
+
+  async function detachTabRecord(tabId, { reason, closeIfMine, debuggerEnded = false, skipSync = false, skipRelease = false }) {
     const record = attachedTabs.get(tabId);
     if (!record) return { closed: false };
 
     attachedTabs.delete(tabId);
     tabConsoleErrors.delete(tabId);
+    if (reason === 'user_revoked' && debuggerEnded) pausedTabs.set(tabId, record);
+    if (reason) {
+      try {
+        postToNativeHost({
+          kind: 'tab_lifecycle',
+          event: 'detached',
+          targetId: record.targetId,
+          sessionId: record.sessionId,
+          mine: record.mine,
+          reason,
+        });
+      } catch {
+        console.warn('Happier could not publish the browser tab detachment to the native host.');
+      }
+    }
+
     if (!skipSync) {
       syncKeepaliveAlarm();
-      await persistAttachedTabs();
     }
-    if (reason !== 'debugger_on_detach') {
+    if (!debuggerEnded) {
       await clearPointerOverlay(tabId);
       await Promise.resolve()
         .then(() => chromeApi.debugger.detach({ tabId }))
@@ -622,25 +664,9 @@ export function createExtensionController(chromeApi) {
       }
     }
 
-    if (reason) {
-      const lifecycleReason =
-        reason === 'canceled_by_user'
-          ? 'user_revoked'
-          : reason === 'group_exit' || reason === 'tab_closed'
-            ? reason
-            : 'debugger_detached';
-      postToNativeHost({
-        kind: 'tab_lifecycle',
-        event: 'detached',
-        targetId: record.targetId,
-        sessionId: record.sessionId,
-        mine: record.mine,
-        reason: lifecycleReason,
-      });
-    }
-
-    if (!skipSync && !skipRelease) {
-      releaseIdleNativeConnection();
+    if (!skipSync) {
+      if (!skipRelease) releaseIdleNativeConnection();
+      await persistDetachedTabs();
     }
 
     return { closed };
@@ -651,6 +677,12 @@ export function createExtensionController(chromeApi) {
       if (record.targetId === targetId) return record;
     }
     return null;
+  }
+
+  function isPendingDebuggerDetach(record, error) {
+    // Chromium rejects pending commands before delivering onDetach. Leave the daemon
+    // request pending for that lifecycle event, which carries the actual reason.
+    return error === CDP_COMMAND_INTERRUPTED_BY_DETACH && attachedTabs.get(record.tabId) === record;
   }
 
   async function handleNativeMessage(message) {
@@ -696,6 +728,7 @@ export function createExtensionController(chromeApi) {
       }
     };
 
+    let cdpTarget;
     try {
       if (kind === 'open_tab') {
         if (!supportsCdpAutomation) {
@@ -766,15 +799,7 @@ export function createExtensionController(chromeApi) {
             groupId,
             mine: false,
           });
-          postToNativeHost({
-            kind: 'tab_lifecycle',
-            event: 'attached',
-            targetId: record.targetId,
-            sessionId: record.sessionId,
-            browserSessionId: record.ownerSessionId,
-            ...(record.viewId ? { viewId: record.viewId } : {}),
-            mine: false,
-          });
+          publishAttachedTab(record);
           replyOk({ targetId: record.targetId, sessionId: record.sessionId, mine: false });
         } catch (error) {
           pruneEmptySessionGroup(ownerSessionId, hadExistingGroup);
@@ -812,6 +837,7 @@ export function createExtensionController(chromeApi) {
       }
 
       if (kind === 'detach_all') {
+        pausedTabs.clear();
         const tabIds = [...attachedTabs.keys()];
         await Promise.all(
           tabIds.map((tabId) =>
@@ -819,7 +845,7 @@ export function createExtensionController(chromeApi) {
           ),
         );
         syncKeepaliveAlarm();
-        await persistAttachedTabs();
+        await persistDetachedTabs();
         replyOk({ detached: true });
         releaseIdleNativeConnection();
         return;
@@ -835,8 +861,8 @@ export function createExtensionController(chromeApi) {
           replyError(policy.code, policy.reason);
           return;
         }
-        const record = findTabRecordByTargetId(message.targetId);
-        if (!record) {
+        cdpTarget = findTabRecordByTargetId(message.targetId);
+        if (!cdpTarget) {
           replyError('debugger_detached', 'Target tab is not attached.');
           return;
         }
@@ -847,24 +873,25 @@ export function createExtensionController(chromeApi) {
           typeof message.params.y === 'number'
         ) {
           const overlayResult = await showPointerOverlay(
-            record.tabId,
+            cdpTarget.tabId,
             message.params.x,
             message.params.y,
             message.params.type === 'mousePressed',
           );
           if (!overlayResult.ok) {
+            if (isPendingDebuggerDetach(cdpTarget, overlayResult.error)) return;
             postToNativeHost({
               kind: 'overlay_diagnostic',
               event: 'overlay_skipped',
-              targetId: record.targetId,
-              sessionId: record.sessionId,
+              targetId: cdpTarget.targetId,
+              sessionId: cdpTarget.sessionId,
               errorCode: overlayResult.errorCode,
               error: overlayResult.error,
             });
           }
         }
         const result = await chromeApi.debugger.sendCommand(
-          { tabId: record.tabId },
+          { tabId: cdpTarget.tabId },
           message.method,
           message.params || {},
         );
@@ -881,7 +908,9 @@ export function createExtensionController(chromeApi) {
         replyError('cdp_method_blocked', 'Browser-scoped CDP commands are not permitted on the extension bridge.');
       }
     } catch (error) {
-      replyError('bridge_command_failed', error instanceof Error ? error.message : String(error));
+      const message = error instanceof Error ? error.message : String(error);
+      if (cdpTarget && isPendingDebuggerDetach(cdpTarget, message)) return;
+      replyError('bridge_command_failed', message);
     }
   }
 
@@ -966,22 +995,57 @@ export function createExtensionController(chromeApi) {
   }
 
   async function authorizeDragInWithDaemon({ tabId, ownerSessionId, url }) {
-    ensureNativeConnection();
-    if (!nativePort) return false;
+    if (!nativePort) return null;
     dragInSeq += 1;
     const requestId = `drag-in-${Date.now()}-${dragInSeq}`;
     const ackPromise = new Promise((resolve) => {
       pendingDragInAcks.set(requestId, resolve);
     });
-    postToNativeHost({
-      kind: 'drag_in_authorize',
-      requestId,
-      tabId,
-      browserSessionId: ownerSessionId,
-      ...(typeof url === 'string' ? { url } : {}),
+    try {
+      postToNativeHost({
+        kind: 'drag_in_authorize',
+        requestId,
+        tabId,
+        browserSessionId: ownerSessionId,
+        ...(typeof url === 'string' ? { url } : {}),
+      });
+    } catch {
+      pendingDragInAcks.delete(requestId);
+      return null;
+    }
+    return await ackPromise;
+  }
+
+  async function handBackTab(targetId) {
+    const paused = [...pausedTabs.values()].find(record => record.targetId === targetId);
+    const tabUnavailable = { ok: false, errorCode: 'debugger_detached', error: 'That tab is no longer paused in a Happier group.' };
+    if (!paused) return tabUnavailable;
+
+    const tab = await chromeApi.tabs.get(paused.tabId).catch(() => null);
+    if (!tab || tab.groupId !== paused.groupId || !isAllowedNavigationUrl(tab.url)) return tabUnavailable;
+    const admission = await authorizeDragInWithDaemon({
+      tabId: paused.tabId,
+      ownerSessionId: paused.ownerSessionId,
+      url: tab.url,
     });
-    const ack = await ackPromise;
-    return ack?.allowed === true;
+    if (!admission) {
+      return { ok: false, errorCode: 'daemon_unavailable', error: 'Happier daemon is unavailable.' };
+    }
+    if (!admission.allowed) {
+      return { ok: false, errorCode: 'permission_denied', error: 'Browser policy prevents Happier from taking control of this tab.' };
+    }
+    if (pausedTabs.get(paused.tabId) !== paused) return tabUnavailable;
+
+    try {
+      const record = await attachDebuggerToTab(paused);
+      if (attachedTabs.get(record.tabId) !== record) {
+        return { ok: false, errorCode: 'user_revoked', error: 'Browser debugger access was cancelled.' };
+      }
+      publishAttachedTab(record, tab.url);
+      return { ok: true };
+    } catch {
+      return { ok: false, errorCode: 'bridge_command_failed', error: 'The browser could not return control of this tab to Happier.' };
+    }
   }
 
   async function init() {
@@ -995,10 +1059,11 @@ export function createExtensionController(chromeApi) {
     if (chromeApi.debugger?.onDetach) {
       chromeApi.debugger.onDetach.addListener((source, reason) => {
         if (typeof source?.tabId !== 'number') return;
-        const normalizedReason = reason === 'canceled_by_user' ? 'canceled_by_user' : 'debugger_detached';
+        const normalizedReason = reason === 'canceled_by_user' ? 'user_revoked' : 'debugger_detached';
         void detachTabRecord(source.tabId, {
           reason: normalizedReason,
           closeIfMine: false,
+          debuggerEnded: true,
         });
       });
     }
@@ -1061,6 +1126,12 @@ export function createExtensionController(chromeApi) {
         if (!('groupId' in changeInfo)) return;
         const newGroupId = changeInfo.groupId;
         const existing = attachedTabs.get(tabId);
+        const paused = pausedTabs.get(tabId);
+        if (paused && newGroupId === paused.groupId) return;
+        if (paused) {
+          pausedTabs.delete(tabId);
+          releaseIdleNativeConnection();
+        }
 
         // Drag-out: user dragged attached tab out of its happier · <session> group
         if (existing && newGroupId !== existing.groupId) {
@@ -1073,12 +1144,13 @@ export function createExtensionController(chromeApi) {
           for (const [ownerSessionId, groupInfo] of sessionGroups.entries()) {
             if (groupInfo.groupId === newGroupId) {
               void (async () => {
-                const allowed = await authorizeDragInWithDaemon({
+                ensureNativeConnection();
+                const admission = await authorizeDragInWithDaemon({
                   tabId,
                   ownerSessionId,
                   url: tab?.url,
                 });
-                if (!allowed || attachedTabs.has(tabId)) return;
+                if (!admission?.allowed || attachedTabs.has(tabId)) return;
                 const currentTab = await chromeApi.tabs.get(tabId);
                 const activeGroup = sessionGroups.get(ownerSessionId);
                 if (!currentTab || currentTab.groupId !== newGroupId || activeGroup?.groupId !== newGroupId) {
@@ -1092,16 +1164,7 @@ export function createExtensionController(chromeApi) {
                   groupId: newGroupId,
                   mine: false,
                 });
-                ensureNativeConnection();
-                postToNativeHost({
-                  kind: 'tab_lifecycle',
-                  event: 'attached',
-                  targetId: record.targetId,
-                  sessionId: record.sessionId,
-                  browserSessionId: record.ownerSessionId,
-                  mine: false,
-                  url: currentTab.url ?? tab?.url,
-                });
+                publishAttachedTab(record, currentTab.url ?? tab?.url);
               })().catch(() => {
                 // Non-fatal: tab may be restricted (e.g. chrome://) or closed before attach completes.
               });
@@ -1115,8 +1178,9 @@ export function createExtensionController(chromeApi) {
     if (chromeApi.tabs?.onRemoved) {
       chromeApi.tabs.onRemoved.addListener((tabId) => {
         tabConsoleErrors.delete(tabId);
+        if (pausedTabs.delete(tabId)) releaseIdleNativeConnection();
         if (attachedTabs.has(tabId)) {
-          void detachTabRecord(tabId, { reason: 'tab_closed', closeIfMine: false });
+          void detachTabRecord(tabId, { reason: 'tab_closed', closeIfMine: false, debuggerEnded: true });
         }
       });
     }
@@ -1134,8 +1198,7 @@ export function createExtensionController(chromeApi) {
       chromeApi.runtime.onConnect.addListener((port) => {
         if (port?.name !== 'happier-popup') return;
         popupOpenCount += 1;
-        explicitlyConnected = true;
-        ensureNativeConnection();
+        connectFromPopup();
         port.onDisconnect?.addListener(() => {
           popupOpenCount = Math.max(0, popupOpenCount - 1);
           releaseIdleNativeConnection();
@@ -1147,12 +1210,17 @@ export function createExtensionController(chromeApi) {
       chromeApi.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         if (!msg || typeof msg !== 'object') return false;
         if (msg.kind === 'popup_status') {
-          explicitlyConnected = true;
-          ensureNativeConnection();
+          const paused = pausedTabs.values().next().value;
           sendResponse({
             connected,
             supportsCdpAutomation,
             attachedCount: attachedTabs.size,
+            ...(paused ? {
+              pausedNotice: {
+                targetId: paused.targetId,
+                body: `Control of the tab in ${paused.sessionLabel} is paused.`,
+              },
+            } : {}),
             attachedTabs: [...attachedTabs.values()].map((tab) => ({
               targetId: tab.targetId,
               ...(tab.captureSessionId ? { sessionId: tab.captureSessionId } : {}),
@@ -1162,6 +1230,14 @@ export function createExtensionController(chromeApi) {
             })),
           });
           return false;
+        }
+        if (msg.kind === 'popup_connect') {
+          sendResponse(connectFromPopup());
+          return false;
+        }
+        if (msg.kind === 'popup_handback') {
+          void handBackTab(msg.targetId).then(sendResponse);
+          return true;
         }
         if (msg.kind === 'popup_disconnect') {
           disconnectNativePort();

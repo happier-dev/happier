@@ -4,6 +4,8 @@ import { readComposerReferenceMentionV1 } from '@happier-dev/protocol/runtime/in
 import { resolveSkillCatalogItemIdentityV1, resolveSkillCatalogOriginV1 } from '@happier-dev/protocol/runtime/catalog/skills';
 import type { ComposerAttachmentDraftV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { isBrowserCaptureComposerAttachment, readBrowserCaptureComposerAttachment } from '@happier-dev/protocol/browser/context/composerAttachment';
+import type { BrowserContextMessagePayloadV1 } from '@happier-dev/protocol/browser/context/v1';
 
 import type { AutocompleteSuggestion } from '@/components/autocomplete/autocompleteTypes';
 
@@ -59,6 +61,7 @@ type StructuredInputEnvelope = Readonly<{
     skillMentions?: ReadonlyArray<Omit<ComposerSkillMention, 'kind' | 'tokenText' | 'start' | 'end'>>;
     imageInputs?: ReadonlyArray<StructuredInputImageInput>;
     composerAttachments?: ReadonlyArray<ComposerAttachmentDraftV1>;
+    browserContext?: BrowserContextMessagePayloadV1;
 }>;
 
 /**
@@ -450,7 +453,19 @@ function buildEnvelope(args: Readonly<{
         }
     }
     const imageInputs = [...(args.attachments ?? [])];
-    const composerAttachments = [...(args.composerAttachments ?? [])];
+    const composerAttachments: ComposerAttachmentDraftV1[] = [];
+    const browserContext: BrowserContextMessagePayloadV1 = { contexts: [], attachments: [] };
+    for (const draft of args.composerAttachments ?? []) {
+        if (!isBrowserCaptureComposerAttachment(draft)) {
+            composerAttachments.push(draft);
+            continue;
+        }
+        const capture = readBrowserCaptureComposerAttachment(draft);
+        if (capture) {
+            browserContext.contexts.push(...capture.contexts);
+            browserContext.attachments.push(...capture.attachments);
+        }
+    }
 
     if (
         references.length === 0
@@ -458,6 +473,7 @@ function buildEnvelope(args: Readonly<{
         && skillMentions.length === 0
         && imageInputs.length === 0
         && composerAttachments.length === 0
+        && browserContext.attachments.length === 0
     ) {
         return null;
     }
@@ -469,6 +485,7 @@ function buildEnvelope(args: Readonly<{
         ...(skillMentions.length > 0 ? { skillMentions } : {}),
         ...(imageInputs.length > 0 ? { imageInputs } : {}),
         ...(composerAttachments.length > 0 ? { composerAttachments } : {}),
+        ...(browserContext.attachments.length > 0 ? { browserContext } : {}),
     };
 }
 

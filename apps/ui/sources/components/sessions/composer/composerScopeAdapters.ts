@@ -1,4 +1,5 @@
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { isBrowserCaptureComposerAttachment, readBrowserCaptureComposerAttachment } from '@happier-dev/protocol/browser/context/composerAttachment';
 import {
     COMPOSER_EXPRESSION_ATTACHMENT_V1,
     ComposerAttachmentDraftV1Schema,
@@ -75,6 +76,9 @@ function resolveComposerAttachmentAvailability(
     if (isCoreExpressionAttachmentDraft(draft)) {
         return readComposerExpressionV1(draft) ? { status: 'ready' } : { status: 'invalid' };
     }
+    if (isBrowserCaptureComposerAttachment(draft)) {
+        return readBrowserCaptureComposerAttachment(draft) ? { status: 'ready' } : { status: 'invalid' };
+    }
     const entry = resolveCurrentComposerAttachmentCatalogEntry(draft, catalog?.entriesById);
     if (!entry) return { status: 'unavailable' };
     try {
@@ -124,7 +128,8 @@ export function summarizeComposerAttachmentDraftAvailability(input: Readonly<{
             continue;
         }
         const draft = parsed.data;
-        if (!isCoreExpressionAttachmentDraft(draft) && !input.installedPluginIds.has(draft.attachment.pluginId)) {
+        if (!isCoreExpressionAttachmentDraft(draft) && !isBrowserCaptureComposerAttachment(draft)
+            && !input.installedPluginIds.has(draft.attachment.pluginId)) {
             pluginUnavailable = true;
             continue;
         }

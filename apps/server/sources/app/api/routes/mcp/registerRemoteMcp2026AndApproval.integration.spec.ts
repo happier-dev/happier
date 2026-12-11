@@ -73,7 +73,7 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
                 protocolVersion: MCP_PROTOCOL_VERSION_2026_07_28,
                 _meta: {
                     [MCP_SERVER_INFO_META_KEY]: {
-                        name: "happier-home-mcp",
+                        name: "dev.happier/home-mcp",
                         title: "Happier Home MCP",
                         version: "0.3.0",
                     },

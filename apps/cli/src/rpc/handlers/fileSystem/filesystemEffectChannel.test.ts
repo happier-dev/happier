@@ -1,4 +1,5 @@
 import { chmod, readdir, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
@@ -15,7 +16,8 @@ import { createDirectTransferServerLifecycle } from '@/machines/transfer/directT
 import { runFilesystemEffectInternal } from './filesystemEffectInternal';
 import { createFilesystemEffectChannel, createFilesystemEffectImportAdapter,
   initializeFilesystemEffectChannel, openFilesystemEffectDownload, openFilesystemEffectEntryExport,
-  prepareFilesystemEffectEntryDestination } from './filesystemEffectChannel';
+  openFilesystemEffectWorktreeCheckout, prepareFilesystemEffectEntryDestination } from './filesystemEffectChannel';
+import { readInlineFilesystemWriteLimit } from './writeFileForRpc';
 import { readTransferPayloadChunk, resolveTransferPayloadSizeBytes } from '@/machines/transfer/transferPayloadSource';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { FilesystemEffectConfiguration } from './filesystemEffectOperation';
@@ -42,6 +44,46 @@ async function openNativePipe(root: string, configuration: Partial<FilesystemEff
 }
 
 describe('native filesystem mounted byte corridor', () => {
+  it('reads the exact byte range and file size through the admitted native worktree', async () => {
+    await withTempDir('native-worktree-range-', async root => {
+      const checkout = join(root, 'checkout');
+      await mkdir(checkout);
+      await writeFile(join(checkout, 'image.png'), Buffer.from([8, 0, 0xff]));
+      const channel = await openNativePipe(root);
+      try {
+        const port = await openFilesystemEffectWorktreeCheckout(channel, checkout);
+        await expect(port?.readFileRange({ path: 'image.png', offset: 1, length: 4 }))
+          .resolves.toEqual({ bytes: Buffer.from([0, 0xff]), sizeBytes: 3 });
+        await expect(port?.readFileRange({ path: 'missing.png', offset: 0, length: 4 })).resolves.toBeUndefined();
+        await expect(port?.readFileRange({ path: '../outside.png', offset: 0, length: 4 }))
+          .rejects.toMatchObject({ code: 'access_denied' });
+      } finally { await channel.dispose(); }
+    });
+  });
+
+  it('uses the native worktree for reads and a staged guarded replacement above the inline threshold', async () => {
+    await withTempDir('native-worktree-', async root => {
+      const checkout = join(root, 'checkout');
+      await mkdir(checkout);
+      await writeFile(join(checkout, 'operand.html'), 'operand');
+      const channel = await openNativePipe(root);
+      try {
+        const port = await openFilesystemEffectWorktreeCheckout(channel, checkout);
+        expect(await port?.readFiles(['operand.html', 'missing.html'])).toEqual([Buffer.from('operand'), undefined]);
+        const bytes = Buffer.alloc(readInlineFilesystemWriteLimit() + 1, 0x80);
+        const expectedHash = createHash('sha256').update('operand').digest('hex');
+        await expect(port?.replaceFile({ path: 'design.json', expectedHash: null,
+          expectedOperandHashes: { 'operand.html': expectedHash }, bytes }))
+          .resolves.toEqual({ success: true, hash: createHash('sha256').update(bytes).digest('hex') });
+        await expect(readFile(join(checkout, 'design.json'))).resolves.toEqual(bytes);
+        await expect(port?.replaceFile({ path: 'another.json', expectedHash: null,
+          expectedOperandHashes: { 'operand.html': null }, bytes: Buffer.from('new') }))
+          .resolves.toMatchObject({ success: false, errorCode: 'expected_file_absent' });
+        await expect(readFile(join(checkout, 'another.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally { await channel.dispose(); }
+    });
+  });
+
   it.skipIf(process.platform === 'win32')('starts member roots and directory preflight beyond traverse-only parents without listing them', async () => {
     await withTempDir('member-browser-traverse-', async root => {
       const parent = join(root, 'members');

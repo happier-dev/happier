@@ -18,24 +18,8 @@ import type { RpcActionExecutor, RpcActionExecutorContext } from '../_actionDisp
 import type { ActionId } from '@happier-dev/protocol';
 import { FilesystemReadFileInputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
-import { currentWorkspaceSource, type WorkspaceReadHandle } from '@/workspaces/source/workspaceSource';
-
-async function readFileRange(
-  file: Pick<WorkspaceReadHandle, 'read'>,
-  offset: number,
-  length: number,
-  beforeRead: () => void | Promise<void>,
-): Promise<Buffer> {
-  const buffer = Buffer.alloc(length);
-  let bytesRead = 0;
-  while (bytesRead < buffer.length) {
-    await beforeRead();
-    const chunk = await file.read(buffer, bytesRead, buffer.length - bytesRead, offset + bytesRead);
-    if (chunk.bytesRead === 0) break;
-    bytesRead += chunk.bytesRead;
-  }
-  return buffer.subarray(0, bytesRead);
-}
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { readFileRange } from './readFileRange';
 
 // Darwin's <sys/fcntl.h> flag rejects symlinks in every component at open time.
 // Node does not expose it in fs.constants.

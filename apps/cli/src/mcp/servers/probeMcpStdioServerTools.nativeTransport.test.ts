@@ -14,10 +14,17 @@ fs.writeFileSync(process.argv[1], String(process.pid));
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   const request = JSON.parse(line);
   if (request.id === undefined) return;
-  const result = request.method === 'initialize'
-    ? { protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'admitted', version: '1' } }
-    : request.method === 'tools/list' ? { tools: [{ name: 'admitted_ready', inputSchema: { type: 'object' } }] } : undefined;
-  if (result) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
+  const version = '2026-07-28';
+  const meta = request.params?._meta;
+  const valid = meta?.['io.modelcontextprotocol/protocolVersion'] === version
+    && meta['io.modelcontextprotocol/clientInfo']?.name === 'happier-mcp-test'
+    && meta['io.modelcontextprotocol/clientCapabilities']?.extensions?.['io.modelcontextprotocol/ui'];
+  const result = !valid ? undefined : request.method === 'server/discover'
+    ? { resultType: 'complete', supportedVersions: [version], capabilities: { tools: {} },
+        _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'admitted', version: '1' } } }
+    : request.method === 'tools/list' ? { resultType: 'complete', tools: [{ name: 'admitted_ready', inputSchema: { type: 'object' } }] } : undefined;
+  const payload = result ? { result } : { error: { code: -32022, message: 'Use modern MCP', data: { supported: [version] } } };
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, ...payload }) + '\n');
 });
 `;
 
@@ -31,6 +38,8 @@ describe('MCP probe consumes the admitted native transport', () => {
       const result = await probeMcpStdioServerTools({ config: { command: 'must-not-execute-raw-config', args: [] },
         prepareTransport: async () => ({ transport: createSupervisedMcpStdioTransport(supervised), stderr: supervised.child.stderr }) });
       expect(result.tools.map(tool => tool.name)).toEqual(['admitted_ready']);
+      expect(result.protocolVersion).toBe('2026-07-28');
+      expect(result.serverInfo).toEqual({ name: 'admitted', version: '1' });
       const pid = Number(await readFile(marker, 'utf8'));
       expect(() => process.kill(pid, 0)).toThrow();
       expect((await supervised.waitForSettlement()).remainder).toBeUndefined();

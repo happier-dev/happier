@@ -5,7 +5,7 @@ import { z } from 'zod/v4';
 
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { designActionJsonSchema } from './designActions.js';
+import { designActionJsonSchema, designArtifactRef, openDesignWorkContent } from './designActions.js';
 import {
     decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
     DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema,
@@ -41,7 +41,10 @@ const saveInput = z.strictObject({
     ...repoWorkInput, before: DesignWorkV1Schema, title: z.string().optional(), repoSaveBasis: DesignRepoSaveBasisSchema,
     confirmUnsupportedMarkup: z.boolean().optional(),
 });
-const copyInput = z.strictObject({ ...repoWorkInput, title: z.string() });
+const copyInput = z.union([
+    z.strictObject({ ref: DesignRepoRefSchema, source: designArtifactRef, title: z.string().optional() }),
+    z.strictObject({ ...repoWorkInput, title: z.string() }),
+]);
 
 function decodeMedia(input: z.infer<typeof DesignRepoActionMediaSchema>) {
     const { assets, fontFaces } = decodeDesignRepoActionMedia(input);
@@ -69,9 +72,17 @@ export const designRepoActions = {
             return saveDesignRepoWork(checkout, { ...input, ...(media ? { media: decodeMedia(media) } : {}) });
         }),
     [DESIGN_ACTION_IDS.repoCreate]: daemonAction('Create Design in checkout', 'write', copyInput, DesignRepoSaveResultSchema,
-        async ({ media, ...input }, context) => {
+        async (input, context) => {
             const checkout = await admitDesignRepoCheckout(context, input.ref, 'write');
-            return copyDesignWorkToRepo(checkout, { ...input, ...(media ? { media: decodeMedia(media) } : {}) });
+            if ('source' in input) {
+                const { artifact, work, media } = await openDesignWorkContent(context, input.source.artifactId, undefined, input.source.serverId);
+                const title = input.title ?? (typeof artifact.header.title === 'string' ? artifact.header.title : 'Design Work');
+                const { designSystem, ...portableWork } = work;
+                return copyDesignWorkToRepo(checkout, { ref: input.ref, title, work: portableWork,
+                    ...(media ? { media: { assets: [...media.assets.values()], fontFaces: media.fontFaces } } : {}) });
+            }
+            const { media, ...work } = input;
+            return copyDesignWorkToRepo(checkout, { ...work, ...(media ? { media: decodeMedia(media) } : {}) });
         }),
     [DESIGN_ACTION_IDS.repoList]: daemonAction('List Designs in checkout', 'read', DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema,
         async (address, context) => ({ works: await listDesignRepoWorks(await admitDesignRepoCheckout(context, address, 'read'), address) })),

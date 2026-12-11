@@ -1,4 +1,5 @@
 import { AppShellActionInputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
+import { buildBrowserCaptureComposerAttachment } from '@happier-dev/protocol/browser/context/composerAttachment';
 import { SIDE_CHAT_ACTION_IDS, type SideChatActionId } from '@happier-dev/protocol/actions/sideChatActionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { randomUUID } from '@/platform/randomUUID';
@@ -7,6 +8,8 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { storage } from '@/sync/domains/state/storage';
+import { seedNewSessionDraftV1 } from '@/components/sessions/new/newSessionDraftSeed';
+import { t } from '@/text';
 
 import {
     readMountedComposerPresentationSnapshot,
@@ -101,6 +104,9 @@ export async function presentSideChatSessionComposer(input: Readonly<{
 export function invokeSideChatAction(actionId: SideChatActionId, input: unknown, context: ActionExecutorContext) {
     context.signal?.throwIfAborted();
     const owner = mounted;
+    if (!owner && actionId === SIDE_CHAT_ACTION_IDS.open) {
+        return { status: 'unavailable' as const, reason: 'side_chat_unmounted' };
+    }
     const accountId = context.runtimeAccountId ?? context.expectedAccountId;
     if (!owner || !context.serverId || accountId !== owner.lifetime.scope.accountId
         || !areServerProfileIdentifiersEquivalent(context.serverId, owner.lifetime.scope.serverId)
@@ -118,12 +124,17 @@ export function invokeSideChatAction(actionId: SideChatActionId, input: unknown,
         const parsed = AppShellActionInputSchemas[SIDE_CHAT_ACTION_IDS.open].parse(input);
         if ('fresh' in parsed) {
             if (!owner.openDraft) return { status: 'unavailable' as const, reason: 'side_chat_draft_unavailable' };
-            return owner.openDraft({
-                draftId: randomUUID(),
-                ...(parsed.prompt !== undefined ? { prompt: parsed.prompt } : {}),
-            })
-                ? { status: 'applied' as const }
-                : { status: 'unavailable' as const, reason: 'side_chat_scope_retired' };
+            const draftId = randomUUID();
+            const browserAttachment = 'browserContext' in parsed
+                ? buildBrowserCaptureComposerAttachment(parsed.browserContext, randomUUID(), t('browserSurface.title')) : undefined;
+            if (!owner.openDraft({ draftId, ...('prompt' in parsed && parsed.prompt ? { prompt: parsed.prompt } : {}) })) {
+                return { status: 'unavailable' as const, reason: 'side_chat_scope_retired' };
+            }
+            if (browserAttachment) {
+                seedNewSessionDraftV1({ seed: {}, scope: owner.lifetime.scope, createDraftId: () => draftId,
+                    hostAttachments: [browserAttachment] });
+            }
+            return { status: 'applied' as const };
         }
         if (!areServerProfileIdentifiersEquivalent(parsed.target.serverId, owner.lifetime.scope.serverId)) {
             return { status: 'unavailable' as const };

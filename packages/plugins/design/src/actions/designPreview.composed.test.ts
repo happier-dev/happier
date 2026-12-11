@@ -155,7 +155,7 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
         async put(value: { id: string; workArtifactId: string }) { associations.set(value.id, value); return { revision: 1 }; },
     }) } } as unknown as import('@happier-dev/plugin-sdk/storage').StorageService;
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { actions, storage } });
-    return { kit, created, associations, snapshot,
+    return { kit, actions, created, associations, snapshot,
         counts: () => ({ artifactListCalls, collectionGetCalls, collectionQueryCalls }),
         resetCounts() { artifactListCalls = 0; collectionGetCalls = 0; collectionQueryCalls = 0; },
         goOffline() { offline = true; }, allowRepoSave() {
@@ -331,54 +331,56 @@ it('round-trips an independent Account Work with its media and saves an agent ed
     try {
         const checkout = await openLocalWorktreeCheckout({ rootPath: root, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
         if (!checkout) throw new Error('Temporary checkout unavailable');
-        const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
-            worktreeEnvironment: {
-                readDotenv: async () => undefined, listDotenv: async () => undefined,
-                async admitCheckout({ workspaceId, machineId }) {
-                    if (workspaceId === repoRef.workspaceId && machineId === repoRef.machineId) return checkout;
-                    throw new Error('Copy request targeted another checkout');
-                },
-            },
-        } });
+        let daemon: Awaited<ReturnType<typeof createPluginTestkit>> | undefined;
+        const { kit, actions, created, snapshot } = await setup({ packaged: true, repo: true,
+            repoTransport: (id, value) => daemon!.invokeAction(id, value, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } }),
+        });
         try {
-            const { kit, created, snapshot } = await setup({ packaged: true, repo: true,
-                repoTransport: (id, value) => daemon.invokeAction(id, value, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } }),
-            });
-            try {
-                const context = { accountScope, surface: 'cli' } as const;
-                await expect(kit.invokeAction(DESIGN_ACTION_IDS.copyToRepo, { ref, target: repoRef }, context))
-                    .resolves.toMatchObject({ ref: repoRef, repoSaveBasis: { manifestHash: expect.any(String) } });
-                await expect(kit.invokeAction(DESIGN_ACTION_IDS.copyToRepo, { ref, target: repoRef }, context))
-                    .rejects.toMatchObject({ code: 'version_mismatch' });
-                const result = await kit.invokeAction(DESIGN_ACTION_IDS.copyToAccount, { ref: repoRef }, context);
-                const [[artifactId, artifact]] = [...created.entries()];
-                expect(result).toMatchObject({ ref: { artifactId, serverId: accountScope.serverId } });
-                expect(artifact.header).toEqual({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: sourceHeader.title });
-                const content = decodeDesignPackageV1(artifact.body as Uint8Array);
-                const original = DesignWorkV1Schema.parse(JSON.parse(snapshot));
-                const restored = DesignWorkV1Schema.parse(JSON.parse(content.snapshot));
-                expect(restored).toMatchObject({ roots: original.roots, nodes: original.nodes,
-                    frames: { frame: { layerTree: original.frames.frame!.layerTree, styles: original.frames.frame!.styles } } });
-                expect(restored.designSystem).toBeUndefined();
-                expect(content.assets.get(image.assetId)?.bytes).toEqual(image.bytes);
-                expect(content.fontFaces).toEqual(fontFaces);
+            daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+                actions,
+                worktreeEnvironment: {
+                    readDotenv: async () => undefined, listDotenv: async () => undefined,
+                    async admitCheckout({ workspaceId, machineId }) {
+                        if (workspaceId === repoRef.workspaceId && machineId === repoRef.machineId) return checkout;
+                        throw new Error('Copy request targeted another checkout');
+                    },
+                },
+            } });
+            const context = { accountScope, surface: 'cli' } as const;
+            await expect(kit.invokeAction(DESIGN_ACTION_IDS.copyToRepo, { ref, target: repoRef }, context))
+                .resolves.toMatchObject({ ref: repoRef, repoSaveBasis: { manifestHash: expect.any(String) } });
+            await expect(kit.invokeAction(DESIGN_ACTION_IDS.copyToRepo, { ref, target: repoRef }, context))
+                .rejects.toMatchObject({ code: 'version_mismatch' });
+            const result = await kit.invokeAction(DESIGN_ACTION_IDS.copyToAccount, { ref: repoRef }, context);
+            const [[artifactId, artifact]] = [...created.entries()];
+            expect(result).toMatchObject({ ref: { artifactId, serverId: accountScope.serverId } });
+            expect(artifact.header).toEqual({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: sourceHeader.title });
+            const content = decodeDesignPackageV1(artifact.body as Uint8Array);
+            const original = DesignWorkV1Schema.parse(JSON.parse(snapshot));
+            const restored = DesignWorkV1Schema.parse(JSON.parse(content.snapshot));
+            expect(restored).toMatchObject({ roots: original.roots, nodes: original.nodes,
+                frames: { frame: { layerTree: original.frames.frame!.layerTree, styles: original.frames.frame!.styles } } });
+            expect(restored.designSystem).toBeUndefined();
+            expect(content.assets.get(image.assetId)?.bytes).toEqual(image.bytes);
+            expect(content.fontFaces).toEqual(fontFaces);
 
-                const agent = { accountScope, surface: 'agent', agentCaller: true } as const;
-                const read = async () => DesignRepoWorkReadResultSchema.parse(await kit.invokeAction(
-                    DESIGN_ACTION_IDS.read, { ref: repoRef }, agent));
-                const opened = await read();
-                const width = '320px';
-                const saved = await kit.invokeAction(DESIGN_ACTION_IDS.edit, {
-                    ref: repoRef, mutationId: 'agent-width', frameId: 'frame',
-                    expectedFrameRevision: opened.work.frames.frame!.frameRevision, repoSaveBasis: opened.repoSaveBasis,
-                    operations: [{ op: 'set_frame_styles', styles: { width } }],
-                }, agent);
-                const reopened = await read();
-                expect(saved).toMatchObject({ repoSaveBasis: reopened.repoSaveBasis, frameRevision: reopened.work.frames.frame!.frameRevision });
-                expect(reopened.repoSaveBasis.manifestHash).toBe(opened.repoSaveBasis.manifestHash);
-                expect(reopened.work.frames.frame!.styles.width).toBe(width);
-            } finally { await kit.dispose(); }
-        } finally { await daemon.dispose(); }
+            const agent = { accountScope, surface: 'agent', agentCaller: true } as const;
+            const read = async () => DesignRepoWorkReadResultSchema.parse(await kit.invokeAction(
+                DESIGN_ACTION_IDS.read, { ref: repoRef }, agent));
+            const opened = await read();
+            const width = '320px';
+            const saved = await kit.invokeAction(DESIGN_ACTION_IDS.edit, {
+                ref: repoRef, mutationId: 'agent-width', frameId: 'frame',
+                expectedFrameRevision: opened.work.frames.frame!.frameRevision, repoSaveBasis: opened.repoSaveBasis,
+                operations: [{ op: 'set_frame_styles', styles: { width } }],
+            }, agent);
+            const reopened = await read();
+            expect(saved).toMatchObject({ repoSaveBasis: reopened.repoSaveBasis, frameRevision: reopened.work.frames.frame!.frameRevision });
+            expect(reopened.repoSaveBasis.manifestHash).toBe(opened.repoSaveBasis.manifestHash);
+            expect(reopened.work.frames.frame!.styles.width).toBe(width);
+        } finally {
+            try { await daemon?.dispose(); } finally { await kit.dispose(); }
+        }
     } finally { await rm(root, { force: true, recursive: true }); }
 });
 

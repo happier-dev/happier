@@ -919,6 +919,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/browser/capabilities/index': () => require('@happier-dev/protocol/browser/capabilities/index'),
     '@happier-dev/protocol/browser/capabilities/v1': () => require('@happier-dev/protocol/browser/capabilities/v1'),
     '@happier-dev/protocol/browser/context/annotationStructuredBlock': () => require('@happier-dev/protocol/browser/context/annotationStructuredBlock'),
+    '@happier-dev/protocol/browser/context/composerAttachment': () => require('@happier-dev/protocol/browser/context/composerAttachment'),
     '@happier-dev/protocol/browser/context/index': () => require('@happier-dev/protocol/browser/context/index'),
     '@happier-dev/protocol/browser/context/kinds': () => require('@happier-dev/protocol/browser/context/kinds'),
     '@happier-dev/protocol/browser/context/privacy': () => require('@happier-dev/protocol/browser/context/privacy'),

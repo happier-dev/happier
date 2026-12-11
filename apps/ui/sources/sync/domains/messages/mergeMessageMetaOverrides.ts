@@ -1,8 +1,10 @@
+function asRecord(value: unknown): Record<string, unknown> | null {
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+        ? value as Record<string, unknown> : null;
+}
+
 function readStructuredEnvelope(meta: Record<string, unknown> | null | undefined): Record<string, unknown> {
-    const envelope = meta?.happierStructuredInputV1;
-    return envelope && typeof envelope === 'object' && !Array.isArray(envelope)
-        ? envelope as Record<string, unknown>
-        : {};
+    return asRecord(meta?.happierStructuredInputV1) ?? {};
 }
 
 function mergeArrays(left: unknown, right: unknown): unknown[] | undefined {
@@ -32,6 +34,12 @@ export function mergeMessageMetaOverrides(
     const sessionAttachments = mergeArrays(leftEnvelope.sessionAttachments, rightEnvelope.sessionAttachments);
     const sessionDiscussionSelectionSourceV1 = rightEnvelope.sessionDiscussionSelectionSourceV1
         ?? leftEnvelope.sessionDiscussionSelectionSourceV1;
+    const leftBrowserContext = asRecord(leftEnvelope.browserContext);
+    const rightBrowserContext = asRecord(rightEnvelope.browserContext);
+    const browserContext = leftBrowserContext && rightBrowserContext ? {
+        contexts: mergeArrays(leftBrowserContext.contexts, rightBrowserContext.contexts),
+        attachments: mergeArrays(leftBrowserContext.attachments, rightBrowserContext.attachments),
+    } : undefined;
     const imageInputs = mergeArrays(
         [...(Array.isArray(leftEnvelope.imageInputs) ? leftEnvelope.imageInputs : []), ...(Array.isArray(leftEnvelope.attachments) ? leftEnvelope.attachments : [])],
         [...(Array.isArray(rightEnvelope.imageInputs) ? rightEnvelope.imageInputs : []), ...(Array.isArray(rightEnvelope.attachments) ? rightEnvelope.attachments : [])],
@@ -48,6 +56,7 @@ export function mergeMessageMetaOverrides(
             ...(imageInputs ? { imageInputs } : {}),
             ...(composerAttachments ? { composerAttachments } : {}),
             ...(sessionAttachments ? { sessionAttachments } : {}),
+            ...(browserContext ? { browserContext } : {}),
             ...(sessionDiscussionSelectionSourceV1 ? { sessionDiscussionSelectionSourceV1 } : {}),
         };
         delete envelope.attachments;

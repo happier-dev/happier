@@ -36,13 +36,15 @@ export async function callResolvedCustomHappierTool(params: Readonly<{
 
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
   params.signal?.throwIfAborted();
-  const client = new Client({ name: 'happier-tools-call', version: '1.0.0' }, { capabilities: {} });
+  const clientInfo = { name: 'happier-tools-call', version: '1.0.0' };
+  const capabilities = {};
+  const client = new Client(clientInfo, { capabilities });
   let transport: Transport | undefined;
 
   try {
     if (!await params.operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
     transport = await createCustomMcpClientTransport(config, params.processEnv ?? sessionProcessEnvironment(),
-      { signal: params.signal, prepareTransport: params.prepareTransport });
+      { clientInfo, capabilities, signal: params.signal, prepareTransport: params.prepareTransport });
     await client.connect(transport, params.signal ? { signal: params.signal } : undefined);
     if (!await params.operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
     const result = await callMcpToolWithResolvedTimeout({
