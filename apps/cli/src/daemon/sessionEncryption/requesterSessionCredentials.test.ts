@@ -86,7 +86,7 @@ import { createWorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSy
 import { WorkspaceSyncController } from '@/workspaces/sync/workspaceSyncController';
 import { createWorkspaceSyncMutagenAdapter } from '@/workspaces/sync/workspaceSyncMutagenAdapter';
 import { createWorkspaceRootOwnershipManager } from '@/workspaces/sync/workspaceSyncRootOwnership';
-import { replacePrivateBearerFile, writePrivateOwnerFile } from '../privateBearerFile';
+import { readPrivateOwnerFile, replacePrivateBearerFile, writePrivateOwnerFile } from '../privateBearerFile';
 import { deriveSettingsSecretsKeyForCredentials, deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
 import { encryptSecretStringV1, decryptSecretStringWithKeysV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -2856,6 +2856,27 @@ describe('requester Session lifecycle custody', () => {
     await replacePrivateBearerFile({ path: malformedPath, contents: JSON.stringify({ v: 1, sessionId: 'malformed',
       attribution: { ...attribution, serverId: 'another-home' }, credentials: encodeStoredCredentials(credentials) }) });
     expect(await listRequesterSessionCredentialBindings(input)).toEqual({ status: 'unavailable', reason: 'requester_session_custody_unavailable' });
+  });
+
+  it('retires custody containing a predecessor Account content root and lists the other Sessions', async () => {
+    await home();
+    const binding = { happyHomeDir: directory!, sessionId: 'live', attribution };
+    await createRequesterSessionCredentialCustody({ ...binding, credentials });
+    const sessionId = 'retired';
+    const path = requesterSessionCredentialPath({ ...binding, sessionId });
+    await writePrivateOwnerFile({ path, contents: JSON.stringify({ v: 1, sessionId, attribution, credentials: {
+      token: credentials.token,
+      encryption: {
+        publicKey: Buffer.alloc(32, 5).toString('base64'),
+        machineKey: Buffer.alloc(32, 6).toString('base64'),
+        contentRoot: Buffer.alloc(32, 7).toString('base64'),
+      },
+    } }) });
+
+    expect(await listRequesterSessionCredentialBindings({ happyHomeDir: directory!, ...attribution })).toEqual({
+      status: 'ready', bindings: [{ sessionId: 'live', attribution }],
+    });
+    await expect(readPrivateOwnerFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('recovers a Bot with exact protected requester custody and removes access after final revoke', async () => {

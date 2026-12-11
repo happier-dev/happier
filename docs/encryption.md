@@ -148,6 +148,8 @@ contain that secret on disk. The host rejects those records when it opens them.
 Discovery skips those records and continues to find usable custody on the Machine.
 After the Machine owner removes a stale record, the requester can supply fresh
 credentials on the next Session or Action.
+The custody store removes the separate development-era records with a content
+root inside the predecessor key pair when it encounters them on a normal read.
 
 MI-1 uses the shared `happier-agent` UID for members and the owner's isolated
 Agent. Direct-delivered keys, selected Provider credentials and readable Session

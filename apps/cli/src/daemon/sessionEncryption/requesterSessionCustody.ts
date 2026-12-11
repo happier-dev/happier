@@ -11,7 +11,8 @@ import { configuration } from '@/configuration';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { bindRequesterSessionCredentialScope, decodeStoredCredentials, type StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readPrivateOwnerFile } from '../privateBearerFile';
+import { logger } from '@/utils/logger';
+import { readPrivateOwnerFile, removePrivateBearerFile } from '../privateBearerFile';
 
 // File custody is also read by the runner's first metadata write. Keep this
 // codec and opener independent of daemon admission and provider services.
@@ -69,8 +70,6 @@ export const CustodySchema = z.strictObject({
     : value.executionIdentity === undefined && value.endpointRole === undefined)),
 );
 
-export const CustodyStoredReadSchema = createStoredReadSchema(CustodySchema);
-
 /** v1 readers must refuse this epoch rather than discard its native locator. */
 export const WorkspaceSyncManagedTargetCustodySchema = z.strictObject({
   v: z.literal(2),
@@ -88,9 +87,14 @@ export const WorkspaceSyncManagedTargetCustodySchema = z.strictObject({
     || isDeepStrictEqual(value.sourceExecutionIdentity.requester, value.attribution)),
 );
 
-export const RequesterCredentialCustodyStoredReadSchema = createStoredReadSchema(z.union([
+const RequesterCredentialCustodyStoredReadSchema = createStoredReadSchema(z.union([
   CustodySchema, WorkspaceSyncManagedTargetCustodySchema,
 ]));
+
+const StoredCredentialRetirementFieldsSchema = z.looseObject({
+  v: z.union([z.literal(1), z.literal(2)]),
+  credentials: z.looseObject({ secret: z.optional(z.unknown()), encryption: z.optional(z.unknown()) }),
+});
 
 export type RequesterSessionCredentialBinding = Readonly<{
   happyHomeDir: string;
@@ -136,13 +140,34 @@ export function requesterSessionCredentialPath(binding: Pick<RequesterCredential
     `${requesterSessionCredentialFilePrefix(binding)}${encodeURIComponent(binding.sessionId)}${REQUESTER_SESSION_CREDENTIAL_FILE_SUFFIX}`);
 }
 
+/** Retire the obsolete development record before the tolerant reader can discard its root. */
+export async function readRequesterCredentialCustodyRecord(path: string, happyHomeDir: string,
+  options?: Readonly<{ skipRetiredRecoverySecret?: boolean }>) {
+  const contents = await readPrivateOwnerFile(path);
+  const record: unknown = JSON.parse(contents);
+  const credentialFields = StoredCredentialRetirementFieldsSchema.safeParse(record);
+  if (options?.skipRetiredRecoverySecret && typeof credentialFields.data?.credentials.secret === 'string') return null;
+  const encryption = credentialFields.data?.credentials.encryption;
+  const value = RequesterCredentialCustodyStoredReadSchema.parse(record);
+  if (encryption && typeof encryption === 'object' && 'contentRoot' in encryption) {
+    if (path !== requesterSessionCredentialPath({ ...value, happyHomeDir })) {
+      throw new Error('requester_session_custody_binding_mismatch');
+    }
+    if (await readPrivateOwnerFile(path) !== contents) throw new Error('requester_session_custody_record_changed');
+    await removePrivateBearerFile(path);
+    logger.warn('[REQUESTER CUSTODY] Retired a predecessor Account content root record');
+    return null;
+  }
+  return value;
+}
+
 /** Only a private path travels to the child; failure never selects a global credential. */
 export async function readRequesterSessionCredentialsForChild(path: string): Promise<StoredCredentials | null> {
   try {
     const environment = sessionProcessEnvironment();
     if (!path || !environment[REQUESTER_SESSION_ID_ENV]) return null;
-    const value = CustodyStoredReadSchema.parse(JSON.parse(await readPrivateOwnerFile(path)) as unknown);
-    if (value.scope || value.sessionId !== environment[REQUESTER_SESSION_ID_ENV]
+    const value = await readRequesterCredentialCustodyRecord(path, configuration.happyHomeDir);
+    if (!value || value.v !== 1 || value.scope || value.sessionId !== environment[REQUESTER_SESSION_ID_ENV]
       || value.attribution.serverId !== configuration.activeServerId) return null;
     const credentials = decodeStoredCredentials(value.credentials);
     return credentials ? bindRequesterSessionCredentialScope(credentials, { serverId: value.attribution.serverId,

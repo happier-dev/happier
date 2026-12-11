@@ -1,4 +1,4 @@
-import { CustodySchema, WorkspaceSyncManagedTargetCustodySchema, RequesterCredentialCustodyStoredReadSchema,
+import { CustodySchema, WorkspaceSyncManagedTargetCustodySchema, readRequesterCredentialCustodyRecord,
   type RequesterSessionCredentialBinding, type RequesterCredentialCustodyBinding, type ManagedWorkspaceSyncCredentialCustodyBinding,
   requesterSessionCredentialPath, requesterSessionCredentialDirectory, isPublishedRequesterSessionCredentialFileName,
   type WorkspaceSyncSourceStandingAdmission } from './requesterSessionCustody';
@@ -1075,13 +1075,14 @@ export async function isAdmittedRequesterSessionBootstrapCurrent(context: Pick<R
   catch { return false; }
 }
 
-async function readBoundCustody(path: string, expected: Pick<RequesterCredentialCustodyBinding, 'sessionId' | 'attribution' | 'scope' | 'endpointRole'>
+async function readBoundCustody(path: string, expected: Pick<RequesterCredentialCustodyBinding, 'happyHomeDir' | 'sessionId' | 'attribution' | 'scope' | 'endpointRole'>
   & Readonly<{ workspace?: ManagedWorkspaceRefV2 }>, reportRefusal?: (reason: RequesterSessionCustodyRefusalCode) => void) {
-  const value = RequesterCredentialCustodyStoredReadSchema.parse(JSON.parse(await readPrivateOwnerFile(path)) as unknown);
+  const value = await readRequesterCredentialCustodyRecord(path, expected.happyHomeDir);
   const refuse = (reason: RequesterSessionCustodyRefusalCode): null => {
     reportRefusal?.(reason);
     return null;
   };
+  if (!value) return refuse('requester_session_custody_record_read_failed');
   if (value.scope !== expected.scope || value.endpointRole !== expected.endpointRole) {
     return refuse('requester_session_custody_scope_mismatch');
   }
@@ -1135,14 +1136,6 @@ export type RequesterSessionCredentialBindingsResult =
   | Readonly<{ status: 'ready'; bindings: readonly RequesterSessionCredentialReference[] }>
   | Readonly<{ status: 'unavailable'; reason: 'requester_session_custody_unavailable' }>;
 
-function hasRetiredRequesterRecoverySecret(record: unknown): boolean {
-  if (record === null || typeof record !== 'object' || !('v' in record) || (record.v !== 1 && record.v !== 2)
-    || !('credentials' in record)) return false;
-  const credentials = record.credentials;
-  return credentials !== null && typeof credentials === 'object'
-    && 'secret' in credentials && typeof credentials.secret === 'string';
-}
-
 /** Discovers existing private custody references only; current Home admission still gates every recovery. */
 export async function listRequesterSessionCredentialBindings(input: Readonly<{
   happyHomeDir: string;
@@ -1168,18 +1161,17 @@ export async function listRequesterSessionCredentialBindings(input: Readonly<{
     for (const name of names) {
       if (!isPublishedRequesterSessionCredentialFileName(name, input)) continue;
       const path = join(directory, name);
-      let contents: string;
-      try { contents = await readPrivateOwnerFile(path); }
+      let value: Awaited<ReturnType<typeof readRequesterCredentialCustodyRecord>>;
+      try { value = await readRequesterCredentialCustodyRecord(path, input.happyHomeDir, {
+        skipRetiredRecoverySecret: input.sessionId === undefined,
+      }); }
       catch (error) {
         if (input.sessionId !== undefined && error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
           return { status: 'ready', bindings: [] };
         }
         throw error;
       }
-      const record: unknown = JSON.parse(contents);
-      // Retired credentials are unusable; their presence must not hide other bindings.
-      if (input.sessionId === undefined && hasRetiredRequesterRecoverySecret(record)) continue;
-      const value = RequesterCredentialCustodyStoredReadSchema.parse(record);
+      if (!value) continue;
       if (value.attribution.serverId !== input.serverId
         || path !== requesterSessionCredentialPath({ happyHomeDir: input.happyHomeDir,
           sessionId: value.sessionId, attribution: value.attribution, scope: value.scope, endpointRole: value.endpointRole }) || value.scope !== input.scope
@@ -1415,9 +1407,11 @@ export async function retireRequesterSessionCredentialCustody(input: RequesterCr
   try {
     // An observed deletion names the exact Home and Session. Its stored birth
     // supplies attribution even if the original installation is no longer live.
-    const binding = 'attribution' in input ? input : { happyHomeDir: input.happyHomeDir, sessionId: input.sessionId,
-      attribution: { ...RequesterCredentialCustodyStoredReadSchema.parse(JSON.parse(await readPrivateOwnerFile(path)) as unknown).attribution,
-        serverId: input.serverId } };
+    const observed = 'attribution' in input ? undefined : await readRequesterCredentialCustodyRecord(path, input.happyHomeDir);
+    if (observed === null) return true;
+    const binding = 'attribution' in input ? input : observed && { happyHomeDir: input.happyHomeDir, sessionId: input.sessionId,
+      attribution: { ...observed.attribution, serverId: input.serverId } };
+    if (!binding) return false;
     const stored = await readBoundCustody(path, binding);
     if (!stored) return false;
     // Credential retirement never waits on a directory removal; a leftover home is removable by hand.

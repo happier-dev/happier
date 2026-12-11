@@ -20,9 +20,9 @@ import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automation
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { SessionInitialTriggerAdmissionV1 } from '@happier-dev/protocol/sessions/creation/sessionInitialTriggerAdmissionV1';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
-import { readPrivateOwnerFile, replacePrivateBearerFile } from '../privateBearerFile';
+import { replacePrivateBearerFile } from '../privateBearerFile';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
-import { CustodyStoredReadSchema } from '../sessionEncryption/requesterSessionCustody';
+import { readRequesterCredentialCustodyRecord } from '../sessionEncryption/requesterSessionCustody';
 import { createRequesterSessionCredentialCustody, listRequesterSessionCredentialBindings, prepareRequesterSessionBootstrap, requesterSessionCredentialPath, resolveRequesterSessionCredentials, retireRequesterSessionCredentialCustody, type AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 
 type ScopeBinding = Readonly<{ happyHomeDir: string; serverId: string; machineId: string; installationId: string; scopeId: string;
@@ -197,8 +197,8 @@ async function readBinding(input: ScopeBinding, automationId?: string) {
   const path = requesterSessionCredentialPath({ happyHomeDir: input.happyHomeDir, sessionId: input.scopeId,
     attribution: { serverId: input.serverId }, scope: 'workflow_trigger' });
   try {
-    const stored = CustodyStoredReadSchema.parse(JSON.parse(await readPrivateOwnerFile(path)) as unknown);
-    if (stored.attribution.serverId !== input.serverId || stored.attribution.machineId !== input.machineId
+    const stored = await readRequesterCredentialCustodyRecord(path, input.happyHomeDir);
+    if (!stored || stored.v !== 1 || stored.attribution.serverId !== input.serverId || stored.attribution.machineId !== input.machineId
       || stored.attribution.installationId !== input.installationId
       || input.accountId !== undefined && stored.attribution.accountId !== input.accountId
       || input.homeServerIdentityId !== undefined && stored.homeServerIdentityId !== input.homeServerIdentityId) return null;
