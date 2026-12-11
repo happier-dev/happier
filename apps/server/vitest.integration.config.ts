@@ -10,6 +10,7 @@ import { createTestHomeEnvironment } from '../../scripts/testing/testHomeEnviron
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const homeIrohRealIntegrationTest = 'sources/app/iroh/homeIrohEndpoint.composed.real.integration.test.ts';
+const dbProvider = (process.env.HAPPIER_DB_PROVIDER ?? process.env.HAPPY_DB_PROVIDER ?? 'sqlite').toLowerCase();
 
 export default defineConfig({
   server: { fs: { allow: [resolve(__dirname, '../..')] } },
@@ -28,6 +29,8 @@ export default defineConfig({
       'scripts/**/*.integration.spec.ts',
       'scripts/**/*.integration.test.ts',
       'scripts/**/*.real.integration.test.ts',
+      // Share the Economics contract with the PostgreSQL and MySQL database lane.
+      ...(dbProvider === 'sqlite' ? ['sources/app/economics/operatorEconomics.dbcontract.spec.ts'] : []),
     ],
     exclude: [
       'sources/app/reviews/comments/scopeAttribution.sqlite.composed.integration.spec.ts',
