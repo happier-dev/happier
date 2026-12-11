@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
-import type { RetentionPolicy } from "@/app/retention/config/retentionPolicyTypes";
+import { readRetentionPolicyFromEnv } from "@/app/retention/config/readRetentionPolicyFromEnv";
+import { runRetentionSweep } from "@/app/retention/runtime/runRetentionSweep";
 import { db, initDbMysql, initDbPostgres } from "@/storage/db";
-import { createRepeatKeyRetentionRule } from "./repeatKeyRetentionRule";
 
 function resolveContractProvider(): "postgres" | "mysql" {
     const raw = (process.env.HAPPIER_DB_PROVIDER ?? process.env.HAPPY_DB_PROVIDER ?? "postgres")
@@ -14,37 +14,6 @@ function resolveContractProvider(): "postgres" | "mysql" {
     if (raw === "postgres" || raw === "postgresql") return "postgres";
     if (raw === "mysql") return "mysql";
     throw new Error(`Unsupported contract provider: ${raw}`);
-}
-
-function disabledPolicy(): RetentionPolicy {
-    const keepForever = { mode: "keep_forever" as const };
-    return {
-        enabled: false,
-        intervalMs: 60_000,
-        batchSize: 100,
-        dryRun: false,
-        maxDeletesPerRulePerRun: 100,
-        domains: {
-            sessions: keepForever,
-            sessionSidechainMessages: keepForever,
-            toolOutputs: keepForever,
-            accountChanges: keepForever,
-            usageEvents: keepForever,
-            providerAccountUsageHistory: { mode: 'keep_forever' },
-            voiceSessionLeases: keepForever,
-            userFeedItems: keepForever,
-            publicShareAccessLogs: keepForever,
-            terminalAuthRequests: keepForever,
-            accountAuthRequests: keepForever,
-            authPairingSessions: keepForever,
-            repeatKeys: keepForever,
-            globalLocks: keepForever,
-            automationRuns: keepForever,
-            automationRunEvents: keepForever,
-            homeAdministrationEvents: keepForever,
-            reviews: keepForever,
-        },
-    };
 }
 
 describe("RepeatKey intrinsic-expiry provider contract", () => {
@@ -89,17 +58,13 @@ describe("RepeatKey intrinsic-expiry provider contract", () => {
                 { key: `${prefix}-live`, value: "live", expiresAt: new Date(now.getTime() + 60_000) },
             ],
         });
-        const run = async () => await createRepeatKeyRetentionRule().run({
-            policy: disabledPolicy(),
-            batchSize: 100,
-            dryRun: false,
-            maxDeletesPerRulePerRun: 100,
-            now,
-        });
+        const env = {};
+        const policy = readRetentionPolicyFromEnv(env);
+        const run = () => runRetentionSweep({ policy, env, now, scheduled: true });
 
         const results = await Promise.all([run(), run()]);
 
-        expect(results.reduce((sum, result) => sum + result.deleted, 0)).toBe(11);
+        expect(results.reduce((sum, result) => sum + (result.details.repeatKeys?.expiredRowsDeleted ?? 0), 0)).toBe(11);
         expect(await db.repeatKey.findMany({
             where: { key: { startsWith: prefix } },
             select: { key: true },

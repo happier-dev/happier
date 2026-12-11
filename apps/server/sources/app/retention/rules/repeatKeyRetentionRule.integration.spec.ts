@@ -1,6 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import type { RetentionPolicy } from "@/app/retention/config/retentionPolicyTypes";
+import { readRetentionPolicyFromEnv } from "@/app/retention/config/readRetentionPolicyFromEnv";
+import { runRetentionSweep } from "@/app/retention/runtime/runRetentionSweep";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createRepeatKeyRetentionRule } from "./repeatKeyRetentionRule";
@@ -79,32 +81,48 @@ describe("repeatKeyRetentionRule", () => {
 
     afterEach(async () => {
         await db.repeatKey.deleteMany();
+        await db.authPairingSession.deleteMany();
+        await db.globalLock.deleteMany();
     });
 
     afterAll(async () => {
         await harness?.close();
     });
 
-    it("reclaims intrinsically expired rows when global operator retention is disabled", async () => {
+    it("reclaims expired authorizations in bounded scheduled sweeps with default retention settings", async () => {
         await createRows("disabled");
-
-        const result = await runRule({
-            policy: createPolicy({
-                enabled: false,
-                repeatKeys: { mode: "keep_forever" },
-            }),
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        await db.authPairingSession.createMany({
+            data: [
+                { id: "pairing-expired", accountId: account.id, secretHash: "fixture", expiresAt: expired },
+                { id: "pairing-live", accountId: account.id, secretHash: "fixture", expiresAt: live },
+            ],
         });
-
-        expect(result).toMatchObject({
-            id: "repeatKeys",
-            deleted: 2,
-            candidatesExamined: 2,
-            hasMore: false,
+        await db.globalLock.create({
+            data: { key: "keep-forever", value: "fixture", expiresAt: new Date("2025-01-01T00:00:00.000Z") },
         });
+        const env = {
+            HAPPIER_SERVER_RETENTION__BATCH_SIZE: "1",
+            HAPPIER_SERVER_RETENTION__MAX_DELETES_PER_RULE_PER_RUN: "1",
+        };
+        const policy = readRetentionPolicyFromEnv(env);
+        expect(policy).toMatchObject({ enabled: false, dryRun: true });
+
+        await runRetentionSweep({ policy, env, now });
+        expect(await db.repeatKey.count()).toBe(3);
+        expect(await db.authPairingSession.count()).toBe(2);
+
+        const first = await runRetentionSweep({ policy, env, now, scheduled: true });
+        expect(await db.repeatKey.count()).toBe(2);
+        expect(first.byRule).toMatchObject({ repeatKeys: 1, authPairingSessions: 1, globalLocks: 0 });
+        expect(first.details.repeatKeys).toMatchObject({ expiredRowsDeleted: 1, stopReason: "row_budget" });
+        await runRetentionSweep({ policy, env, now, scheduled: true });
         expect(await db.repeatKey.findMany({
             orderBy: { key: "asc" },
             select: { key: true },
         })).toEqual([{ key: "disabled-live" }]);
+        expect(await db.authPairingSession.findMany({ select: { id: true } })).toEqual([{ id: "pairing-live" }]);
+        expect(await db.globalLock.findUnique({ where: { key: "keep-forever" } })).not.toBeNull();
     });
 
     it("preserves live rows under enabled keep-forever while enforcing intrinsic expiry", async () => {

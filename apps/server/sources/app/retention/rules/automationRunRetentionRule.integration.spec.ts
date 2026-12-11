@@ -11,6 +11,8 @@ import type {
 import { clearAutomationRunHistory } from "@/app/automations/automationCrudService";
 import { deleteWorkflowRun } from "@/app/workflows/workflowRunService";
 import type { RetentionPolicy } from "@/app/retention/config/retentionPolicyTypes";
+import { readRetentionPolicyFromEnv } from "@/app/retention/config/readRetentionPolicyFromEnv";
+import { runRetentionSweep } from "@/app/retention/runtime/runRetentionSweep";
 import { eventRouter } from "@/app/events/eventRouter";
 import { sourceKeyForSessionFollowSourceV1 } from "@/app/session/follow/sessionFollowSourceIdentity";
 import { db } from "@/storage/db";
@@ -291,7 +293,7 @@ describe("automationRunRetentionRule", () => {
         }
     });
 
-    it("prunes expired signed-claim receipts through the existing Automation retention owner", async () => {
+    it("prunes expired signed-claim receipts in the scheduled sweep with default retention settings", async () => {
         const account = await db.account.create({
             data: { id: "account-claim-receipt-retention", encryptionMode: "plain" },
             select: { id: true },
@@ -325,19 +327,13 @@ describe("automationRunRetentionRule", () => {
             ],
         });
 
-        const rule = createAutomationRunRetentionRule();
-        await expect(rule.run({
-            policy: createPolicy(),
-            batchSize: 100,
-            dryRun: false,
-            maxDeletesPerRulePerRun: 100,
+        const sweep = await runRetentionSweep({
+            policy: readRetentionPolicyFromEnv({}),
+            env: {},
+            scheduled: true,
             now: new Date("2026-08-12T00:00:00.000Z"),
-        })).resolves.toEqual({
-            id: "automationRuns",
-            deleted: 1,
-            candidatesExamined: 1,
-            hasMore: false,
         });
+        expect(sweep.details.automationWorkerClaimReceiptExpiry).toMatchObject({ expiredRowsDeleted: 1 });
         await expect(db.automationWorkerClaimReceipt.findMany({
             select: { id: true },
         })).resolves.toEqual([{ id: "current-claim-receipt" }]);

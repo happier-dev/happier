@@ -63,8 +63,9 @@ export function createAuthPairingSessionRetentionRule(): RetentionRule {
     let dryRunOffset = 0;
     return {
         id: "authPairingSessions",
-        run: async ({ batchSize, dryRun, maxDeletesPerRulePerRun, now }) => {
-            const limit = Math.max(1, Math.min(batchSize, maxDeletesPerRulePerRun));
+        intrinsicExpiry: true,
+        run: async ({ batchSize, dryRun, maxDeletesPerRulePerRun, maxCandidatesPerRulePerRun, now }) => {
+            const limit = Math.max(1, Math.min(batchSize, maxDeletesPerRulePerRun, maxCandidatesPerRulePerRun ?? batchSize));
             const result = await runExpiredAuthPairingSessionBatch({
                 now,
                 batchSize: limit,

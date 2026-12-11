@@ -28,7 +28,8 @@ function intrinsicRule(
 ): RetentionRule {
     return {
         id,
-        run: async ({ batchSize, now }): Promise<RetentionRuleResult> => {
+        run: async ({ batchSize, dryRun, now }): Promise<RetentionRuleResult> => {
+            if (dryRun) return { id, deleted: 0, hasMore: false };
             try {
                 const result = await pass(webhookBatchSize(batchSize), now);
                 return { id, deleted: result.changed, hasMore: result.full };
@@ -48,8 +49,8 @@ function intrinsicRule(
 
 /**
  * Expiry that each record carries itself (lease, acceptance window, payload/metadata
- * deadlines, transition expiry). No operator policy, switch or dry run governs it, so
- * it runs on every hourly sweep. Every deadline stays authoritative where it is read
+ * deadlines, transition expiry). Applying the sweep runs these passes regardless of
+ * the operator's age-retention switch. Every deadline stays authoritative where it is read
  * (claim selection, credential verification, status reads, transition admission);
  * these passes only persist what those readers already treat as expired.
  */

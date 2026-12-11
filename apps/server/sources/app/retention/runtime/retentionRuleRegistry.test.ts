@@ -27,6 +27,7 @@ describe('retention/createRetentionRuleRegistry', () => {
             'automationRunEvents',
             'homeAdministrationEvents',
             'reviews',
+            'automationWorkerClaimReceiptExpiry',
             'pluginWebhookClaimRecovery',
             'pluginWebhookDeliveryAging',
             'pluginWebhookCredentialRetirement',

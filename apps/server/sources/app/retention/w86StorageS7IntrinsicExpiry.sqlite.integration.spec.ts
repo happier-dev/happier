@@ -3,15 +3,16 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { consumeLoginKeyChallengeV2, issueKeyChallengeV2, readKeyChallengeV2ForLogin } from "@/app/auth/keyChallengeV2";
+import { runRetentionDryRun } from "@/app/retention/runtime/runRetentionDryRun";
 import { runRetentionSweep } from "@/app/retention/runtime/runRetentionSweep";
 import type { RetentionPolicy } from "@/app/retention/config/retentionPolicyTypes";
 
-function createKeepForeverPolicy(): RetentionPolicy {
+function createKeepForeverPolicy(dryRun: boolean): RetentionPolicy {
     return {
         enabled: false,
         intervalMs: 60_000,
         batchSize: 50,
-        dryRun: true,
+        dryRun,
         maxDeletesPerRulePerRun: 500,
         domains: {
             sessions: { mode: "keep_forever" },
@@ -71,6 +72,26 @@ describe("W86-P03-S7: Operational intrinsic-expiry sweeps (zero-schema)", () => 
         await harness.close();
     });
 
+    it("keeps expired lifecycle records during Home and scheduled dry runs", async () => {
+        const now = new Date("2026-12-10T12:00:00.000Z");
+        const id = "kc-dry-run";
+        await db.keyChallengeV2.create({
+            data: {
+                id,
+                nonce: "nonce-dry-run",
+                issuedAt: new Date("2026-12-10T10:00:00.000Z"),
+                expiresAt: new Date("2026-12-10T11:00:00.000Z"),
+                audienceOrigin: "https://w86-test.happier.dev",
+            },
+        });
+
+        await expect(runRetentionDryRun({ env: {}, now })).resolves.toMatchObject({ status: "ok" });
+        expect(await db.keyChallengeV2.count({ where: { id } })).toBe(1);
+
+        await runRetentionSweep({ policy: createKeepForeverPolicy(true), now, scheduled: true });
+        expect(await db.keyChallengeV2.count({ where: { id } })).toBe(1);
+    });
+
     it("1. sweeps expired SessionSubagentCustodyReceipt rows while preserving live receipts", async () => {
         const now = new Date("2026-12-10T12:00:00.000Z");
         const expiredAt = new Date("2026-12-10T11:00:00.000Z");
@@ -127,7 +148,7 @@ describe("W86-P03-S7: Operational intrinsic-expiry sweeps (zero-schema)", () => 
             },
         });
 
-        const sweep = await runRetentionSweep({ policy: createKeepForeverPolicy(), now });
+        const sweep = await runRetentionSweep({ policy: createKeepForeverPolicy(false), now });
         const remaining = await db.sessionSubagentCustodyReceipt.findMany({
             select: { operationId: true },
             orderBy: { operationId: "asc" },
@@ -186,7 +207,7 @@ describe("W86-P03-S7: Operational intrinsic-expiry sweeps (zero-schema)", () => 
         expect(await consumeLoginKeyChallengeV2(db, issued!.challengeId)).toBe(true);
         expect(await consumeLoginKeyChallengeV2(db, issued!.challengeId)).toBe(false);
 
-        const sweep = await runRetentionSweep({ policy: createKeepForeverPolicy(), now });
+        const sweep = await runRetentionSweep({ policy: createKeepForeverPolicy(false), now });
         const remaining = await db.keyChallengeV2.findMany({
             select: { id: true },
             orderBy: { id: "asc" },
@@ -348,7 +369,7 @@ describe("W86-P03-S7: Operational intrinsic-expiry sweeps (zero-schema)", () => 
             ],
         });
 
-        const sweep = await runRetentionSweep({ policy: createKeepForeverPolicy(), now });
+        const sweep = await runRetentionSweep({ policy: createKeepForeverPolicy(false), now });
         const remaining = await db.hostedSandboxLease.findMany({
             select: { id: true },
             orderBy: { id: "asc" },

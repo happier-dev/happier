@@ -274,7 +274,6 @@ async function finalizeDeletedAutomationDefinitions(limit: number): Promise<void
 
 export function createAutomationRunRetentionRule(): RetentionRule {
     let dryRunOffset = 0;
-    let dryRunReceiptOffset = 0;
     return {
         id: 'automationRuns',
         run: async (params) => {
@@ -283,29 +282,6 @@ export function createAutomationRunRetentionRule(): RetentionRule {
                 params.maxDeletesPerRulePerRun,
                 params.maxCandidatesPerRulePerRun ?? Number.MAX_SAFE_INTEGER,
             ));
-            const receiptCandidatesWithLookahead = await db.automationWorkerClaimReceipt.findMany({
-                where: { expiresAt: { lt: params.now } },
-                orderBy: { id: 'asc' },
-                take: limit + 1,
-                ...(params.dryRun && dryRunReceiptOffset > 0
-                    ? { skip: dryRunReceiptOffset }
-                    : {}),
-                select: { id: true },
-            });
-            const receiptCandidates = receiptCandidatesWithLookahead.slice(0, limit);
-            if (params.dryRun) dryRunReceiptOffset += receiptCandidates.length;
-            let receiptDeleted = 0;
-            if (params.dryRun) {
-                receiptDeleted = receiptCandidates.length;
-            } else {
-                const receiptIds = receiptCandidates.map((receipt) => receipt.id);
-                for (const idChunk of portableQueryChunks({ values: receiptIds, bindingsPerValue: 1 })) {
-                    receiptDeleted += (await db.automationWorkerClaimReceipt.deleteMany({
-                        where: { id: { in: [...idChunk] } },
-                    })).count;
-                }
-            }
-            const runLimit = Math.max(0, limit - receiptDeleted);
             const candidatesWithLookahead = await db.automationRun.findMany({
                 where: {
                     ...automationRunCustodyTerminalWhere(),
@@ -313,13 +289,13 @@ export function createAutomationRunRetentionRule(): RetentionRule {
                 },
                 select: automationRunRetentionCandidateSelect,
                 orderBy: { id: 'asc' },
-                take: runLimit + 1,
+                take: limit + 1,
                 ...(params.dryRun && dryRunOffset > 0 ? { skip: dryRunOffset } : {}),
             });
-            const candidates = candidatesWithLookahead.slice(0, runLimit);
+            const candidates = candidatesWithLookahead.slice(0, limit);
             if (params.dryRun) dryRunOffset += candidates.length;
 
-            let deleted = receiptDeleted;
+            let deleted = 0;
             const candidatesByAccount = new Map<string, AutomationRunRetentionCandidate[]>();
             for (const candidate of candidates) {
                 const accountCandidates = candidatesByAccount.get(candidate.accountId) ?? [];
@@ -359,16 +335,15 @@ export function createAutomationRunRetentionRule(): RetentionRule {
             // Automation removable. The parent has no age rule of its own:
             // it is already unreachable, and its Runs were the only thing
             // that kept the row alive.
-            if (!params.dryRun && runLimit > 0) {
-                await finalizeDeletedAutomationDefinitions(runLimit);
+            if (!params.dryRun) {
+                await finalizeDeletedAutomationDefinitions(limit);
             }
 
             return {
                 id: 'automationRuns',
                 deleted,
-                candidatesExamined: receiptCandidates.length + candidates.length,
-                hasMore: receiptCandidatesWithLookahead.length > limit
-                    || candidatesWithLookahead.length > runLimit,
+                candidatesExamined: candidates.length,
+                hasMore: candidatesWithLookahead.length > limit,
             };
         },
     };

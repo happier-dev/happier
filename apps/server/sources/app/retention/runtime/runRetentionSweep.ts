@@ -10,6 +10,7 @@ export type RetentionSweepResult = Readonly<{
     byRule: Readonly<Record<string, number>>;
     details: Readonly<Record<string, Readonly<{
         deleted: number;
+        expiredRowsDeleted?: number;
         candidatesExamined: number;
         batches: number;
         stopReason: RetentionRuleStopReason;
@@ -29,6 +30,7 @@ export async function runRetentionSweep(params: {
     const byRule: Record<string, number> = {};
     const details: Record<string, {
         deleted: number;
+        expiredRowsDeleted?: number;
         candidatesExamined: number;
         batches: number;
         stopReason: RetentionRuleStopReason;
@@ -69,11 +71,11 @@ export async function runRetentionSweep(params: {
             if (readClockMs() >= deadline) break;
 
             const batchLimit = Math.max(1, Math.min(params.policy.batchSize, remainingDeletes));
+            const enforceExpiry = params.scheduled && rule.intrinsicExpiry;
             const result = await rule.run({
                 policy: params.policy,
                 batchSize: batchLimit,
-                dryRun: params.policy.dryRun,
-                scheduled: params.scheduled,
+                dryRun: !enforceExpiry && params.policy.dryRun,
                 maxDeletesPerRulePerRun: batchLimit,
                 maxCandidatesPerRulePerRun: Math.min(params.policy.batchSize, remainingCandidates),
                 shouldContinue: () => readClockMs() < deadline,
@@ -81,6 +83,7 @@ export async function runRetentionSweep(params: {
             });
             const candidatesExamined = result.candidatesExamined ?? result.deleted;
             detail.deleted += result.deleted;
+            if (enforceExpiry) detail.expiredRowsDeleted = detail.deleted;
             detail.candidatesExamined += candidatesExamined;
             detail.batches += 1;
             byRule[result.id] = detail.deleted;

@@ -22,7 +22,7 @@ export const RETENTION_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'data',
         family: 'retention',
-        description: 'Deletes old records on the schedule each domain sets. Off keeps everything.',
+        description: 'Enables operator-configured retention. Rules with their own lifecycle can run while off.',
     },
     HAPPIER_SERVER_RETENTION__DRY_RUN: {
         type: 'boolean',
@@ -32,7 +32,7 @@ export const RETENTION_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'data',
         family: 'retention',
-        description: 'Reports what automatic deletion would remove without deleting anything.',
+        description: 'Previews age-based retention and pauses lifecycle maintenance. Scheduled expiry still applies to RepeatKeys, pairing sessions, and signed worker claim receipts.',
     },
     HAPPIER_SERVER_RETENTION__STARTS_AT: {
         type: 'string',

@@ -9,6 +9,7 @@ import { resolveEffectiveRetentionDomains } from '@/app/retention/config/retenti
 import { runAccountChangeRetentionRule } from '@/app/retention/rules/accountChangeRetentionRule';
 import { createAutomationRunEventRetentionRule } from '@/app/retention/rules/automationRunEventRetentionRule';
 import { createAutomationRunRetentionRule } from '@/app/retention/rules/automationRunRetentionRule';
+import { createDeleteManyRetentionRule } from '@/app/retention/rules/createDeleteManyRetentionRule';
 import { createAuthPairingSessionRetentionRule } from '@/app/retention/rules/authPairingSessionRetentionRule';
 import { createGlobalLockRetentionRule } from '@/app/retention/rules/globalLockRetentionRule';
 import { createHomeAdministrationEventRetentionRule } from '@/app/retention/rules/homeAdministrationEventRetentionRule';
@@ -38,11 +39,11 @@ export type RetentionRuleResult = Readonly<{
 
 export type RetentionRule = Readonly<{
     id: string;
+    intrinsicExpiry?: true;
     run: (params: {
         policy: RetentionPolicy;
         batchSize: number;
         dryRun: boolean;
-        scheduled?: true;
         maxDeletesPerRulePerRun: number;
         maxCandidatesPerRulePerRun?: number;
         shouldContinue?: () => boolean;
@@ -147,6 +148,13 @@ const RETENTION_RULE_FACTORIES = Object.freeze({
 export function createRetentionRuleRegistry(table?: LimitTable): readonly RetentionRule[] {
     return Object.freeze([
         ...readRetentionDomainDefinitions().map((definition) => RETENTION_RULE_FACTORIES[definition.id](table)),
+        createDeleteManyRetentionRule({
+            id: 'automationWorkerClaimReceiptExpiry',
+            modelName: 'automationWorkerClaimReceipt',
+            primaryField: 'id',
+            cutoffField: 'expiresAt',
+            intrinsicExpiry: true,
+        }),
         ...createIntrinsicExpiryRetentionRules(),
     ]);
 }

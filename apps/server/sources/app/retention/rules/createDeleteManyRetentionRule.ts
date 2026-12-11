@@ -7,28 +7,25 @@ import type { RetentionPolicy } from '@/app/retention/config/retentionPolicyType
 type RuleDomainId = Exclude<keyof RetentionPolicy['domains'], 'sessions' | 'accountChanges'>;
 
 type CreateDeleteManyRetentionRuleParams = Readonly<{
-    id: RuleDomainId;
     modelName: keyof typeof db;
     primaryField: string;
     cutoffField: string;
     extraWhere?: (cutoff: Date) => Record<string, unknown>;
-    intrinsicExpiry?: true;
-}>;
+} & ({ id: RuleDomainId; intrinsicExpiry?: false } | { id: string; intrinsicExpiry: true })>;
 
 export function createDeleteManyRetentionRule(params: CreateDeleteManyRetentionRuleParams): RetentionRule {
     let dryRunOffset = 0;
     return {
         id: params.id,
-        run: async ({ policy, batchSize, dryRun, maxDeletesPerRulePerRun, now }) => {
-            const domains = resolveEffectiveRetentionDomains(policy);
-            const domainPolicy = domains[params.id];
-            const intrinsicExpiry = params.intrinsicExpiry === true;
+        ...(params.intrinsicExpiry ? { intrinsicExpiry: true as const } : {}),
+        run: async ({ policy, batchSize, dryRun, maxDeletesPerRulePerRun, maxCandidatesPerRulePerRun, now }) => {
             let cutoff: Date;
             let cutoffFilter: Readonly<{ lte: Date } | { lt: Date }>;
-            if (intrinsicExpiry) {
+            if (params.intrinsicExpiry) {
                 cutoff = now;
                 cutoffFilter = { lte: cutoff };
             } else {
+                const domainPolicy = resolveEffectiveRetentionDomains(policy)[params.id];
                 if (domainPolicy.mode === 'keep_forever') {
                     return { id: params.id, deleted: 0 };
                 }
@@ -37,7 +34,7 @@ export function createDeleteManyRetentionRule(params: CreateDeleteManyRetentionR
                 );
                 cutoffFilter = { lt: cutoff };
             }
-            const limit = Math.max(1, Math.min(batchSize, maxDeletesPerRulePerRun));
+            const limit = Math.max(1, Math.min(batchSize, maxDeletesPerRulePerRun, maxCandidatesPerRulePerRun ?? batchSize));
             const model = db[params.modelName] as any;
             const where = {
                 [params.cutoffField]: cutoffFilter,
