@@ -47,6 +47,8 @@ Most model pickers start with **Use CLI settings**.
 
 Use this when you want Happier to avoid setting a model override and let the provider CLI/runtime decide from its own settings.
 
+In the current development version, the composer chip shows the model reported by the running session while **Use CLI settings** is selected. If you choose a specific model, the chip shows your choice and the picker still shows the running model when the runtime reports it.
+
 When you choose a specific model, Happier stores that selection for the session launch. The exact apply behavior depends on the provider and runtime. Some providers can change models on the next prompt or live through ACP; others only apply the model when a new provider process starts.
 
 For running-session apply timing, see [Permissions](/sessions/permissions).
