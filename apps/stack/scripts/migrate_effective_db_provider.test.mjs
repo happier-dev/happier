@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { appendFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { readServerKeyrings } from '../../server/sources/modules/serverKeyring.ts';
 import { buildStackHarnessEnv, writeLoggedJsonBin } from './testkit/core/fake_bin_harness.mjs';
 import { runNodeCapture } from './testkit/core/run_node_capture.mjs';
 import { writeFakeServerDatabaseOwner } from './testkit/core/server_database_fixture.mjs';
-import { readEnvValueFromFile } from './utils/env/read.mjs';
+import { readEnvObjectFromFile, readEnvValueFromFile } from './utils/env/read.mjs';
 
 async function createMigrationFixture(t, { sourceProvider, targetProvider, targetDatabaseUrl, repositoryDir }) {
   const root = await mkdtemp(join(tmpdir(), 'hstack-migrate-provider-'));
@@ -118,7 +119,7 @@ async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0, 
       const empty = { findMany: async () => [], count: async () => 0 };
       const account = { ...empty, count: async () => ${targetAccountCount} };
       return { session, sessionMessage: empty, account, machine: empty,
-        accessKey: empty, sessionPendingMessage: empty,
+        accessKey: empty, sessionDataKeyEnvelope: empty, sessionPendingMessage: empty,
         async $transaction(run) { return await run(this); }, async $disconnect() {} };
     `,
   });
@@ -169,6 +170,38 @@ test('light-to-server installs and pins the source master secret after copying d
   assert.equal(JSON.parse(result.stdout).migrated.sessions, 1);
   assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'source-secret\n');
   assert.equal(await readEnvValueFromFile(fixture.toEnvPath, 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE'), fixture.targetSecretPath);
+});
+
+test('light-to-server preserves the startup signing and storage keyrings with their previous keys', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0);
+  const signing = { active: { id: 'auth-current', secret: 'auth-current-secret' },
+    previous: [{ id: 'auth-old', secret: 'auth-old-secret' }] };
+  const storage = { active: { id: 'storage-current', secret: 'storage-current-secret' },
+    previous: [{ id: 'storage-old', secret: 'storage-old-secret' }] };
+  await writeFile(join(fixture.sourceDataDir, 'server-auth-keyring.json'), JSON.stringify(signing, null, 2));
+  await writeFile(join(fixture.sourceDataDir, 'server-storage-keyring.json'), JSON.stringify(storage, null, 2));
+
+  const result = await runMigration(fixture);
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(readServerKeyrings(await readEnvObjectFromFile(fixture.toEnvPath), 'source-secret'), { signing, storage });
+  assert.equal((await stat(fixture.toEnvPath)).mode & 0o077, 0);
+});
+
+test('light-to-server preserves the startup signing and storage keyrings of an occupied target with a different sealing key', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0, 1);
+  const source = JSON.stringify({ active: { id: 'source', secret: 'source-storage-secret' } });
+  const target = JSON.stringify({ active: { id: 'target', secret: 'target-storage-secret' } });
+  await writeFile(fixture.targetSecretPath, 'source-secret\n');
+  await appendFile(fixture.fromEnvPath, `HAPPIER_SERVER_STORAGE_KEYRING=${source}\n`);
+  await appendFile(fixture.toEnvPath, `HAPPIER_SERVER_STORAGE_KEYRING=${target}\n`);
+
+  const result = await runMigration(fixture, '--force');
+
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /target HAPPIER_SERVER_STORAGE_KEYRING differs from the source/);
+  await assert.rejects(readFile(fixture.copiedSessionPath), { code: 'ENOENT' });
+  assert.equal(await readEnvValueFromFile(fixture.toEnvPath, 'HAPPIER_SERVER_STORAGE_KEYRING'), target);
 });
 
 test('light-to-server leaves the target secret and its env setting intact when the target contains data', { skip: process.platform === 'win32' }, async (t) => {

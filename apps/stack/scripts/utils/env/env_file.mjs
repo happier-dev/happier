@@ -17,7 +17,7 @@ async function withEnvFileLock(envPath, fn) {
   });
 }
 
-export async function ensureEnvFileUpdated({ envPath, updates }) {
+export async function ensureEnvFileUpdated({ envPath, updates, mode }) {
   if (!updates.length) {
     return;
   }
@@ -29,7 +29,7 @@ export async function ensureEnvFileUpdated({ envPath, updates }) {
     await mkdir(dirname(envPath), { recursive: true });
     const existing = await readText(envPath);
     const next = applyEnvUpdates(existing, updates);
-    await writeFileIfChanged(existing, next, envPath);
+    await writeFileIfChanged(existing, next, envPath, mode);
   });
 }
 
@@ -146,21 +146,22 @@ function pruneEnvKeys(existing, removeKeys) {
   return kept.join('\n');
 }
 
-async function writeFileIfChanged(existingContent, nextContent, path) {
+async function writeFileIfChanged(existingContent, nextContent, path, mode) {
   if (envContentsEqual(existingContent, nextContent)) {
     return;
   }
   const normalizedNext = normalizeNextEnvContent(nextContent);
-  let existingMode = null;
-  try {
-    existingMode = (await stat(path)).mode & 0o777;
-  } catch (error) {
-    if (error?.code !== 'ENOENT') throw error;
+  if (mode == null) {
+    try {
+      mode = (await stat(path)).mode & 0o777;
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
   }
   const tmp = join(dirname(path), `.tmp.${Date.now()}.${Math.random().toString(16).slice(2)}.env`);
   await writeFile(tmp, normalizedNext, {
     encoding: 'utf-8',
-    ...(existingMode == null ? {} : { mode: existingMode }),
+    ...(mode == null ? {} : { mode }),
   });
   await rename(tmp, path);
 }

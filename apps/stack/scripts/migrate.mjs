@@ -1,7 +1,8 @@
 import './utils/env/env.mjs';
 import { randomUUID } from 'node:crypto';
-import { cp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import { parseArgs } from './utils/cli/args.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
@@ -32,6 +33,24 @@ function usage() {
 }
 
 const readEnvObject = readEnvObjectFromFile;
+
+async function readKeyringForMigration({ env, key, path }) {
+  let raw = getEnvValue(env, key);
+  if (!raw) {
+    if (!path) return undefined;
+    try {
+      raw = await readFile(path, 'utf8');
+    } catch (error) {
+      if (error?.code === 'ENOENT') return undefined;
+      throw error;
+    }
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error(`[migrate] ${key} contains invalid JSON`);
+  }
+}
 
 async function installTargetMasterSecret({ secret, path }) {
   const directory = dirname(path);
@@ -130,6 +149,27 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
     dbProvider: toProvider.provider,
     prepareMasterSecret: false,
   });
+  const sourceLayout = resolvePersonalHomeRuntimeLayout({
+    env: { ...fromEnv, HAPPIER_SERVER_LIGHT_DATA_DIR: fromDataDir, DATABASE_URL: '' },
+  });
+  const targetLayout = resolvePersonalHomeRuntimeLayout({
+    env: { ...toEnv, ...infra.env, DATABASE_URL: '' },
+  });
+  const keyringUpdates = [];
+  for (const [key, file] of [
+    ['HAPPIER_SERVER_AUTH_KEYRING', 'authKeyringPath'],
+    ['HAPPIER_SERVER_STORAGE_KEYRING', 'storageKeyringPath'],
+  ]) {
+    const source = await readKeyringForMigration({ env: fromEnv, key, path: sourceLayout[file] });
+    if (source === undefined) continue;
+    const target = await readKeyringForMigration({
+      env: toEnv, key, path: infra.env.HAPPIER_FILES_BACKEND === 'local' ? targetLayout[file] : undefined,
+    });
+    if (target !== undefined && !isDeepStrictEqual(source, target)) {
+      throw new Error(`[migrate] target ${key} differs from the source keyring`);
+    }
+    if (!getEnvValue(toEnv, key)) keyringUpdates.push({ key, value: JSON.stringify(source) });
+  }
   await applyHappyServerMigrations({
     serverDir: fullDir,
     env: { ...process.env, ...toEnv, ...infra.env, DIRECT_URL: toEnv.DIRECT_URL ?? '' },
@@ -177,20 +217,16 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
     ...(json ? {} : { streamLabel: 'migrate' }),
   });
 
-  // The database copy owns admission. Only a successful copy may replace the target secret.
+  // The database copy owns admission. Publish the recovery material after it succeeds.
+  const updates = [...keyringUpdates];
   if (managedTarget && !getEnvValue(toEnv, 'HANDY_MASTER_SECRET')) {
     await installTargetMasterSecret({ secret: sourceSecret, path: infra.secretFile });
-    await ensureEnvFileUpdated({
-      envPath: to.envPath,
-      updates: [{ key: 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE', value: infra.secretFile }],
-    });
+    updates.push({ key: 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE', value: infra.secretFile });
   }
+  await ensureEnvFileUpdated({ envPath: to.envPath, updates, ...(keyringUpdates.length ? { mode: 0o600 } : {}) });
 
-  let toFilesDir;
+  const toFilesDir = targetLayout.publicFilesDir;
   if (includeFiles) {
-    ({ publicFilesDir: toFilesDir } = resolvePersonalHomeRuntimeLayout({
-      env: { ...toEnv, ...infra.env, DATABASE_URL: '' },
-    }));
     await cp(fromFilesDir, toFilesDir, { recursive: true, force: true });
   }
 

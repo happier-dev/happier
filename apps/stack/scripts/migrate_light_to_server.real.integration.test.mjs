@@ -75,6 +75,8 @@ test('Light database copy to PostgreSQL derives generated values and commits all
     INSERT INTO "Account" ("id", "publicKey", "updatedAt") VALUES ('account-id', 'account-key', now());
     INSERT INTO "Session" ("id", "accountId", "tag", "metadata", "seq", "updatedAt")
       VALUES ('session-id', 'account-id', 'tag', '{}', 1, now());
+    INSERT INTO "SessionDataKeyEnvelope" ("sessionId", "recipientAccountId", "encryptedDataKey")
+      VALUES ('session-id', 'account-id', decode('010203', 'hex'));
     INSERT INTO "SessionMessage" ("id", "sessionId", "seq", "content", "updatedAt")
       VALUES ('message-id', 'session-id', 1, '{"t":"encrypted","c":"YWJj"}', now());
   `);
@@ -90,11 +92,13 @@ test('Light database copy to PostgreSQL derives generated values and commits all
     (SELECT count(*) FROM "Machine"),
     (SELECT count(*) FROM "AccessKey")`);
 
-  await t.test('copies the Account, Session, and Message and lets PostgreSQL derive attention', async () => {
+  await t.test('copies the Account, Session, Message, and session key envelope and lets PostgreSQL derive attention', async () => {
     assert.deepEqual(await copy(), { accounts: 1, machines: 0, sessions: 1, accessKeys: 0, messages: 1 });
     assert.equal(await counts(), '1|1|1|0|0');
     assert.equal(await target.sql(`SELECT "needsAttention" FROM "Session" WHERE "id" = 'session-id'`), 't');
     assert.equal(await target.sql(`SELECT "content"->>'c' FROM "SessionMessage" WHERE "id" = 'message-id'`), 'YWJj');
+    assert.equal(await target.sql(`SELECT encode("encryptedDataKey", 'hex') FROM "SessionDataKeyEnvelope"
+      WHERE "sessionId" = 'session-id' AND "recipientAccountId" = 'account-id'`), '010203');
   });
 
   await t.test('rolls back earlier writes on a late failure and can safely retry', async () => {

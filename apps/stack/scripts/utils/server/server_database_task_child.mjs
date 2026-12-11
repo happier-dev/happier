@@ -117,7 +117,7 @@ async function insertAccounts(db, accounts) {
   });
 }
 
-async function copyLightToServer(sourceDb, targetDb, { force, targetMasterSecretMatches }) {
+async function copyLightToServer(sourceDb, targetDb, { force, targetMasterSecretMatches, access }) {
   const existingAccounts = await targetDb.account.count();
   const existingSessions = await targetDb.session.count();
   const existingMessages = await targetDb.sessionMessage.count();
@@ -141,6 +141,10 @@ async function copyLightToServer(sourceDb, targetDb, { force, targetMasterSecret
   const machines = await copyAll('machine');
   // PostgreSQL derives this generated column from the copied Session fields.
   const sessions = await copyAll('session', rows => rows.map(({ needsAttention: _generated, ...row }) => row));
+  // The released Prisma 6 schema kept the owner's key on Session itself.
+  if (access.kind !== 'legacy-prisma6' || sourceDb.sessionDataKeyEnvelope) {
+    await copyAll('sessionDataKeyEnvelope');
+  }
   const accessKeys = await copyAll('accessKey');
   // Messages: stream in batches to avoid high memory.
   let messages = 0;
@@ -183,6 +187,7 @@ const TASKS = {
     async (sourceDb, targetDb) => {
       // Let large copies run past Prisma's five-second default, up to the Node timer maximum.
       return await targetDb.$transaction(tx => copyLightToServer(sourceDb, tx, {
+        access: request.access,
         force: request.force === true,
         targetMasterSecretMatches: request.targetMasterSecretMatches === true,
       }), { timeout: 2_147_483_647 });
