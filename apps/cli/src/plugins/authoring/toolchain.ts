@@ -6,24 +6,21 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
-import { runPluginAuthorPhase } from './phaseLog';
 import { resolveNativeTypeScriptBin, resolvePluginUiBuildBin } from './toolEntrypoints';
-import { emitSourceAuthorDeclarations } from './sourceDeclarations';
-import { materializeAuthorPackagesInChild } from './materializationProcess';
 export { resolveNativeTypeScriptBin, resolvePluginUiBuildBin } from './toolEntrypoints';
 
-import {
+import type {
   buildManagedPnpmEnvironment,
   ensureManagedPnpmCommand,
   managedPnpmBinPath,
 } from '@/packagedRuntime/managedTools/pnpm/managedPnpm';
-import {
+import type {
   ensureManagedJavaScriptRuntimeCommand,
   managedJavaScriptRuntimeBinPath,
 } from '@/packagedRuntime/js/managedJavaScriptRuntime';
 import {
   resolveAuthoritativePackagedRuntimeProjectRoot,
-} from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
+} from '@/packagedRuntime/authoritativeRuntimeRoot';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
 import {
@@ -39,34 +36,26 @@ import {
   resolveInstalledRuntimePackage,
 } from '@happier-dev/cli-common/workspaceRuntimeDependencies';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
-import {
-  createDiagnostic, childToolFailureMessage, processFailureDiagnostic, readPluginAuthorAdmissionRefusalCode,
-  type PluginAuthorAdmissionRefusalCode,
-} from './toolchainDiagnostics';
+import type { PluginAuthorAdmissionRefusalCode } from './toolchainDiagnostics';
 
-import { readPluginManifest } from '@/plugins/manifest/read';
+let cachedToolchainDiagnosticsModule: typeof import('./toolchainDiagnostics') | null = null;
+async function loadToolchainDiagnostics() {
+  return cachedToolchainDiagnosticsModule ??= await import('./toolchainDiagnostics');
+}
+
 import type { ParsedPluginManifestV2 } from '@happier-dev/protocol';
-import { serializeCanonicalPluginManifest } from '@/plugins/manifest/serialize';
 import {
   type PluginDiagnosticSourceLocation,
 } from '@/plugins/validation/diagnostics/sourceLocation';
-import { PLUGIN_MANIFEST_RELATIVE_PATH } from '@/plugins/store/paths';
-import {
-  bundlePluginDaemonRuntime,
-  GENERATED_PLUGIN_MANIFEST_RELATIVE_PATH,
-  PluginAuthorBundlerUnavailableError,
-} from './bundleDaemonRuntime';
-import { evaluatePluginAuthorRuntimeStagingSource } from './runtimeStagingSource';
-import {
-  cleanupPluginAuthorActionContracts,
-  generatePluginActionContracts,
-} from './actionContracts';
+import { PLUGIN_MANIFEST_RELATIVE_PATH } from '@/plugins/store/pathLayout';
 import { isPluginAuthorTransientWorkspaceConfig, PLUGIN_AUTHOR_TRANSIENT_PNPM_WORKSPACE_MARKER } from './developmentDependencyInputs';
 import {
   cleanupPluginDaemonOutputManifest,
   PLUGIN_DAEMON_OUTPUT_MANIFEST_RELATIVE_PATH,
   readPluginDaemonOutputManifest,
 } from './daemonOutputManifest';
+
+const GENERATED_PLUGIN_MANIFEST_POSIX_PATH = '.happier-plugin/plugin.json';
 import {
   assertPluginAuthorPrepublicationRuntimeDeclarations,
   PLUGIN_SDK_PACKAGE_NAME,
@@ -237,14 +226,16 @@ export async function materializePrepublicationAuthorWorkspacePackages(params: R
   let installRoot: string | undefined;
   try {
     const bundles = remapWorkspaceBundleDestinations({ materializationRoot, bundles: params.bundles });
+    const { materializeAuthorPackagesInChild } = await import('./materializationProcess');
     const materializedPackageNames = await materializeAuthorPackagesInChild({
       bundles,
       rootPackageNames: params.packageNames,
     });
     if (params.sourceRuntimeRoot) {
-      const runtimeCommand = await ensureManagedJavaScriptRuntimeCommand(process.env);
+      const runtimeCommand = await defaultEnsureManagedJavaScriptRuntimeCommand(process.env);
       if (!runtimeCommand) throw new Error('The Happier-managed JavaScript runtime is unavailable');
       const compilerPath = resolveNativeTypeScriptBin(params.sourceRuntimeRoot);
+      const { emitSourceAuthorDeclarations } = await import('./sourceDeclarations');
       await emitSourceAuthorDeclarations(materializedPackageNames.map(packageName =>
         join(materializationRoot, 'node_modules', ...packageName.split('/'))), async (projectPath, workingDirectory) => {
         const result = await spawn({ command: runtimeCommand,
@@ -636,16 +627,63 @@ async function spawn(input: PluginAuthorToolchainSpawnInput): Promise<PluginAuth
   });
 }
 
+let cachedManagedPnpmModule: typeof import('@/packagedRuntime/managedTools/pnpm/managedPnpm') | null = null;
+async function loadManagedPnpmModule() {
+  return cachedManagedPnpmModule ??= await import('@/packagedRuntime/managedTools/pnpm/managedPnpm');
+}
+
+const defaultEnsureManagedPnpmCommand: typeof ensureManagedPnpmCommand = async (...args) => (
+  (await loadManagedPnpmModule()).ensureManagedPnpmCommand(...args)
+);
+const defaultManagedPnpmBinPath: typeof managedPnpmBinPath = (...args) => {
+  if (!cachedManagedPnpmModule) {
+    throw new Error('Managed pnpm bin path requested before managed pnpm module loaded');
+  }
+  return cachedManagedPnpmModule.managedPnpmBinPath(...args);
+};
+const defaultBuildManagedPnpmEnvironment: typeof buildManagedPnpmEnvironment = (...args) => {
+  if (!cachedManagedPnpmModule) {
+    throw new Error('Managed pnpm environment requested before managed pnpm module loaded');
+  }
+  return cachedManagedPnpmModule.buildManagedPnpmEnvironment(...args);
+};
+
+let cachedManagedJsRuntimeModule: typeof import('@/packagedRuntime/js/managedJavaScriptRuntime') | null = null;
+async function loadManagedJsRuntimeModule() {
+  return cachedManagedJsRuntimeModule ??= await import('@/packagedRuntime/js/managedJavaScriptRuntime');
+}
+const defaultEnsureManagedJavaScriptRuntimeCommand: typeof ensureManagedJavaScriptRuntimeCommand = async (...args) => (
+  (await loadManagedJsRuntimeModule()).ensureManagedJavaScriptRuntimeCommand(...args)
+);
+const defaultManagedJavaScriptRuntimeBinPath: typeof managedJavaScriptRuntimeBinPath = (...args) => {
+  if (!cachedManagedJsRuntimeModule) {
+    throw new Error('Managed JS runtime bin path requested before managed JS runtime module loaded');
+  }
+  return cachedManagedJsRuntimeModule.managedJavaScriptRuntimeBinPath(...args);
+};
+
+let loadedActionContractsModule: typeof import('./actionContracts') | null = null;
+const defaultGeneratePluginActionContracts: NonNullable<PluginAuthorToolchainDeps['generatePluginActionContracts']> = async (params) => {
+  loadedActionContractsModule ??= await import('./actionContracts');
+  await loadedActionContractsModule.generatePluginActionContracts(params);
+};
+
+let loadedBundleDaemonRuntimeModule: typeof import('./bundleDaemonRuntime') | null = null;
+const defaultBundlePluginDaemonRuntime: NonNullable<PluginAuthorToolchainDeps['bundlePluginDaemonRuntime']> = async (projectRoot) => {
+  loadedBundleDaemonRuntimeModule ??= await import('./bundleDaemonRuntime');
+  await loadedBundleDaemonRuntimeModule.bundlePluginDaemonRuntime(projectRoot);
+};
+
 const defaultDeps: PluginAuthorToolchainDeps = {
-  ensureManagedPnpmCommand,
-  managedPnpmBinPath,
-  buildManagedPnpmEnvironment,
-  ensureManagedJavaScriptRuntimeCommand,
-  managedJavaScriptRuntimeBinPath,
+  ensureManagedPnpmCommand: defaultEnsureManagedPnpmCommand,
+  managedPnpmBinPath: defaultManagedPnpmBinPath,
+  buildManagedPnpmEnvironment: defaultBuildManagedPnpmEnvironment,
+  ensureManagedJavaScriptRuntimeCommand: defaultEnsureManagedJavaScriptRuntimeCommand,
+  managedJavaScriptRuntimeBinPath: defaultManagedJavaScriptRuntimeBinPath,
   resolveNativeTypeScriptBin,
   resolvePluginUiBuildBin,
-  generatePluginActionContracts,
-  bundlePluginDaemonRuntime,
+  generatePluginActionContracts: defaultGeneratePluginActionContracts,
+  bundlePluginDaemonRuntime: defaultBundlePluginDaemonRuntime,
   spawn,
   processEnv: process.env,
 };
@@ -827,6 +865,7 @@ export async function preparePluginAuthorDependencies(
   try {
     projectRoot = resolveProjectRoot(params.projectRoot);
   } catch (error) {
+    const { createDiagnostic } = await loadToolchainDiagnostics();
     return {
       ok: false,
       projectRoot: params.projectRoot,
@@ -845,6 +884,7 @@ export async function preparePluginAuthorDependencies(
       ...(params.signal ? { signal: params.signal } : {}),
     }, deps);
     if (!managedPnpm.ok) {
+      const { createDiagnostic } = await loadToolchainDiagnostics();
       return {
         ok: false,
         projectRoot,
@@ -852,6 +892,7 @@ export async function preparePluginAuthorDependencies(
       };
     }
     if (managedPnpm.result.exitCode !== 0 || managedPnpm.result.signal !== null) {
+      const { processFailureDiagnostic } = await loadToolchainDiagnostics();
       return {
         ok: false,
         projectRoot,
@@ -865,6 +906,7 @@ export async function preparePluginAuthorDependencies(
     }
     return { ok: true, projectRoot };
   } catch (error) {
+    const { createDiagnostic, childToolFailureMessage, readPluginAuthorAdmissionRefusalCode } = await loadToolchainDiagnostics();
     return {
       ok: false,
       projectRoot,
@@ -930,7 +972,8 @@ export type PluginAuthorDaemonBuildClassification = 'required' | 'not-required';
 export async function cleanupPluginAuthorGeneratedArtifacts(projectRoot: string): Promise<void> {
   const resolvedProjectRoot = resolveProjectRoot(projectRoot);
   await cleanupPluginDaemonOutputManifest(resolvedProjectRoot);
-  await cleanupPluginAuthorActionContracts(resolvedProjectRoot);
+  loadedActionContractsModule ??= await import('./actionContracts');
+  await loadedActionContractsModule.cleanupPluginAuthorActionContracts(resolvedProjectRoot);
 }
 
 /**
@@ -959,11 +1002,12 @@ export async function classifyPluginAuthorDaemonBuild(
   const priorGeneratedOutputs = existsSync(join(projectRoot, PLUGIN_DAEMON_OUTPUT_MANIFEST_RELATIVE_PATH))
     ? await readPluginDaemonOutputManifest(projectRoot)
     : null;
-  if (priorGeneratedOutputs?.outputs.includes(GENERATED_PLUGIN_MANIFEST_RELATIVE_PATH)) {
+  if (priorGeneratedOutputs?.outputs.includes(GENERATED_PLUGIN_MANIFEST_POSIX_PATH)) {
     return 'required';
   }
   const manifestPath = join(projectRoot, PLUGIN_MANIFEST_RELATIVE_PATH);
   const manifestAuthority = 'external' as const;
+  const { readPluginManifest } = await import('@/plugins/manifest/read');
   const manifestRead = await readPluginManifest({ manifestPath, manifestAuthority, sourceProvenance: 'localSource', purpose: 'authoring' });
   if (!manifestRead.ok) {
     if (manifestRead.diagnostics.every((diagnostic) => diagnostic.code === 'plugin_manifest_missing')) {
@@ -986,7 +1030,7 @@ async function bundlePluginDaemonRuntimeIfRequired(
   classification?: PluginAuthorDaemonBuildClassification,
 ): Promise<void> {
   if ((classification ?? await classifyPluginAuthorDaemonBuild(projectRoot)) !== 'required') return;
-  await (deps.bundlePluginDaemonRuntime ?? bundlePluginDaemonRuntime)(projectRoot);
+  await (deps.bundlePluginDaemonRuntime ?? defaultBundlePluginDaemonRuntime)(projectRoot);
 }
 
 export type PluginUiArtifactBuildResult =
@@ -1020,6 +1064,7 @@ export async function runPluginUiArtifactBuild(
   try {
     projectRoot = resolveProjectRoot(params.projectRoot);
   } catch (error) {
+    const { createDiagnostic } = await loadToolchainDiagnostics();
     return {
       ok: false,
       projectRoot: params.projectRoot,
@@ -1034,6 +1079,7 @@ export async function runPluginUiArtifactBuild(
   try {
     uiBuildBin = (deps.resolvePluginUiBuildBin ?? resolvePluginUiBuildBin)(projectRoot);
   } catch (error) {
+    const { createDiagnostic } = await loadToolchainDiagnostics();
     return {
       ok: false,
       projectRoot,
@@ -1047,6 +1093,7 @@ export async function runPluginUiArtifactBuild(
     return { ok: true, projectRoot, built: false };
   }
 
+  const { runPluginAuthorPhase } = await import('./phaseLog');
   return runPluginAuthorPhase({ phase: 'build', projectRoot }, async (): Promise<PluginUiArtifactBuildResult> => {
     const runtimeCommand = await deps.ensureManagedJavaScriptRuntimeCommand(deps.processEnv);
     if (
@@ -1056,6 +1103,7 @@ export async function runPluginUiArtifactBuild(
         deps.managedJavaScriptRuntimeBinPath(deps.processEnv),
       )
     ) {
+      const { createDiagnostic } = await loadToolchainDiagnostics();
       return {
         ok: false,
         projectRoot,
@@ -1072,11 +1120,70 @@ export async function runPluginUiArtifactBuild(
     const manifestDirectory = params.manifest
       ? await mkdtemp(join(tmpdir(), 'happier-plugin-ui-manifest-'))
       : null;
-    let result: PluginAuthorToolchainSpawnResult;
+    let result: PluginAuthorToolchainSpawnResult | undefined;
     try {
       const manifestPath = manifestDirectory ? join(manifestDirectory, 'plugin.json') : null;
       if (manifestPath && params.manifest) {
+        const { serializeCanonicalPluginManifest } = await import('@/plugins/manifest/serialize');
         await writeFile(manifestPath, serializeCanonicalPluginManifest(params.manifest), 'utf8');
+      }
+      // Fast-path for 0-UI plugins when running against the real OS subprocess boundary:
+      // consult the single canonical discovery owner and, if no executable or hosted-web
+      // artifacts exist, emit the exact empty ui-artifacts.json in-process without spawning
+      // a fresh Node subprocess. Any declared UI artifact, discovery error, or injected
+      // test spawn double falls straight through to the normal child process path.
+      const usesDefaultSpawn = deps.spawn === spawn
+        && (deps.resolvePluginUiBuildBin === undefined || deps.resolvePluginUiBuildBin === resolvePluginUiBuildBin);
+      if (usesDefaultSpawn && !params.signal?.aborted) {
+        const exportConditions = resolvePluginAuthorSourceWorkspace(projectRoot) ? ['happier-source'] : undefined;
+        const effectiveManifestPath = manifestPath ?? join(projectRoot, PLUGIN_MANIFEST_RELATIVE_PATH);
+        const builderExt = uiBuildBin.endsWith('.ts') ? '.ts' : '.js';
+        const discoveryModulePath = join(dirname(uiBuildBin), `manifestArtifactDiscovery${builderExt}`);
+        const compilerModulePath = join(dirname(uiBuildBin), `buildUniversalUiArtifacts${builderExt}`);
+        try {
+          if (existsSync(discoveryModulePath) && existsSync(compilerModulePath)) {
+            const discoveryMod = await import(pathToFileURL(discoveryModulePath).href) as {
+              discoverAllPluginUiArtifacts?: (
+                projectRoot: string,
+                manifestPath?: string,
+                exportConditions?: readonly string[],
+              ) => Promise<Readonly<{ executable: readonly unknown[]; hostedStatic: readonly unknown[] }>>;
+            };
+            const compilerMod = await import(pathToFileURL(compilerModulePath).href) as {
+              buildUniversalPluginUiArtifacts?: (
+                projectRootInput: string,
+                manifestPath?: string,
+                options?: Readonly<{ outputDir?: string; exportConditions?: readonly string[] }>,
+              ) => Promise<unknown>;
+            };
+            if (
+              typeof discoveryMod.discoverAllPluginUiArtifacts === 'function'
+              && typeof compilerMod.buildUniversalPluginUiArtifacts === 'function'
+            ) {
+              const discovered = await discoveryMod.discoverAllPluginUiArtifacts(
+                projectRoot,
+                effectiveManifestPath,
+                exportConditions,
+              );
+              if (discovered.executable.length === 0 && discovered.hostedStatic.length === 0) {
+                if (params.signal?.aborted) {
+                  throw Object.assign(new Error('The operation was aborted'), { code: 'ABORT_ERR' });
+                }
+                const configuredOutputDir = deps.processEnv.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR?.trim();
+                await compilerMod.buildUniversalPluginUiArtifacts(projectRoot, effectiveManifestPath, {
+                  ...(exportConditions ? { exportConditions } : {}),
+                  ...(configuredOutputDir ? { outputDir: join(resolve(configuredOutputDir), 'happier-plugin-ui') } : {}),
+                });
+                return { ok: true, projectRoot, built: true };
+              }
+            }
+          }
+        } catch (cause) {
+          if (params.signal?.aborted || (cause as NodeJS.ErrnoException | null)?.code === 'ABORT_ERR') {
+            throw cause;
+          }
+          // Fall through to the managed subprocess so discovery/schema errors format identically.
+        }
       }
       result = await deps.spawn({
         command: runtimeCommand,
@@ -1091,6 +1198,7 @@ export async function runPluginUiArtifactBuild(
       if (manifestDirectory) await rm(manifestDirectory, { recursive: true, force: true });
     }
     if (result.exitCode !== 0 || result.signal !== null) {
+      const { processFailureDiagnostic } = await loadToolchainDiagnostics();
       return {
         ok: false,
         projectRoot,
@@ -1136,6 +1244,7 @@ async function runPluginAuthorToolchainImplementation(
   try {
     projectRoot = resolveProjectRoot(params.projectRoot);
   } catch (error) {
+    const { createDiagnostic } = await loadToolchainDiagnostics();
     return failedResult({
       operation: params.operation,
       projectRoot: params.projectRoot,
@@ -1159,6 +1268,7 @@ async function runPluginAuthorToolchainImplementation(
       }
       const resolvedRuntimeCommand = await deps.ensureManagedJavaScriptRuntimeCommand(deps.processEnv);
       if (!resolvedRuntimeCommand) {
+        const { createDiagnostic } = await loadToolchainDiagnostics();
         return failedResult({
           operation: params.operation,
           projectRoot,
@@ -1172,6 +1282,7 @@ async function runPluginAuthorToolchainImplementation(
         resolvedRuntimeCommand,
         deps.managedJavaScriptRuntimeBinPath(deps.processEnv),
       )) {
+        const { createDiagnostic } = await loadToolchainDiagnostics();
         return failedResult({
           operation: params.operation,
           projectRoot,
@@ -1211,6 +1322,7 @@ async function runPluginAuthorToolchainImplementation(
       return { ok: true, operation: params.operation, projectRoot };
     }
     if (!runtimeCommand) {
+      const { createDiagnostic } = await loadToolchainDiagnostics();
       return failedResult({
         operation: params.operation,
         projectRoot,
@@ -1259,6 +1371,7 @@ async function runPluginAuthorToolchainImplementation(
             ...(params.signal ? { signal: params.signal } : {}),
           });
           if (compileResult.exitCode !== 0 || compileResult.signal !== null) {
+            const { processFailureDiagnostic } = await loadToolchainDiagnostics();
             return failedResult({
               operation: params.operation,
               projectRoot,
@@ -1312,6 +1425,7 @@ async function runPluginAuthorToolchainImplementation(
 
     const result = await deps.spawn(invocation);
     if (result.exitCode !== 0 || result.signal !== null) {
+      const { processFailureDiagnostic } = await loadToolchainDiagnostics();
       return failedResult({
         operation: params.operation,
         projectRoot,
@@ -1326,23 +1440,38 @@ async function runPluginAuthorToolchainImplementation(
     if (params.operation === 'build') {
       const buildClassification = daemonBuildClassification ?? 'required';
       const usesDefaultActionContracts = deps.generatePluginActionContracts === undefined
-        || deps.generatePluginActionContracts === generatePluginActionContracts;
+        || deps.generatePluginActionContracts === defaultGeneratePluginActionContracts
+        || (loadedActionContractsModule !== null
+          && deps.generatePluginActionContracts === loadedActionContractsModule.generatePluginActionContracts);
       const usesDefaultDaemonBundler = deps.bundlePluginDaemonRuntime === undefined
-        || deps.bundlePluginDaemonRuntime === bundlePluginDaemonRuntime;
+        || deps.bundlePluginDaemonRuntime === defaultBundlePluginDaemonRuntime
+        || (loadedBundleDaemonRuntimeModule !== null
+          && deps.bundlePluginDaemonRuntime === loadedBundleDaemonRuntimeModule.bundlePluginDaemonRuntime);
       if (buildClassification === 'required' && usesDefaultActionContracts && usesDefaultDaemonBundler) {
         // Evaluate the plugin author source once and reuse the canonical projection
         // across Action-contract generation and daemon runtime staging.
         const physicalProjectRoot = realpathSync(resolve(projectRoot));
+        const [
+          { evaluatePluginAuthorRuntimeStagingSource },
+          actionContractsModule,
+          bundleDaemonRuntimeModule,
+        ] = await Promise.all([
+          import('./runtimeStagingSource'),
+          loadedActionContractsModule ? Promise.resolve(loadedActionContractsModule) : import('./actionContracts'),
+          loadedBundleDaemonRuntimeModule ? Promise.resolve(loadedBundleDaemonRuntimeModule) : import('./bundleDaemonRuntime'),
+        ]);
+        loadedActionContractsModule = actionContractsModule;
+        loadedBundleDaemonRuntimeModule = bundleDaemonRuntimeModule;
         const runtimeSource = await evaluatePluginAuthorRuntimeStagingSource({
           locator: physicalProjectRoot,
           rootPath: physicalProjectRoot,
         });
-        await generatePluginActionContracts({
+        await actionContractsModule.generatePluginActionContracts({
           projectRoot: physicalProjectRoot,
           manifest: runtimeSource.evaluated.manifest,
           actionContracts: runtimeSource.evaluated.actionContracts,
         });
-        await bundlePluginDaemonRuntime(physicalProjectRoot, { preEvaluatedRuntimeSource: runtimeSource });
+        await bundleDaemonRuntimeModule.bundlePluginDaemonRuntime(physicalProjectRoot, { preEvaluatedRuntimeSource: runtimeSource });
       } else {
         if (buildClassification === 'required' && deps.generatePluginActionContracts) {
           // The author build owns the one generated Action-contract projection;
@@ -1366,11 +1495,12 @@ async function runPluginAuthorToolchainImplementation(
     }
     return { ok: true, operation: params.operation, projectRoot };
   } catch (error) {
+    const { createDiagnostic, readPluginAuthorAdmissionRefusalCode } = await loadToolchainDiagnostics();
     return failedResult({
       operation: params.operation,
       projectRoot,
       diagnostic: createDiagnostic(
-        error instanceof PluginAuthorBundlerUnavailableError
+        error instanceof Error && (error as { code?: unknown }).code === 'plugin_author_bundler_unavailable'
           ? 'plugin_author_managed_tool_unavailable'
           : readPluginAuthorAdmissionRefusalCode(error) ?? 'plugin_author_tool_failed',
         error instanceof Error ? error.message : `Plugin author ${params.operation} failed`,

@@ -1,19 +1,10 @@
-import { copyFile, mkdir, mkdtemp, stat, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, realpath, stat, rm } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 
 import type { PluginSourceSpecV1 } from '@happier-dev/protocol';
-import { readPluginArchiveIntegrity } from '@/plugins/distribution/integrity';
-
-import {
-  cleanupStagedNpmCompatiblePluginArchive,
-  stageNpmCompatiblePluginArchive,
-  type StagedNpmCompatiblePluginArchive,
-} from '@/plugins/distribution/archive';
-import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
-import { resolveLocalPathPluginSource } from '@/plugins/discovery/sources/localPath';
-import { downloadRemoteArchiveToTempFile } from './archive/download';
-import { resolveLocalPluginInstallTrust } from './trustPolicy';
-import { canonicalizeRemotePluginArchiveUrl, isRemotePluginArchiveLocator } from './trustIdentity';
+import type { StagedNpmCompatiblePluginArchive } from '@/plugins/distribution/archive';
+import { PLUGIN_MANIFEST_RELATIVE_PATH } from '@/plugins/store/pathLayout';
+import { canonicalizeRemotePluginArchiveUrl, isRemotePluginArchiveLocator } from './archiveUrl';
 
 export type PluginSourceInspectionKind = 'path' | 'archive';
 
@@ -58,17 +49,20 @@ function normalizeInspectedTrustPolicy(
 }
 
 async function stageArchivePluginSource(params: Readonly<{
-  happyHomeDir: string;
+  stagingParentPath: string;
   archivePath: string;
 }>): Promise<StagedNpmCompatiblePluginArchive> {
-  const store = createPluginRegistryStateStore({ happyHomeDir: params.happyHomeDir });
+  const [{ readPluginArchiveIntegrity }, { stageNpmCompatiblePluginArchive }] = await Promise.all([
+    import('@/plugins/distribution/integrity'),
+    import('@/plugins/distribution/archive'),
+  ]);
   const facts = await readPluginArchiveIntegrity(params.archivePath);
   const staged = await stageNpmCompatiblePluginArchive({
     archivePath: params.archivePath,
     byteLength: facts.byteLength,
     integrity: facts.integrity,
     archiveDigestSha256: facts.archiveDigestSha256,
-    stagingParentPath: store.paths.cacheDir,
+    stagingParentPath: params.stagingParentPath,
   });
   if (!staged.ok) {
     throw new Error(`Archive plugin candidate rejected (${staged.rejection.code}): ${staged.rejection.message}`);
@@ -86,12 +80,17 @@ export async function inspectPluginSource(params: Readonly<{
   workspaceRoot?: string;
 }>): Promise<InspectPluginSourceResult> {
   const sourceKind = params.sourceKind ?? inferPluginSourceInspectionKind(params.locator);
+  const { createPluginRegistryStateStore } = await import('@/plugins/store/registry/currentState');
   const stateStore = createPluginRegistryStateStore({ happyHomeDir: params.happyHomeDir });
   const initialState = await stateStore.read();
 
   try {
     if (sourceKind === 'path') {
       if (isRemotePluginArchiveLocator(params.locator)) throw new Error('Remote plugin sources require archive inspection');
+      const [{ resolveLocalPathPluginSource }, { resolveLocalPluginInstallTrust }] = await Promise.all([
+        import('@/plugins/discovery/sources/localPath'),
+        import('./trustPolicy'),
+      ]);
       const resolvedSource = await resolveLocalPathPluginSource({ locator: params.locator });
       if (!resolvedSource.ok) {
         return {
@@ -157,6 +156,7 @@ export async function inspectPluginSource(params: Readonly<{
       if (isRemotePluginArchiveLocator(params.locator)) {
         const archiveUrl = canonicalizeRemotePluginArchiveUrl(params.locator);
         const archiveName = basename(new URL(archiveUrl).pathname) || 'plugin-archive.tar.gz';
+        const { downloadRemoteArchiveToTempFile } = await import('./archive/download');
         const downloaded = await downloadRemoteArchiveToTempFile({
           happyHomeDir: params.happyHomeDir,
           archiveUrl,
@@ -197,23 +197,17 @@ export async function inspectPluginSource(params: Readonly<{
         await copyFile(archivePath, candidateArchivePath);
       }
       const staged = await stageArchivePluginSource({
-        happyHomeDir: params.happyHomeDir,
+        stagingParentPath: stateStore.paths.cacheDir,
         archivePath: candidateArchivePath,
       });
       stagedCandidate = staged;
-      const resolvedSource = await resolveLocalPathPluginSource({
-        locator: staged.rootPath,
-        installedSourceKind: 'archive',
-      });
-      if (!resolvedSource.ok) {
-        return {
-          ok: false,
-          errorCode: 'plugin_source_invalid',
-          errorMessage: resolvedSource.diagnostics.map((diagnostic) => diagnostic.message).join('\n') || 'Invalid plugin archive source',
-        };
-      }
 
-      const pluginId = resolvedSource.manifest.id;
+      // stageNpmCompatiblePluginArchive already validated the extracted manifest under
+      // external + registryCustodied admission; consume that admitted manifest directly
+      // rather than re-reading and re-ingesting .happier-plugin/plugin.json a second time.
+      const canonicalPluginRootPath = await realpath(staged.rootPath);
+      const manifestPath = join(canonicalPluginRootPath, PLUGIN_MANIFEST_RELATIVE_PATH);
+      const pluginId = staged.manifest.id;
       if (params.skipIfInstalled && initialState.plugins[pluginId]) {
         const existingRecord = initialState.plugins[pluginId]!;
         const installedPath = existingRecord.install.installedPath ?? null;
@@ -241,16 +235,15 @@ export async function inspectPluginSource(params: Readonly<{
       );
 
       const source: PluginSourceSpecV1 = {
-        ...resolvedSource.sourceSpec,
         kind: 'archive',
         locator: remoteArchive
           ? sourceLocator
           : archiveSourceOverride?.locator?.trim() || sourceLocator,
         trustPolicy,
         installPolicy: archiveSourceOverride?.installPolicy ?? 'managed_install',
-        resolvedPath: resolvedSource.pluginRootPath,
-        manifestPath: resolvedSource.manifestPath,
-        resolvedVersion: resolvedSource.manifest.version,
+        resolvedPath: canonicalPluginRootPath,
+        manifestPath,
+        resolvedVersion: staged.manifest.version,
         installedAt: Date.now(),
       };
 
@@ -260,12 +253,13 @@ export async function inspectPluginSource(params: Readonly<{
         pluginId,
         sourceKind,
         source,
-        manifestVersion: resolvedSource.manifest.version,
-        manifestPath: resolvedSource.manifestPath,
+        manifestVersion: staged.manifest.version,
+        manifestPath,
         installedPath: null,
       };
     } finally {
       if (stagedCandidate) {
+        const { cleanupStagedNpmCompatiblePluginArchive } = await import('@/plugins/distribution/archive');
         await cleanupStagedNpmCompatiblePluginArchive(stagedCandidate);
       }
       if (localArchiveTempDir) {

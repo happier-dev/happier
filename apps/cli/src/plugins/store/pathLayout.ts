@@ -4,6 +4,8 @@ import { resolveManagedToolsRoot } from '@happier-dev/cli-common/agents/managedT
 import { isCanonicalAbsolutePathInsideRoot, resolveCanonicalAbsolutePathComparisonIdentity, resolveHomeDirFromEnvironment } from '@happier-dev/cli-common/path';
 import type { PluginStorePaths } from './paths';
 
+export const PLUGIN_MANIFEST_RELATIVE_PATH = join('.happier-plugin', 'plugin.json');
+
 /** Retained private code source for startup conversion and native grant retirement. */
 export function resolveLegacyPluginGenerationRoot(happyHomeDir: string): string {
   return join(happyHomeDir, 'plugins', 'plugins', 'generations');

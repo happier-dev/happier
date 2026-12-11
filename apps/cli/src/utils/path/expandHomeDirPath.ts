@@ -8,7 +8,7 @@ import {
   resolveCanonicalAbsolutePathComparisonIdentity as resolveCanonicalAbsolutePathComparisonIdentityFromEnvironment,
   resolveHomeDirFromEnvironment as resolveHomeDir,
 } from '@happier-dev/cli-common/path';
-import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 
 export { isHomeDirPath } from '@happier-dev/cli-common/path';
 export type { CanonicalAbsolutePath } from '@happier-dev/cli-common/path';

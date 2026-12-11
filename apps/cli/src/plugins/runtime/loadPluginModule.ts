@@ -66,18 +66,8 @@ const SUPPORTED_DEV_DAEMON_ENTRY_EXTENSIONS = new Set(
     SUPPORTED_DEV_DAEMON_ENTRY_EXTENSION_LIST,
 );
 const TYPESCRIPT_DEV_DAEMON_ENTRY_EXTENSIONS = new Set(['.ts', '.mts', '.cts']);
-const SUPPORTED_PLUGIN_AUTHOR_SOURCE_EXTENSIONS = new Set([
-    '.ts',
-    '.mts',
-    '.js',
-    '.mjs',
-]);
-
-export function isSupportedPluginAuthorSourceExtension(entryPath: string): boolean {
-    return SUPPORTED_PLUGIN_AUTHOR_SOURCE_EXTENSIONS.has(
-        extname(entryPath).toLowerCase(),
-    );
-}
+import { isSupportedPluginAuthorSourceExtension } from '@/plugins/authoring/sourceEntrypoint';
+export { isSupportedPluginAuthorSourceExtension };
 
 async function createPluginSourceLoader(options: PluginSourceLoaderOptions = {}): Promise<JitiLoader> {
     const createJitiFn = await loadCreateJiti();

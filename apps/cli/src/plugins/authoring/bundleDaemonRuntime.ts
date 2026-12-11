@@ -10,7 +10,7 @@ import semver from 'semver';
 import {
   resolveAuthoritativePackagedRuntimeProjectRoot,
   type AuthoritativePackagedRuntimeProjectRoot,
-} from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
+} from '@/packagedRuntime/authoritativeRuntimeRoot';
 import { resolvePortablePluginRelativePath } from '@/plugins/manifest/portableRelativePath';
 import type { ValidatedAgentSessionRunnerFactoryFactV1 } from '@/plugins/runtime/activationSources';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';

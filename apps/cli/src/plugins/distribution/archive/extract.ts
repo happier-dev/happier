@@ -144,42 +144,58 @@ export async function extractPortableTarGzipArchive(
     return true;
   };
 
+  const createdDirs = new Set<string>([extractedRoot]);
+  const ensureDir = async (dirPath: string): Promise<void> => {
+    if (createdDirs.has(dirPath)) return;
+    await mkdir(dirPath, { recursive: true });
+    let current = dirPath;
+    while (current.length >= extractedRoot.length && !createdDirs.has(current)) {
+      createdDirs.add(current);
+      const parent = dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+  };
+
   const extractEntry = async (entry: ReadEntry): Promise<void> => {
     const metadata = fileMetadata.get(entry);
     if (!metadata) return;
     const destinationPath = join(extractedRoot, metadata.path);
     if (metadata.kind === 'directory') {
       await mkdir(destinationPath, { recursive: true, mode: typeof entry.mode === 'number' ? (entry.mode | 0o700) & 0o7777 : 0o777 });
-    } else {
-      await mkdir(dirname(destinationPath), { recursive: true });
+      createdDirs.add(destinationPath);
+      abortController.signal.throwIfAborted();
+      return;
     }
+    await ensureDir(dirname(destinationPath));
     abortController.signal.throwIfAborted();
-    if (metadata.kind === 'directory') return;
+    const fileMode = typeof entry.mode === 'number' ? entry.mode & 0o7777 : 0o666;
     const digest = createHash('sha256');
     let seenBytes = 0;
-    const stream = new Transform({
-      transform(chunk: Buffer, _encoding, callback) {
+    const file = await open(destinationPath, 'wx', fileMode);
+    try {
+      abortController.signal.throwIfAborted();
+      for await (const rawChunk of entry.body) {
+        abortController.signal.throwIfAborted();
+        const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
         seenBytes += chunk.byteLength;
         digest.update(chunk);
-        callback(null, chunk);
-      },
-      flush(callback) {
-        if (seenBytes !== metadata.size) {
-          const failure = error('archive_format_invalid', `Archive file size did not match header: ${metadata.path}`);
-          callback(failure);
-          return;
+        if (chunk.byteLength > 0) {
+          let offset = 0;
+          while (offset < chunk.byteLength) {
+            const { bytesWritten } = await file.write(chunk, offset, chunk.byteLength - offset);
+            offset += bytesWritten;
+          }
         }
-        inventory.push({
-          path: metadata.path,
-          byteLength: seenBytes,
-          digest: `sha256:${digest.digest('hex')}`,
-        });
-        callback();
-      },
-    });
-    const file = await open(destinationPath, 'wx', typeof entry.mode === 'number' ? entry.mode & 0o7777 : 0o666);
-    try {
-      await pipeline(entry.body, stream, file.createWriteStream(), { signal: abortController.signal });
+      }
+      if (seenBytes !== metadata.size) {
+        throw error('archive_format_invalid', `Archive file size did not match header: ${metadata.path}`);
+      }
+      inventory.push({
+        path: metadata.path,
+        byteLength: seenBytes,
+        digest: `sha256:${digest.digest('hex')}`,
+      });
     } finally {
       await file.close();
     }

@@ -10,12 +10,7 @@ import {
   expandHomeDirPath,
   isCanonicalAbsolutePathInsideRoot,
 } from '@/utils/path/expandHomeDirPath';
-import {
-  createSessionAgentPluginSource,
-  createSessionAgentRunnerSource,
-  createSessionAgentTestSource,
-} from './sessionAgentTemplate';
-import { createThemePluginSource } from './themeTemplate';
+
 
 export type PluginScaffoldDiagnostic = Readonly<{
   code: 'plugin_scaffold_invalid_input' | 'plugin_scaffold_target_exists' | 'plugin_scaffold_failed';
@@ -950,83 +945,97 @@ export async function scaffoldLocalPlugin(params: Readonly<{
 
   try {
     if (template === 'themes') {
+      const { createThemePluginSource } = await import('./themeTemplate');
       const manifestPath = join(targetDir, '.happier-plugin', 'plugin.json');
       await mkdir(join(targetDir, '.happier-plugin'), { recursive: true });
-      await writeFile(packageJsonPath, `${JSON.stringify({
-        name: sanitizePackageName(pluginId), version: DEFAULT_PLUGIN_VERSION, type: 'module',
-        description: `${displayName} Happier themes.`, keywords: ['happier-plugin'],
-        happier: { manifest: '.happier-plugin/plugin.json' }, files: ['.happier-plugin/plugin.json'],
-      }, null, 2)}\n`, 'utf8');
-      await writeFile(manifestPath, createThemePluginSource({ pluginId, displayName,
-        version: DEFAULT_PLUGIN_VERSION, themes: admitted.data.themes! }), 'utf8');
+      await Promise.all([
+        writeFile(packageJsonPath, `${JSON.stringify({
+          name: sanitizePackageName(pluginId), version: DEFAULT_PLUGIN_VERSION, type: 'module',
+          description: `${displayName} Happier themes.`, keywords: ['happier-plugin'],
+          happier: { manifest: '.happier-plugin/plugin.json' }, files: ['.happier-plugin/plugin.json'],
+        }, null, 2)}\n`, 'utf8'),
+        writeFile(manifestPath, createThemePluginSource({ pluginId, displayName,
+          version: DEFAULT_PLUGIN_VERSION, themes: admitted.data.themes! }), 'utf8'),
+      ]);
       return { ok: true, pluginId, title: displayName, version: DEFAULT_PLUGIN_VERSION,
         targetDir, packageJsonPath, sourceEntryPath: manifestPath };
     }
-    await mkdir(join(targetDir, 'src'), { recursive: true });
-    await mkdir(join(targetDir, 'test'), { recursive: true });
-    await mkdir(join(targetDir, ...PLUGIN_AUTHORING_SKILL_DIRECTORY), { recursive: true });
+    const sessionAgentTemplate = template === 'session-agent'
+      ? await import('./sessionAgentTemplate')
+      : null;
+    const directoriesToCreate: string[] = [
+      join(targetDir, 'src'),
+      join(targetDir, 'test'),
+      join(targetDir, ...PLUGIN_AUTHORING_SKILL_DIRECTORY),
+    ];
     // Every UI mode owns `src/ui/surfaces.ts`; only the executable modes also
     // own an entry module beside it.
     if (ui !== undefined) {
-      await mkdir(join(targetDir, 'src', 'ui'), { recursive: true });
+      directoriesToCreate.push(join(targetDir, 'src', 'ui'), join(targetDir, 'assets', 'i18n'));
     }
     if (sessionAgentEntryPath) {
-      await mkdir(join(targetDir, 'src', 'agent'), { recursive: true });
+      directoriesToCreate.push(join(targetDir, 'src', 'agent'));
     }
-    await writeFile(
-      packageJsonPath,
-      `${JSON.stringify(createPackageJson({
-        packageName: sanitizePackageName(pluginId),
-        displayName,
-        invokerName,
-        ui,
-      }), null, 2)}\n`,
-      'utf8',
-    );
-    await writeFile(
-      sourceEntryPath,
-      template === 'session-agent'
-        ? createSessionAgentPluginSource({ pluginId, displayName, version: DEFAULT_PLUGIN_VERSION })
-        : createPluginSource({ pluginId, displayName, ui }),
-      'utf8',
-    );
-    await writeFile(
-      testEntryPath,
-      template === 'session-agent'
-        ? createSessionAgentTestSource()
-        : createPluginTestSource({ pluginId, displayName, ui }),
-      'utf8',
-    );
-    if (sessionAgentEntryPath) {
-      await writeFile(sessionAgentEntryPath, createSessionAgentRunnerSource(), 'utf8');
+    if (uiEntryPath && ui === 'hostedWeb') {
+      directoriesToCreate.push(join(targetDir, ...HOSTED_WEB_SOURCE_ROOT.split('/')));
     }
-    await writeFile(tsconfigPath, createTypeScriptConfig(), 'utf8');
-    await writeFile(authoringSkillPath, createPluginAuthoringSkillSource(invokerName, ui), 'utf8');
+    await Promise.all(directoriesToCreate.map((dir) => mkdir(dir, { recursive: true })));
+
+    const writes: Promise<void>[] = [
+      writeFile(
+        packageJsonPath,
+        `${JSON.stringify(createPackageJson({
+          packageName: sanitizePackageName(pluginId),
+          displayName,
+          invokerName,
+          ui,
+        }), null, 2)}\n`,
+        'utf8',
+      ),
+      writeFile(
+        sourceEntryPath,
+        sessionAgentTemplate
+          ? sessionAgentTemplate.createSessionAgentPluginSource({ pluginId, displayName, version: DEFAULT_PLUGIN_VERSION })
+          : createPluginSource({ pluginId, displayName, ui }),
+        'utf8',
+      ),
+      writeFile(
+        testEntryPath,
+        sessionAgentTemplate
+          ? sessionAgentTemplate.createSessionAgentTestSource()
+          : createPluginTestSource({ pluginId, displayName, ui }),
+        'utf8',
+      ),
+      writeFile(tsconfigPath, createTypeScriptConfig(), 'utf8'),
+      writeFile(authoringSkillPath, createPluginAuthoringSkillSource(invokerName, ui), 'utf8'),
+    ];
+    if (sessionAgentEntryPath && sessionAgentTemplate) {
+      writes.push(writeFile(sessionAgentEntryPath, sessionAgentTemplate.createSessionAgentRunnerSource(), 'utf8'));
+    }
     if (ui !== undefined) {
-      await mkdir(join(targetDir, 'assets', 'i18n'), { recursive: true });
       for (const locale of ['en', 'fr'] as const) {
-        await writeFile(join(targetDir, 'assets', 'i18n', `${locale}.json`),
-          `${JSON.stringify(createPluginLocaleMessages(displayName, ui, locale), null, 2)}\n`, 'utf8');
+        writes.push(writeFile(join(targetDir, 'assets', 'i18n', `${locale}.json`),
+          `${JSON.stringify(createPluginLocaleMessages(displayName, ui, locale), null, 2)}\n`, 'utf8'));
       }
-      await writeFile(
+      writes.push(writeFile(
         uiSurfaceModulePath,
         createPluginUiSurfaceModuleSource({ pluginId, displayName, ui }),
         'utf8',
-      );
+      ));
     }
     if (uiEntryPath) {
       if (ui === 'hostedWeb') {
-        await mkdir(join(targetDir, ...HOSTED_WEB_SOURCE_ROOT.split('/')), { recursive: true });
-        await writeFile(join(targetDir, ...HOSTED_WEB_INDEX_ENTRY.split('/')), createHostedWebIndex(), 'utf8');
+        writes.push(writeFile(join(targetDir, ...HOSTED_WEB_INDEX_ENTRY.split('/')), createHostedWebIndex(), 'utf8'));
       }
-      await writeFile(
+      writes.push(writeFile(
         uiEntryPath,
         ui === 'hostedWeb'
           ? createHostedWebSource({ displayName })
           : createReactNativeSurfaceSource({ displayName }),
         'utf8',
-      );
+      ));
     }
+    await Promise.all(writes);
   } catch (error) {
     await rm(targetDir, { recursive: true, force: true }).catch(() => undefined);
     return {

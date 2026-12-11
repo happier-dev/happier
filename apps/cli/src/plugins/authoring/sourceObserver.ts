@@ -2,11 +2,9 @@ import { createHash } from 'node:crypto';
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import { join, relative, resolve, sep } from 'node:path';
 
-import { startFileWatcher } from '@/integrations/watcher/startFileWatcher';
 import { isPluginAuthorTransientWorkspaceConfig, PLUGIN_DEVELOPMENT_DEPENDENCY_INPUT_PATHS } from '@/plugins/authoring/developmentDependencyInputs';
-import { resolvePluginDaemonEntryPath } from '@/plugins/manifest/daemonEntry';
-import { projectPluginAttributedCompatibilityFailure } from '@/plugins/manifest/diagnostics';
-import { resolvePluginAuthoringSource } from './sourceModule';
+import type { projectPluginAttributedCompatibilityFailure } from '@/plugins/manifest/diagnostics';
+import { resolvePluginAuthoringSource } from './sourceEntrypoint';
 
 export type PluginDevelopmentSourceRequest = Readonly<{
   kind: 'development';
@@ -246,6 +244,7 @@ export async function inspectPluginDevelopmentSource(input: Readonly<{
 
   const sourceResolution = await resolvePluginAuthoringSource(projectRoot);
   if (!sourceResolution.ok) {
+    const { projectPluginAttributedCompatibilityFailure } = await import('@/plugins/manifest/diagnostics');
     return {
       ok: false,
       diagnostics: sourceResolution.diagnostics.map((entry) =>
@@ -302,6 +301,7 @@ export async function inspectPluginDevelopmentSource(input: Readonly<{
   // here refused a source the owner downstream already handles. When the
   // manifest does declare one, it is still resolved so an escaping or missing
   // dev entry is reported to the author before the daemon round trip.
+  const { resolvePluginDaemonEntryPath } = await import('@/plugins/manifest/daemonEntry');
   const entryResolution = await resolvePluginDaemonEntryPath({
     pluginRootPath: projectRoot,
     manifest: manifestResult.manifest,
@@ -372,13 +372,27 @@ const defaultStartWatchingDirectory: StartWatchingPluginDirectory = (directoryPa
     resolveReady = resolvePromise;
     rejectReady = rejectPromise;
   });
-  const stop = startFileWatcher(directoryPath, onChange, {
-    emitInitial: false,
-    reportEventPath: true,
-    onWatcherAttached: resolveReady,
-    onWatcherUnavailable: rejectReady,
-  });
-  return { ready, stop };
+  let stopped = false;
+  let stopWatcher: (() => void) | null = null;
+  void import('@/integrations/watcher/startFileWatcher').then(({ startFileWatcher }) => {
+    if (stopped) {
+      resolveReady();
+      return;
+    }
+    stopWatcher = startFileWatcher(directoryPath, onChange, {
+      emitInitial: false,
+      reportEventPath: true,
+      onWatcherAttached: resolveReady,
+      onWatcherUnavailable: rejectReady,
+    });
+  }, rejectReady);
+  return {
+    ready,
+    stop() {
+      stopped = true;
+      stopWatcher?.();
+    },
+  };
 };
 
 export async function startPluginDevelopmentSourceObserver(input: Readonly<{

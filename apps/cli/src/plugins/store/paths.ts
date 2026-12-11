@@ -1,7 +1,8 @@
 import { dirname, join } from 'node:path';
 
 import { configuration } from '../../configuration';
-import { resolvePluginStorePathLayout } from './pathLayout';
+import { PLUGIN_MANIFEST_RELATIVE_PATH, resolvePluginStorePathLayout } from './pathLayout';
+export { PLUGIN_MANIFEST_RELATIVE_PATH };
 import { ensurePluginGenerationDirectories } from './generationDirectories';
 import { ensurePrivateDirectoryPreservingTraversal, ensureProtectedLocalStateDirectory } from '@/utils/fs/protectedLocalState';
 
@@ -22,8 +23,6 @@ export type PluginStorePaths = Readonly<{
   secretsDir: string;
   settingsDir: string;
 }>;
-
-export const PLUGIN_MANIFEST_RELATIVE_PATH = join('.happier-plugin', 'plugin.json');
 
 export function resolvePluginStorePaths(params?: Readonly<{ happyHomeDir?: string }>): PluginStorePaths {
   return resolvePluginStorePathLayout(params?.happyHomeDir ?? configuration.happyHomeDir);

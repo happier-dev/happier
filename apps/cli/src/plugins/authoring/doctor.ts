@@ -3,19 +3,14 @@ import {
   type PluginDiagnosticSourceLocation,
 } from '@/plugins/validation/diagnostics/sourceLocation';
 import {
-  evaluatePluginAuthorSource,
   resolvePluginAuthorSourceEntrypoint,
-  type EvaluatedPluginAuthorSource,
   type PluginAuthorSourceEntry,
-} from './sourceModule';
-import {
-  isPluginAuthorRootMaterialized,
-  preparePluginAuthorDependencies,
-  type PluginAuthorDependencyPreparationResult,
-} from './toolchain';
-import { findPluginModuleLoadError, type PluginModuleFailureCause } from '@/plugins/runtime/moduleFailure';
-import { PluginLocalSettingsDeclarationError } from '@/plugins/settings/localSettingsContributions';
-import { PluginSettingsProjectionError } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+} from './sourceEntrypoint';
+import type { EvaluatedPluginAuthorSource } from './sourceModule';
+import type { PluginAuthorDependencyPreparationResult } from './toolchain';
+import type { PluginModuleFailureCause } from '@/plugins/runtime/moduleFailure';
+import type { PluginLocalSettingsDeclarationError } from '@/plugins/settings/localSettingsContributions';
+import type { PluginSettingsProjectionError } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 /**
  * The doctor speaks the same author-source-location vocabulary as every other
@@ -59,10 +54,9 @@ function messageFromError(error: unknown): string {
  * already path-redacted above, so a location must come from a real frame.
  */
 function diagnosticLocationFromError(
-  error: unknown,
+  sourceError: unknown,
   packageRoot: string | undefined,
 ): PluginAuthorDoctorDiagnosticLocation | undefined {
-  const sourceError = findPluginModuleLoadError(error)?.cause ?? error;
   if (!packageRoot || !(sourceError instanceof Error) || typeof sourceError.stack !== 'string') return undefined;
   return findPluginDiagnosticSourceLocation({
     texts: [sourceError.stack],
@@ -70,22 +64,39 @@ function diagnosticLocationFromError(
   }) ?? undefined;
 }
 
-function createErrorDiagnostic(
+async function createErrorDiagnostic(
   code: Extract<PluginAuthorDoctorDiagnostic['code'],
     | 'plugin_author_dependency_preparation_failed'
     | 'plugin_author_evaluation_failed'>,
   prefix: string,
   error: unknown,
   packageRoot?: string,
-): PluginAuthorDoctorDiagnostic {
-  const location = diagnosticLocationFromError(error, packageRoot);
-  const moduleError = findPluginModuleLoadError(error);
+  options?: Readonly<{ inspectRuntimeErrors?: boolean }>,
+): Promise<PluginAuthorDoctorDiagnostic> {
+  let moduleError: Readonly<{ cause?: unknown; details: Readonly<{ cause: PluginModuleFailureCause }> }> | undefined;
+  let settingsError: PluginLocalSettingsDeclarationError | PluginSettingsProjectionError | undefined;
+  if (options?.inspectRuntimeErrors) {
+    const [
+      { findPluginModuleLoadError },
+      { PluginLocalSettingsDeclarationError },
+      { PluginSettingsProjectionError },
+    ] = await Promise.all([
+      import('@/plugins/runtime/moduleFailure'),
+      import('@/plugins/settings/localSettingsContributions'),
+      import('@happier-dev/protocol/daemon/contributionRegistryProjection'),
+    ]);
+    moduleError = findPluginModuleLoadError(error);
+    if (error instanceof PluginLocalSettingsDeclarationError || error instanceof PluginSettingsProjectionError) {
+      settingsError = error;
+    }
+  }
+  const location = diagnosticLocationFromError(moduleError?.cause ?? error, packageRoot);
   return Object.freeze({
-    code: error instanceof PluginLocalSettingsDeclarationError || error instanceof PluginSettingsProjectionError ? error.code : code,
+    code: settingsError ? settingsError.code : code,
     message: `${prefix}: ${messageFromError(error)}`,
-    ...((error instanceof PluginLocalSettingsDeclarationError || error instanceof PluginSettingsProjectionError) ? {
-      pluginId: error.pluginId, contributionId: error.contributionId,
-      ...(error.fieldId ? { fieldId: error.fieldId } : {}),
+    ...(settingsError ? {
+      pluginId: settingsError.pluginId, contributionId: settingsError.contributionId,
+      ...(settingsError.fieldId ? { fieldId: settingsError.fieldId } : {}),
     } : {}),
     ...(location === undefined ? {} : { location }),
     ...(moduleError === undefined ? {} : { details: moduleError.details }),
@@ -122,43 +133,47 @@ export async function runPluginAuthorDoctor(input: Readonly<{
     return Object.freeze({
       ok: false,
       diagnostics: Object.freeze([
-        createErrorDiagnostic('plugin_author_evaluation_failed', 'Plugin author evaluation failed', error),
+        await createErrorDiagnostic('plugin_author_evaluation_failed', 'Plugin author evaluation failed', error),
       ]),
     });
   }
 
-  if (entry.kind === 'packageRoot' && !(await isPluginAuthorRootMaterialized(entry.packageRoot))) {
-    let preparation: PluginAuthorDependencyPreparationResult;
-    try {
-      preparation = await (input.prepareDependencies ?? preparePluginAuthorDependencies)({
-        projectRoot: entry.packageRoot,
-      });
-    } catch (error) {
-      return Object.freeze({
-        ok: false,
-        diagnostics: Object.freeze([
-          createErrorDiagnostic(
-            'plugin_author_dependency_preparation_failed',
-            'Plugin author dependency preparation failed',
-            error,
-            entry.packageRoot,
-          ),
-        ]),
-      });
-    }
-    if (!preparation.ok) {
-      // The toolchain already rebased this location onto the author's own
-      // project root, so the projection carries it through instead of handing
-      // back a redacted sentence with nowhere to look.
-      const { source } = preparation.diagnostic;
-      return Object.freeze({
-        ok: false,
-        diagnostics: Object.freeze([Object.freeze({
-          code: 'plugin_author_dependency_preparation_failed' as const,
-          message: redactAbsolutePathFragments(preparation.diagnostic.message),
-          ...(source === undefined ? {} : { location: source }),
-        })]),
-      });
+  if (entry.kind === 'packageRoot') {
+    const { isPluginAuthorRootMaterialized, preparePluginAuthorDependencies } = await import('./toolchain');
+    if (!(await isPluginAuthorRootMaterialized(entry.packageRoot))) {
+      let preparation: PluginAuthorDependencyPreparationResult;
+      try {
+        preparation = await (input.prepareDependencies ?? preparePluginAuthorDependencies)({
+          projectRoot: entry.packageRoot,
+        });
+      } catch (error) {
+        return Object.freeze({
+          ok: false,
+          diagnostics: Object.freeze([
+            await createErrorDiagnostic(
+              'plugin_author_dependency_preparation_failed',
+              'Plugin author dependency preparation failed',
+              error,
+              entry.packageRoot,
+              { inspectRuntimeErrors: true },
+            ),
+          ]),
+        });
+      }
+      if (!preparation.ok) {
+        // The toolchain already rebased this location onto the author's own
+        // project root, so the projection carries it through instead of handing
+        // back a redacted sentence with nowhere to look.
+        const { source } = preparation.diagnostic;
+        return Object.freeze({
+          ok: false,
+          diagnostics: Object.freeze([Object.freeze({
+            code: 'plugin_author_dependency_preparation_failed' as const,
+            message: redactAbsolutePathFragments(preparation.diagnostic.message),
+            ...(source === undefined ? {} : { location: source }),
+          })]),
+        });
+      }
     }
   }
 
@@ -166,16 +181,18 @@ export async function runPluginAuthorDoctor(input: Readonly<{
   const startedAt = nowMs();
   let evaluated: EvaluatedPluginAuthorSource;
   try {
+    const { evaluatePluginAuthorSource } = await import('./sourceModule');
     evaluated = await evaluatePluginAuthorSource({ locator: input.locator });
   } catch (error) {
     return Object.freeze({
       ok: false,
       diagnostics: Object.freeze([
-        createErrorDiagnostic(
+        await createErrorDiagnostic(
           'plugin_author_evaluation_failed',
           'Plugin author evaluation failed',
           error,
           entry.packageRoot,
+          { inspectRuntimeErrors: true },
         ),
       ]),
     });

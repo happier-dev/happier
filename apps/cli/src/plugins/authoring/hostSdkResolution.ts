@@ -10,7 +10,7 @@ import { workspaceSourceCompilerPaths } from '@happier-dev/cli-common/sourceRunt
 import {
   resolveAuthoritativePackagedRuntimeProjectRoot,
   type AuthoritativePackagedRuntimeProjectRoot,
-} from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
+} from '@/packagedRuntime/authoritativeRuntimeRoot';
 import { defaultCanImportFirstPartyPluginSource } from '@/packagedRuntime/firstPartySourceRuntime';
 import type { PluginSourceDependencyResolution } from '@/plugins/runtime/loadPluginModule';
 import {
