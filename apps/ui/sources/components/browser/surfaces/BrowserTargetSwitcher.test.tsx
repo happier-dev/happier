@@ -21,10 +21,7 @@ describe('BrowserTargetSwitcher', () => {
       <BrowserTargetSwitcher
         selectedTarget="userBrowser"
         extensionConnected={true}
-        controlOwner="agent"
         onSelectTarget={onSelectTarget}
-        onTakeControl={vi.fn()}
-        onHandBack={vi.fn()}
       />,
     );
 
@@ -51,42 +48,23 @@ describe('BrowserTargetSwitcher', () => {
     expect(onSelectTarget).toHaveBeenCalledWith('managed');
   });
 
-  it('switches between Take control (agent driving) and Hand back (human driving)', async () => {
-    const onTakeControl = vi.fn();
-    const onHandBack = vi.fn();
-
+  it('names the target once in the trigger and keeps the tab group name for the open menu', async () => {
     const screen = await renderScreen(
       <BrowserTargetSwitcher
         selectedTarget="userBrowser"
         extensionConnected={true}
-        controlOwner="agent"
+        groupLabel="Happier · Fix checkout"
         onSelectTarget={vi.fn()}
-        onTakeControl={onTakeControl}
-        onHandBack={onHandBack}
       />,
     );
 
-    const takeControlBtn = screen.findByTestId('browser-target-take-control');
-    expect(takeControlBtn).toBeTruthy();
-    expect(screen.getTextContent()).toContain('Take control');
-    await pressTestInstance(takeControlBtn!);
-    expect(onTakeControl).toHaveBeenCalledTimes(1);
+    const trigger = screen.findByTestId('browser-target-switcher-trigger');
+    expect(screen.getTextContent()).toContain('Your Chrome tab group (Signed in)');
+    expect(screen.getTextContent()).not.toContain('Happier · Fix checkout');
 
-    await screen.update(
-      <BrowserTargetSwitcher
-        selectedTarget="userBrowser"
-        extensionConnected={true}
-        controlOwner="human"
-        onSelectTarget={vi.fn()}
-        onTakeControl={onTakeControl}
-        onHandBack={onHandBack}
-      />,
-    );
-
-    const handBackBtn = screen.findByTestId('browser-target-hand-back');
-    expect(handBackBtn).toBeTruthy();
-    expect(screen.getTextContent()).toContain('Hand back');
-    await pressTestInstance(handBackBtn!);
-    expect(onHandBack).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await pressTestInstance(trigger!);
+    });
+    expect(screen.getTextContent()).toContain('Happier · Fix checkout');
   });
 });

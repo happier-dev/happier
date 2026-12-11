@@ -10195,8 +10195,9 @@ localTailscale: {
     accessWithdrawnContinue: '新しいセッションで続ける',
     externalRestricted: {
       defaultSource: '外部ソース',
-      bannerBody: ({ source }: { source: string }) =>
-        `${source}から開始 · 外部への送信とメモリへの書き込みには承認が必要です`,
+      bannerTitle: ({ source }: { source: string }) =>
+        `${source}から開始`,
+      bannerSubtitle: '外部への送信とメモリへの書き込みには承認が必要です。',
       trustAction: 'スレッドを信頼',
       confirmTitle: 'このスレッドを信頼しますか？',
       confirmBody:
@@ -13637,11 +13638,10 @@ localTailscale: {
         '個人ログインを含まない分離されたブラウザープロファイルで実行します。',
       zeroHostPermissionsFooter:
         'ホスト権限ゼロ — Happier はグループ内のタブまたは明示的に送信したタブのみを参照します。',
-      agentDriving: 'エージェントが操作中',
-      youHaveControl: 'あなたが操作中',
-      takeControl: '操作を引き継ぐ',
-      handBack: '操作を戻す',
       extensionDisconnected: '拡張機能が未接続',
+      menuTitle: 'エージェントが閲覧する場所',
+      installHostTitle: 'ネイティブホストをインストール',
+      installHostConsequence: 'サインイン済みのブラウザ拡張機能をこのマシンに接続します。',
     },
   },
 

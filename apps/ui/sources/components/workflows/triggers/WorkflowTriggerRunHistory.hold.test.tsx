@@ -362,10 +362,10 @@ it('renders compact trigger disposition rows when present and omits them when em
   expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d-other')).toBeNull();
   // Empty-state card does not appear when disposition rows are present
   expect(screen.getTextContent()).not.toContain(t('workflows.empty.runsTitle'));
-  expect(screen.getTextContent()).toContain(t('workflows.run.occurrenceTechnical.admitted'));
-  // Distinct localized labels for filter_rejected vs observed no_matching_event
-  const filterRejectedLabel = t('workflows.triggers.activity.filterRejected');
-  const observedNoMatchLabel = t('workflows.triggers.activity.noMatch');
+  expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.history.admittedRan'));
+  // Distinct, concise single-line outcome labels for filter_rejected vs no_matching_event
+  const filterRejectedLabel = t('workflows.triggers.activity.history.filterRejected');
+  const observedNoMatchLabel = t('workflows.triggers.activity.history.noMatch');
   expect(filterRejectedLabel).not.toBe(observedNoMatchLabel);
   expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d2')?.findAll(
     (node) => typeof node.type === 'string' && node.props.children === filterRejectedLabel,
@@ -391,4 +391,39 @@ it('renders compact trigger disposition rows when present and omits them when em
   expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d1')).toBeNull();
   expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d2')).not.toBeNull();
   expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d3')).not.toBeNull();
+});
+
+it('opens a disposition row into its Source → Match → Decision → Effect chain, the failed row open by default', async () => {
+  const entry = (id: string, disposition: 'admitted_ran' | 'filter_rejected' | 'failed', observedAt: number) => ({
+    v: 1 as const, id, triggerId, automationId: 'hourly', disposition, observedAt, contentLocked: false,
+    ...(disposition === 'filter_rejected' ? { filterRuleIndex: 0 } : {}),
+  });
+  const screen = await renderScreen(
+    <WorkflowTriggerRunHistory
+      automationId="hourly"
+      triggerId={triggerId}
+      dispositions={[entry('ok', 'admitted_ran', 10_000), entry('filtered', 'filter_rejected', 9_000), entry('broke', 'failed', 8_000)]}
+    />,
+  );
+  const rowId = (id: string) => `session-work-trigger-history:hourly-disposition:${id}`;
+  await waitForHomeGovernance(() => expect(screen.findByTestId(rowId('broke'))).not.toBeNull());
+
+  // A failed row opens by default; the others rest closed on one line.
+  expect(screen.findByTestId(`${rowId('broke')}-chain`)).not.toBeNull();
+  expect(screen.findByTestId(`${rowId('filtered')}-chain`)).toBeNull();
+  const failedChain = screen.findByTestId(`${rowId('broke')}-chain`)!;
+  const chainText = failedChain.findAll((node) => typeof node.type === 'string' && typeof node.props.children === 'string')
+    .map((node) => node.props.children as string);
+  for (const step of ['stepSource', 'stepMatch', 'stepDecision', 'stepEffect'] as const) {
+    expect(chainText).toContain(t(`workflows.triggers.activity.history.${step}`));
+  }
+
+  // Pressing a row discloses its chain, and the stop is the step that rejected it.
+  await screen.pressByTestIdAsync(`${rowId('filtered')}-toggle`);
+  const filteredChain = screen.findByTestId(`${rowId('filtered')}-chain`);
+  expect(filteredChain).not.toBeNull();
+  expect(filteredChain!.findAll((node) => typeof node.type === 'string' && node.props.children === t('workflows.triggers.activity.history.filteredOut')).length).toBeGreaterThan(0);
+  expect(filteredChain!.findAll((node) => typeof node.type === 'string' && node.props.children === t('workflows.triggers.activity.history.notReached')).length).toBeGreaterThan(0);
+  await screen.pressByTestIdAsync(`${rowId('filtered')}-toggle`);
+  expect(screen.findByTestId(`${rowId('filtered')}-chain`)).toBeNull();
 });

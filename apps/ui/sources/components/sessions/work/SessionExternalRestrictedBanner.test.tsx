@@ -91,8 +91,15 @@ describe('SessionExternalRestrictedBanner (U2)', () => {
             <SessionExternalRestrictedBanner session={restrictedSession} serverId="server-1" />,
         );
 
-        // 1. Calm neutral banner with direct Trust thread button.
+        // 1. Calm neutral banner: where it started as the title, what asks as its subtitle, and the owner's
+        //    direct Trust thread button.
         expect(screen.findByTestId('session-external-restricted-banner')).not.toBeNull();
+        const { t } = await import('@/text');
+        const bannerText = screen.findByTestId('session-external-restricted-banner')!
+            .findAll((node) => typeof node.type === 'string' && typeof node.props.children === 'string')
+            .map((node) => node.props.children as string);
+        expect(bannerText).toContain(t('session.externalRestricted.bannerTitle', { source: t('session.externalRestricted.defaultSource') }));
+        expect(bannerText).toContain(t('session.externalRestricted.bannerSubtitle'));
         expect(screen.findByTestId('session-external-restricted-trust')).not.toBeNull();
 
         // 2. Clicking Trust thread directly invokes the person-only session.approval_profile.set Action with approvalProfileId: null.

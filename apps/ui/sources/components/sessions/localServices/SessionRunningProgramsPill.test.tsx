@@ -121,12 +121,9 @@ describe('SessionRunningProgramsPill', () => {
         expect(onStop).toHaveBeenCalledWith(workerProgram);
         expect(modal.spies.confirm).not.toHaveBeenCalled();
 
-        // Restart sits on the row.
-        await act(async () => {
-            await screen.pressByTestIdAsync(`session-program-restart-${httpProgram.id}`);
-        });
-        expect(onRestart).toHaveBeenCalledTimes(1);
-        expect(onRestart).toHaveBeenCalledWith(httpProgram);
+        // A running row stays one line: Restart belongs only to a program that has exited.
+        expect(screen.findByTestId(`session-program-restart-${httpProgram.id}`)).toBeNull();
+        expect(screen.findByTestId(`session-program-restart-${workerProgram.id}`)).toBeNull();
 
         // Stop all invokes onStopAll directly.
         await act(async () => {

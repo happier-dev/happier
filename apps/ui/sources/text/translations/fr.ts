@@ -9725,8 +9725,9 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     accessWithdrawnContinue: 'Continuer dans une nouvelle session',
     externalRestricted: {
       defaultSource: 'une source externe',
-      bannerBody: ({ source }: { source: string }) =>
-        `Démarrée depuis ${source} · Les envois sortants et écritures en mémoire demandent votre approbation`,
+      bannerTitle: ({ source }: { source: string }) =>
+        `Démarrée depuis ${source}`,
+      bannerSubtitle: 'Les envois sortants et écritures en mémoire demandent votre approbation.',
       trustAction: 'Faire confiance au fil',
       confirmTitle: 'Faire confiance à ce fil ?',
       confirmBody:
@@ -13175,11 +13176,10 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         'Exécute un profil de navigateur isolé sans connexions personnelles.',
       zeroHostPermissionsFooter:
         'Aucune autorisation d’hôte — Happier ne voit que les onglets de son groupe ou ceux que vous envoyez explicitement.',
-      agentDriving: 'L’agent pilote',
-      youHaveControl: 'Vous avez le contrôle',
-      takeControl: 'Prendre le contrôle',
-      handBack: 'Rendre le contrôle',
       extensionDisconnected: 'Extension déconnectée',
+      menuTitle: 'Où l’agent navigue',
+      installHostTitle: 'Installer l’hôte natif',
+      installHostConsequence: 'Connectez l’extension de votre navigateur connecté à cette Machine.',
     },
   },
 

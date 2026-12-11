@@ -9256,8 +9256,9 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         accessWithdrawnContinue: 'Continua en una sessió nova',
         externalRestricted: {
             defaultSource: 'una font externa',
-            bannerBody: ({ source }: { source: string }) =>
-                `Iniciada des de ${source} · Els enviaments sortints i les escriptures a la memòria demanen la teva aprovació`,
+            bannerTitle: ({ source }: { source: string }) =>
+                `Iniciada des de ${source}`,
+            bannerSubtitle: 'Els enviaments sortints i les escriptures a la memòria demanen la teva aprovació.',
             trustAction: 'Confia en el fil',
             confirmTitle: 'Vols confiar en aquest fil?',
             confirmBody:
@@ -12532,11 +12533,10 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                 'Executa un perfil de navegador aïllat sense inicis de sessió personals.',
             zeroHostPermissionsFooter:
                 'Sense permisos d’amfitrió — Happier només veu les pestanyes del seu grup o les que enviïs explícitament.',
-            agentDriving: 'L’agent controla',
-            youHaveControl: 'Tens el control',
-            takeControl: 'Pren el control',
-            handBack: 'Torna el control',
             extensionDisconnected: 'Extensió desconnectada',
+            menuTitle: 'On navega l’agent',
+            installHostTitle: 'Instal·la l’amfitrió natiu',
+            installHostConsequence: 'Connecta l’extensió del navegador amb sessió iniciada a aquesta Màquina.',
         },
     },
 

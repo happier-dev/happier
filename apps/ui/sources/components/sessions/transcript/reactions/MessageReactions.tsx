@@ -9,13 +9,13 @@ import {
   formatExpressionFallbackV1,
   type PackAssetExpressionRefV1,
 } from '@happier-dev/protocol/expressions/expressionRefV1';
-import { encodeBase64 } from '@/encryption/base64';
 import {
   HAPPIER_PAGE_METRICS,
   HappierPressable,
 } from '@happier-dev/plugin-ui/presentation';
 
 import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
+import { useExactPackAssetUris } from '@/components/expressions/useExactPackAssetUris';
 import { MediaPicture } from '@/components/ui/media/MediaPicture';
 import { Text } from '@/components/ui/text/Text';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -136,49 +136,16 @@ export function useMessageReactionToggle(
 
 export type ReactionAssetUriResolver = (reaction: PackAssetExpressionRefV1) => string | null;
 
-const EMPTY_ASSET_URIS: ReadonlyMap<string, string> = new Map();
-
 function useResolvedReactionAssetUris(
   pills: readonly MessageReactionPillModel[],
   accountLifetime?: ServerAccountScopeLifetime,
   override?: ReactionAssetUriResolver,
 ): ReactionAssetUriResolver | undefined {
-  const [resolved, setResolved] = React.useState<ReadonlyMap<string, string>>(EMPTY_ASSET_URIS);
   const packRefs = React.useMemo(
     () => pills.flatMap((pill) => (pill.reaction.kind === 'pack_asset' ? [pill.reaction] : [])),
     [pills],
   );
-  const packSignature = React.useMemo(
-    () => packRefs.map((ref) => packAssetKey(ref)).join('|'),
-    [packRefs],
-  );
-  React.useEffect(() => {
-    if (override || !accountLifetime?.isCurrent() || packRefs.length === 0) {
-      setResolved(EMPTY_ASSET_URIS);
-      return;
-    }
-    const abort = new AbortController();
-    const retire = accountLifetime.onRetire(() => {
-      abort.abort();
-      setResolved(EMPTY_ASSET_URIS);
-    });
-    void import('@/components/discussions/readDiscussionAssetMember')
-      .then(async ({ readDiscussionAssetMembers }) => {
-        if (abort.signal.aborted) return;
-        const members = await readDiscussionAssetMembers(accountLifetime.scope, packRefs, abort.signal);
-        if (abort.signal.aborted) return;
-        const next = new Map<string, string>();
-        for (let i = 0; i < packRefs.length; i += 1) {
-          const member = members[i];
-          if (member) {
-            next.set(packAssetKey(packRefs[i]!), `data:${member.mediaType};base64,${encodeBase64(member.bytes)}`);
-          }
-        }
-        setResolved(next.size > 0 ? next : EMPTY_ASSET_URIS);
-      })
-      .catch(() => { /* Denied or purged pack members stay on their authored label. */ });
-    return () => { abort.abort(); retire.dispose(); };
-  }, [accountLifetime, override, packSignature]);
+  const resolved = useExactPackAssetUris(packRefs, accountLifetime, !override);
   return React.useMemo(() => {
     if (override) return override;
     if (resolved.size === 0) return undefined;

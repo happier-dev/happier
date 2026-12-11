@@ -9924,8 +9924,9 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         accessWithdrawnContinue: 'In einer neuen Session fortfahren',
         externalRestricted: {
             defaultSource: 'einer externen Quelle',
-            bannerBody: ({ source }: { source: string }) =>
-                `Gestartet von ${source} · Ausgehende Sendungen und Speicherschreibvorgänge erfordern deine Freigabe`,
+            bannerTitle: ({ source }: { source: string }) =>
+                `Gestartet von ${source}`,
+            bannerSubtitle: 'Ausgehende Sendungen und Speicherschreibvorgänge erfordern deine Freigabe.',
             trustAction: 'Thread vertrauen',
             confirmTitle: 'Diesem Thread vertrauen?',
             confirmBody:
@@ -13221,11 +13222,10 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                 'Führt ein isoliertes Browserprofil ohne persönliche Anmeldungen aus.',
             zeroHostPermissionsFooter:
                 'Keine Host-Berechtigungen — Happier sieht nur Tabs in seiner Gruppe oder Tabs, die du explizit sendest.',
-            agentDriving: 'Agent steuert',
-            youHaveControl: 'Du hast die Kontrolle',
-            takeControl: 'Kontrolle übernehmen',
-            handBack: 'Kontrolle zurückgeben',
             extensionDisconnected: 'Erweiterung getrennt',
+            menuTitle: 'Wo der Agent surft',
+            installHostTitle: 'Nativen Host installieren',
+            installHostConsequence: 'Verbinde deine angemeldete Browser-Erweiterung mit dieser Maschine.',
         },
     },
 

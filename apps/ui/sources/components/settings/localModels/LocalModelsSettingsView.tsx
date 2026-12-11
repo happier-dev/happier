@@ -110,6 +110,7 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
             statuses: hasTarget ? activeCatalog.state.statuses : [],
             statusUnavailable: !targetOnline || activeCatalog.state.errorCode !== null,
             actionError: activeCatalog.state.actionError,
+            catalogOnly: !hasTarget,
         });
         if (!speechOnly) return built;
         const installed = built.installed.filter((item) => SPEECH_TASKS.has(item.task));
@@ -150,25 +151,37 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
     const header = <SettingsPageHeader description={t('localModels.pagePurpose')} actions={headerActions} actionsPlacement="page" />;
 
     if (!hasTarget) {
+        // The header's target chip is the one way to choose a Machine; the catalog is browsable meanwhile.
         return (
             <ItemList>
                 {header}
-                <ItemGroup>
-                    <Item
-                        testID="local-models-choose-machine"
-                        icon={<Icon name="desktop" />}
-                        title={t('localModels.chooseMachine')}
-                        onPress={() => setChipOpen(true)}
-                    />
-                    {deviceCatalog.supported ? (
+                {deviceCatalog.supported ? (
+                    <ItemGroup>
                         <Item
                             testID="local-models-use-device"
                             icon={<Icon name="device-mobile" />}
                             title={t('localModels.useThisDevice')}
                             onPress={() => setTargetScope('device')}
                         />
-                    ) : null}
-                </ItemGroup>
+                    </ItemGroup>
+                ) : null}
+                {groups.available.length ? (
+                    <ItemGroup title={t('localModels.availableTitle')} description={t('localModels.chooseMachine')}>
+                        {groups.available.map((model) => (
+                            <LocalModelItem
+                                key={model.row.packId}
+                                model={model}
+                                compact={compact}
+                                operable={false}
+                                actionInFlight={false}
+                                actionsDisabled
+                                onInstall={activeCatalog.install}
+                                onRemove={activeCatalog.remove}
+                                onCancel={activeCatalog.cancel}
+                            />
+                        ))}
+                    </ItemGroup>
+                ) : null}
             </ItemList>
         );
     }

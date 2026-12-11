@@ -9,7 +9,6 @@ export { BrowserTargetSwitcher } from './BrowserTargetSwitcher';
 export type {
     BrowserBridgeConnectionStatus,
     BrowserTargetChoice,
-    BrowserTargetControlOwner,
     BrowserTargetSwitcherProps,
 } from './BrowserTargetSwitcher';
 export { useBrowserTargetSwitcherProps } from './useBrowserTargetSwitcherProps';

@@ -9571,8 +9571,9 @@ export const zhHans: TranslationStructure = {
     accessWithdrawnContinue: '在新会话中继续',
     externalRestricted: {
       defaultSource: '外部来源',
-      bannerBody: ({ source }: { source: string }) =>
-        `由${source}启动 · 对外发送和写入记忆需要你的批准`,
+      bannerTitle: ({ source }: { source: string }) =>
+        `由${source}启动`,
+      bannerSubtitle: '对外发送和写入记忆需要你的批准。',
       trustAction: '信任此对话',
       confirmTitle: '信任此对话？',
       confirmBody:
@@ -12971,11 +12972,10 @@ export const zhHans: TranslationStructure = {
         '运行隔离的浏览器配置文件，不包含个人登录状态。',
       zeroHostPermissionsFooter:
         '零主机权限 — Happier 只能看到其分组内的标签页或你明确发送的标签页。',
-      agentDriving: '代理控制中',
-      youHaveControl: '由你控制',
-      takeControl: '接管控制',
-      handBack: '交回控制',
       extensionDisconnected: '扩展程序未连接',
+      menuTitle: '代理浏览的位置',
+      installHostTitle: '安装原生主机',
+      installHostConsequence: '将已登录的浏览器扩展程序连接到这台机器。',
     },
   },
 

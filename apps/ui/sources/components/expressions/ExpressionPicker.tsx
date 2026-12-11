@@ -10,6 +10,9 @@ import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerD
 import { useInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
 import type { PluginMediaSource } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
+import { TRANSCRIPT_SETTINGS } from '@/components/settings/session/transcriptSettings';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { VirtualizedList } from '@/components/ui/lists/virtualized';
@@ -20,6 +23,7 @@ import { SelectionListSearchHeader } from '@/components/ui/selectionList/Selecti
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useSettingMutable } from '@/sync/store/hooks';
+import { EMOJI_TYPOGRAPHY } from '@/constants/Typography';
 import { t } from '@/text';
 
 import type {
@@ -77,6 +81,8 @@ export type ExpressionPickerViewProps = ExpressionPickerProps &
     askBeforeLoadingExternalGifs: boolean;
     onAlwaysLoadGifs: () => void;
     onManagePacks: () => void;
+    /** Opens the setting that asks before loading external GIFs; the consent footer links to it. */
+    onOpenGifSettings?: () => void;
     /** Whose device history "Frequently used" reads and writes; without an Account there is none. */
     recentsScope: ServerAccountScope | null;
     initialTab?: ExpressionPickerTab;
@@ -325,6 +331,11 @@ export function ExpressionPicker(
     () => setAskBeforeLoadingExternalGifs(false),
     [setAskBeforeLoadingExternalGifs],
   );
+  const onOpenGifSettings = React.useCallback(() => {
+    onClose();
+    router.push(buildSettingHref(SETTINGS_ROUTES.transcript,
+      TRANSCRIPT_SETTINGS.settings.askBeforeLoadingExternalGifs) as never);
+  }, [onClose, router]);
   return (
     <ExpressionPickerView
       {...props}
@@ -333,6 +344,7 @@ export function ExpressionPicker(
       askBeforeLoadingExternalGifs={askBeforeLoadingExternalGifs}
       onAlwaysLoadGifs={onAlwaysLoadGifs}
       onManagePacks={onManagePacks}
+      onOpenGifSettings={onOpenGifSettings}
       recentsScope={context.accountLifetime?.scope ?? null}
     />
   );
@@ -625,7 +637,6 @@ export function ExpressionPickerView(
               props.onAlwaysLoadGifs();
             },
           }}
-          note={t('agentInput.expressions.consentFooter')}
         />
       );
     }
@@ -681,6 +692,27 @@ export function ExpressionPickerView(
   })();
 
   const footer = (() => {
+    if (needsConsent && props.gifSource) {
+      return (
+        <View
+          style={[styles.footer, styles.footerSpread]}
+          testID="expression-picker-gif-consent-footer"
+        >
+          <Text variant="micro" style={[styles.footerText, styles.footerHint]} numberOfLines={2}>
+            {t('agentInput.expressions.consentFooter')}
+          </Text>
+          {props.onOpenGifSettings ? (
+            <TextLinkButton
+              testID="expression-picker-gif-consent-settings"
+              size="meta"
+              verticalReach={4}
+              label={t('agentInput.expressions.consentSettings')}
+              onPress={props.onOpenGifSettings}
+            />
+          ) : null}
+        </View>
+      );
+    }
     if (tab === 'emoji' && !searching) {
       return (
         <View style={styles.footer} testID="expression-picker-categories">
@@ -817,7 +849,8 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  emojiGlyph: { textAlign: 'center' },
+  // Primary ink and the colour emoji face: a text-presentation glyph never falls back to a faint outline (Plan E).
+  emojiGlyph: { textAlign: 'center', color: theme.colors.text.primary, ...EMOJI_TYPOGRAPHY },
   cellActive: { backgroundColor: theme.colors.surface.hover },
   stickerCell: {
     flex: 1,
@@ -861,6 +894,7 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: theme.space.s32,
   },
   footerText: { color: theme.colors.text.tertiary },
+  footerHint: { flexShrink: 1 },
   categoryButton: {
     width: theme.space.s32,
     height: theme.space.s32,

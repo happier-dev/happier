@@ -1,7 +1,8 @@
 import * as React from 'react';
 
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/sessions/userMessageRpc';
-import type { ComposerAttachmentInputV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { readComposerExpressionV1, type ComposerAttachmentInputV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import type { ExpressionRefV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 import type { SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
 import type { MessageStructuredReferences } from '../references/messageStructuredReferences';
 
@@ -15,7 +16,14 @@ export type TranscriptComposerAttachment = Readonly<{
     source?: SessionMessageRefV1;
 }>;
 
+/** A posted core expression (`COMPOSER_EXPRESSION_ATTACHMENT_V1`): its exact reference, for the core expression presenter. */
+export type TranscriptComposerExpression = Readonly<{
+    instanceId: string;
+    expression: ExpressionRefV1;
+}>;
+
 const NO_COMPOSER_ATTACHMENTS: readonly TranscriptComposerAttachment[] = Object.freeze([]);
+const NO_COMPOSER_EXPRESSIONS: readonly TranscriptComposerExpression[] = Object.freeze([]);
 
 /**
  * The transcript only retains immutable, author-supplied presentation facts for
@@ -36,15 +44,33 @@ function projectTranscriptComposerAttachment(
     });
 }
 
-export function resolveMessageComposerAttachments(meta: unknown, inline?: MessageStructuredReferences['inline']): readonly TranscriptComposerAttachment[] {
+function readUnplacedComposerAttachments(meta: unknown, inline?: MessageStructuredReferences['inline']): readonly ComposerAttachmentInputV1[] {
     const placed = new Set(Array.from(inline?.values() ?? []).flatMap(reference => reference.attachmentId ? [reference.attachmentId] : []));
     const attachments = readHappierStructuredInputV1FromMeta(meta)?.composerAttachments ?? [];
-    const unplaced = attachments.filter(attachment => !placed.has(attachment.instanceId));
-    return unplaced.length === 0
+    return attachments.filter(attachment => !placed.has(attachment.instanceId));
+}
+
+/** Generic attachments only: a core expression is drawn by the core expression presenter instead. */
+export function resolveMessageComposerAttachments(meta: unknown, inline?: MessageStructuredReferences['inline']): readonly TranscriptComposerAttachment[] {
+    const generic = readUnplacedComposerAttachments(meta, inline).filter(attachment => readComposerExpressionV1(attachment) === null);
+    return generic.length === 0
         ? NO_COMPOSER_ATTACHMENTS
-        : Object.freeze(unplaced.map(projectTranscriptComposerAttachment));
+        : Object.freeze(generic.map(projectTranscriptComposerAttachment));
+}
+
+/** The exact core expression references a message posted, read through the Protocol's expression owner. */
+export function resolveMessageComposerExpressions(meta: unknown, inline?: MessageStructuredReferences['inline']): readonly TranscriptComposerExpression[] {
+    const expressions = readUnplacedComposerAttachments(meta, inline).flatMap((attachment) => {
+        const expression = readComposerExpressionV1(attachment);
+        return expression ? [Object.freeze({ instanceId: attachment.instanceId, expression })] : [];
+    });
+    return expressions.length === 0 ? NO_COMPOSER_EXPRESSIONS : Object.freeze(expressions);
 }
 
 export function useMessageComposerAttachments(meta: unknown, inline?: MessageStructuredReferences['inline']): readonly TranscriptComposerAttachment[] {
     return React.useMemo(() => resolveMessageComposerAttachments(meta, inline), [meta, inline]);
+}
+
+export function useMessageComposerExpressions(meta: unknown, inline?: MessageStructuredReferences['inline']): readonly TranscriptComposerExpression[] {
+    return React.useMemo(() => resolveMessageComposerExpressions(meta, inline), [meta, inline]);
 }

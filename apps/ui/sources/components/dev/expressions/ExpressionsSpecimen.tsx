@@ -164,6 +164,7 @@ export function ExpressionsSpecimen(
     askBeforeLoadingExternalGifs: state === 'consent',
     onAlwaysLoadGifs: noop,
     onManagePacks: noop,
+    onOpenGifSettings: noop,
     initialTab,
   } as const;
   return (

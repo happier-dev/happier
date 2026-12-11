@@ -5,7 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 
-import { BrowserTargetSwitcher, type BrowserTargetChoice, type BrowserTargetControlOwner } from '@/components/browser/surfaces/BrowserTargetSwitcher';
+import { BrowserTargetSwitcher, type BrowserTargetChoice } from '@/components/browser/surfaces/BrowserTargetSwitcher';
 import { SessionRunningProgramsPill, type SessionRunningProgramItem } from '@/components/sessions/localServices/SessionRunningProgramsPill';
 import { SessionExternalRestrictedBanner } from '@/components/sessions/work/SessionExternalRestrictedBanner';
 import { WorkflowTriggerRunHistory } from '@/components/workflows/triggers/WorkflowTriggerRunHistory';
@@ -178,7 +178,6 @@ export default function BrowserWorkflowsDevScreen() {
     const openByDefault = params.open !== '0';
 
     const [selectedTarget, setSelectedTarget] = React.useState<BrowserTargetChoice>('userBrowser');
-    const [controlOwner, setControlOwner] = React.useState<BrowserTargetControlOwner>('agent');
     const [pillOpen, setPillOpen] = React.useState(openByDefault && scene === 'session');
     const [selectedRootPath, setSelectedRootPath] = React.useState(WORKTREES[0].path);
 
@@ -194,11 +193,8 @@ export default function BrowserWorkflowsDevScreen() {
                             selectedTarget={selectedTarget}
                             extensionConnected={true}
                             bridgeStatus="connected"
-                            controlOwner={controlOwner}
                             groupLabel="happier · Auth refactor · 3 tabs"
                             onSelectTarget={setSelectedTarget}
-                            onTakeControl={() => setControlOwner('human')}
-                            onHandBack={() => setControlOwner('agent')}
                             testID="dev-browser-switcher-connected"
                         />
                     </View>
@@ -207,11 +203,8 @@ export default function BrowserWorkflowsDevScreen() {
                             selectedTarget="managed"
                             extensionConnected={false}
                             bridgeStatus="not_installed"
-                            controlOwner="human"
                             onSelectTarget={NOOP}
                             onInstallHost={NOOP}
-                            onTakeControl={NOOP}
-                            onHandBack={NOOP}
                             testID="dev-browser-switcher-disconnected"
                         />
                     </View>

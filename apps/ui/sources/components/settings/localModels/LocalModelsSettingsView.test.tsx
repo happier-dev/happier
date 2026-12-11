@@ -93,10 +93,14 @@ describe('LocalModelsSettingsView', () => {
     beforeEach(() => { requests.length = 0; installSignals.length = 0; reply([]); });
     afterEach(async () => { clearMachineRequestReachabilityForTest(); await account.reset(); vi.restoreAllMocks(); });
 
-    it('asks for a Machine and reads nothing until one is chosen', async () => {
+    it('shows the Available catalog before a Machine is chosen, asks once through the target chip, and reads nothing', async () => {
         await restore();
         const tree = await mount();
-        expect(byTestId(tree, 'local-models-choose-machine').length).toBeGreaterThan(0);
+        // The header's target chip is the one way to choose; no second "Choose a machine" row repeats it.
+        expect(byTestId(tree, 'local-models-choose-machine')).toHaveLength(0);
+        expect(byTestId(tree, `local-model-${BIREFNET_GENERAL_MODEL_PACK_ID}`).length).toBeGreaterThan(0);
+        // Browsing only: nothing can be downloaded until a target answers.
+        expect(byTestId(tree, `local-model-${BIREFNET_GENERAL_MODEL_PACK_ID}-download`)).toHaveLength(0);
         expect(catalogReads()).toEqual([]);
     });
 

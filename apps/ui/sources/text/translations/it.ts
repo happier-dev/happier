@@ -10114,8 +10114,9 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     accessWithdrawnContinue: 'Continua in una nuova sessione',
     externalRestricted: {
       defaultSource: 'una fonte esterna',
-      bannerBody: ({ source }: { source: string }) =>
-        `Avviata da ${source} · Gli invii in uscita e le scritture in memoria richiedono la tua approvazione`,
+      bannerTitle: ({ source }: { source: string }) =>
+        `Avviata da ${source}`,
+      bannerSubtitle: 'Gli invii in uscita e le scritture in memoria richiedono la tua approvazione.',
       trustAction: 'Fidati della conversazione',
       confirmTitle: 'Fidarti di questa conversazione?',
       confirmBody:
@@ -13562,11 +13563,10 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         'Esegue un profilo browser isolato senza accessi personali.',
       zeroHostPermissionsFooter:
         'Zero permessi host — Happier vede solo le schede nel suo gruppo o quelle che invii esplicitamente.',
-      agentDriving: 'L’agente sta guidando',
-      youHaveControl: 'Hai il controllo',
-      takeControl: 'Prendi il controllo',
-      handBack: 'Restituisci il controllo',
       extensionDisconnected: 'Estensione disconnessa',
+      menuTitle: 'Dove naviga l’agente',
+      installHostTitle: 'Installa host nativo',
+      installHostConsequence: 'Collega l’estensione del browser con accesso effettuato a questa Macchina.',
     },
   },
 

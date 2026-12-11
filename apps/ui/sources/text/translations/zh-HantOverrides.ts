@@ -7694,8 +7694,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         untitled: '未命名工作階段',
         externalRestricted: {
             defaultSource: '外部來源',
-            bannerBody: ({ source }: { source: string }) =>
-                `由${source}啟動 · 對外傳送與寫入記憶需要你的核准`,
+            bannerTitle: ({ source }: { source: string }) =>
+                `由${source}啟動`,
+            bannerSubtitle: '對外傳送與寫入記憶需要你的核准。',
             trustAction: '信任此對話',
             confirmTitle: '信任此對話？',
             confirmBody:
@@ -10947,11 +10948,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 '執行隔離的瀏覽器設定檔，不含個人登入資訊。',
             zeroHostPermissionsFooter:
                 '零主機權限 — Happier 僅能看到其群組內的分頁或你明確傳送的分頁。',
-            agentDriving: '代理程式操作中',
-            youHaveControl: '由你控制',
-            takeControl: '接管控制',
-            handBack: '交回控制',
             extensionDisconnected: '擴充功能已中斷連線',
+            menuTitle: '代理程式瀏覽的位置',
+            installHostTitle: '安裝原生主機',
+            installHostConsequence: '將已登入的瀏覽器擴充功能連線到這台機器。',
         },
     },
 

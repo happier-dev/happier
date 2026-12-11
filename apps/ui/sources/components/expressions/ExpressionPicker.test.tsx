@@ -179,6 +179,29 @@ describe('ExpressionPicker', () => {
     ).not.toBeNull();
   });
 
+  it('leads from the consent footer to the setting the person chose, without loading anything', async () => {
+    const { source, execute } = gifSource();
+    const openSettings = vi.fn();
+    const screen = await renderScreen(
+      <ExpressionPickerView
+        recentsScope={null}
+        mode="compose"
+        onPick={noop}
+        onClose={noop}
+        gifSource={source}
+        askBeforeLoadingExternalGifs
+        onAlwaysLoadGifs={noop}
+        onManagePacks={noop}
+        onOpenGifSettings={openSettings}
+        initialTab="gifs"
+      />,
+    );
+    await screen.pressByTestIdAsync('expression-picker-gif-consent-settings');
+    await flushHookEffects();
+    expect(openSettings).toHaveBeenCalledTimes(1);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it('"Always load" turns the setting off and searches without asking', async () => {
     const { source, execute } = gifSource();
     const alwaysLoad = vi.fn();

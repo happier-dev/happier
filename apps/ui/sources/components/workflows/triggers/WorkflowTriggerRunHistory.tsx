@@ -26,9 +26,11 @@ import { sync } from '@/sync/sync';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { formatAutomationTriggerObservationWarning } from '@/components/automations/list/automationListFormatting';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowDefinitionRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
 import { formatWorkflowRunMissedCause } from '../presentation/workflowProblemPresentation';
+import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { useWorkflowInlineRunControls } from '../run/useWorkflowInlineRunControls';
 
 type DispositionFilterKey = 'all' | 'ran' | 'skipped' | 'failed' | 'gaps';
 
@@ -39,28 +41,74 @@ function joinSentences(...sentences: readonly (string | null)[]): string {
     return sentences.filter((sentence): sentence is string => Boolean(sentence)).join(' ');
 }
 
+/** One concise outcome per disposition, read down a fixed column (lab events-history). */
 function formatTriggerDispositionTitle(entry: AutomationTriggerDispositionEntryV1): string {
     switch (entry.disposition) {
         case 'source_unavailable':
-            return t('workflows.problem.preExecution.selectionUnavailable');
+            return t('workflows.triggers.activity.history.sourceUnavailable');
         case 'filter_rejected':
-            return t('workflows.triggers.activity.filterRejected');
+            return t('workflows.triggers.activity.history.filterRejected');
         case 'no_matching_event':
-            if (entry.reasonCode === 'outsideFreshness') {
-                return t('workflows.triggers.activity.tooOld');
-            }
-            if (entry.reasonCode && entry.reasonCode !== 'observed') {
-                return t('workflows.runState.skipped');
-            }
-            return t('workflows.triggers.activity.noMatch');
+            return t('workflows.triggers.activity.history.noMatch');
         case 'admitted_ran':
-            return entry.reasonCode === 'admitted' || entry.reasonCode === 'rejoined'
-                ? t('workflows.run.occurrenceTechnical.admitted')
-                : t('workflows.runState.completed');
+            return t('workflows.triggers.activity.history.admittedRan');
         case 'failed':
-            return t('workflows.runState.failed');
+            return t('workflows.triggers.activity.history.failed');
     }
 }
+
+type DispositionChainStepState = 'done' | 'stopped' | 'gap' | 'failed' | 'notReached';
+type DispositionChainStep = Readonly<{
+    key: 'source' | 'match' | 'decision' | 'effect';
+    label: string;
+    note: string;
+    state: DispositionChainStepState;
+}>;
+
+/**
+ * Where a trigger arrival went: Source → Match → Decision → Effect, from the disposition the admission owner
+ * recorded. The step it stopped at says why; the steps after it were never reached.
+ */
+function buildDispositionChain(entry: AutomationTriggerDispositionEntryV1): readonly DispositionChainStep[] {
+    const copy = (key: 'observed' | 'unavailable' | 'matched' | 'filteredOut' | 'noMatch' | 'tooOld' | 'admitted' | 'ran' | 'failed' | 'notReached') =>
+        t(`workflows.triggers.activity.history.${key}`);
+    const step = (key: DispositionChainStep['key'], note: string, state: DispositionChainStepState): DispositionChainStep => ({
+        key, label: t(CHAIN_STEP_LABEL_KEYS[key]), note, state,
+    });
+    const notReached = (key: DispositionChainStep['key']) => step(key, copy('notReached'), 'notReached');
+    switch (entry.disposition) {
+        case 'source_unavailable':
+            return [step('source', copy('unavailable'), 'gap'), notReached('match'), notReached('decision'), notReached('effect')];
+        case 'no_matching_event':
+            return [step('source', copy('observed'), 'done'),
+                step('match', entry.reasonCode === 'outsideFreshness' ? copy('tooOld') : copy('noMatch'), 'stopped'),
+                notReached('decision'), notReached('effect')];
+        case 'filter_rejected':
+            return [step('source', copy('observed'), 'done'), step('match', copy('filteredOut'), 'stopped'),
+                notReached('decision'), notReached('effect')];
+        case 'admitted_ran':
+            return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
+                step('decision', copy('admitted'), 'done'), step('effect', copy('ran'), 'done')];
+        case 'failed':
+            return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
+                step('decision', copy('admitted'), 'done'), step('effect', copy('failed'), 'failed')];
+    }
+}
+
+const CHAIN_STEP_LABEL_KEYS = {
+    source: 'workflows.triggers.activity.history.stepSource',
+    match: 'workflows.triggers.activity.history.stepMatch',
+    decision: 'workflows.triggers.activity.history.stepDecision',
+    effect: 'workflows.triggers.activity.history.stepEffect',
+} as const satisfies Record<DispositionChainStep['key'], string>;
+
+const CHAIN_STEP_ICON: Readonly<Record<DispositionChainStepState, IconName>> = {
+    done: 'check-circle',
+    stopped: 'minus-circle',
+    gap: 'cloud-slash',
+    failed: 'x-circle',
+    notReached: 'minus-circle',
+};
 
 function getDispositionIcon(disposition: AutomationTriggerDispositionEntryV1['disposition']): IconName {
     switch (disposition) {
@@ -132,6 +180,9 @@ const DISPOSITION_FILTERS = [
     { key: 'gaps', labelKey: 'workflows.triggers.activity.filters.gaps' },
 ] as const;
 
+const DISPOSITION_GLYPH_SIZE = 18;
+const DISPOSITION_OUTCOME_WIDTH = 156;
+
 const dispositionStyles = StyleSheet.create((theme) => ({
     section: {
         gap: theme.space.s10,
@@ -195,14 +246,14 @@ const dispositionStyles = StyleSheet.create((theme) => ({
         borderTopColor: theme.colors.border.divider,
     },
     iconWrap: {
-        width: 18,
-        height: 18,
+        width: DISPOSITION_GLYPH_SIZE,
+        height: DISPOSITION_GLYPH_SIZE,
         alignItems: 'center',
         justifyContent: 'center',
         flexShrink: 0,
     },
     outcomeColumn: {
-        width: 156,
+        width: DISPOSITION_OUTCOME_WIDTH,
         flexShrink: 0,
     },
     outcomeText: {
@@ -249,7 +300,145 @@ const dispositionStyles = StyleSheet.create((theme) => ({
         fontVariant: ['tabular-nums'],
         flexShrink: 0,
     },
+    trailing: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s6,
+        flexShrink: 0,
+    },
+    why: {
+        gap: theme.space.s10,
+        paddingHorizontal: theme.space.s16,
+        paddingBottom: theme.space.s12,
+    },
+    whyWide: {
+        // The chain sits under the subject column: glyph + outcome column + their gaps.
+        paddingLeft: theme.space.s16 + DISPOSITION_GLYPH_SIZE + theme.space.s12 + DISPOSITION_OUTCOME_WIDTH + theme.space.s12,
+    },
+    chain: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        gap: theme.space.s6,
+    },
+    chainStep: {
+        flexGrow: 1,
+        flexBasis: 120,
+        minWidth: 0,
+        gap: theme.space.s2,
+        paddingHorizontal: theme.space.s10,
+        paddingVertical: theme.space.s8,
+        borderRadius: theme.borderRadius.md,
+        backgroundColor: theme.colors.surface.inset,
+    },
+    chainStepNotReached: {
+        backgroundColor: 'transparent',
+        borderWidth: 1,
+        borderColor: theme.colors.border.subtle,
+    },
+    chainStepFailed: {
+        backgroundColor: theme.colors.state.danger.background,
+    },
+    chainStepGap: {
+        backgroundColor: theme.colors.state.warning.background,
+    },
+    chainStepHead: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s6,
+    },
+    chainStepLabel: {
+        ...Typography.variant('meta', 'strong'),
+        color: theme.colors.text.primary,
+    },
+    chainStepNote: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
+    },
+    recovery: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'flex-end',
+        flexWrap: 'wrap',
+        gap: theme.space.s8,
+    },
 }));
+
+function chainStepInk(theme: ReturnType<typeof useUnistyles>['theme'], state: DispositionChainStepState): string {
+    switch (state) {
+        case 'failed': return theme.colors.state.danger.textForeground;
+        case 'gap': return theme.colors.state.warning.textForeground;
+        case 'notReached': return theme.colors.text.tertiary;
+        default: return theme.colors.text.secondary;
+    }
+}
+
+/** The Source → Match → Decision → Effect chain of one opened disposition row. */
+function DispositionChain(props: Readonly<{ entry: AutomationTriggerDispositionEntryV1; testID: string }>) {
+    const { theme } = useUnistyles();
+    const steps = React.useMemo(() => buildDispositionChain(props.entry), [props.entry]);
+    return (
+        <View style={dispositionStyles.chain} testID={props.testID}>
+            {steps.map((step) => (
+                <View
+                    key={step.key}
+                    style={[
+                        dispositionStyles.chainStep,
+                        step.state === 'notReached' ? dispositionStyles.chainStepNotReached : null,
+                        step.state === 'failed' ? dispositionStyles.chainStepFailed : null,
+                        step.state === 'gap' ? dispositionStyles.chainStepGap : null,
+                    ]}
+                >
+                    <View style={dispositionStyles.chainStepHead}>
+                        <Icon name={CHAIN_STEP_ICON[step.state]} size={13} color={chainStepInk(theme, step.state)} />
+                        <Text style={[dispositionStyles.chainStepLabel,
+                            step.state === 'failed' || step.state === 'gap' ? { color: chainStepInk(theme, step.state) } : null]}>
+                            {step.label}
+                        </Text>
+                    </View>
+                    <Text style={dispositionStyles.chainStepNote}>{step.note}</Text>
+                </View>
+            ))}
+        </View>
+    );
+}
+
+/**
+ * A failed arrival's recovery, through the Run's own owners: Edit step opens the Run's saved Workflow, and
+ * Retry is the inline Run again `useWorkflowInlineRunControls` offers (absent while it cannot run again).
+ */
+function DispositionFailedRecovery(props: Readonly<{
+    run: WorkflowRunSummaryV1;
+    accountLifetime: ServerAccountScopeLifetime;
+    serverId: string | null;
+    testID: string;
+}>) {
+    const router = useRouter();
+    const controls = useWorkflowInlineRunControls({
+        run: props.run, definition: null, acceptedContext: null, supportsAnotherRound: false,
+        accountLifetime: props.accountLifetime, canEdit: true, onStarted: noRunStarted,
+    });
+    const sourceId = props.run.sourceArtifactId ?? null;
+    const openSource = useEventCallback(() => {
+        if (sourceId !== null) router.push(createWorkflowDefinitionRoute(sourceId, props.serverId) as never);
+    });
+    if (sourceId === null && controls.runAgain === null) return null;
+    return (
+        <View style={dispositionStyles.recovery}>
+            {sourceId !== null ? (
+                <ToolbarButton testID={`${props.testID}-edit-step`} label={t('workflows.triggers.activity.history.editStep')}
+                    onPress={openSource} />
+            ) : null}
+            {controls.runAgain !== null ? (
+                <ToolbarButton testID={`${props.testID}-retry`} label={t('workflows.triggers.activity.history.retry')}
+                    busy={controls.replayStart.pendingRunId !== null} onPress={() => { void controls.runAgain?.(); }} />
+            ) : null}
+        </View>
+    );
+}
+
+function noRunStarted(): void {}
+
+const EMPTY_OPEN_OVERRIDES: ReadonlyMap<string, boolean> = new Map();
 
 /** Mounted only for the expanded trigger; the shared Run window owns reads and pagination. */
 export const WorkflowTriggerRunHistory = React.memo(function WorkflowTriggerRunHistory(props: Readonly<{
@@ -271,6 +460,15 @@ export const WorkflowTriggerRunHistory = React.memo(function WorkflowTriggerRunH
     const width = useWindowWidth();
     const isWide = width >= WIDE_DISPOSITION_ROW_MIN_WIDTH;
     const [dispositionFilter, setDispositionFilter] = React.useState<DispositionFilterKey>('all');
+    // A failed arrival opens on its chain; any row's override is the person's own toggle.
+    const [openOverrides, setOpenOverrides] = React.useState<ReadonlyMap<string, boolean>>(EMPTY_OPEN_OVERRIDES);
+    const toggleDisposition = useEventCallback((entry: AutomationTriggerDispositionEntryV1) => {
+        setOpenOverrides((current) => {
+            const next = new Map(current);
+            next.set(entry.id, !(current.get(entry.id) ?? entry.disposition === 'failed'));
+            return next;
+        });
+    });
 
     const read = useWorkflowRunWindow(`trigger:${props.triggerId}`, { accountLifetime: props.accountLifetime });
     const automation = useAutomation(props.automationId, { serverId: props.accountLifetime?.scope.serverId });
@@ -410,63 +608,94 @@ export const WorkflowTriggerRunHistory = React.memo(function WorkflowTriggerRunH
                                     ? dispositionStyles.outcomeText
                                     : dispositionStyles.outcomeMuted;
 
+                        const rowTestId = `session-work-trigger-history:${props.automationId}-disposition:${entry.id}`;
+                        const open = openOverrides.get(entry.id) ?? entry.disposition === 'failed';
+                        const failedRun = open && entry.disposition === 'failed' && entry.runId
+                            ? read.rows.find((row) => row.id === entry.runId)?.summary ?? null
+                            : null;
+
                         return (
                             <View
                                 key={entry.id}
-                                testID={`session-work-trigger-history:${props.automationId}-disposition:${entry.id}`}
-                                style={[
-                                    dispositionStyles.row,
-                                    !isWide ? dispositionStyles.rowNarrow : null,
-                                    index > 0 ? dispositionStyles.rowDivider : null,
-                                ]}
+                                testID={rowTestId}
+                                style={index > 0 ? dispositionStyles.rowDivider : null}
                             >
-                                <View style={dispositionStyles.iconWrap}>
-                                    <Icon
-                                        name={getDispositionIcon(entry.disposition)}
-                                        size={16}
-                                        color={iconColor}
-                                    />
-                                </View>
-
-                                {isWide ? (
-                                    <View style={dispositionStyles.outcomeColumn}>
-                                        <Text style={outcomeStyle} numberOfLines={2}>
-                                            {outcomeTitle}
-                                        </Text>
+                                <Pressable
+                                    testID={`${rowTestId}-toggle`}
+                                    accessibilityRole="button"
+                                    accessibilityState={{ expanded: open }}
+                                    accessibilityHint={t('workflows.triggers.activity.history.showWhy')}
+                                    onPress={() => toggleDisposition(entry)}
+                                    style={[dispositionStyles.row, !isWide ? dispositionStyles.rowNarrow : null]}
+                                >
+                                    <View style={dispositionStyles.iconWrap}>
+                                        <Icon
+                                            name={getDispositionIcon(entry.disposition)}
+                                            size={16}
+                                            color={iconColor}
+                                        />
                                     </View>
-                                ) : null}
 
-                                <View style={dispositionStyles.bodyColumn}>
-                                    {!isWide ? (
-                                        <Text style={outcomeStyle} numberOfLines={2}>
-                                            {outcomeTitle}
-                                        </Text>
-                                    ) : null}
-                                    {entry.contentLocked ? (
-                                        <View style={dispositionStyles.lockedRow}>
-                                            <Icon name="lock" size={13} color={theme.colors.text.tertiary} />
-                                            <Text style={dispositionStyles.lockedTitle}>
-                                                {t('workflows.contentUnavailable')}
+                                    {isWide ? (
+                                        <View style={dispositionStyles.outcomeColumn}>
+                                            <Text style={outcomeStyle} numberOfLines={1}>
+                                                {outcomeTitle}
                                             </Text>
                                         </View>
-                                    ) : (
-                                        <>
-                                            {excerpt.subject ? (
-                                                <Text style={dispositionStyles.subjectText} numberOfLines={2}>
-                                                    {excerpt.subject}
-                                                </Text>
-                                            ) : null}
-                                            {excerpt.detail ? (
-                                                <Text style={dispositionStyles.detailText} numberOfLines={2}>
-                                                    {excerpt.detail}
-                                                </Text>
-                                            ) : null}
-                                        </>
-                                    )}
-                                </View>
+                                    ) : null}
 
-                                {timeLabel ? (
-                                    <Text style={dispositionStyles.timeText}>{timeLabel}</Text>
+                                    <View style={dispositionStyles.bodyColumn}>
+                                        {!isWide ? (
+                                            <Text style={outcomeStyle} numberOfLines={1}>
+                                                {outcomeTitle}
+                                            </Text>
+                                        ) : null}
+                                        {entry.contentLocked ? (
+                                            <View style={dispositionStyles.lockedRow}>
+                                                <Icon name="lock" size={13} color={theme.colors.text.tertiary} />
+                                                <Text style={dispositionStyles.lockedTitle}>
+                                                    {t('workflows.contentUnavailable')}
+                                                </Text>
+                                            </View>
+                                        ) : (
+                                            <>
+                                                {excerpt.subject ? (
+                                                    <Text style={dispositionStyles.subjectText} numberOfLines={2}>
+                                                        {excerpt.subject}
+                                                    </Text>
+                                                ) : null}
+                                                {excerpt.detail ? (
+                                                    <Text style={dispositionStyles.detailText} numberOfLines={2}>
+                                                        {excerpt.detail}
+                                                    </Text>
+                                                ) : null}
+                                            </>
+                                        )}
+                                    </View>
+
+                                    <View style={dispositionStyles.trailing}>
+                                        {timeLabel ? (
+                                            <Text style={dispositionStyles.timeText}>{timeLabel}</Text>
+                                        ) : null}
+                                        <Icon
+                                            name={open ? 'caret-down' : 'caret-right'}
+                                            size={12}
+                                            color={theme.colors.text.tertiary}
+                                        />
+                                    </View>
+                                </Pressable>
+                                {open ? (
+                                    <View style={[dispositionStyles.why, isWide ? dispositionStyles.whyWide : null]}>
+                                        <DispositionChain entry={entry} testID={`${rowTestId}-chain`} />
+                                        {failedRun !== null && read.accountLifetime !== null ? (
+                                            <DispositionFailedRecovery
+                                                run={failedRun}
+                                                accountLifetime={read.accountLifetime}
+                                                serverId={serverId}
+                                                testID={rowTestId}
+                                            />
+                                        ) : null}
+                                    </View>
                                 ) : null}
                             </View>
                         );

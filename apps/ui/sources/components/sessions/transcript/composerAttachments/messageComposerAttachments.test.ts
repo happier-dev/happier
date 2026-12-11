@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveMessageComposerAttachments } from './messageComposerAttachments';
+import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+
+import { resolveMessageComposerAttachments, resolveMessageComposerExpressions } from './messageComposerAttachments';
 import { resolveMessageStructuredReferences } from '../references/messageStructuredReferences';
 
 function persistedAttachment(overrides: Readonly<Record<string, unknown>> = {}): Record<string, unknown> {
@@ -94,6 +96,31 @@ describe('message composer attachment transcript projection', () => {
         expect(Object.keys(projected ?? {}).sort())
             .toEqual(['description', 'icon', 'instanceId', 'label', 'tone', 'typeLabel']);
         expect(JSON.stringify(projected)).not.toContain('secret-token');
+    });
+
+    it('projects a core expression as its exact typed reference and keeps generic attachments on the immutable fallback', () => {
+        const sticker = { kind: 'pack_asset', packId: 'happier-crew', assetId: 'ship-it', version: '1.0.0', label: 'Ship it' };
+        const gif = { kind: 'linked_gif', providerId: 'klipy', vendorId: 'gif-1', label: 'Thumbs up', attribution: 'Klipy' };
+        const meta = { happierStructuredInputV1: { v: 1, composerAttachments: [
+            persistedAttachment({ instanceId: 'sticker', attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1, key: 'pack:ship-it',
+                value: sticker, presentation: { label: 'Ship it', typeLabel: 'Sticker' } }),
+            persistedAttachment({ instanceId: 'gif', attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1, key: 'gif:1',
+                value: gif, presentation: { label: 'Thumbs up', typeLabel: 'GIF' } }),
+            persistedAttachment(),
+        ] } };
+        expect(resolveMessageComposerExpressions(meta)).toEqual([
+            { instanceId: 'sticker', expression: sticker },
+            { instanceId: 'gif', expression: gif },
+        ]);
+        // The generic fallback still carries no value and no core expression row.
+        expect(resolveMessageComposerAttachments(meta).map(item => item.instanceId)).toEqual(['instance-1']);
+        expect(JSON.stringify(resolveMessageComposerAttachments(meta))).not.toContain('secret-token');
+        // A plugin attachment shaped like an expression stays generic: only the core identity is read as one.
+        const lookalike = { happierStructuredInputV1: { v: 1, composerAttachments: [
+            persistedAttachment({ value: sticker }),
+        ] } };
+        expect(resolveMessageComposerExpressions(lookalike)).toEqual([]);
+        expect(resolveMessageComposerAttachments(lookalike).map(item => item.instanceId)).toEqual(['instance-1']);
     });
 
     it('fails closed when persisted attachments are malformed', () => {

@@ -124,6 +124,16 @@ export const getLogoFont = () => {
     return FontFamilies.logo.bold;
 };
 
+/**
+ * A Unicode emoji glyph. On web the bundled text face comes first in the cascade and can draw a
+ * text-presentation code point (☺ ❤ ✌) as a flat outline in the ink colour, which is near-invisible
+ * in dark mode; naming the platform colour faces first keeps every emoji in colour. Native platforms
+ * pick their system colour face themselves.
+ */
+export const EMOJI_TYPOGRAPHY: Readonly<Pick<TextStyle, 'fontFamily'>> = Object.freeze(Platform.OS === 'web'
+    ? { fontFamily: '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Segoe UI Symbol", sans-serif' }
+    : {});
+
 // Font weight mappings for the font families
 export const FontWeights = {
     regular: HAPPIER_TYPE_WEIGHT.regular,

@@ -10,19 +10,15 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
 export type BrowserTargetChoice = 'userBrowser' | 'managed';
-export type BrowserTargetControlOwner = 'agent' | 'human';
 export type BrowserBridgeConnectionStatus = 'connected' | 'disconnected' | 'not_installed' | 'policy_disabled';
 
 export type BrowserTargetSwitcherProps = Readonly<{
     selectedTarget: BrowserTargetChoice;
     extensionConnected: boolean;
     bridgeStatus?: BrowserBridgeConnectionStatus;
-    controlOwner: BrowserTargetControlOwner;
     groupLabel?: string | null;
     onSelectTarget: (target: BrowserTargetChoice) => void;
     onInstallHost?: () => void;
-    onTakeControl?: () => void;
-    onHandBack?: () => void;
     testID?: string;
 }>;
 
@@ -87,8 +83,10 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                                 style={[
                                     styles.groupSwatch,
                                     {
+                                        // The extension colours Happier's Chrome tab group orange (background.js), so the swatch
+                                        // shows that group; disconnected it falls back to quiet ink.
                                         backgroundColor: props.extensionConnected
-                                            ? theme.colors.status.connected
+                                            ? theme.colors.accent.orange
                                             : theme.colors.text.tertiary,
                                     },
                                 ]}
@@ -99,65 +97,8 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                         <Text numberOfLines={1} style={styles.triggerLabel}>
                             {activeCopy.title}
                         </Text>
-                        {props.groupLabel ? (
-                            <Text numberOfLines={1} style={styles.groupLabel}>
-                                {props.groupLabel}
-                            </Text>
-                        ) : null}
                         <Icon name="caret-down" size={12} color={theme.colors.text.tertiary} />
                     </Pressable>
-                </View>
-
-                <View style={styles.controlBar}>
-                    <View style={styles.controlWho}>
-                        {props.controlOwner === 'agent' ? (
-                            <View
-                                style={[
-                                    styles.liveDot,
-                                    { backgroundColor: theme.colors.status.connected },
-                                ]}
-                            />
-                        ) : (
-                            <Icon name="hand" size={14} color={theme.colors.text.secondary} />
-                        )}
-                        <Text numberOfLines={1} style={styles.controlStatus}>
-                            {props.controlOwner === 'agent'
-                                ? t('browserSurface.targetSwitcher.agentDriving')
-                                : t('browserSurface.targetSwitcher.youHaveControl')}
-                        </Text>
-                    </View>
-
-                    {props.controlOwner === 'agent' ? (
-                        <Pressable
-                            accessibilityRole="button"
-                            onPress={props.onTakeControl}
-                            style={({ pressed }) => [
-                                styles.controlButton,
-                                pressed ? styles.pressed : null,
-                            ]}
-                            testID="browser-target-take-control"
-                        >
-                            <Icon name="hand" size={13} color={theme.colors.text.secondary} />
-                            <Text style={styles.controlButtonLabel}>
-                                {t('browserSurface.targetSwitcher.takeControl')}
-                            </Text>
-                        </Pressable>
-                    ) : (
-                        <Pressable
-                            accessibilityRole="button"
-                            onPress={props.onHandBack}
-                            style={({ pressed }) => [
-                                styles.controlButton,
-                                pressed ? styles.pressed : null,
-                            ]}
-                            testID="browser-target-hand-back"
-                        >
-                            <Icon name="sparkle" size={13} color={theme.colors.text.secondary} />
-                            <Text style={styles.controlButtonLabel}>
-                                {t('browserSurface.targetSwitcher.handBack')}
-                            </Text>
-                        </Pressable>
-                    )}
                 </View>
             </View>
 
@@ -180,7 +121,7 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                 {({ maxHeight }) => (
                     <FloatingOverlay maxHeight={maxHeight}>
                         <View style={styles.menu} testID={`${rootTestId}-menu`}>
-                            <Text style={styles.menuCategory}>Where the agent browses</Text>
+                            <Text style={styles.menuCategory}>{t('browserSurface.targetSwitcher.menuTitle')}</Text>
 
                             {(['userBrowser', 'managed'] as const).map((choice) => {
                                 const copy = getTargetCopy(choice);
@@ -252,9 +193,9 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                                         <Icon name="arrow-square-out" size={16} color={theme.colors.text.secondary} />
                                     </View>
                                     <View style={styles.optionBody}>
-                                        <Text style={styles.optionTitle}>Install native host</Text>
+                                        <Text style={styles.optionTitle}>{t('browserSurface.targetSwitcher.installHostTitle')}</Text>
                                         <Text style={styles.optionConsequence}>
-                                            Connect your signed-in browser extension to this Machine.
+                                            {t('browserSurface.targetSwitcher.installHostConsequence')}
                                         </Text>
                                     </View>
                                 </Pressable>
@@ -320,53 +261,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('meta', 'strong'),
         color: theme.colors.text.primary,
         flexShrink: 1,
-    },
-    groupLabel: {
-        ...Typography.variant('meta'),
-        color: theme.colors.text.tertiary,
-        flexShrink: 1,
-    },
-    controlBar: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s10,
-        paddingLeft: theme.space.s10,
-        paddingRight: theme.space.s4,
-        paddingVertical: theme.space.s4,
-        borderRadius: theme.borderRadius.md,
-        backgroundColor: theme.colors.surface.subtle,
-    },
-    controlWho: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s6,
-        flexShrink: 1,
-    },
-    liveDot: {
-        width: 7,
-        height: 7,
-        borderRadius: 4,
-        flexShrink: 0,
-    },
-    controlStatus: {
-        ...Typography.variant('meta', 'strong'),
-        color: theme.colors.text.primary,
-    },
-    controlButton: {
-        minHeight: 28,
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s6,
-        paddingHorizontal: theme.space.s10,
-        paddingVertical: theme.space.s4,
-        borderRadius: theme.borderRadius.sm,
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        backgroundColor: theme.colors.surface.elevated,
-    },
-    controlButtonLabel: {
-        ...Typography.variant('meta', 'strong'),
-        color: theme.colors.text.primary,
     },
     menu: {
         padding: theme.space.s6,

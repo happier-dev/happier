@@ -46,9 +46,9 @@ export type SessionRunningProgramsPillProps = Readonly<{
     onOpenChange?: (open: boolean) => void;
     /** Opens HTTP preview via the canonical useServicesOpenInBrowser owner. */
     onOpenPreview?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
-    /** Direct one-click Stop with NO confirmation modal (approved r2 default; Restart sits on the row). */
+    /** Direct one-click Stop with NO confirmation modal (approved r2 default). */
     onStop?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
-    /** Restart action on the row. */
+    /** Restart, offered on a row whose program exited with an error. */
     onRestart?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
     /** Show output action for exited-error rows. */
     onShowOutput?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
@@ -415,7 +415,7 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
                                         <Icon
                                             name="arrow-square-out"
                                             size={13}
-                                            color={theme.colors.text.secondary}
+                                            color={theme.colors.text.primary}
                                         />
                                         <Text style={styles.secondaryActionLabel}>
                                             {t('localServices.runningPrograms.openPreview')}
@@ -443,7 +443,8 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
                                     </Pressable>
                                 ) : null}
 
-                                {props.onRestart ? (
+                                {/* A healthy running row stays on one line: Restart is the recovery of a program that exited. */}
+                                {isError && props.onRestart ? (
                                     <Pressable
                                         accessibilityRole="button"
                                         disabled={actionsDisabled}

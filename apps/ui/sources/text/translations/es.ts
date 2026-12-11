@@ -9885,8 +9885,9 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     accessWithdrawnContinue: 'Continuar en una nueva sesión',
     externalRestricted: {
       defaultSource: 'una fuente externa',
-      bannerBody: ({ source }: { source: string }) =>
-        `Iniciada desde ${source} · Los envíos salientes y escrituras en memoria requieren tu aprobación`,
+      bannerTitle: ({ source }: { source: string }) =>
+        `Iniciada desde ${source}`,
+      bannerSubtitle: 'Los envíos salientes y escrituras en memoria requieren tu aprobación.',
       trustAction: 'Confiar en el hilo',
       confirmTitle: '¿Confiar en este hilo?',
       confirmBody:
@@ -13337,11 +13338,10 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         'Ejecuta un perfil de navegador aislado sin inicios de sesión personales.',
       zeroHostPermissionsFooter:
         'Sin permisos de host: Happier solo ve las pestañas dentro de su grupo o las que envías explícitamente.',
-      agentDriving: 'El agente tiene el control',
-      youHaveControl: 'Tú tienes el control',
-      takeControl: 'Tomar el control',
-      handBack: 'Devolver el control',
       extensionDisconnected: 'Extensión desconectada',
+      menuTitle: 'Dónde navega el agente',
+      installHostTitle: 'Instalar host nativo',
+      installHostConsequence: 'Conecta la extensión de tu navegador con sesión iniciada a esta Máquina.',
     },
   },
 

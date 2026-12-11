@@ -10826,8 +10826,9 @@ const enSession = {
   accessWithdrawnContinue: 'Continue in a new session',
   externalRestricted: {
     defaultSource: 'an external source',
-    bannerBody: ({ source }: { source: string }) =>
-      `Started from ${source} · Outbound sends and memory writes ask for your approval`,
+    bannerTitle: ({ source }: { source: string }) =>
+      `Started from ${source}`,
+    bannerSubtitle: 'Outbound sends and memory writes ask for your approval.',
     trustAction: 'Trust thread',
     confirmTitle: 'Trust this thread?',
     confirmBody:
@@ -14541,11 +14542,10 @@ const enBrowserSurface = {
       'Runs an isolated browser profile with no personal logins.',
     zeroHostPermissionsFooter:
       'Zero host permissions — Happier only sees tabs inside its group or tabs you explicitly send.',
-    agentDriving: 'Agent driving',
-    youHaveControl: 'You have control',
-    takeControl: 'Take control',
-    handBack: 'Hand back',
     extensionDisconnected: 'Extension disconnected',
+    menuTitle: 'Where the agent browses',
+    installHostTitle: 'Install native host',
+    installHostConsequence: 'Connect your signed-in browser extension to this Machine.',
   },
 };
 

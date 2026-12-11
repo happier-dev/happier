@@ -57,7 +57,8 @@ import { useTranscriptNicknameTargets } from '@/components/sessions/transcript/r
 import { StructuredReferencesRow } from '@/components/sessions/transcript/references/StructuredReferencesRow';
 import { useMessageInlineReferences } from '@/components/sessions/transcript/references/useMessageInlineReferences';
 import { ComposerAttachmentFallbackRow } from '@/components/sessions/transcript/composerAttachments/ComposerAttachmentFallbackRow';
-import { useMessageComposerAttachments } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
+import { ComposerExpressionRow } from '@/components/sessions/transcript/composerAttachments/ComposerExpressionRow';
+import { useMessageComposerAttachments, useMessageComposerExpressions } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
 import { useTranscriptMotion } from '@/components/sessions/transcript/motion/TranscriptMotionContext';
 import { ThinkingTimelineRow } from '@/components/sessions/transcript/thinking/ThinkingTimelineRow';
 import { resolveThinkingFoldPresentation } from '@/components/sessions/transcript/thinking/thinkingFoldPresentation';
@@ -1048,6 +1049,7 @@ function UserTextBlock(props: {
     : findSourceRanges, [findSourceRanges, structuredReferenceProjection]);
   const structuredReferences = structuredReferenceProjection.row;
   const composerAttachments = useMessageComposerAttachments(props.message.meta, isStructuredOnly ? undefined : structuredReferenceProjection.inline);
+  const composerExpressions = useMessageComposerExpressions(props.message.meta, isStructuredOnly ? undefined : structuredReferenceProjection.inline);
   // D5: a message composed with inline references shows its pictures numbered above the text and
   // its chips in place; a legacy (0.2) message keeps today's composition.
   const inlineComposition = (structuredReferenceProjection.hasAuthoredInline ?? structuredReferenceProjection.inline.size > 0)
@@ -1214,6 +1216,12 @@ function UserTextBlock(props: {
               messageId={props.message.id}
               attachments={composerAttachments}
             />
+            <ComposerExpressionRow
+              sessionId={props.sessionId}
+              serverId={props.serverId}
+              messageId={props.message.id}
+              expressions={composerExpressions}
+            />
             {structuredReferences.length > 0 ? (
               <StructuredReferencesRow
                 sessionId={props.sessionId}
@@ -1277,6 +1285,12 @@ function UserTextBlock(props: {
             <ComposerAttachmentFallbackRow
               messageId={props.message.id}
               attachments={composerAttachments}
+            />
+            <ComposerExpressionRow
+              sessionId={props.sessionId}
+              serverId={props.serverId}
+              messageId={props.message.id}
+              expressions={composerExpressions}
             />
             {structuredReferences.length > 0 ? (
               <StructuredReferencesRow

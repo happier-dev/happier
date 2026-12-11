@@ -10352,8 +10352,9 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     accessWithdrawnContinue: 'Продолжить в новой сессии',
     externalRestricted: {
       defaultSource: 'внешнего источника',
-      bannerBody: ({ source }: { source: string }) =>
-        `Запущено из ${source} · Исходящие отправки и запись в память требуют вашего одобрения`,
+      bannerTitle: ({ source }: { source: string }) =>
+        `Запущено из ${source}`,
+      bannerSubtitle: 'Исходящие отправки и запись в память требуют вашего одобрения.',
       trustAction: 'Доверять цепочке',
       confirmTitle: 'Доверять этой цепочке?',
       confirmBody:
@@ -13193,11 +13194,10 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         'Запускает изолированный профиль браузера без личных учётных записей.',
       zeroHostPermissionsFooter:
         'Ноль разрешений для сайтов — Happier видит только вкладки в своей группе или те, которые вы явно отправили.',
-      agentDriving: 'Управляет агент',
-      youHaveControl: 'Управление у вас',
-      takeControl: 'Взять управление',
-      handBack: 'Вернуть управление',
       extensionDisconnected: 'Расширение отключено',
+      menuTitle: 'Где работает агент',
+      installHostTitle: 'Установить нативный хост',
+      installHostConsequence: 'Подключите расширение браузера, в котором вы вошли, к этой машине.',
     },
   },
 

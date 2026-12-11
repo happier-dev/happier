@@ -33,7 +33,6 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
         machineId="machine-1"
         serverId="server-1"
         sessionId="sess-1"
-        browserSessionId="session:sess-1:details"
         executeAction={executeAction}
       />,
     );
@@ -42,7 +41,7 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
     expect(executeAction).not.toHaveBeenCalled();
   });
 
-  it('fetches browser.bridge.status once when open, selects userBrowser when connected, switches targets, and dispatches Take control / Hand back', async () => {
+  it('fetches browser.bridge.status once when open, selects userBrowser when connected, switches targets, and claims no control state of its own', async () => {
     const executeAction = vi.fn(async (actionId: string) => {
       if (actionId === 'browser.bridge.status') {
         return {
@@ -57,10 +56,6 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
       }
       return { ok: true as const, result: {} };
     });
-    const sendDaemonCommand = vi.fn(async () => ({
-      ok: true as const,
-      result: { status: 'dispatched' as const, events: [] },
-    }));
     const onSelectTarget = vi.fn();
 
     const screen = await renderScreen(
@@ -69,12 +64,8 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
         machineId="machine-1"
         serverId="server-1"
         sessionId="sess-1"
-        browserSessionId="session:sess-1:details"
-        viewId="view-1"
-        initialControlOwner="agent"
         onSelectTarget={onSelectTarget}
         executeAction={executeAction}
-        sendDaemonCommand={sendDaemonCommand}
       />,
     );
 
@@ -87,13 +78,15 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
       expect.objectContaining({ surface: 'ui', authority: 'present_user' }),
     );
     expect(screen.getTextContent()).toContain('Your Chrome tab group (Signed in)');
-    expect(screen.getTextContent()).toContain('Happier');
 
-    // Open menu and switch to Managed browser
+    // Open menu: the connected tab group is named on its option, not repeated in the trigger.
     const trigger = screen.findByTestId('browser-target-switcher-trigger');
     await act(async () => {
       await pressTestInstance(trigger!);
     });
+    expect(screen.getTextContent()).toContain('Happier');
+
+    // Switch to Managed browser
     const managedOption = screen.findByTestId('browser-target-option-managed');
     await act(async () => {
       await pressTestInstance(managedOption!);
@@ -101,30 +94,12 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
     expect(onSelectTarget).toHaveBeenCalledWith('managed');
     expect(screen.getTextContent()).toContain('Managed browser (Clean profile)');
 
-    // Take control -> dispatches takeControl command and flips to Hand back
-    const takeControlBtn = screen.findByTestId('browser-target-take-control');
-    await act(async () => {
-      await pressTestInstance(takeControlBtn!);
-    });
-    expect(sendDaemonCommand).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: 'takeControl',
-        browserSessionId: 'session:sess-1:details',
-        viewId: 'view-1',
-      }),
-    );
-
-    const handBackBtn = screen.findByTestId('browser-target-hand-back');
-    await act(async () => {
-      await pressTestInstance(handBackBtn!);
-    });
-    expect(sendDaemonCommand).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: 'handBack',
-        browserSessionId: 'session:sess-1:details',
-        viewId: 'view-1',
-      }),
-    );
+    // Who drives the page is the presence capsule's (BrowserShellPresence, from the daemon or in-app
+    // controller). The switcher never defaults to, or optimistically flips, an "Agent driving" claim:
+    // a connected bridge with no live controller says nothing about control.
+    expect(screen.findByTestId('browser-target-take-control')).toBeNull();
+    expect(screen.findByTestId('browser-target-hand-back')).toBeNull();
+    expect(screen.getTextContent()).not.toContain('Agent driving');
   });
 
   it('exposes native host installation when disconnected/not_installed and re-reads status once after install', async () => {
@@ -154,7 +129,6 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
         enabled={true}
         machineId="machine-1"
         serverId="server-1"
-        browserSessionId="session:sess-1:details"
         executeAction={executeAction}
       />,
     );

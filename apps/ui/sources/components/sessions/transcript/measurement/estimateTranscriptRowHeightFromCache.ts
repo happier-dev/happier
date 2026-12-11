@@ -18,7 +18,7 @@ import { resolveTranscriptUtteranceIdentity } from '@/components/sessions/transc
 import { resolveMessageStructuredReferences } from '@/components/sessions/transcript/references/messageStructuredReferences';
 import { parseHappierMetaEnvelope } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
 import { findStructuredMessageRenderer } from '@/components/sessions/transcript/structured/structuredMessageRegistry';
-import { resolveMessageComposerAttachments } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
+import { resolveMessageComposerAttachments, resolveMessageComposerExpressions } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
 import { parseSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
 import type { Message } from "@happier-dev/session-core/messages";
 import { settingsDefaults } from '@/sync/domains/settings/settings';
@@ -159,6 +159,7 @@ function committedRowPaintsChromeBeyondTheBubble(
         : parseHappierMetaEnvelope(message.meta, 'happierAttachments');
     if (attachmentsEnvelope?.kind === 'attachments.v1') return true;
     if (resolveMessageComposerAttachments(message.meta).length > 0) return true;
+    if (resolveMessageComposerExpressions(message.meta).length > 0) return true;
     if (primaryEnvelope !== null && findStructuredMessageRenderer(primaryEnvelope.kind) !== null) return true;
     const text = message.displayText ?? message.text ?? '';
     return resolveMessageStructuredReferences({ meta: message.meta, text }).row.length > 0;

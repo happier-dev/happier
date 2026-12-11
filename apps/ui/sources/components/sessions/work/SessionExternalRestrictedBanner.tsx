@@ -152,7 +152,7 @@ const SessionExternalRestrictedBannerContent = React.memo(function SessionExtern
     };
 
     const sourcePhrase = props.sourceLabel?.trim() || t('session.externalRestricted.defaultSource');
-    const restrictedBody = t('session.externalRestricted.bannerBody', { source: sourcePhrase });
+    const restrictedTitle = t('session.externalRestricted.bannerTitle', { source: sourcePhrase });
     const trustActionLabel = t('session.externalRestricted.trustAction');
 
     return (
@@ -161,8 +161,9 @@ const SessionExternalRestrictedBannerContent = React.memo(function SessionExtern
                 <WarningActionBanner
                     testID="session-external-restricted-banner"
                     tone="neutral"
-                    iconName="shield-check"
-                    body={restrictedBody}
+                    iconName="webhooks-logo"
+                    title={restrictedTitle}
+                    body={t('session.externalRestricted.bannerSubtitle')}
                     {...(canManage
                         ? {
                               actionLabel: trustActionLabel,

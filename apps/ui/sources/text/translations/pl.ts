@@ -9725,8 +9725,9 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     accessWithdrawnContinue: 'Kontynuuj w nowej sesji',
     externalRestricted: {
       defaultSource: 'zewnętrznego źródła',
-      bannerBody: ({ source }: { source: string }) =>
-        `Uruchomiono z ${source} · Wychodzące wysyłki i zapisy w pamięci wymagają Twojego zatwierdzenia`,
+      bannerTitle: ({ source }: { source: string }) =>
+        `Uruchomiono z ${source}`,
+      bannerSubtitle: 'Wychodzące wysyłki i zapisy w pamięci wymagają Twojego zatwierdzenia.',
       trustAction: 'Zaufaj wątkowi',
       confirmTitle: 'Zaufać temu wątkowi?',
       confirmBody:
@@ -13170,11 +13171,10 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         'Uruchamia odizolowany profil przeglądarki bez osobistych logowań.',
       zeroHostPermissionsFooter:
         'Zero uprawnień do witryn — Happier widzi tylko karty w swojej grupie lub karty, które wyraźnie wyślesz.',
-      agentDriving: 'Steruje agent',
-      youHaveControl: 'Masz kontrolę',
-      takeControl: 'Przejmij kontrolę',
-      handBack: 'Oddaj kontrolę',
       extensionDisconnected: 'Rozszerzenie rozłączone',
+      menuTitle: 'Gdzie przegląda agent',
+      installHostTitle: 'Zainstaluj natywny host',
+      installHostConsequence: 'Połącz zalogowane rozszerzenie przeglądarki z tą Maszyną.',
     },
   },
 

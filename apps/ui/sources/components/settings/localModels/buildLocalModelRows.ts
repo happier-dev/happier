@@ -53,9 +53,15 @@ export function buildLocalModelRows(params: Readonly<{
     statuses: readonly DaemonVoiceInferenceModelStatus[];
     statusUnavailable?: boolean;
     actionError?: BuildModelCatalogRowsParams['actionError'];
+    /**
+     * No target is chosen yet: every published catalog pack is listed under Available to browse, and
+     * nothing is operable until a target answers.
+     */
+    catalogOnly?: boolean;
 }>): LocalModelGroups {
     const statusByPackId = new Map(params.statuses.map(status => [resolveCanonicalModelPackId(status.packId), status]));
-    const statusUnavailable = params.statusUnavailable === true;
+    const catalogOnly = params.catalogOnly === true;
+    const statusUnavailable = catalogOnly || params.statusUnavailable === true;
     const installed: LocalModelRow[] = [];
     const available: LocalModelRow[] = [];
     let installedBytes = 0;
@@ -77,6 +83,8 @@ export function buildLocalModelRows(params: Readonly<{
                 installedBytes += model.sizeBytes ?? 0;
             } else if (status && row.state !== 'unsupported') {
                 // Only packs this target reported and can fetch; unpublished ones are not an offer.
+                available.push(model);
+            } else if (catalogOnly && entry) {
                 available.push(model);
             }
         }

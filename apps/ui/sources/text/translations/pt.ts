@@ -9991,8 +9991,9 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     accessWithdrawnContinue: 'Continuar numa nova sessão',
     externalRestricted: {
       defaultSource: 'uma fonte externa',
-      bannerBody: ({ source }: { source: string }) =>
-        `Iniciada a partir de ${source} · Envios externos e escritas na memória pedem a sua aprovação`,
+      bannerTitle: ({ source }: { source: string }) =>
+        `Iniciada a partir de ${source}`,
+      bannerSubtitle: 'Envios externos e escritas na memória pedem a sua aprovação.',
       trustAction: 'Confiar na conversa',
       confirmTitle: 'Confiar nesta conversa?',
       confirmBody:
@@ -13454,11 +13455,10 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         'Executa um perfil de navegador isolado sem inícios de sessão pessoais.',
       zeroHostPermissionsFooter:
         'Zero permissões de host — O Happier apenas vê separadores dentro do seu grupo ou os que enviar explicitamente.',
-      agentDriving: 'Agente a controlar',
-      youHaveControl: 'Tem o controlo',
-      takeControl: 'Assumir controlo',
-      handBack: 'Devolver controlo',
       extensionDisconnected: 'Extensão desligada',
+      menuTitle: 'Onde o agente navega',
+      installHostTitle: 'Instalar anfitrião nativo',
+      installHostConsequence: 'Ligue a extensão do seu navegador com sessão iniciada a esta Máquina.',
     },
   },
 

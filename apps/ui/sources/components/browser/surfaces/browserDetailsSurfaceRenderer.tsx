@@ -281,11 +281,8 @@ export function BrowserDetailsSurface(props: Readonly<{
         machineId: props.machineId,
         serverId: props.serverId,
         sessionId: props.sessionId ?? props.pluginBrowserActionSessionId,
-        browserSessionId,
-        viewId,
         initialTarget: engineOverride === 'userBrowser' ? 'userBrowser' : 'managed',
         onSelectTarget: setSelectedTargetOverride,
-        sendDaemonCommand,
     });
     const resolvedTargetSwitcher = props.targetSwitcher !== undefined ? props.targetSwitcher : liveTargetSwitcher;
     const mergedProductModels = React.useMemo(() => mergeBrowserSurfaceProductModels(props.productModels, {
