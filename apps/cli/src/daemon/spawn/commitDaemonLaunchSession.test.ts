@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
@@ -13,6 +14,9 @@ import { sealMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deploymen
 import { configuration } from '@/configuration';
 import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedMachineStartup.testkit';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { buildExistingSessionAttachContext } from '../sessionEncryption/resolveExistingSessionAttachContext';
 
 import axios from 'axios';
 
@@ -410,6 +414,58 @@ describe('commitDaemonLaunchSession', () => {
       permissionMode: 'read-only',
       permissionModeUpdatedAt: 123,
     });
+  });
+
+  const kiloTask = 'workspace_b2c0f838-68cf-4e31-b89c-38ad469e8201';
+  it.each([
+    { kind: 'fresh', agentId: 'kilo', resume: undefined, expectedResumeId: null },
+    { kind: 'retained', agentId: 'kilo', resume: kiloTask, expectedResumeId: kiloTask },
+    { kind: 'retained with an ID beyond the owner metadata bound', agentId: 'droid', resume: 's'.repeat(513), expectedResumeId: null },
+  ] as const)('reattaches a $kind Cloud birth before its first native turn', async ({ agentId, resume, expectedResumeId }) => {
+    const runtimeDescriptorV1 = {
+      v: 1, agentId, agent: resume
+        ? { source: 'cloud', providerSessionId: resume }
+        : { source: 'cloud', repository: { repo: 'fixture/repository', branch: 'main' } },
+    } as const;
+    const directory = '/private-controller';
+    const persisted = vi.fn((request: { metadata: Record<string, unknown> }) => {
+      const fields = buildSessionMetadataEnvelopeCreateFields({
+        credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+        writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+        metadata: request.metadata, agentState: { controlledByUser: false },
+      });
+      return createSessionRecordFixture({
+        id: 'cloud-birth',
+        encryptionMode: 'plain',
+        metadataLayoutVersion: fields.metadataLayoutVersion,
+        metadata: fields.sharedMetadata.ciphertext,
+        ownerMetadata: fields.ownerMetadata,
+        agentState: fields.agentState,
+      });
+    });
+    const getOrCreateSession = vi.fn(async (request: Parameters<typeof persisted>[0]) => ({
+      id: 'cloud-birth',
+      encryptionMode: 'plain' as const,
+      seq: 0,
+      metadata: createTestMetadata({ path: directory, flavor: agentId, runtimeDescriptorV1 }),
+      metadataVersion: 1,
+      agentState: null,
+      agentStateVersion: 0,
+      sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
+      launchWitness: { accountEncryptionMode: 'plain' as const, rawSession: persisted(request) },
+    }));
+
+    const birth = await commitDaemonLaunchSession({
+      api: { getOrCreateSession }, credentials, directory, accountSettings: {},
+      options: { directory, directoryKind: 'managed', runtimeDescriptorV1, resume },
+    });
+    expect(birth).toMatchObject({ ok: true, session: { created: true, sessionId: 'cloud-birth' } });
+    const rawSession = persisted.mock.results[0]?.value;
+    if (!rawSession) throw new Error('Expected the Home to persist the birth');
+    expect(JSON.parse(rawSession.metadata)).not.toHaveProperty('nativeResumeIdentityV1');
+    await expect(buildExistingSessionAttachContext({ rawSession, accountEncryptionMode: 'plain', credentials }))
+      .resolves.toMatchObject({ ok: true, vendorResumeId: expectedResumeId, metadata: { runtimeDescriptorV1 } });
+    expect(network.fetchSessionByIdCompat).not.toHaveBeenCalled();
   });
 
   it('refuses a fresh Team model if only a later detail read can see an accepted binding', async () => {

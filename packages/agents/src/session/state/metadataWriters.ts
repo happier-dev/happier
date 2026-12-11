@@ -1,6 +1,7 @@
 import { z } from 'zod/mini';
 import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1';
 import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
+import { AgentNativeResumeIdentityV1Schema } from '@happier-dev/protocol/agents/nativeResumeIdentityV1';
 import { SessionIdentityAdditionsV1Schema, type SessionIdentityAdditions } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { SessionAttestedContextV1Schema, type SessionAttestedContextV1 } from '@happier-dev/protocol/sessions/creation/sessionAttestedContextV1';
 import { ACCOUNT_SETTING_DEFINITIONS } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -10,6 +11,7 @@ import { PluginUiNewSessionSeedOriginV1Schema, type PluginUiNewSessionSeedOrigin
 import { SessionRolesV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
+import { isCloudRuntimeDescriptor } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import type { SessionOwnerMetadataV1, SessionCreationCorrespondenceV1, MachinePoolSelectionOriginV1, ConnectedServiceMaterializationIdentityV1, SessionRolesV1, SessionCapabilitySelectionV1, AcpConfigOptionOverridesV1 } from '@happier-dev/protocol';
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
 import type {
@@ -399,6 +401,7 @@ export type CommittedLaunchMetadataOptionsV1 = Readonly<{
   sessionCreationCorrespondence?: SessionCreationCorrespondenceV1;
   placementOrigin?: MachinePoolSelectionOriginV1;
   runtimeDescriptorV1?: RuntimeDescriptorV1;
+  resume?: string;
   connectedServices?: unknown;
   connectedServicesUpdatedAt?: number;
   initialSessionRolesV1?: SessionRolesV1;
@@ -521,6 +524,11 @@ export function buildCommittedLaunchMetadata(input: Readonly<{
         ...(input.materializationIdentity ? { connectedServiceMaterializationIdentityV1: input.materializationIdentity } : {}),
         ...(options.initialSessionRolesV1 ? { work: { sessionRolesV1: SessionRolesV1Schema.parse(options.initialSessionRolesV1) } } : {}),
     };
+    // Only copy identities representable in owner metadata. Cloud admission also accepts longer opaque IDs.
+    if (options.resume !== undefined && isCloudRuntimeDescriptor(options.runtimeDescriptorV1)
+        && AgentNativeResumeIdentityV1Schema.safeParse({ v: 1, vendorResumeId: options.resume }).success) {
+        metadata = applyProviderSessionIdSessionMetadata(metadata, { metadataKey: null, value: options.resume });
+    }
     if (options.capabilitySelection !== undefined) metadata = writeSessionCapabilitySelectionToMetadataV1(
         metadata, options.capabilitySelection, { sessionActive: false },
     );
