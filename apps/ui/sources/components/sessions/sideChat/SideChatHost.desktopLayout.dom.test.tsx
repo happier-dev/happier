@@ -4,6 +4,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 
+import { DEFAULT_RIGHT_PREFERRED_PX } from '@/components/ui/panels/paneBreakpoints';
+
 vi.mock('react-native', async () => {
   const rnw =
     await vi.importActual<typeof import('react-native-web')>(
@@ -187,6 +189,9 @@ describe('SideChatHost on a desktop window', () => {
       const widths = pinnedWidthsUpTo(draft, page.parentElement!);
       expect(widths.length).toBeGreaterThan(0);
       expect(Math.min(...widths)).toBeGreaterThanOrEqual(320);
+      // Until the person drags it, the dock takes the companion column's width, as a details pane would (lab
+      // side-chats-anywhere: the Studio's companion column), not a dialog's.
+      expect(widths).toContain(DEFAULT_RIGHT_PREFERRED_PX);
     } finally {
       await host.dispose();
     }

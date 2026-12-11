@@ -19,6 +19,7 @@ import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { DEFAULT_RIGHT_PREFERRED_PX, DEFAULT_SESSION_MIN_PX } from '@/components/ui/panels/paneBreakpoints';
 import { NativeBackLayerBoundary } from '@/components/ui/overlays/NativeBackLayerBoundary';
 import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOverlayPointerEvents';
 import { ResizableDockedPane } from '@/components/ui/panels/ResizableDockedPane';
@@ -593,8 +594,10 @@ const SideChatDockColumn = React.memo(function SideChatDockColumn(props: Readonl
 }>) {
     const viewport = useSideChatDockedViewport();
     const limit = Math.max(0, viewport.width - CHAT_MIN_WIDTH);
-    const minWidth = Math.min(CHAT_MIN_WIDTH, limit);
-    const width = Math.min(limit, Math.max(minWidth, props.dockWidth ?? CHAT_MIN_WIDTH));
+    // A companion column, as a details pane beside the page (lab side-chats-anywhere: the Studio's companion column):
+    // the companion's width until dragged, never narrower than a Session column.
+    const minWidth = Math.min(DEFAULT_SESSION_MIN_PX, limit);
+    const width = Math.min(limit, Math.max(minWidth, props.dockWidth ?? DEFAULT_RIGHT_PREFERRED_PX));
     return <View style={styles.dock} onStartShouldSetResponderCapture={props.onStartShouldSetResponderCapture}>
         <ResizableDockedPane widthPx={width} minWidthPx={minWidth} maxWidthPx={limit}
             testID={props.testID} onCommitWidthPx={props.onCommitDockWidth}>
