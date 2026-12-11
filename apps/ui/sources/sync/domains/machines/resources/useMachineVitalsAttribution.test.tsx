@@ -23,6 +23,9 @@ const { machineStorageStore } = await import('../storage/machineStorageStore');
 const { useMachineVitalsAttribution } = await import('./useMachineVitalsAttribution');
 const { useMachineProcesses } = await import('../processes/useMachineProcesses');
 const { storage } = await import('@/sync/domains/state/storageStore');
+// The first Processes read opens the lazy Action executor graph. Load it at collection so a
+// cold transform cache is not charged to the 1 s `vi.waitFor` windows below.
+await import('@/sync/ops/actions/defaultActionExecutor');
 const beforeState = storage.getState();
 beforeEach(async () => { await home.reset(); machineProcessesStore.reset(); machineStorageStore.reset(); network.rpc.mockReset(); });
 afterEach(async () => { standardCleanup(); machineProcessesStore.reset(); machineStorageStore.reset(); storage.setState(beforeState); await home.reset(); });
