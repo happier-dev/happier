@@ -56,6 +56,11 @@ Typical behavior:
 
 The composer banner says whether the exact message is waiting for an offline machine, waiting for a reachable daemon, kept queued without activation, or blocked by a terminal start failure. It offers **Retry**, **Resume**, or **Process when online**, plus **Keep queued** and **Auto-resume options** as appropriate. A terminal failure waits for your explicit retry; reconnecting does not start an unlimited retry cycle.
 
+In 0.3 development builds, Machine Guard stops eligible sessions without
+warning after 15 minutes of inactivity by default. When you send your next
+message, Happier applies the automatic-resume setting below to the same
+session.
+
 Under **Settings → Session → Message sending**, **Automatic resume after sending** controls future inactive/offline sends. The default, **Only if machine is online**, makes one immediate attempt when the exact machine is reachable but never parks authorization for a later restart. You can instead choose **Now or when machine returns** or **Never automatically**. Changing it does not rewrite an existing request.
 
 Modern unattended activation requires Pending Input V2 on the server and activation capability from the exact target machine. Older or mixed components keep the existing direct-wake fallback. Only the owning daemon performs unattended starts, and external or Direct sessions keep their existing takeover safeguards.

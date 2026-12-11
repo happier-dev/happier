@@ -179,7 +179,7 @@ export function createGuardWatch(input: GuardWatchInput) {
         const anchor = settledAt === undefined ? undefined : Math.max(settledAt, keptAt ?? 0);
         const keptRunning = keptAt !== undefined && settledAt !== undefined && keptAt >= settledAt;
         const reason = target.eligibility.eligible ? undefined : target.eligibility.reasons[0]?.kind ?? 'activity_unknown';
-        // A countdown is a live runtime warning, never a preview promise from a configured rule.
+        // Only a live memory-pressure Session warning supplies a countdown. Idle stops are silent.
         const stopAt = input.sessionState.readSessionWarning(sessionRef)?.stopAt;
         return [{ sessionRef, title: target.label, agentId: resolveTrackedSessionRuntimeAgentId(session) ?? '',
           status: reason || keptRunning && stopAt === undefined ? 'kept' as const

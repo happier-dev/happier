@@ -24,6 +24,8 @@ const transport = vi.hoisted(() => ({ rpc: vi.fn() }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: transport.rpc }));
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
+// Resolve the real Action executor before timing UI writes on a cold transform cache.
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { machineGuardStore } = await import('@/sync/domains/machines/guard/machineGuardStore');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { GuardTab } = await import('./GuardTab');
@@ -37,7 +39,11 @@ function MachinePagePresentation({ children }: React.PropsWithChildren) {
     return <ListPresentationProvider value="page">{children}</ListPresentationProvider>;
 }
 
+const savedIdlePolicy = MachineResourcesPolicyV1Schema.parse({
+    v: 1, guard: { idleSessions: { enabled: false, afterMs: 7_200_000 } },
+});
 const VIEW = createMachineGuardViewFixture({
+    policy: savedIdlePolicy.guard,
     ladder: {
         steps: [
             { rung: 'browsers', enabled: true, status: 'next', freesAboutBytes: 2.3 * GiB,
@@ -54,7 +60,7 @@ const VIEW = createMachineGuardViewFixture({
 
 function machine(overrides: Partial<Machine> = {}): Machine {
     return createMachineFixture({ id: 'machine', activeAt: Date.now(), storageMode: 'plain', isShared: false,
-        metadata: { host: 'leeroy-mbp', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/Users/leeroy/.happier', homeDir: '/Users/leeroy' },
+        metadata: { host: 'leeroy-mbp', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/Users/leeroy/.happier', homeDir: '/Users/leeroy', resourcesPolicyV1: savedIdlePolicy },
         access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' },
         daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
             host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } } },
@@ -250,7 +256,7 @@ describe('GuardTab', () => {
         const { screen } = await mount({ rpc: method => {
             if (method !== RPC_METHODS.MACHINES_RESOURCES_POLICY_SET) return undefined;
             writes += 1;
-            return { status: 'conflict', policy: MachineResourcesPolicyV1Schema.parse({ v: 1 }), revision: writes + 1 };
+            return { status: 'conflict', policy: savedIdlePolicy, revision: writes + 1 };
         } });
         await act(async () => {
             screen.findByTestId('machine-guard-memory-switch')!.props.onValueChange(true);
@@ -323,7 +329,7 @@ describe('GuardTab', () => {
         const { screen } = await mount({ rpc: (method, payload) => {
             if (method !== RPC_METHODS.MACHINES_RESOURCES_POLICY_SET) return undefined;
             writes.push(payload.patch);
-            const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { memoryGuard: { enabled: true } } });
+            const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { ...savedIdlePolicy.guard, memoryGuard: { enabled: true } } });
             return { status: 'applied', policy, revision: 2 };
         } });
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-guard-memory-switch')).not.toBeNull()); });
@@ -441,6 +447,19 @@ describe('GuardTab', () => {
         const text = screen.getTextContent();
         expect(text).toMatch(/As of .+·.*Checking…/);
         expect(text).toContain('Browser sidecar');
+    });
+
+    it('offers the idle Session duration without a warning control', async () => {
+        const { screen } = await mount({ overrides: { metadata: { ...machine().metadata!,
+            resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({
+                v: 1, guard: { memoryGuard: { enabled: true }, idleSessions: { enabled: true, afterMs: 900_000, warnBeforeMs: 60_000 }, idleTerminals: { enabled: true } },
+            }),
+        } } });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-guard-idle-after-select')).not.toBeNull()); });
+        expect(screen.findByTestId('machine-guard-idle-lead-select')).toBeNull();
+        expect(policyControl(screen, 'machine-guard-memory-session-lead-select').props.selectedId).toBe('60000');
+        expect(screen.findByTestId('machine-guard-terminals-lead-select')).not.toBeNull();
+        expect(policyControl(screen, 'machine-guard-idle-after-select').props.selectedId).toBe('900000');
     });
 
     it('says a saved rule the machine has not applied yet, instead of passing the setting off as what runs', async () => {

@@ -55,6 +55,13 @@ export type DaemonGuard = Readonly<{
     stop(): Promise<void>;
 }>;
 
+const unadmittedGuardPolicy = MachineGuardPolicyV1Schema.parse({ idleSessions: { enabled: false } });
+
+/** An admitted policy can contain defaults. An unavailable policy cannot authorize a stop. */
+export function readAdmittedDaemonGuardPolicy(current: ReturnType<MachineResourcesPolicyRuntime['read']> | undefined) {
+    return current?.status === 'ready' ? current.policy.guard : unadmittedGuardPolicy;
+}
+
 /** Composes the incumbent policy, planner, Activity and summary owners for one daemon lifetime. */
 export async function createDaemonGuard(input: DaemonGuardInput): Promise<DaemonGuard> {
     const activityLog = await createActivityLog({ activeServerDir: input.activeServerDir,
@@ -82,11 +89,7 @@ export async function createDaemonGuard(input: DaemonGuardInput): Promise<Daemon
         // every sampler tick as a fact change would repeat the full OS census.
         return track([input.inventory.subscribeFacts(listener)]);
     };
-    const defaults = MachineGuardPolicyV1Schema.parse({});
-    const readPolicy = () => {
-        const current = input.policy.read();
-        return current.status === 'ready' ? current.policy.guard : defaults;
-    };
+    const readPolicy = () => readAdmittedDaemonGuardPolicy(input.policy.read());
     const runtime = createGuardRuntime({ vitals: input.sampler,
         readPolicy,
         subscribePolicy: listener => {

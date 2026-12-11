@@ -120,7 +120,7 @@ describe('memory guard episode on the incumbent minute sampler', () => {
         resume: { sessionId: session.happySessionId!, rawSession: { machineId: 'm', path: '/project' },
           metadata: { runtimeDescriptorV1: { v: 1 as const, agentId: 'codex', agent: { backendMode: 'appServer' } },
             machineId: 'm', path: '/project', flavor: 'codex', codexSessionId: `native-${session.happySessionId}` } } });
-    let policy = MachineGuardPolicyV1Schema.parse({ memoryGuard: { enabled: initiallyEnabled, sustainMs: 60000 } });
+    let policy = MachineGuardPolicyV1Schema.parse({ memoryGuard: { enabled: initiallyEnabled, sustainMs: 60000 }, idleSessions: { enabled: false } });
     const edges = new Set<() => void>();
     const changed = () => { for (const edge of edges) edge(); };
     const runtime = createGuardRuntime({ vitals: sampler, readPolicy: () => policy, policyWork,
@@ -250,7 +250,7 @@ describe('memory guard episode on the incumbent minute sampler', () => {
     } finally { release(); await fixture.close(); }
   });
 
-  it('stays quiet with both stop rules off, then independently warns and stops an idle session without pressure or RSS', async () => {
+  it('stays quiet with both stop rules off, then stops an idle session at its deadline without warning, pressure or RSS', async () => {
     const fixture = await setup('session', false);
     try {
       await vi.advanceTimersByTimeAsync(600000); await fixture.drain();
@@ -260,8 +260,8 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       await fixture.drain();
       expect(fixture.runtime.readSessionWarning('s')).toBeUndefined();
       await vi.advanceTimersByTimeAsync(300000); await fixture.drain();
-      expect(fixture.runtime.readSessionWarning('s')).toMatchObject({ stopAt: 1200000 });
-      expect(fixture.notices).toContainEqual({ kind: 'stopping', stopAt: 1200000, rule: 'idle_sessions' });
+      expect(fixture.runtime.readSessionWarning('s')).toBeUndefined();
+      expect(fixture.notices).toEqual([]);
       expect(fixture.stops).toBe(0);
       await vi.advanceTimersByTimeAsync(300000); await fixture.drain();
       expect(fixture.stops).toBe(1);
@@ -271,8 +271,8 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       expect(fixture.notifications).toBe(0);
     } finally { await fixture.close(); }
   });
-  it.each(['idle', 'memory'] as const)('publishes the %s Session warning before delivery and withdraws a failed acknowledgment without stopping', async rule => {
-    const fixture = await setup('session', rule === 'memory');
+  it('publishes the memory-pressure Session warning before delivery and withdraws a failed acknowledgment without stopping', async () => {
+    const fixture = await setup('session', true);
     let release!: () => void;
     const delivery = new Promise<void>(resolve => { release = resolve; });
     let duringDelivery: Readonly<{ stopAt: number }> | undefined;
@@ -282,9 +282,8 @@ describe('memory guard episode on the incumbent minute sampler', () => {
         duringDelivery = fixture.runtime.readSessionWarning('s');
         await delivery;
       });
-      if (rule === 'idle') { fixture.setIdlePolicy({ enabled: true, afterMs: 600000 }); await fixture.drain(); }
-      await vi.advanceTimersByTimeAsync(rule === 'idle' ? 300000 : 60000); await fixture.drain();
-      expect(duringDelivery).toEqual({ stopAt: rule === 'idle' ? 600000 : 360000 });
+      await vi.advanceTimersByTimeAsync(60000); await fixture.drain();
+      expect(duringDelivery).toEqual({ stopAt: 360000 });
       await vi.advanceTimersByTimeAsync(600000); await fixture.drain();
       expect(fixture.stops).toBe(0);
       fixture.setNoticeAvailable(false); release(); await fixture.drain();
@@ -292,21 +291,19 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       expect(fixture.stops).toBe(0);
     } finally { release(); await fixture.close(); }
   });
-  it.each(['idle', 'memory'] as const)('keeps the %s Session warning cleared when Keep running wins before delivery acknowledges', async rule => {
-    const fixture = await setup('session', rule === 'memory');
+  it('keeps the memory-pressure Session warning cleared when Keep running wins before delivery acknowledges', async () => {
+    const fixture = await setup('session', true);
     let release!: () => void;
     const delivery = new Promise<void>(resolve => { release = resolve; });
     let delivering = false;
     try {
       fixture.onNotice(async state => { if (state.kind === 'stopping') { delivering = true; await delivery; } });
-      if (rule === 'idle') { fixture.setIdlePolicy({ enabled: true, afterMs: 600000 }); await fixture.drain(); }
-      await vi.advanceTimersByTimeAsync(rule === 'idle' ? 300000 : 60000); await fixture.drain();
+      await vi.advanceTimersByTimeAsync(60000); await fixture.drain();
       expect(delivering).toBe(true);
       expect(await fixture.runtime.keepRunning('s')).toBe('kept');
       expect(fixture.runtime.readSessionWarning('s')).toBeUndefined();
       // Exclude an independent next warning under continuing pressure: only the held ACK may publish now.
-      if (rule === 'idle') fixture.setIdlePolicy({ enabled: false });
-      else fixture.setPolicy({ enabled: false });
+      fixture.setPolicy({ enabled: false });
       const publications: (Readonly<{ stopAt: number }> | undefined)[] = [];
       const stopObserving = fixture.runtime.subscribe(() => { publications.push(fixture.runtime.readSessionWarning('s')); });
       try {
@@ -317,19 +314,16 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       } finally { stopObserving(); }
     } finally { release(); await fixture.close(); }
   });
-  it('honors a Keep-running idle deadline between minute samples', async () => {
+  it('honors an idle deadline between minute samples', async () => {
     const fixture = await setup('session', false);
     try {
-      fixture.setIdlePolicy({ enabled: true, afterMs: 600000 }); await fixture.drain();
-      await vi.advanceTimersByTimeAsync(301000); await fixture.drain();
-      expect(await fixture.runtime.keepRunning('s')).toBe('kept'); await fixture.drain();
-      await vi.advanceTimersByTimeAsync(300000); await fixture.drain();
-      expect(fixture.runtime.readSessionWarning('s')).toEqual({ stopAt: 901000 });
-      await vi.advanceTimersByTimeAsync(299999); await fixture.drain();
+      fixture.setIdlePolicy({ enabled: true, afterMs: 601000 }); await fixture.drain();
+      await vi.advanceTimersByTimeAsync(600999); await fixture.drain();
       expect(fixture.stops).toBe(0);
+      expect(fixture.notices).toEqual([]);
       await vi.advanceTimersByTimeAsync(1); await fixture.drain();
       expect(fixture.stops).toBe(1);
-      expect(fixture.sampler.latest()?.sampledAt).toBeLessThan(901000);
+      expect(fixture.sampler.latest()?.sampledAt).toBeLessThan(601000);
     } finally { await fixture.close(); }
   });
   it.each(['idle', 'memory'] as const)('keeps the same %s stop intent when another Session starts work during its publication', async rule => {
@@ -401,22 +395,37 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       expect(readsAtStop).toBeLessThanOrEqual(3);
     } finally { await fixture.close(); }
   });
-  it.each(['idle', 'memory'] as const)('cancels the %s intent when Keep running wins during its publication', async rule => {
-    const fixture = await setup('session', rule === 'memory');
+  it('cancels the memory-pressure intent when Keep running wins during its publication', async () => {
+    const fixture = await setup('session', true);
     try {
-      if (rule === 'idle') {
-        fixture.setIdlePolicy({ enabled: true, afterMs: 600000 });
-        await fixture.drain();
-      }
       fixture.onNotice(async state => {
         if (state.kind === 'stopped') expect(await fixture.runtime.keepRunning('s')).toBe('kept');
       });
-      for (let minute = 0; minute < (rule === 'idle' ? 10 : 6); minute += 1) {
+      for (let minute = 0; minute < 6; minute += 1) {
         await vi.advanceTimersByTimeAsync(60000); await fixture.drain();
       }
       expect(fixture.stops).toBe(0);
       expect(fixture.notices.filter(state => state.kind === 'stopped')).toHaveLength(1);
       expect(fixture.notices).toContainEqual({ kind: 'clear' });
+    } finally { await fixture.close(); }
+  });
+  it('keeps an active memory-pressure warning when the idle deadline falls inside it', async () => {
+    const fixture = await setup('session');
+    try {
+      await vi.advanceTimersByTimeAsync(60000); await fixture.drain();
+      expect(fixture.runtime.readSessionWarning('s')).toEqual({ stopAt: 360000 });
+      fixture.setIdlePolicy({ enabled: true, afterMs: 120000 }); await fixture.drain();
+      await vi.advanceTimersByTimeAsync(60000); await fixture.drain();
+      expect(fixture.stops).toBe(0);
+      expect(fixture.runtime.readSessionWarning('s')).toEqual({ stopAt: 360000 });
+      expect(fixture.notices.filter(state => state.kind === 'stopping')).toEqual([
+        { kind: 'stopping', stopAt: 360000, rule: 'memory_guard' },
+      ]);
+      expect(await fixture.runtime.keepRunning('s')).toBe('kept');
+      fixture.setPolicy({ enabled: false }); await fixture.drain();
+      await vi.advanceTimersByTimeAsync(120000); await fixture.drain();
+      expect(fixture.stoppedIds).toEqual(['s']);
+      expect(fixture.notices.some(state => state.kind === 'stopping' && state.rule === 'idle_sessions')).toBe(false);
     } finally { await fixture.close(); }
   });
   it('observes an unannounced stop on the next live sample and verifies after its existing cooldown', async () => {
@@ -635,61 +644,45 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       expect((await fixture.activity.read('prior-stop'))?.undoneAt).toBe(0);
     } finally { await fixture.close(); }
   });
-  it('keeps simultaneous Session countdowns separate while sharing the earliest real deadline', async () => {
+  it('stops simultaneous eligible idle Sessions without publishing countdowns', async () => {
     const fixture = await setup('session', false, undefined, 2);
     try {
       fixture.setIdlePolicy({ enabled: true, afterMs: 600000 }); await fixture.drain();
-      await vi.advanceTimersByTimeAsync(300000); await fixture.drain();
-      expect(fixture.runtime.readSessionWarning('s')).toEqual({ stopAt: 600000 });
-      expect(fixture.runtime.readSessionWarning('s2')).toEqual({ stopAt: 600000 });
-      expect(await fixture.runtime.keepRunning('s')).toBe('kept'); await fixture.drain();
-      expect(fixture.runtime.readSessionWarning('s')).toBeUndefined();
-      expect(fixture.runtime.readSessionWarning('s2')).toEqual({ stopAt: 600000 });
-      await vi.advanceTimersByTimeAsync(300000); await fixture.drain();
-      expect(fixture.stoppedIds).toEqual(['s2']);
-      expect(fixture.runtime.readSessionWarning('s')).toEqual({ stopAt: 900000 });
-      await vi.advanceTimersByTimeAsync(300000); await fixture.drain();
-      expect(fixture.stoppedIds).toEqual(['s2', 's']);
-      expect((await fixture.activity.list({ range: 'today' })).entries.filter(entry => entry.kind === 'stopped_session')).toEqual([
-        expect.objectContaining({ subject: expect.objectContaining({ sessionId: 's' }), wayBack: [{ label: 'resume', actionId: 'session.open', input: { sessionId: 's', intent: 'resume' } }] }),
-        expect.objectContaining({ subject: expect.objectContaining({ sessionId: 's2' }) })]);
+      await vi.advanceTimersByTimeAsync(599999); await fixture.drain();
+      expect(fixture.notices).toEqual([]);
+      expect(await fixture.runtime.keepRunning('s')).toBe('not_pending');
+      await vi.advanceTimersByTimeAsync(1); await fixture.drain();
+      expect(fixture.stoppedIds).toEqual(['s', 's2']);
+      expect(fixture.notices.map(state => state.kind)).toEqual(['stopped', 'stopped']);
     } finally { await fixture.close(); }
   });
-  it('withdraws idle warnings on Keep running, draft edits and policy changes, anchoring the next deadline to the latest tombstone', async () => {
+  it('includes the latest draft tombstone in the idle deadline and honors a policy change', async () => {
     const fixture = await setup('session', false);
     try {
       fixture.setIdlePolicy({ enabled: true, afterMs: 600000 }); await fixture.drain();
       await vi.advanceTimersByTimeAsync(300000); await fixture.drain();
-      expect(fixture.runtime.readSessionWarning('s')).toEqual({ stopAt: 600000 });
-      expect(await fixture.runtime.keepRunning('s')).toBe('kept'); await fixture.drain();
-      expect(fixture.runtime.readSessionWarning('s')).toBeUndefined();
-      expect((await fixture.activity.list({ range: 'today' })).entries).toEqual(expect.arrayContaining([
-        expect.objectContaining({ kind: 'kept_running', rule: 'idle_sessions' })]));
-      await vi.advanceTimersByTimeAsync(300000); await fixture.drain();
-      expect(fixture.runtime.readSessionWarning('s')).toEqual({ stopAt: 900000 });
-      fixture.setDraft({ status: 'present', updatedAt: 600000 }); await fixture.drain();
-      expect(fixture.runtime.readSessionWarning('s')).toBeUndefined();
-      fixture.setDraft({ status: 'absent', updatedAt: 600000 }); await fixture.drain();
-      await vi.advanceTimersByTimeAsync(300000); await fixture.drain();
-      expect(fixture.runtime.readSessionWarning('s')).toEqual({ stopAt: 1200000 });
-      fixture.setIdlePolicy({ afterMs: 1200000 }); await fixture.drain();
-      expect(fixture.runtime.readSessionWarning('s')).toBeUndefined();
+      fixture.setDraft({ status: 'present', updatedAt: 300000 }); await fixture.drain();
       await vi.advanceTimersByTimeAsync(300000); await fixture.drain();
       expect(fixture.stops).toBe(0);
-      expect(fixture.notices.filter(state => state.kind === 'clear')).toHaveLength(3);
+      fixture.setDraft({ status: 'absent', updatedAt: 600000 }); await fixture.drain();
+      await vi.advanceTimersByTimeAsync(300000); await fixture.drain();
+      fixture.setIdlePolicy({ afterMs: 900000 }); await fixture.drain();
+      await vi.advanceTimersByTimeAsync(300000); await fixture.drain();
+      expect(fixture.stops).toBe(0);
+      await vi.advanceTimersByTimeAsync(300000); await fixture.drain();
+      expect(fixture.stops).toBe(1);
     } finally { await fixture.close(); }
   });
-  it('fails closed once when an idle warning is unavailable, and does not spin on a past deadline', async () => {
+  it('fails closed once when the idle stop receipt is unavailable and retries on a new owner edge', async () => {
     const fixture = await setup('session', false);
     try {
       fixture.setNoticeAvailable(false);
       fixture.setIdlePolicy({ enabled: true, afterMs: 600000 }); await fixture.drain();
-      await vi.advanceTimersByTimeAsync(300000); await fixture.drain();
+      await vi.advanceTimersByTimeAsync(600000); await fixture.drain();
       const reads = fixture.reads;
-      expect(fixture.runtime.readSessionWarning('s')).toBeUndefined();
       await vi.advanceTimersByTimeAsync(1200000); await fixture.drain();
       expect(fixture.reads).toBe(reads);
-      expect(fixture.notices.filter(state => state.kind === 'stopping')).toHaveLength(1);
+      expect(fixture.notices.map(state => state.kind)).toEqual(['stopped', 'clear']);
       expect(fixture.stops).toBe(0);
       fixture.setNoticeAvailable(true); fixture.changed(); await fixture.drain();
       expect(fixture.stops).toBe(1);

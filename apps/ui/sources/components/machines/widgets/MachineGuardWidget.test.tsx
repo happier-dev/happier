@@ -25,7 +25,7 @@ import { t } from '@/text';
 
 installDisconnectedServerSocketBoundary();
 const transport = vi.hoisted(() => ({ rpc: vi.fn() }));
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 // Only the Machine network is replaced; credential binding, the Actions front door, the guard store and the body run for real.
 vi.mock(
   '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc',
@@ -78,6 +78,10 @@ function machine(overrides: Partial<Machine> = {}): Machine {
   });
 }
 
+const offView = createMachineGuardViewFixture({
+  policy: MachineGuardPolicyV1Schema.parse({ idleSessions: { enabled: false } }),
+});
+
 async function mount(
   options: Readonly<{
     size?: WidgetSizeV1;
@@ -120,7 +124,7 @@ async function mount(
         return { changed: true, since: 0, list };
       }
       if (method === RPC_METHODS.DAEMON_GUARD_WATCH && payload.since === undefined) {
-          const view = await options.rpc?.(RPC_METHODS.MACHINES_GUARD_GET, payload) ?? options.view ?? createMachineGuardViewFixture();
+          const view = await options.rpc?.(RPC_METHODS.MACHINES_GUARD_GET, payload) ?? options.view ?? offView;
           return { changed: true, since: 0, view };
       }
       const answer = options.rpc?.(method, payload);
@@ -128,7 +132,7 @@ async function mount(
       if (method === RPC_METHODS.DAEMON_GUARD_WATCH || method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH)
         return new Promise(() => {});
       if (method === RPC_METHODS.MACHINES_GUARD_GET)
-        return options.view ?? createMachineGuardViewFixture();
+        return options.view ?? offView;
       if (method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST)
         return { entries: options.activity ?? [], counts: { stopped: options.activity?.length ?? 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: Date.now() };
       throw new Error(`unexpected ${method}`);
@@ -187,7 +191,7 @@ describe('MachineGuardWidget', () => {
       expect(screen.getTextContent()).toContain(t('session.untitled'));
     });
   });
-  it('does not call a withdrawn unknown Machine offline or claim its held Guard state is current', async () => {
+  it('retains the last admitted Guard state when only the Home socket is withdrawn', async () => {
     const { screen, serverId } = await mount();
     await vi.waitFor(() => expect(screen.findByTestId('guard-widget.state')).not.toBeNull());
     const freshness = await renderHook(() => {
@@ -197,10 +201,9 @@ describe('MachineGuardWidget', () => {
     });
     await vi.waitFor(() => expect(freshness.getCurrent()).toMatchObject({ guard: { kind: 'live' }, activity: { kind: 'live' } }));
     await act(async () => { withdrawMachinePresenceForScope({ serverId, accountId: 'owner' }); });
-    expect(freshness.getCurrent()).toEqual({ guard: { kind: 'none' }, activity: { kind: 'none' } });
+    expect(freshness.getCurrent()).toEqual({ guard: { kind: 'live' }, activity: { kind: 'live' } });
     expect(screen.findByTestId('guard-widget.offline')).toBeNull();
-    expect(screen.findByTestId('guard-widget.state')).toBeNull();
-    expect(screen.findByTestId('guard-widget.unavailable')).not.toBeNull();
+    expect(screen.findByTestId('guard-widget.state')?.props.children).toBe('Off');
   });
   it.each(['medium', 'wide', 'full', 'tall', 'large'] as const)('reads yesterday-only Last action and Recent from the default Activity history at %s size', async size => {
     const yesterday = MachineGuardActivityRowV1Schema.parse({ v: 1, id: 'yesterday', at: Date.now() - 86_400_000,
@@ -271,11 +274,11 @@ describe('MachineGuardWidget', () => {
     expect(screen.findByTestId('guard-widget.state')?.props.children).toBe('Off');
   });
 
-  it.each(['allowed', 'off'] as const)('warns before an idle stop and honors Keep running policy %s', async policy => {
+  it.each(['allowed', 'off'] as const)('warns before a memory-pressure stop and honors Keep running policy %s', async policy => {
     const kept: unknown[] = [];
     const view = createMachineGuardViewFixture({
       policy: MachineGuardPolicyV1Schema.parse({
-        idleSessions: { enabled: true },
+        memoryGuard: { enabled: true },
       }),
       idle: [
         {
@@ -403,7 +406,7 @@ describe('MachineGuardWidget', () => {
     expect(screen.findByTestId('guard-widget.candidate.s-9')).toBeNull();
   });
 
-  it('invites turning Guard on when every rule is off, and says an offline machine plainly', async () => {
+  it('invites turning Guard on when every rule is off', async () => {
     const { screen } = await mount();
     await act(async () => {
       await vi.waitFor(() =>
@@ -414,13 +417,11 @@ describe('MachineGuardWidget', () => {
     expect(screen.getTextContent()).toContain('Guard is off');
     expect(screen.getTextContent()).not.toContain('Guard is off on');
     expect(screen.getTextContent()).toContain('Turn on Guard');
+  });
 
-    standardCleanup();
-    machineGuardStore.reset();
-    transport.rpc.mockClear();
+  it('says an offline machine is offline and retains its last seen time', async () => {
     const offline = await mount({
       overrides: { active: false, activeAt: Date.now() - 2 * 86_400_000 },
-      active: false,
     });
     await act(async () => {
       await vi.waitFor(() =>
@@ -437,7 +438,7 @@ describe('MachineGuardWidget', () => {
       transport.rpc.mock.calls.some(
         ([call]) =>
           (call as { method: string }).method ===
-          RPC_METHODS.MACHINES_GUARD_GET,
+          RPC_METHODS.DAEMON_GUARD_WATCH,
       ),
     ).toBe(false);
   });

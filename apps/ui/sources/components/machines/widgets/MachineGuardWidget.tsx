@@ -491,11 +491,6 @@ function GuardOn(
         rest={
           <View style={styles.section}>
             {policies}
-            <Text style={styles.detail}>
-              {t('machines.widgets.body.guard.warningLead', {
-                lead: formatGuardDuration(policy.idleSessions.warnBeforeMs),
-              })}
-            </Text>
           </View>
         }
       />

@@ -89,8 +89,8 @@ describe('memory guard canonical ladder', () => {
     const changed = { ...inventory, items: inventory.items.map(item => item.ownerRef === tracked ? { ...item, settledAt: 50 } : item) };
     expect(planGuard({ policy, ownership, inventory: changed, targets: [targets[2]!], now: 120000 }).candidate?.settledAt).toBe(50);
     expect(planIdleSessions({ policy: { enabled: true, afterMs: 120000, warnBeforeMs: 60000 }, ownership,
-      inventory: changed, targets: [targets[2]!], now: 120000, keepRunningAnchors: new Map() }).items[0])
-      .toMatchObject({ anchor: 50, stopAt: 120050, candidate: { settledAt: 50 } });
+      inventory: changed, targets: [targets[2]!], now: 60000, keepRunningAnchors: new Map() }))
+      .toMatchObject({ nextAt: 120050, items: [{ anchor: 50, stopAt: 120050, candidate: { settledAt: 50 } }] });
   });
   it('names every ladder row by the census process identity, the same ref the Processes census and stop Actions use', () => {
     const ladder = projectGuardLadderV1(planGuard({ policy, ownership, inventory, targets, now: 120000 }).ladder);

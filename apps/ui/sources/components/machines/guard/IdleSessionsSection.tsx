@@ -18,7 +18,7 @@ import { GuardCountdown } from './GuardCountdown';
 import { GuardInsetFigure, GuardInsetList, GuardInsetRow, useGuardInsetFigureStyle } from './GuardInsetRows';
 import { NeverTouchedLine } from './GuardLadder';
 import {
-    IDLE_AFTER_PRESETS_MS, IDLE_LEAD_PRESETS_MS, describeIdleSessionsRow, formatGuardDuration, guardKeepReasonLabel,
+    IDLE_AFTER_PRESETS_MS, IDLE_LEAD_PRESETS_MS, IDLE_SESSION_AFTER_PRESETS_MS, describeIdleSessionsRow, formatGuardDuration, guardKeepReasonLabel,
     orderIdleSessions, parseCustomGuardMinutes,
 } from './guardPresentation';
 import { GuardSelectRow, GuardSwitchRow } from './guardRows';
@@ -33,9 +33,8 @@ function minutesCustom(value: number) {
 }
 
 /**
- * Idle sessions (lab `rg` G2 / G3-1): one switch, the delay and the warning lead (R39), then the
- * present — who would stop and when, who is kept and why — and the one promise of what is never
- * stopped. The list is the daemon's, so the policy explains itself with real sessions.
+ * Idle sessions (lab `rg` G2 / G3-1): one switch, the delay, and the current Session eligibility.
+ * The daemon supplies the eligibility list and any live memory-pressure countdowns.
  */
 export const IdleSessionsSection = React.memo(function IdleSessionsSection(props: Readonly<{
     machineName: string;
@@ -57,16 +56,9 @@ export const IdleSessionsSection = React.memo(function IdleSessionsSection(props
                 value={rule.enabled} editable={editable} failed={failure('idle')} awaiting={awaiting('idle')} onToggle={enabled => save('idle', { idleSessions: { enabled } })} />
             {rule.enabled ? (
                 <GuardSelectRow testID="machine-guard-idle-after" title={t('machineGuard.idle.afterTitle')} subtitle={t('machineGuard.idle.afterHelp')}
-                    label={t('machineGuard.idle.afterTitle')} value={rule.afterMs} format={formatGuardDuration} presets={IDLE_AFTER_PRESETS_MS}
+                    label={t('machineGuard.idle.afterTitle')} value={rule.afterMs} format={formatGuardDuration} presets={IDLE_SESSION_AFTER_PRESETS_MS}
                     custom={minutesCustom(rule.afterMs)} editable={editable} failed={failure('idleAfter')} awaiting={awaiting('idleAfter')}
-                    onChange={afterMs => save('idleAfter', { idleSessions: afterMs > rule.warnBeforeMs ? { afterMs } : { afterMs, warnBeforeMs: Math.min(rule.warnBeforeMs, afterMs - 60_000) } })} />
-            ) : null}
-            {rule.enabled ? (
-                <GuardSelectRow testID="machine-guard-idle-lead" title={t('machineGuard.idle.leadTitle')} subtitle={t('machineGuard.idle.leadHelp')}
-                    label={t('machineGuard.idle.leadTitle')} value={rule.warnBeforeMs} format={formatGuardDuration}
-                    presets={IDLE_LEAD_PRESETS_MS.filter(lead => lead < rule.afterMs)}
-                    custom={{ ...minutesCustom(rule.warnBeforeMs), parse: raw => { const ms = parseCustomGuardMinutes(raw); return ms !== null && ms < rule.afterMs ? ms : null; } }}
-                    editable={editable} failed={failure('idleLead')} awaiting={awaiting('idleLead')} onChange={warnBeforeMs => save('idleLead', { idleSessions: { warnBeforeMs } })} />
+                    onChange={afterMs => save('idleAfter', { idleSessions: { afterMs } })} />
             ) : null}
             {rule.enabled && idle.length > 0 ? (
                 <View testID="machine-guard-idle-now">
@@ -78,7 +70,7 @@ export const IdleSessionsSection = React.memo(function IdleSessionsSection(props
                                 qualifier={[t('machineGuard.idle.idleFor', { duration: formatGuardDuration(entry.idleMs) }),
                                     ...(entry.status === 'kept' && entry.reason ? [guardKeepReasonLabel(entry.reason)] : [])].join(' · ')}
                                 trailing={entry.status === 'stops_at' && entry.stopAt !== undefined ? { kind: 'countdown', stopAt: entry.stopAt }
-                                    : entry.status === 'kept' ? { kind: 'kept' } : { kind: 'none' }} />
+                                    : entry.reason === 'kept_running' ? { kind: 'kept' } : { kind: 'none' }} />
                         ))}
                     </GuardInsetList>
                 </View>
@@ -89,9 +81,8 @@ export const IdleSessionsSection = React.memo(function IdleSessionsSection(props
 });
 
 /**
- * Idle terminals (R40, off by default): the same anatomy as idle sessions — switch, delay, warning lead —
- * and the terminals that would close. Until the machine lists them (lane 50a wave 3), the rule shows
- * without a list.
+ * Idle terminals (R40, off by default): switch, delay, warning lead for running commands,
+ * and the terminal candidates reported by the daemon.
  */
 export const IdleTerminalsSection = React.memo(function IdleTerminalsSection(props: Readonly<{
     machineName: string;

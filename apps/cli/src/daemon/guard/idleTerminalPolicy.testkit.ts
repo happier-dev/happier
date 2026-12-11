@@ -38,6 +38,17 @@ export async function createIdleTerminalPolicyFixture(releases: Array<() => void
   const absent = new Set<number>();
   const endedRoots: HappierProcessRootSource[] = [];
   const procfs = localServiceProcfsFixture([{ pid: 101 }, { pid: 102, ...(options.relay ? { ppid: 101 } : {}) }, { pid: 103 }, { pid: 104, ppid: 101 }]);
+  const readProcFile = (path: string) => {
+    const pid = Number(path.split('/')[2]);
+    if (absent.has(pid)) throw Object.assign(new Error('Native process absent'), { code: 'ENOENT' });
+    if (path.endsWith('/environ')) return `HAPPIER_PROCESS_OWNER=${markers.get(pid) ?? (options.relay && pid === 102 ? markers.get(101) : '') ?? ''}\0`;
+    const result = procfs.readFileSync(path);
+    if (path === '/proc/101/stat') return String(result).replace('101 101 0 -1', `101 101 0 ${options.relay ? -1 : foreground ?? -1}`);
+    if (path === '/proc/102/stat') return String(result).replace('102 102 0 -1', '102 102 0 102');
+    if (path === '/proc/103/stat') return String(result).replace('103 103 0 -1', '103 103 0 103');
+    if (path === '/proc/104/stat' && absent.has(101)) return String(result).replace(' S 101 ', ' S 1 ');
+    return result;
+  };
   const ownership = createProcessOwnershipRuntime({ daemonScopeKey: scope, platform: 'linux',
     censusDependencies: { platform: 'linux', now: () => now, linuxBoundary: { ...procfs,
       readdir: async path => {
@@ -47,17 +58,8 @@ export async function createIdleTerminalPolicyFixture(releases: Array<() => void
         const rows = (await procfs.readdir(path)).filter(pid => !absent.has(Number(pid)));
         held?.completed(); return rows;
       },
-      readFile: async path => {
-        const pid = Number(path.split('/')[2]);
-        if (absent.has(pid)) throw Object.assign(new Error('Native process absent'), { code: 'ENOENT' });
-        if (path.endsWith('/environ')) return `HAPPIER_PROCESS_OWNER=${markers.get(pid) ?? (options.relay && pid === 102 ? markers.get(101) : '') ?? ''}\0`;
-        const result = await procfs.readFile(path);
-        if (path === '/proc/101/stat') return String(result).replace('101 101 0 -1', `101 101 0 ${options.relay ? -1 : foreground ?? -1}`);
-        if (path === '/proc/102/stat') return String(result).replace('102 102 0 -1', '102 102 0 102');
-        if (path === '/proc/103/stat') return String(result).replace('103 103 0 -1', '103 103 0 103');
-        if (path === '/proc/104/stat' && absent.has(101)) return String(result).replace(' S 101 ', ' S 1 ');
-        return result;
-      },
+      readFile: async path => readProcFile(path),
+      readFileSync: readProcFile,
     } }, listRoots: snapshot => listHappierProcessRoots({ snapshot, platform: 'linux', daemonScopeKey: scope,
       terminalRegistry: registry, endedRoots }),
   });
@@ -89,7 +91,7 @@ export async function createIdleTerminalPolicyFixture(releases: Array<() => void
   const summary = createMachineResourceSummary({ sampler, readNearlyFull: () => null, nowMs: () => now, onError: error => { throw error; } });
   releases.push(() => summary.stop());
   const activityLog = await createActivityLog({ activeServerDir: directory, resourceSummary: summary, nowMs: () => now });
-  let policy = MachineGuardPolicyV1Schema.parse({});
+  let policy = MachineGuardPolicyV1Schema.parse({ idleSessions: { enabled: false } });
   const deliveries: unknown[][] = [];
   const notifyWarning: Parameters<typeof createIdleTerminalPolicy>[0]['notifyWarning'] = async warning => {
       await dispatchActivityNotificationAsync({ settings: notificationSettingsFixture({}), pluginNotifications: null,

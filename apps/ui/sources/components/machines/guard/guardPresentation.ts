@@ -30,6 +30,7 @@ export const formatGuardDuration = formatMachineDuration;
 export const MEMORY_SUSTAIN_PRESETS_MS = [1, 2, 5, 10].map(minutes => minutes * MINUTE);
 export const MEMORY_COOLDOWN_PRESETS_MS = [1, 2, 5].map(minutes => minutes * MINUTE);
 export const IDLE_AFTER_PRESETS_MS = [30 * MINUTE, HOUR, 2 * HOUR, 4 * HOUR];
+export const IDLE_SESSION_AFTER_PRESETS_MS = [15 * MINUTE, ...IDLE_AFTER_PRESETS_MS];
 export const IDLE_LEAD_PRESETS_MS = [1, 5, 10].map(minutes => minutes * MINUTE);
 export const LEFT_BEHIND_GRACE_PRESETS_MS = [0, 30_000, 2 * MINUTE, 10 * MINUTE];
 export const CEILING_PRESET_BYTES = [2, 4, 8, 16, 32].map(gib => gib * 1024 ** 3);
@@ -188,7 +189,7 @@ export function describeLadderSummary(summary: MachineGuardLadderV1['summary']):
 
 /** `idle` null: the machine hasn't answered, so the row says the rule only, never what is idle there now. */
 export function describeIdleSessionsRow(policy: MachineGuardPolicyV1['idleSessions'], idle: MachineGuardViewV1['idle'] | null): string {
-    if (policy.enabled) return t('machineGuard.idle.onHelp', { lead: formatGuardDuration(policy.warnBeforeMs) });
+    if (policy.enabled) return t('machineGuard.idle.onHelp');
     if (idle === null) return t('machineGuard.idle.offUnread');
     const long = idle.filter(entry => entry.idleMs >= policy.afterMs).length;
     return long === 0 ? t('machineGuard.idle.offNone') : t('machineGuard.idle.offSome', { count: long, after: formatGuardDuration(policy.afterMs) });
@@ -234,10 +235,10 @@ const ROW_VALUE: Readonly<Record<GuardRowId, (policy: MachineGuardPolicyV1) => u
     level: policy => policy.memoryGuard.actAt,
     sustain: policy => policy.memoryGuard.sustainMs,
     cooldown: policy => policy.memoryGuard.cooldownMs,
+    memorySessionLead: policy => policy.idleSessions.warnBeforeMs,
     steps: policy => `${policy.memoryGuard.steps.browsers}${policy.memoryGuard.steps.devServers}${policy.memoryGuard.steps.idleSessions}`,
     idle: policy => policy.idleSessions.enabled,
     idleAfter: policy => policy.idleSessions.afterMs,
-    idleLead: policy => policy.idleSessions.warnBeforeMs,
     terminals: policy => policy.idleTerminals.enabled,
     terminalsAfter: policy => policy.idleTerminals.afterMs,
     terminalsLead: policy => policy.idleTerminals.warnBeforeMs,

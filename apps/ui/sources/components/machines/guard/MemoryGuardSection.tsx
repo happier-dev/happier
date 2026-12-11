@@ -12,7 +12,7 @@ import { t } from '@/text';
 
 import { GuardLadder, GuardLadderReserved } from './GuardLadder';
 import {
-    MEMORY_COOLDOWN_PRESETS_MS, MEMORY_SUSTAIN_PRESETS_MS, PAUSE_FOR_MS, describeMemoryGuardRow, formatGuardDuration,
+    IDLE_LEAD_PRESETS_MS, MEMORY_COOLDOWN_PRESETS_MS, MEMORY_SUSTAIN_PRESETS_MS, PAUSE_FOR_MS, describeMemoryGuardRow, formatGuardDuration,
     guardLevelWord, parseCustomGuardMinutes, resolveMemoryGuardRowState,
 } from './guardPresentation';
 import { GuardChoiceRow, GuardSelectRow, GuardSwitchRow, ReadOnlyValue } from './guardRows';
@@ -91,6 +91,13 @@ export const MemoryGuardSection = React.memo(function MemoryGuardSection(props: 
                     label={t('machineGuard.memory.cooldownTitle')} value={guard.cooldownMs} format={formatGuardDuration} presets={MEMORY_COOLDOWN_PRESETS_MS}
                     custom={minutes(guard.cooldownMs)} editable={editable} failed={failure('cooldown')} awaiting={props.awaiting('cooldown')}
                     onChange={cooldownMs => save('cooldown', { memoryGuard: { cooldownMs } })} />
+            ) : null}
+            {row.kind !== 'unavailable' && guard.enabled && guard.steps.idleSessions ? (
+                <GuardSelectRow testID="machine-guard-memory-session-lead" title={t('machineGuard.idle.leadTitle')} subtitle={t('machineGuard.idle.leadHelp')}
+                    label={t('machineGuard.idle.leadTitle')} value={policy.idleSessions.warnBeforeMs} format={formatGuardDuration}
+                    presets={IDLE_LEAD_PRESETS_MS} custom={minutes(policy.idleSessions.warnBeforeMs)}
+                    editable={editable} failed={failure('memorySessionLead')} awaiting={props.awaiting('memorySessionLead')}
+                    onChange={warnBeforeMs => save('memorySessionLead', { idleSessions: { warnBeforeMs } })} />
             ) : null}
             {row.kind !== 'unavailable' && view && ladderLead ? (
                 <GuardLadder ladder={view.ladder} othersWorkCount={view.othersWorkCount}

@@ -5,7 +5,7 @@ import type { MachineGuardViewHookResult } from '@/sync/domains/machines/guard/u
 import type { MachineResourcesPolicyReadOnlyReason } from '@/sync/domains/machines/resources/machineResourcesPolicy';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-export type GuardRowId = 'memory' | 'level' | 'sustain' | 'cooldown' | 'steps' | 'idle' | 'idleAfter' | 'idleLead'
+export type GuardRowId = 'memory' | 'level' | 'sustain' | 'cooldown' | 'memorySessionLead' | 'steps' | 'idle' | 'idleAfter'
     | 'terminals' | 'terminalsAfter' | 'terminalsLead' | 'leftBehind' | 'grace' | 'ceiling' | 'ceilingWarn' | 'awake';
 
 /**

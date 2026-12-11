@@ -91,11 +91,17 @@ export function localServiceProcfsFixture(rows: readonly Readonly<{
     };
 }
 
+/** Targeted birth checks use synchronous procfs without reading the full process table. */
+export function setLocalServiceProcfsRows(rows: Parameters<typeof localServiceProcfsFixture>[0]) {
+    const fixture = localServiceProcfsFixture(rows);
+    syncProcfs.fixture = fixture;
+    return fixture;
+}
+
 export function installLocalServiceCensusFixture(rows: Parameters<typeof localServiceProcfsFixture>[0]) {
     // These process-table fixtures model Linux; the socket adapter under test remains platform-specific.
     vi.stubGlobal('process', Object.create(process, { platform: { value: 'linux', configurable: true } }));
-    const fixture = localServiceProcfsFixture(rows);
-    syncProcfs.fixture = fixture;
+    const fixture = setLocalServiceProcfsRows(rows);
     vi.spyOn(fs, 'open').mockImplementation(async (path, flags, mode) => String(path).startsWith('/proc/')
         ? procfsFileHandle(await fs.readFile(path)) : actualOpen(path, flags, mode));
     // fs has overloads for buffers and directory entries; this fixture supplies UTF-8 process files.

@@ -15,7 +15,7 @@ import { createMachineGuardViewFixture } from '@/sync/domains/machines/guard/gua
 
 installDisconnectedServerSocketBoundary();
 const transport = vi.hoisted(() => ({ rpc: vi.fn() }));
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 // Only the Machine network is replaced; credentials, the Actions front door, the Guard store and the warning run for real.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: transport.rpc }));
 const home = createHomeGovernanceHarness();
@@ -41,9 +41,11 @@ async function mount(rows: NonNullable<MachineGuardViewV1['idleTerminals']>, kep
     metadata: { host: 'devbox', platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/home/dev/.happier', homeDir: '/home/dev' },
     access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' } })]);
   transport.rpc.mockImplementation(async ({ method, payload }: { method: string; payload: Record<string, unknown> }) => {
-    if (method === RPC_METHODS.DAEMON_GUARD_WATCH || method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH) return new Promise(() => {});
-    if (method === RPC_METHODS.MACHINES_GUARD_GET) return createMachineGuardViewFixture({
+    const view = createMachineGuardViewFixture({
       policy: MachineGuardPolicyV1Schema.parse({ idleTerminals: { enabled: true } }), idleTerminals: rows });
+    if (method === RPC_METHODS.DAEMON_GUARD_WATCH && payload.since === undefined) return { changed: true, since: 1, view };
+    if (method === RPC_METHODS.DAEMON_GUARD_WATCH || method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH) return new Promise(() => {});
+    if (method === RPC_METHODS.MACHINES_GUARD_GET) return view;
     if (method === RPC_METHODS.MACHINES_GUARD_IDLE_STOP_KEEP_RUNNING) { kept.push(payload); return { status: 'kept' }; }
     throw new Error(`unexpected ${method}`);
   });
@@ -61,8 +63,8 @@ describe('MachineTerminalGuardWarning', () => {
     const { screen } = await mount([terminalRow()], kept);
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-terminal-guard-warning')).not.toBeNull()); });
     expect(screen.getTextContent()).toMatch(/Closes in 4:\d\d/);
-    await act(async () => { screen.pressByTestId('machine-terminal-guard-warning-keep'); });
-    await act(async () => { await vi.waitFor(() => expect(kept).toHaveLength(1)); });
+    await screen.pressByTestIdAsync('machine-terminal-guard-warning-keep');
+    await vi.waitFor(() => expect(kept).toHaveLength(1), { timeout: 5000 });
     expect(kept[0]).toMatchObject({ machineId: 'machine', terminalId: 't-1' });
   });
 
@@ -72,7 +74,7 @@ describe('MachineTerminalGuardWarning', () => {
       terminalRow({ commandRunning: false }),
       terminalRow({ status: 'not_yet', stopAt: undefined }),
     ]);
-    await act(async () => { await vi.waitFor(() => expect(transport.rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.MACHINES_GUARD_GET)).toBe(true)); });
+    await act(async () => { await vi.waitFor(() => expect(transport.rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.DAEMON_GUARD_WATCH)).toBe(true)); });
     expect(screen.findByTestId('machine-terminal-guard-warning')).toBeNull();
   });
 

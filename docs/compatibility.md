@@ -8130,6 +8130,13 @@ predecessor `fd3f03529d96e899e95c8b384f5843340a1339c6` have no corresponding
 vitals/history or resources-policy paths. This is an unreleased-source
 contraction, not a released rollback adapter or loaded mixed-version claim.
 
+Machine Guard defaults an omitted `guard.idleSessions.enabled` to true and an
+omitted `afterMs` to 900,000. Explicit stored values keep their meaning. The
+V1 `idleSessions.warnBeforeMs` field still carries the saved memory-pressure
+Session warning lead. The independent idle timer no longer uses it. Earlier
+0.3 development readers reject a duration at or below the saved warning
+lead. Use matching 0.3 builds for those policy writes.
+
 The unreleased Machine Resources V1 document accepts optional
 `processes.warmSessionHost`. Omission and explicit null both select Automatic.
 Booleans explicitly enable or disable proactive warming. The existing

@@ -4,8 +4,13 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 export const MACHINE_GUARD_KEEP_AWAKE_MODES_V1 = ['off', 'on', 'on_power', 'while_working'] as const;
 
 const duration = () => z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER));
-const idleRule = () => z.strictObject({ enabled: z._default(z.boolean(), false), afterMs: z._default(duration().check(z.minimum(60_000)), 7_200_000),
-  warnBeforeMs: z._default(duration(), 300_000) });
+function idleRule(defaults: { enabled: boolean; afterMs: number; warnBeforeMs: number }) {
+  return z._default(z.strictObject({
+    enabled: z._default(z.boolean(), defaults.enabled),
+    afterMs: z._default(duration().check(z.minimum(60_000)), defaults.afterMs),
+    warnBeforeMs: z._default(duration(), defaults.warnBeforeMs),
+  }), () => ({ ...defaults }));
+}
 export const MachineGuardPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   memoryGuard: z._default(z.strictObject({ enabled: z._default(z.boolean(), false), actAt: z._default(z.enum(['elevated', 'critical']), 'critical'),
     sustainMs: z._default(duration().check(z.minimum(60_000)), 120_000), cooldownMs: z._default(duration().check(z.minimum(60_000)), 60_000),
@@ -13,15 +18,16 @@ export const MachineGuardPolicyV1Schema = lazyZodSchema(() => z.strictObject({
     pausedUntil: z._default(z.nullable(duration()), null),
   }), () => ({ enabled: false, actAt: 'critical' as const, sustainMs: 120_000, cooldownMs: 60_000,
     steps: { browsers: true, devServers: true, idleSessions: true }, pausedUntil: null })),
-  idleSessions: z._default(idleRule(), () => ({ enabled: false, afterMs: 7_200_000, warnBeforeMs: 300_000 })),
-  idleTerminals: z._default(idleRule(), () => ({ enabled: false, afterMs: 7_200_000, warnBeforeMs: 300_000 })),
+  // V1 stores the memory-pressure Session warning lead in this field.
+  idleSessions: idleRule({ enabled: true, afterMs: 900_000, warnBeforeMs: 300_000 }),
+  idleTerminals: idleRule({ enabled: false, afterMs: 7_200_000, warnBeforeMs: 300_000 }),
   leftBehind: z._default(z.strictObject({ mode: z._default(z.enum(['off', 'ask', 'automatic']), 'off'), graceMs: z._default(duration(), 0) }), () => ({ mode: 'off' as const, graceMs: 0 })),
   sessionMemoryCeiling: z._default(z.strictObject({ bytes: z._default(z.nullable(z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER))), null),
     warnAtPercent: z._default(z.number().check(z.minimum(1), z.maximum(99)), 90) }), () => ({ bytes: null, warnAtPercent: 90 })),
   keepAwake: z._default(z.enum(MACHINE_GUARD_KEEP_AWAKE_MODES_V1), 'on'),
 }).check(z.superRefine((policy, context) => {
-  for (const key of ['idleSessions', 'idleTerminals'] as const) {
-    if (policy[key].warnBeforeMs >= policy[key].afterMs) context.addIssue({ code: 'custom', path: [key, 'warnBeforeMs'], message: 'Warning must precede the idle deadline' });
+  if (policy.idleTerminals.warnBeforeMs >= policy.idleTerminals.afterMs) {
+    context.addIssue({ code: 'custom', path: ['idleTerminals', 'warnBeforeMs'], message: 'Warning must precede the idle deadline' });
   }
 })));
 export type MachineGuardPolicyV1 = z.infer<typeof MachineGuardPolicyV1Schema>;

@@ -683,7 +683,7 @@ describe('Guard requester view and parked watch', () => {
     await h.enableMemory();
     const current = h.policy.read();
     if (current.status !== 'ready') throw new Error('Policy unavailable');
-    await h.policy.set({ expectedRevision: current.revision, patch: { guard: { idleSessions: { warnBeforeMs: 30_000 } } } });
+    await h.policy.set({ expectedRevision: current.revision, patch: { guard: { idleSessions: { enabled: false, warnBeforeMs: 30_000 } } } });
     await vi.advanceTimersByTimeAsync(60_000); await h.sampler.start();
     void h.runMemory();
     await vi.waitFor(() => expect(h.sessionState.readSessionWarning('s0')).toBeDefined());

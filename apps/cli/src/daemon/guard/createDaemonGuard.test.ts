@@ -1,3 +1,4 @@
+import { localServiceProcfsFixture, setLocalServiceProcfsRows } from '../local/services/inventory/platform/censusFixture.testkit';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +15,6 @@ import { MachinePublishedResourceSummaryV1Schema } from '@happier-dev/protocol/m
 import { createManagedActivityInventory, createLiveWorkProducerGroup } from '../lifecycle/managedActivity';
 import { createSessionLiveWorkProducer } from '../lifecycle/sessionLiveWorkProducer';
 import { createProcessOwnershipRuntime } from '../processes/ownership/processOwnershipRuntime';
-import { localServiceProcfsFixture } from '../local/services/inventory/platform/censusFixture.testkit';
 import { createMachineResourcesPolicyRuntime } from '../resources/machineResourcesPolicy';
 import { createMachineResourceSummary } from '../resources/machineResourceSummary';
 import { createMachineVitalsSampler } from '../vitals/createMachineVitalsSampler';
@@ -112,10 +112,12 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
             Object.defineProperties(child, { pid: { value: 1001 }, stdin: { value: new PassThrough() },
                 stdout: { value: new PassThrough() }, stderr: { value: new PassThrough() } });
             vi.mocked(childProcess.spawn).mockImplementation((_command, _args, options) => {
-                nativeEnvironment = options.env ?? {}; return child;
+                nativeEnvironment = options.env ?? {};
+                setLocalServiceProcfsRows([{ pid: 1001 }]);
+                return child;
             });
             vi.spyOn(nativeTermination, 'terminateProcessTree').mockImplementation(async () => {
-                stops++; present = false; Object.defineProperty(child, 'exitCode', { value: 0 });
+                stops++; present = false; setLocalServiceProcfsRows([]); Object.defineProperty(child, 'exitCode', { value: 0 });
                 child.emit('exit', 0, null); child.emit('close', 0, null);
             });
             await serviceOwner.superviseProject({ kind: 'workspace', workspace, declaration, cwd: '/project/nested',
@@ -133,7 +135,7 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
         let metadataVersion = 1;
         let metadata: Record<string, unknown> = policyAvailable ? { resourcesPolicyV1: { v: 1,
             monitoring: { mode: 'always', intervalMs: monitoringIntervalMs },
-            guard: auxiliary?.readPolicy() ?? { memoryGuard: { enabled: !idleSession || idleSession === 'memory', sustainMs: 60000 } } } }
+            guard: auxiliary?.readPolicy() ?? { idleSessions: { enabled: false }, memoryGuard: { enabled: !idleSession || idleSession === 'memory', sustainMs: 60000 } } } }
             : { resourcesPolicyV1: { v: 2 } };
         const policy = createMachineResourcesPolicyRuntime({ port: {
             read: async () => ({ status: 'ready', metadataVersion, metadata: auxiliary
@@ -276,6 +278,7 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
         const native = createGuardLeftBehindFixture();
         native.advance(20000); vi.setSystemTime(native.now());
         const readPolicy = () => MachineGuardPolicyV1Schema.parse({
+            idleSessions: { enabled: false },
             memoryGuard: { enabled: true, sustainMs: 60000 }, leftBehind: { mode: 'automatic', graceMs: 600000 },
         });
         let plans = 0;
@@ -349,7 +352,7 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
         if (current.status !== 'ready') throw Error('Policy unavailable');
         await f.policy.set({expectedRevision:current.revision,patch:{guard:{idleSessions:{enabled:true,afterMs:360000,warnBeforeMs:300000}}}});
         await vi.advanceTimersByTimeAsync(240000); await f.drain();
-        expect(f.guard.runtime.readSessionWarning('workspace-session')).toEqual({stopAt:epoch+360000});
+        expect(f.guard.runtime.readSessionWarning('workspace-session')).toBeUndefined();
         f.duringFactsRead(async () => {});
         f.working(true);
         await f.drain();
@@ -357,7 +360,7 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
         expect(f.stops).toBe(0);
     });
 
-    it('warns from the real idle policy despite unrelated metadata revisions during fresh fact reads', async () => {
+    it('stops from the real idle policy without warning despite unrelated metadata revisions', async () => {
         const f = await setup(undefined, true, false, undefined, true);
         f.duringFactsRead(async () => {
             // Authenticated metadata and Session transport are separate network boundaries.
@@ -371,14 +374,14 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
             .toMatchObject({ status: 'applied' });
         await f.drain();
         await vi.advanceTimersByTimeAsync(180000); await f.drain();
-        expect(f.notices).toContainEqual({ kind: 'stopping', rule: 'idle_sessions', stopAt: epoch + 360000 });
-        expect(f.guard.runtime.readSessionWarning('workspace-session')).toEqual({ stopAt: epoch + 360000 });
+        expect(f.notices).toEqual([]);
+        expect(f.guard.runtime.readSessionWarning('workspace-session')).toBeUndefined();
         f.duringFactsRead(async () => {});
         const observed = MachineGuardWatchResultV1Schema.parse({ changed: true, since: 1,
             view: await f.guard.watch.readView(requester) });
         if (!observed.changed) throw new Error('Guard view fixture unavailable');
         expect(observed.view.idle)
-            .toContainEqual(expect.objectContaining({ sessionRef: 'workspace-session', status: 'stops_at', stopAt: epoch + 360000 }));
+            .toContainEqual(expect.objectContaining({ sessionRef: 'workspace-session', status: 'not_yet' }));
         await vi.advanceTimersByTimeAsync(180000); await f.drain();
         expect(f.stops).toBe(1);
         expect((await f.guard.activityLog.list({ range: 'today' })).entries)
@@ -391,20 +394,18 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
         expect(f.guard.runtime.readSessionWarning('workspace-session')).toBeUndefined();
     });
 
-    it.each([
-        ['idle', 'alice'], ['idle', 'owner'], ['memory', 'alice'], ['memory', 'owner'],
-    ] as const)('cancels an attributed %s Session warning for %s through admitted RPC, without cancelling another recipient warning', async (rule, actor) => {
-        const f = await setup(undefined, true, false, undefined, rule === 'idle' ? true : 'memory', 'alice');
+    it.each(['alice', 'owner'] as const)('cancels an attributed memory-pressure warning for %s through admitted RPC, without cancelling another recipient warning', async actor => {
+        const f = await setup(undefined, true, false, undefined, 'memory', 'alice');
         const current = f.policy.read();
         if (current.status !== 'ready') throw new Error('Policy unavailable');
         await f.policy.set({ expectedRevision: current.revision, patch: { guard: {
-            idleSessions: { enabled: rule === 'idle', afterMs: 120_000, warnBeforeMs: 30_000 },
+            idleSessions: { enabled: false, afterMs: 120_000, warnBeforeMs: 30_000 },
         } } });
         await f.drain();
-        await vi.advanceTimersByTimeAsync(rule === 'idle' ? 90_000 : 60_000); await f.drain();
+        await vi.advanceTimersByTimeAsync(60_000); await f.drain();
         const warning = f.guard.runtime.readSessionWarning('workspace-session');
         expect(warning).toBeDefined();
-        expect(f.notices).toContainEqual({ kind: 'stopping', rule: rule === 'idle' ? 'idle_sessions' : 'memory_guard', stopAt: warning?.stopAt });
+        expect(f.notices).toContainEqual({ kind: 'stopping', rule: 'memory_guard', stopAt: warning?.stopAt });
         const machine = { ...target, custodianAccountId: 'owner' };
         const manager = new RpcHandlerManager({ scopePrefix: target.machineId, localMachineId: target.machineId,
             encryptionMode: 'plain', logger: () => {},
@@ -436,7 +437,7 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
         expect(otherRecipientResult).toEqual({ status: 'not_pending' });
         expect(f.guard.runtime.readKeepRunningAnchor('workspace-session')).toBe(Date.now());
         expect((await f.guard.activityLog.list({ range: 'today' })).entries).toContainEqual(expect.objectContaining({
-            kind: 'kept_running', rule: rule === 'idle' ? 'idle_sessions' : 'memory_guard',
+            kind: 'kept_running', rule: 'memory_guard',
             attribution: { ...target, accountId: 'alice' }, subject: expect.objectContaining({ sessionId: 'workspace-session' }),
         }));
         expect(f.stops).toBe(0);
@@ -450,7 +451,7 @@ describe('daemon Guard composition at the real minute, Activity and summary owne
         const rootStart = native.roots[0]?.start;
         if (!rootStart) throw new Error('Left-behind fixture requires its captured process birth');
         let mode: 'off' | 'automatic' = 'off';
-        const readPolicy = () => MachineGuardPolicyV1Schema.parse({ leftBehind: { mode, graceMs: 60000 } });
+        const readPolicy = () => MachineGuardPolicyV1Schema.parse({ idleSessions: { enabled: false }, leftBehind: { mode, graceMs: 60000 } });
         const signals: number[] = [];
         const nativeActions = createProcessActionExecutor({ ownership: native.ownership, leftBehind: native.tracker,
             allProcessesVisible: () => false, requesterForOwner: () => guardLeftBehindAttribution, selfPid: process.pid, platform: 'darwin',

@@ -56,7 +56,7 @@ import {
 import { createDaemonKeepAwake } from './resources/daemonKeepAwake';
 import { createDaemonStorageVitalsBindings } from './resources/createDaemonStorageVitalsBindings';
 import { projectStorageProcessUse } from './resources/projectStorageProcessUse';
-import { createDaemonGuard } from './guard/createDaemonGuard';
+import { createDaemonGuard, readAdmittedDaemonGuardPolicy } from './guard/createDaemonGuard';
 import { createGuardSessionRestoration } from './guard/sessionRestoration';
 import { createGuardSessionAccess } from './guard/sessionAccess';
 import { isGuardMemoryScarce, type GuardPolicyWorkPlan } from './guard/guardRuntime';
@@ -79,7 +79,6 @@ import { sessionStop as stopGuardSession } from './guard/actuators/sessionStop';
 import { isTerminalHostPhysicallyRetiredStopResult } from './sessions/stopSessionContract';
 import { applySessionMemoryCeilingOverrideToMetadata, readSessionMemoryCeilingOverride } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { updateSessionMetadataForTarget } from '@/session/services/updateSessionMetadataForTarget';
-import { MachineGuardPolicyV1Schema } from '@happier-dev/protocol/machines/guard/guardPolicyV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createMachineVitalsAlerts } from './vitals/alerts/machineVitalsAlerts';
 import { readMachineVitalsWorkingSessionCount } from './vitals/alerts/dispatchMachineVitalsAlertNotification';
@@ -3275,11 +3274,7 @@ export async function startDaemon(
         // Eligibility consumes current Session record facts (resume id, Pending), so each tick reads them fresh.
         withGuardAccess(tracked, access => readCurrentSessionEligibility({ access, inventory }), signal),
     });
-    const defaultGuardPolicy = MachineGuardPolicyV1Schema.parse({});
-    const readGuardPolicy = () => {
-      const current = machineResourcesPolicy?.read();
-      return current?.status === 'ready' ? current.policy.guard : defaultGuardPolicy;
-    };
+    const readGuardPolicy = () => readAdmittedDaemonGuardPolicy(machineResourcesPolicy?.read());
     const recordGuardSessionReplacement = async (previous: TrackedSession) => {
       const replacement = [...trackedSessionsByKey.values()].find(item => item !== previous
         && item.happySessionId === previous.happySessionId && item.happySessionMetadataFromLocalWebhook

@@ -2,7 +2,6 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { createHmac, randomBytes } from 'node:crypto';
-import { x25519 } from '@noble/curves/ed25519';
 
 import {
   deriveSettingsSecretsKeyV1,
@@ -38,7 +37,8 @@ import { NotificationChannelRecordV1Schema, openNotificationChannelCatalogConten
 import { prepareLegacyNotificationChannelCatalogV1 } from '@happier-dev/protocol/account/settings/notificationChannelCatalogV1';
 import { createSavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 import { createAccountArtifactStore, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createArtifactOwnerRecipientFixture, readArtifactMutationKind, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { notificationSettingsFixture as accountSettingsParse, notificationCatalogFixture } from './activityNotification.testkit';
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot,
@@ -181,13 +181,18 @@ describe('dispatchActivityNotificationAsync', () => {
 
   it.each(['plain', 'e2ee'] as const)('admits only committed production health openings to native push in %s mode', async mode => {
     const accountId = 'health-owner';
-    const machineKey = new Uint8Array(randomBytes(32));
+    const homeId = 'srv_health_notice_home';
+    const accountSecret = new Uint8Array(randomBytes(32));
+    const recipient = mode === 'e2ee' ? await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret }) : undefined;
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
-      encryption: mode === 'plain' ? null : { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) } };
+      encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret: accountSecret } };
     const rows = new Map<string, Record<string, unknown>>();
     let failCommit = true;
     const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+        ...createAccountEncryptionCurrentnessFixture({ mode }), ...recipient,
+      } };
       if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(url), [...rows.values()]) };
       if (path.endsWith('/access/recipients')) {
         const artifactId = path.split('/').at(-3)!;
@@ -204,11 +209,13 @@ describe('dispatchActivityNotificationAsync', () => {
       const id = typeof mutation.id === 'string' ? mutation.id : new URL(String(url)).pathname.split('/').at(-1)!;
       const previous = rows.get(id);
       const version = previous ? Number(previous.headerVersion) + 1 : 1;
+      const kind = readArtifactMutationKind(wire, mutation);
       rows.set(id, { ...previous, ...mutation, id, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
+        kind: kind.kind ?? previous?.kind ?? null, kindHint: kind.kind === null ? previous?.kindHint ?? null : kind.kindHint,
         encryptionMode: mode, headerVersion: version, bodyVersion: version, seq: 1, createdAt: 1, updatedAt: version });
       return { status: 200, data: { id, success: true, headerVersion: version, bodyVersion: version } };
     });
-    const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => mode });
+    const store = createAccountArtifactStore({ credentials, serverIdentityId: homeId, getAccountEncryptionMode: async () => mode });
     const service = { kind: 'deployment' as const, machineId: 'machine', environmentId: 'environment',
       environmentInstanceId: 'instance', composeService: 'db', serviceId: 'instance/db' };
     const notice = { accountId, source: { kind: 'host' as const, topic: 'service_health' as const, subject: service },

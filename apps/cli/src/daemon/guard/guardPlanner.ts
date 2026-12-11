@@ -54,7 +54,7 @@ export type IdleSessionCandidate = Readonly<{
   settledAt: number; footprintBytes?: number; attribution: MachineGuardActivityEntryV1['attribution'];
 }>;
 export type IdleSessionDecision = Readonly<{ candidate: IdleSessionCandidate; anchor: number;
-  warnAt: number; stopAt: number; signature: string }>;
+  stopAt: number; signature: string }>;
 
 /** Hosted Sessions own their Agent trees while the shared host remains live. */
 export function isSharedGuardRoot(ownership: GuardOwnership, root: HappierProcessRoot): boolean {
@@ -167,7 +167,7 @@ export function planIdleSessions(input: GuardFacts & Readonly<{ policy: MachineG
   if (!input.policy.enabled) return { items: [] };
   const custody = createTargetCustodyReader(input.ownership, input.sessionPssByPid);
   const { itemsByOwner } = indexInventoryByOwner(input.inventory);
-  const policySignature = JSON.stringify(input.policy);
+  const policySignature = input.policy.afterMs;
   const items: IdleSessionDecision[] = [];
   for (const target of input.targets) {
     if (target.kind !== 'session' || !target.eligibility.eligible || target.root.owner.kind !== 'session'
@@ -180,16 +180,15 @@ export function planIdleSessions(input: GuardFacts & Readonly<{ policy: MachineG
     const anchor = Math.max(settledAt, input.keepRunningAnchors.get(target.tracked.happySessionId!) ?? 0);
     if (!Number.isFinite(anchor) || anchor < 0 || anchor > input.now) continue;
     const stopAt = anchor + input.policy.afterMs;
-    const warnAt = stopAt - input.policy.warnBeforeMs;
     const signature = `${guardTargetRef(target)}:${anchor}:${policySignature}`;
     if (input.blocked?.get(target.tracked.happySessionId!)?.signature === signature) continue;
     items.push({ candidate: { kind: 'session', root: target.root, target, settledAt,
       attribution: ownerItems[0]?.attribution ?? { kind: 'unknown' },
-      ...(facts.footprintBytes === null ? {} : { footprintBytes: facts.footprintBytes }) }, anchor, warnAt, stopAt, signature });
+      ...(facts.footprintBytes === null ? {} : { footprintBytes: facts.footprintBytes }) }, anchor, stopAt, signature });
   }
   items.sort((a, b) => a.stopAt - b.stopAt || a.candidate.root.pid - b.candidate.root.pid);
-  const deadlines = items.flatMap(item => item.warnAt > input.now ? [item.warnAt] : item.stopAt > input.now ? [item.stopAt] : []);
-  return { items, ...(deadlines.length ? { nextAt: Math.min(...deadlines) } : {}) };
+  const deadline = items.find(item => item.stopAt > input.now)?.stopAt;
+  return { items, ...(deadline === undefined ? {} : { nextAt: deadline }) };
 }
 
 /** Read-only ref; any later Action re-admits its own exact target independently. */

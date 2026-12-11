@@ -89,11 +89,11 @@ describe('machine resources policy', () => {
     }
   });
 
-  it('defaults all Guard rules off except keep awake and deep-patches their single policy document', async () => {
+  it('defaults idle Sessions and keep awake on and deep-patches Guard policy', async () => {
     expect(readMachineResourcesPolicyV1({})).toMatchObject({ status: 'ready', policy: { guard: {
       memoryGuard: { enabled: false, actAt: 'critical', sustainMs: 120_000, cooldownMs: 60_000,
         steps: { browsers: true, devServers: true, idleSessions: true }, pausedUntil: null },
-      idleSessions: { enabled: false, afterMs: 7_200_000, warnBeforeMs: 300_000 },
+      idleSessions: { enabled: true, afterMs: 900_000, warnBeforeMs: 300_000 },
       idleTerminals: { enabled: false, afterMs: 7_200_000, warnBeforeMs: 300_000 },
       leftBehind: { mode: 'off', graceMs: 0 }, sessionMemoryCeiling: { bytes: null, warnAtPercent: 90 }, keepAwake: 'on',
     } } });
@@ -113,23 +113,26 @@ describe('machine resources policy', () => {
     } });
   });
 
-  it('validates merged Guard deadlines and preserves custom physical ranges without resetting unedited controls', async () => {
+  it('preserves stored idle Session values and keeps terminal warning validation independent', async () => {
     let metadata: Record<string, unknown> = { resourcesPolicyV1: { v: 1, guard: {
-      memoryGuard: { enabled: true }, idleSessions: { afterMs: 600_000, warnBeforeMs: 300_000 },
+      memoryGuard: { enabled: true }, idleSessions: { enabled: false, afterMs: 600_000, warnBeforeMs: 300_000 },
     } } };
     let writes = 0;
     const port = { read: async () => ({ status: 'ready' as const, metadata, metadataVersion: 3 }),
       compareAndSwap: async (request: { metadata: Record<string, unknown> }) => {
         writes++; metadata = request.metadata; return { status: 'applied' as const, metadata, metadataVersion: 4 };
       } };
-    expect(await mutateMachineResourcesPolicyV1({ expectedRevision: 3, patch: { guard: { idleSessions: { afterMs: 300_000 } } } }, port))
+    expect(readMachineResourcesPolicyV1(metadata)).toMatchObject({ status: 'ready', policy: { guard: {
+      idleSessions: { enabled: false, afterMs: 600_000, warnBeforeMs: 300_000 },
+    } } });
+    expect(await mutateMachineResourcesPolicyV1({ expectedRevision: 3, patch: { guard: { idleTerminals: { afterMs: 300_000 } } } }, port))
       .toEqual({ status: 'unavailable', reason: 'invalid_policy_patch' });
     expect(writes).toBe(0);
     expect(await mutateMachineResourcesPolicyV1({ expectedRevision: 3, patch: { guard: {
       memoryGuard: { cooldownMs: 91_234 }, sessionMemoryCeiling: { bytes: Number.MAX_SAFE_INTEGER, warnAtPercent: 91.5 },
-      idleSessions: { afterMs: 91_234, warnBeforeMs: 0 },
+      idleSessions: { afterMs: 91_234 },
     } } }, port)).toMatchObject({ status: 'applied', policy: { guard: { memoryGuard: { enabled: true, cooldownMs: 91_234 },
-      idleSessions: { afterMs: 91_234, warnBeforeMs: 0 }, sessionMemoryCeiling: { bytes: Number.MAX_SAFE_INTEGER, warnAtPercent: 91.5 } } } });
+      idleSessions: { enabled: false, afterMs: 91_234, warnBeforeMs: 300_000 }, sessionMemoryCeiling: { bytes: Number.MAX_SAFE_INTEGER, warnAtPercent: 91.5 } } } });
     for (const patch of [{ memoryGuard: { sustainMs: 59_999 } }, { memoryGuard: { cooldownMs: 59_999 } },
       { idleTerminals: { afterMs: 59_999 } }, { leftBehind: { graceMs: -1 } }, { sessionMemoryCeiling: { bytes: 0 } },
       { sessionMemoryCeiling: { warnAtPercent: 100 } }, { memoryGuard: { steps: { unknown: true } } }]) {

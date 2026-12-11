@@ -5,11 +5,6 @@ import {
   ENCRYPTED_DATA_KEY_OTHER_TAG,
   readEncryptedDataKeyEnvelopeV1Base64Tag,
 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
-import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
-import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import tweetnacl from 'tweetnacl';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 import { expect, it, onTestFinished } from 'vitest';
 import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -19,6 +14,7 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createResourceDataKey, openResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
+import { createArtifactOwnerRecipientFixture } from './accountArtifactStore.testkit';
 import { createCredentialedAccountArtifactStore } from './accountArtifactStore';
 
 async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
@@ -27,19 +23,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
   const accountId = 'artifact-sealing-owner';
   const homeId = 'srv_artifact_sealing_home';
   const accountSecret = new Uint8Array(32).fill(17);
-  let currentRecipient;
-  if (initialMode === 'e2ee') {
-    const signingSeed = new Uint8Array(32).fill(27);
-    const identity = tweetnacl.sign.keyPair.fromSeed(accountSecret);
-    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(accountSecret)));
-    const encodeBytes = (value: Uint8Array) => Buffer.from(value).toString('base64url');
-    const binding = { v: 1 as const, homeId, accountId, ed25519Pk: encodeBytes(identity.publicKey), predecessorInstallations: [],
-      mlDsa65Pk: encodeBytes(await deriveAccountMlDsa65PublicKey(signingSeed)), xWingDraft11Pk: encodeBytes(recipient.publicKey) };
-    currentRecipient = { recipientEd25519Pk: binding.ed25519Pk, signedXWingRecipient: { binding,
-      incumbentSignature: encodeBytes(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), identity.secretKey)),
-      possessionSignature: encodeBytes(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed, tweetnacl.randomBytes)),
-    } };
-  }
+  const currentRecipient = initialMode === 'e2ee' ? await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret }) : undefined;
   const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
   let mode = initialMode;
   let revoked = false;

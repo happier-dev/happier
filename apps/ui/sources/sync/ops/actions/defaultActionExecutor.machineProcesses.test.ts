@@ -361,11 +361,17 @@ describe('machine process Actions through the captured UI Home', () => {
         const withdrawn = createDeferred<void>();
         nativeNotifications.onDismiss = () => { withdrawn.resolve(); };
         const parked = createDeferred<unknown>();
-        let read = false;
+        let revision = 1;
         let current = createMachineGuardViewFixture({ idleTerminals: [] });
-        rpc.machine.mockImplementation(async ({ method }: { method: string }) => {
-            if (method === RPC_METHODS.MACHINES_GUARD_GET) { if (read) freshRead.resolve(); read = true; return current; }
-            if (method === RPC_METHODS.DAEMON_GUARD_WATCH) { watching.resolve(); return parked.promise; }
+        rpc.machine.mockImplementation(async ({ method, payload }: { method: string; payload: Record<string, unknown> }) => {
+            if (method === RPC_METHODS.DAEMON_GUARD_WATCH) {
+                if (payload.since === undefined) {
+                    if (revision > 1) freshRead.resolve();
+                    return { changed: true, since: revision, view: current };
+                }
+                watching.resolve();
+                return parked.promise;
+            }
             throw new Error(`Unexpected Guard operation ${method}`);
         });
         const { resolveNotificationSavedHome } = await import('@/activity/notifications/resolveNotificationSavedHome');
@@ -381,6 +387,7 @@ describe('machine process Actions through the captured UI Home', () => {
         try {
             await flushHookEffects({ cycles: 20 });
             expect(nativeNotifications.received.size).toBeGreaterThan(0);
+            revision = 2;
             current = createMachineGuardViewFixture({ idleTerminals: [{ terminalId: 'terminal', terminalKey: 'key', label: 'Shell', idleMs: 0,
                 eligible: true, commandRunning: true, status: 'stops_at', stopAt: 300_000, reasons: [] }] });
             const data = { ...buildGuardStopWarningPushDataV1({ topic: 'guard_stop_warning', machineId: 'm', terminalId: 'terminal',
@@ -410,11 +417,12 @@ describe('machine process Actions through the captured UI Home', () => {
         let watched = false;
         const current = createMachineGuardViewFixture({ idleTerminals: [{ terminalId: 'terminal', terminalKey: 'key', label: 'Shell', idleMs: 0,
             eligible: true, commandRunning: true, status: 'stops_at', stopAt: 300_000, reasons: [] }] });
-        rpc.machine.mockImplementation(async ({ method }: { method: string }) => {
-            if (method === RPC_METHODS.MACHINES_GUARD_GET) { read.resolve(); return current; }
+        rpc.machine.mockImplementation(async ({ method, payload }: { method: string; payload: Record<string, unknown> }) => {
             if (method === RPC_METHODS.DAEMON_GUARD_WATCH) {
+                if (payload.since === undefined) return { changed: true, since: 1, view: current };
                 if (watched) return parked.promise;
                 watched = true;
+                read.resolve();
                 return change.promise;
             }
             throw new Error(`Unexpected Guard operation ${method}`);
@@ -424,8 +432,7 @@ describe('machine process Actions through the captured UI Home', () => {
         try {
             await read.promise; await flushHookEffects();
             expect(rpc.machine.mock.calls.map(call => call[0].method)).toContain(RPC_METHODS.DAEMON_GUARD_WATCH);
-            current.idleTerminals = [];
-            change.resolve({ changed: true, since: 2, view: current });
+            change.resolve({ changed: true, since: 2, view: { ...current, idleTerminals: [] } });
             await withdrawn.promise;
             expect(nativeNotifications.dismissed).toEqual(['terminal-os-id']);
         } finally { await screen.unmount(); }

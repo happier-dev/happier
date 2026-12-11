@@ -58,8 +58,7 @@ export type GuardRuntimeInput = Readonly<{
 type Episode = { id: string; since: number; level: 'elevated' | 'critical'; failed: Set<string>; freedBytes: number;
   entries: MachineGuardActivityEntryV1[]; notified: boolean; exhausted: boolean };
 type Verification = { candidate: GuardCandidate | GuardSessionHostCandidate; availableBefore: number; goneAt?: number; cooldownMs: number; sharedSessionRoot: boolean };
-type Warning = { candidate: GuardCandidate | IdleSessionCandidate; anchor: number; stopAt: number; policy: string;
-  rule: 'memory_guard' | 'idle_sessions' };
+type Warning = { candidate: GuardCandidate; anchor: number; stopAt: number; policy: string };
 
 /** One event/deadline loop; the minute sampler remains the sole measurement clock. */
 export function createGuardRuntime(input: GuardRuntimeInput) {
@@ -68,7 +67,6 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
   const waiting = new Set<() => void>();
   const keepRunningAnchors = new Map<string, number>();
   const connectionMinutes = new Map<string, readonly GuardConnectionMinute[]>();
-  const sessionWarnings = new Map<string, Warning>();
   const idleBlocked = new Map<string, Readonly<{ signature: string; failed: boolean }>>();
   let revision = 0;
   let published: MachineGuardEpisodeV1 | undefined;
@@ -156,25 +154,18 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
   };
   const sessionId = (candidate: GuardCandidate | IdleSessionCandidate) => candidate.target.kind === 'session' ? candidate.target.tracked.happySessionId : undefined;
   const anchorFor = (candidate: GuardCandidate) => Math.max(candidate.settledAt, keepRunningAnchors.get(sessionId(candidate) ?? '') ?? 0);
+  const warningForSession = (id: string) => warning && sessionId(warning.candidate) === id ? warning : undefined;
   const clearWarning = async () => {
-    const current = warning; warning = undefined;
-    if (current?.rule === 'memory_guard' && sessionWarnings.get(sessionId(current.candidate)!) === current) {
-      sessionWarnings.delete(sessionId(current.candidate)!);
-      emit(); await input.notice(current.candidate, { kind: 'clear' }).catch(input.onError);
-    }
-  };
-  const clearSessionWarning = async (id: string) => {
-    const current = sessionWarnings.get(id);
+    const current = warning;
     if (!current) return;
-    sessionWarnings.delete(id);
-    if (warning === current) warning = undefined;
-    emit(); await input.notice(current.candidate, { kind: 'clear' }).catch(input.onError);
+    warning = undefined;
+    changed(); emit(); await input.notice(current.candidate, { kind: 'clear' }).catch(input.onError);
   };
-  const idleEntryFor = (candidate: IdleSessionCandidate | GuardCandidate, kind: MachineGuardActivityEntryV1['kind'],
+  const idleEntryFor = (candidate: IdleSessionCandidate, kind: 'stopped_session' | 'stop_failed',
     outcome: MachineGuardActivityEntryV1['outcome']): MachineGuardActivityEntryV1 => ({
     v: 1, id: randomUUID(), at: now(), kind, rule: 'idle_sessions', outcome, attribution: candidate.attribution,
     subject: { kind: 'session', sessionId: sessionId(candidate)!, title: candidate.target.label },
-    ...(kind !== 'kept_running' && candidate.target.wayBack ? { wayBack: candidate.target.wayBack } : {}),
+    ...(candidate.target.wayBack ? { wayBack: candidate.target.wayBack } : {}),
   });
   const runIdlePlan = async (facts: GuardFacts | undefined, policy: MachineGuardPolicyV1, signal: AbortSignal) => {
     const plan: ReturnType<typeof planIdleSessions> = facts ? planIdleSessions({ ...facts, policy: policy.idleSessions, now: now(), keepRunningAnchors,
@@ -186,47 +177,27 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
         for (const id of keepRunningAnchors.keys()) if (!liveIds.has(id)) keepRunningAnchors.delete(id);
       }
     }
-    const planItemsBySessionId = new Map<string, (typeof plan.items)[number]>();
-    for (const item of plan.items) {
-      const id = sessionId(item.candidate);
-      if (id !== undefined && !planItemsBySessionId.has(id)) planItemsBySessionId.set(id, item);
-    }
-    for (const [id, current] of sessionWarnings) {
-      if (current.rule !== 'idle_sessions') continue;
-      const expected = planItemsBySessionId.get(id);
-      if (!expected || expected.anchor !== current.anchor || expected.stopAt !== current.stopAt
-        || expected.signature !== current.policy) await clearSessionWarning(id);
-    }
     if (!policy.idleSessions.enabled) { idleBlocked.clear(); return { acted: false }; }
     for (const decision of plan.items) {
-      if (now() < decision.warnAt) continue;
+      if (now() < decision.stopAt) break;
       const candidate = decision.candidate;
       const id = sessionId(candidate)!;
-      let current = sessionWarnings.get(id);
-      if (!current || current.anchor !== decision.anchor || current.stopAt > decision.stopAt) {
-        current = { candidate, anchor: decision.anchor, stopAt: decision.stopAt, policy: decision.signature, rule: 'idle_sessions' };
-        sessionWarnings.set(id, current); emit();
-        let acknowledged = false;
-        try { acknowledged = await input.notice(candidate, { kind: 'stopping', stopAt: decision.stopAt, rule: 'idle_sessions' }, signal); }
-        finally { if (!acknowledged && sessionWarnings.get(id) === current) await clearSessionWarning(id); }
-        if (!acknowledged) {
-          idleBlocked.set(id, { signature: decision.signature, failed: true });
-          return { acted: true };
-        }
-      }
-      if (signal.aborted || sessionWarnings.get(id) !== current
-        || JSON.stringify(input.readPolicy().idleSessions) !== JSON.stringify(policy.idleSessions)) return { acted: false, nextAt: plan.nextAt };
-      if (now() < decision.stopAt) continue;
-      if (!await input.notice(candidate, { kind: 'stopped', at: now(), rule: 'idle_sessions', idleMs: now() - decision.anchor }, signal)) {
-        idleBlocked.set(id, { signature: decision.signature, failed: true }); await clearSessionWarning(id);
+      // A memory-pressure warning already in progress owns this Session until it settles.
+      if (warningForSession(id)) continue;
+      if (signal.aborted) return { acted: false, nextAt: plan.nextAt };
+      // The stop receipt records intent and outcome. SessionStop re-admits the exact runner after the ACK.
+      const acknowledged = await input.notice(candidate, { kind: 'stopped', at: now(), rule: 'idle_sessions', idleMs: now() - decision.anchor }, signal)
+        .catch((error: unknown) => { if (!signal.aborted) input.onError(error); return false; });
+      if (!acknowledged) {
+        idleBlocked.set(id, { signature: decision.signature, failed: true });
+        await input.notice(candidate, { kind: 'clear' }).catch(input.onError);
+        await input.activity.append({ ...idleEntryFor(candidate, 'stop_failed', 'failed'), note: 'stop_marker_unavailable' });
         return { acted: true };
       }
-      const firePolicy = input.readPolicy();
-      // SessionStop owns fresh exact-runner eligibility after the notice ACK;
-      // re-reading the fleet here repeats that admission for unrelated Sessions.
-      if (signal.aborted || sessionWarnings.get(id) !== current
-        || JSON.stringify(firePolicy.idleSessions) !== JSON.stringify(policy.idleSessions)) {
-        await clearSessionWarning(id); return { acted: true };
+      const firePolicy = input.readPolicy().idleSessions;
+      if (signal.aborted || !firePolicy.enabled || firePolicy.afterMs !== policy.idleSessions.afterMs) {
+        await input.notice(candidate, { kind: 'clear' }).catch(input.onError);
+        return { acted: true };
       }
       const result = await input.stop(candidate, signal).catch((error: unknown) => {
         if (signal.aborted && error === signal.reason) throw error;
@@ -235,10 +206,9 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
       });
       idleBlocked.set(id, { signature: decision.signature, failed: result.status === 'failed' });
       if (result.status === 'failed') {
-        await clearSessionWarning(id);
+        await input.notice(candidate, { kind: 'clear' }).catch(input.onError);
         await input.activity.append({ ...idleEntryFor(candidate, 'stop_failed', 'failed'), note: result.reason });
       } else {
-        sessionWarnings.delete(id); if (warning === current) warning = undefined; emit();
         await input.activity.append({ ...idleEntryFor(candidate, 'stopped_session', 'done'),
           ...(candidate.footprintBytes === undefined ? {} : { freedBytes: candidate.footprintBytes }) });
         await input.onSessionStopRecorded?.(candidate);
@@ -428,26 +398,19 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
                 if (candidate.kind === 'session') {
                   const anchor = anchorFor(candidate);
                   const policyIdentity = JSON.stringify({ memoryGuard: memoryPolicy, warningLead: policy.idleSessions.warnBeforeMs });
-                  if (warning && sessionWarnings.get(sessionId(warning.candidate)!) !== warning) warning = undefined;
                   if (warning && (guardTargetRef(warning.candidate) !== guardTargetRef(candidate) || warning.anchor !== anchor
-                    || warning.rule === 'memory_guard' && warning.policy !== policyIdentity)) await clearWarning();
+                    || warning.policy !== policyIdentity)) await clearWarning();
                   if (!warning) {
                     const stopAt = now() + policy.idleSessions.warnBeforeMs;
-                    const inherited = sessionWarnings.get(sessionId(candidate)!);
-                    if (inherited && inherited.anchor === anchor && inherited.stopAt <= stopAt) warning = inherited;
-                    else {
-                      warning = { candidate, anchor, stopAt, policy: policyIdentity, rule: 'memory_guard' };
-                      const pending = warning;
-                      const id = sessionId(candidate)!;
-                      sessionWarnings.set(id, pending);
-                      emit();
-                      let acknowledged = false;
-                      try { acknowledged = await input.notice(candidate, { kind: 'stopping', stopAt, rule: 'memory_guard' }, signal); }
-                      finally { if (!acknowledged && sessionWarnings.get(id) === pending) await clearSessionWarning(id); }
-                      if (!acknowledged) { await fail(candidate, 'warning_unavailable'); changed(); continue; }
-                    }
+                    warning = { candidate, anchor, stopAt, policy: policyIdentity };
+                    const pending = warning;
+                    emit();
+                    let acknowledged = false;
+                    try { acknowledged = await input.notice(candidate, { kind: 'stopping', stopAt, rule: 'memory_guard' }, signal); }
+                    finally { if (!acknowledged && warning === pending) await clearWarning(); }
+                    if (!acknowledged) { await fail(candidate, 'warning_unavailable'); changed(); continue; }
                   }
-                  if (!warning || sessionWarnings.get(sessionId(candidate)!) !== warning) continue;
+                  if (!warning) continue;
                   nextAt = nextAt === undefined ? warning.stopAt : Math.min(nextAt, warning.stopAt);
                   mayStop = now() >= warning.stopAt;
                 } else if (warning) await clearWarning();
@@ -469,10 +432,8 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
                     && fireSample.sampledAt >= Math.floor(now() / 60000) * 60000 && fireSample.memory.reported ? fireSample.memory : null;
                   if (!firePolicy.enabled || firePolicy.pausedUntil !== null && firePolicy.pausedUntil > now()
                     || JSON.stringify(firePolicy) !== JSON.stringify(memoryPolicy)
-                    || candidate.kind === 'session' && (sessionWarnings.get(sessionId(candidate)!) !== stoppingWarning
-                      || fireGuardPolicy.idleSessions.warnBeforeMs !== policy.idleSessions.warnBeforeMs
-                      || stoppingWarning?.rule === 'idle_sessions'
-                        && JSON.stringify(fireGuardPolicy.idleSessions) !== JSON.stringify(policy.idleSessions))
+                    || candidate.kind === 'session' && (warning !== stoppingWarning
+                      || fireGuardPolicy.idleSessions.warnBeforeMs !== policy.idleSessions.warnBeforeMs)
                     || !fireMemory || !holds(effectiveMachineMemoryPressureV1(fireMemory)) || !isGuardMemoryScarce(fireMemory)
                     || !isSustainedV1({ records: input.vitals.minutes(now() - firePolicy.sustainMs - 60000), now: now(),
                       sustainMs: firePolicy.sustainMs, holds: record => holds(record.lvl) }).sustained
@@ -480,7 +441,6 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
                     || fireCandidate.kind !== 'session_host' && candidate.kind !== 'session_host'
                       && fireCandidate.settledAt !== candidate.settledAt) { await clearWarning(); changed(); continue; }
                   if (signal.aborted) { await clearWarning(); continue; }
-                  if (candidate.kind === 'session') sessionWarnings.delete(sessionId(candidate)!);
                   warning = undefined;
                   emit();
                   const result = await (candidate.kind === 'session_host'
@@ -521,7 +481,7 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
       if (releasePolicyWork) {
         try { await input.policyWork?.deactivate?.(); } catch (error) { input.onError(error); }
       }
-      for (const id of [...sessionWarnings.keys()]) await clearSessionWarning(id);
+      await clearWarning();
     }
   };
   return {
@@ -532,18 +492,17 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
     observeFacts,
     invalidate: changed,
     readSessionWarning: (id: string): Readonly<{ stopAt: number }> | undefined => {
-      const current = sessionWarnings.get(id);
+      const current = warningForSession(id);
       return current ? { stopAt: current.stopAt } : undefined;
     },
     readKeepRunningAnchor: (id: string) => keepRunningAnchors.get(id),
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     async keepRunning(id: string): Promise<'kept' | 'not_pending'> {
-      const current = sessionWarnings.get(id);
+      const current = warningForSession(id);
       if (!current) return 'not_pending';
-      keepRunningAnchors.set(id, now()); changed(); emit();
-      await clearSessionWarning(id);
-      if (current.rule === 'memory_guard' && 'step' in current.candidate) await record(entryFor(current.candidate, 'kept_running', 'done'));
-      else await input.activity.append(idleEntryFor(current.candidate, 'kept_running', 'done'));
+      keepRunningAnchors.set(id, now());
+      await clearWarning();
+      await record(entryFor(current.candidate, 'kept_running', 'done'));
       return 'kept';
     },
   };

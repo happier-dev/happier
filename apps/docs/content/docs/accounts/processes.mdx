@@ -82,6 +82,12 @@ processes.
 
 ## Stop, kill or clean up
 
+In 0.3 development builds, **Guard → Idle sessions** is on by default.
+Guard stops an eligible, resumable session 15 minutes after its last settled
+activity when no work is in progress. Idle stops happen without an advance
+warning. You can turn the rule off or change **Stop after** in Guard. Saved
+choices keep their existing values.
+
 Use **Stop session** or **Stop service** when you want the existing lifecycle
 control to stop that work. Stopping a session also ends its proven remaining
 processes after its runner exits; possible survivors can enter the Left behind
