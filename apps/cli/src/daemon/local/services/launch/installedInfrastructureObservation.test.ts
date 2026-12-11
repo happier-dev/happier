@@ -780,7 +780,7 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
                     surface: 'ui',
                     authority: 'present_user',
                     serverId: target.serverId,
-                    operationAcceptance: { actionId: 'machines.services.control', operationId: `op-stop-${handle.serviceId}` },
+                    operationAcceptance: { actionId: 'machines.services.control', operationId: `op-stop-${handle.serviceId}`, accept: () => {} },
                 });
 
                 expect(result).toMatchObject({ ok: false, errorCode: 'service_unavailable' });
