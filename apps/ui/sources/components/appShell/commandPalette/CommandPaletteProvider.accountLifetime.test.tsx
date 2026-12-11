@@ -199,6 +199,49 @@ it('lists an Account release Action in Home Search without a Machine origin and 
     expect(mounted.getCurrent()!.controller.list({ placement: 'commandPalette', scope: 'global' })).toHaveLength(0);
 });
 
+// Choosing a Home Search row dismisses the palette first and then runs the Action, so the dismissal drops the palette's
+// demand while the Action is still being opened. The opened form must outlive that dismissal and retire with its own end.
+it('keeps an Action opened from Home Search current after the palette is dismissed', async () => {
+    const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+    const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
+    const serverId = await homes.addHome({ name: 'Dismissed Search', serverUrl: 'https://palette-dismissed.test', accountId: 'dismissed-account', currentAccount: true });
+    storage.setState({ profileScope: { serverId, accountId: 'dismissed-account' }, settingsScope: { serverId, accountId: 'dismissed-account' } });
+    publishAppliedActiveServerSnapshot({ serverId, serverUrl: 'https://palette-dismissed.test', generation: 1 });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Dismissed Search Account must be current');
+    const pluginId = 'qa.account-dismissed';
+    const sourceCustody = { kind: 'account_release' as const, pluginId, version: '1.0.0', archiveDigestSha256: `sha256:${'b'.repeat(64)}` };
+    const hostAccountOrigin = { serverId, accountId: lifetime.scope.accountId, custodyId: 'account-dismissed-release', sourceCustody };
+    const projection = normalizePluginUiProjection({ v: 2, generation: 1,
+        installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Account Dismissed', enabled: true, version: '1.0.0',
+            source: { kind: 'archive', locator: 'account-dismissed.tgz' }, occurrenceId: hostAccountOrigin.custodyId, sourceCustody } },
+        agentsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [], familiesById: {},
+        actionsById: { [`${pluginId}/echo`]: { id: 'echo', pluginId, occurrenceId: hostAccountOrigin.custodyId,
+            hostAccountOrigin, title: 'Account Dismissed Echo', scopes: ['global'], surfaces: ['ui'], placementBindings: ['commandPalette'],
+            execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'echo' }, invokingUi: true },
+            dangerLevel: 'safe', available: true,
+            inputHints: { fields: [{ path: 'message', title: 'Message', widget: 'text', required: true }] } } satisfies PluginUiActionProjection },
+    });
+    let paletteShown = true;
+    function Wrapper({ children }: React.PropsWithChildren) {
+        return React.createElement(AppShellPluginUiProjectionValueProvider, { value: {
+            pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+            machineId: null, serverId, platform: 'web', accountLifetime: lifetime,
+            clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {}, reloadConnectedAccountProjection() {},
+        }, children });
+    }
+    const mounted = await renderHook(() => useCommandPalettePluginActionPresentation(null, paletteShown, paletteShown), { wrapper: Wrapper });
+    await flushHookEffects();
+    const presentation = mounted.getCurrent();
+    if (!presentation) throw new Error('Home Search must consume the Account publication');
+    const [action] = presentation.controller.list({ placement: 'commandPalette', scope: 'global' });
+    const opened = await presentation.controller.open(action!);
+    if (opened.kind !== 'form') throw new Error('Account Action form must open');
+    paletteShown = false;
+    await mounted.rerender();
+    expect(opened.form.isRetired()).toBe(false);
+});
+
 beforeEach(async () => {
     await homes.reset();
     clearDaemonMergedProjectionCacheForTests();

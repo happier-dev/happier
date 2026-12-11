@@ -243,18 +243,58 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
         pluginUiProjection,
         serverId,
     ]);
-    snapshotRef.current = snapshot;
-    const controller = React.useMemo(() => createPluginContributedActionController({
-        resolveCurrent: identity => {
-            const current = snapshotRef.current;
-            if (!current || current.host.sessionId || !identity) return current;
-            const action = current.resolveContributedAction?.(identity);
-            const accountOrigin = readPluginUiAccountExecutableOrigin(action);
-            if (accountOrigin) return { ...current, host: { ...current.host, machineId: null, serverId: accountOrigin.serverId } };
-            const origin = readPluginUiContributionOrigin(action);
-            return origin ? { ...current, host: { ...current.host, machineId: origin.machineId, serverId: origin.serverId } } : null;
-        },
-    }), [clientExecutableRegistrationRevision, manageAffordances]);
+    // Choosing a row dismisses the palette, which drops this demand before the Action is opened. The snapshot the
+    // row was chosen from stays current until the Action it opened, or that Action's form, ends.
+    const renderedSnapshotRef = React.useRef<PluginContributedActionCurrentSnapshot | null>(null);
+    const openActionsRef = React.useRef(0);
+    renderedSnapshotRef.current = snapshot;
+    if (snapshot || openActionsRef.current === 0) snapshotRef.current = snapshot;
+    const controller = React.useMemo(() => {
+        const base = createPluginContributedActionController({
+            resolveCurrent: identity => {
+                const current = snapshotRef.current;
+                if (!current || current.host.sessionId || !identity) return current;
+                const action = current.resolveContributedAction?.(identity);
+                const accountOrigin = readPluginUiAccountExecutableOrigin(action);
+                if (accountOrigin) return { ...current, host: { ...current.host, machineId: null, serverId: accountOrigin.serverId } };
+                const origin = readPluginUiContributionOrigin(action);
+                return origin ? { ...current, host: { ...current.host, machineId: origin.machineId, serverId: origin.serverId } } : null;
+            },
+        });
+        return {
+            ...base,
+            async open(action, anchor) {
+                openActionsRef.current += 1;
+                let ended = false;
+                const end = () => {
+                    if (ended) return;
+                    ended = true;
+                    openActionsRef.current -= 1;
+                    if (openActionsRef.current === 0) snapshotRef.current = renderedSnapshotRef.current;
+                };
+                try {
+                    const outcome = await base.open(action, anchor);
+                    if (outcome.kind !== 'form') {
+                        end();
+                        return outcome;
+                    }
+                    const { form } = outcome;
+                    let unsubscribe = () => {};
+                    const endWhenRetired = () => {
+                        if (!form.isRetired()) return;
+                        unsubscribe();
+                        end();
+                    };
+                    unsubscribe = form.subscribe(endWhenRetired);
+                    endWhenRetired();
+                    return outcome;
+                } catch (error) {
+                    end();
+                    throw error;
+                }
+            },
+        } satisfies PluginContributedActionController;
+    }, [clientExecutableRegistrationRevision, manageAffordances]);
 
     return React.useMemo(() => (
         snapshot
