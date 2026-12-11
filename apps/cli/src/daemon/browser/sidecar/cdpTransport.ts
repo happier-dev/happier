@@ -1,5 +1,6 @@
 import type { Readable, Writable } from 'node:stream';
 
+import { createPendingCdpRequests } from '../pendingCdpRequests';
 import type {
     BrowserSidecarCdpCommandScope,
     BrowserSidecarCdpControlTransport,
@@ -74,12 +75,6 @@ type CdpResponse = Readonly<{
     }>;
 }>;
 
-type PendingRequest = Readonly<{
-    id: number;
-    resolve(result: unknown): void;
-    reject(error: Error): void;
-    cleanup(): void;
-}>;
 
 type CdpCommandInput = BrowserSidecarCdpCommandScope & Readonly<{
     method: string;
@@ -126,33 +121,19 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
     client: CdpJsonClient;
     disposeClient?: (error?: Error) => void;
 }>): BrowserSidecarCdpTransport {
-    const pending = new Map<number, PendingRequest>();
+    const pending = createPendingCdpRequests<number>();
     const eventListeners = new Set<BrowserSidecarCdpEventSubscriber>();
     let nextId = 1;
     let disposedError: BrowserSidecarCdpTransportError | null = null;
     let settleClosed!: (error: BrowserSidecarCdpTransportError) => void;
     const closed = new Promise<BrowserSidecarCdpTransportError>(resolve => { settleClosed = resolve; });
 
-    function rejectPending(request: PendingRequest, error: Error): void {
-        if (!pending.delete(request.id)) return;
-        request.cleanup();
-        request.reject(error);
-    }
-
-    function resolvePending(request: PendingRequest, result: unknown): void {
-        if (!pending.delete(request.id)) return;
-        request.cleanup();
-        request.resolve(result);
-    }
-
     function failAll(error: BrowserSidecarCdpTransportError): void {
         if (!disposedError) {
             disposedError = error;
         }
         settleClosed(disposedError);
-        for (const request of [...pending.values()]) {
-            rejectPending(request, error);
-        }
+        pending.rejectAll(error);
     }
 
     function handleProtocolFailure(code: BrowserSidecarCdpTransportErrorCode): void {
@@ -203,8 +184,7 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
             return;
         }
 
-        const request = pending.get(record.id);
-        if (!request) {
+        if (!pending.has(record.id)) {
             // Chrome can finish an issued command after its containing operation was cancelled.
             // That late reply must not poison unrelated commands on the same connection.
             if (record.id > 0 && record.id < nextId) return;
@@ -213,16 +193,16 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
         }
 
         if (hasOwn(record, 'error')) {
-            rejectPending(request, privateError('cdp_command_failed'));
+            pending.reject(record.id, privateError('cdp_command_failed'));
             return;
         }
 
         if (!hasOwn(record, 'result')) {
-            rejectPending(request, privateError('cdp_malformed_response'));
+            pending.reject(record.id, privateError('cdp_malformed_response'));
             return;
         }
 
-        resolvePending(request, (message as CdpResponse).result);
+        pending.resolve(record.id, (message as CdpResponse).result);
     }
 
     const unsubscribe = input.client.subscribe(handleMessage);
@@ -254,30 +234,14 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
             ...(command.params ? { params: command.params } : {}),
         };
 
-        return await new Promise<unknown>((resolve, reject) => {
-            let timeout: NodeJS.Timeout | undefined;
-            const onAbort = () => rejectPending(request, new BrowserSidecarCdpRequestAbortedError('unknown'));
-            const request: PendingRequest = {
-                id,
-                resolve,
-                reject,
-                cleanup() {
-                    if (timeout !== undefined) clearTimeout(timeout);
-                    command.signal?.removeEventListener('abort', onAbort);
-                },
-            };
-            pending.set(id, request);
-            command.signal?.addEventListener('abort', onAbort, { once: true });
-            if (command.deadlineMs !== undefined) {
-                timeout = setTimeout(() => rejectPending(request, privateError('cdp_request_timeout')), Math.max(0, command.deadlineMs - Date.now()));
-            }
-            try {
-                void input.client.sendJson(message, { signal: command.signal }).catch(() => {
-                    rejectPending(request, privateError('cdp_transport_closed'));
-                });
-            } catch {
-                rejectPending(request, privateError('cdp_transport_closed'));
-            }
+        return await pending.send({
+            id,
+            signal: command.signal,
+            deadlineMs: command.deadlineMs,
+            abortError: () => new BrowserSidecarCdpRequestAbortedError('unknown'),
+            timeoutError: () => privateError('cdp_request_timeout'),
+            sendError: () => privateError('cdp_transport_closed'),
+            dispatch: () => input.client.sendJson(message, { signal: command.signal }),
         });
     }
 

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 
+import { createPendingCdpRequests } from '../pendingCdpRequests';
 import { BrowserSidecarCdpTransportError } from '../sidecar/cdpTransport';
 import type {
   BrowserSidecarCdpCommandScope,
@@ -125,14 +126,6 @@ export type ExtensionBridgeAttachedTabHandle = BrowserSidecarCdpPageHandle & Rea
   mine: false;
 }>;
 
-type PendingBridgeRequest = Readonly<{
-  requestId: string;
-  targetId?: string;
-  resolve(result: unknown): void;
-  reject(error: Error): void;
-  cleanup(): void;
-}>;
-
 type BridgeEventStream = Readonly<{
   id: string;
   close(): void;
@@ -183,7 +176,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function createExtensionCdpControlTransport(options?: Readonly<{
   custodianAccountId?: string;
 }>): ExtensionCdpControlTransport {
-  const pending = new Map<string, PendingBridgeRequest>();
+  const pending = createPendingCdpRequests<string>();
   const cdpEventListeners = new Set<BrowserSidecarCdpEventSubscriber>();
   const lifecycleListeners = new Set<(event: ExtensionBridgeTabLifecycleEvent) => void>();
   const connectionListeners = new Set<(event: ExtensionBridgeConnectionEvent) => void>();
@@ -218,36 +211,10 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     }
   }
 
-  function rejectPending(req: PendingBridgeRequest, error: Error): void {
-    if (!pending.delete(req.requestId)) return;
-    req.cleanup();
-    req.reject(error);
-  }
-
-  function resolvePending(req: PendingBridgeRequest, result: unknown): void {
-    if (!pending.delete(req.requestId)) return;
-    req.cleanup();
-    req.resolve(result);
-  }
-
-  function rejectPendingForTarget(targetId: string, error: Error): void {
-    for (const req of [...pending.values()]) {
-      if (req.targetId === targetId) {
-        rejectPending(req, error);
-      }
-    }
-  }
-
-  function rejectAllPending(error: Error): void {
-    for (const req of [...pending.values()]) {
-      rejectPending(req, error);
-    }
-  }
-
   function retireConnection(connection: BridgeConnection): void {
     if (activeConnection !== connection) return;
     activeConnection = null;
-    rejectAllPending(new ExtensionBridgeTransportError('adapter_unavailable', 'Browser extension disconnected.'));
+    pending.rejectAll(new ExtensionBridgeTransportError('adapter_unavailable', 'Browser extension disconnected.'));
     emitConnection({ connected: false });
     connection.stream?.close();
   }
@@ -288,43 +255,15 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     }
 
     const requestId = randomUUID();
-    const result = await new Promise<unknown>((resolve, reject) => {
-      let timeout: NodeJS.Timeout | undefined;
-      const onAbort = () =>
-        rejectPending(
-          req,
-          new ExtensionBridgeTransportError('request_aborted', 'Browser extension bridge request was aborted.'),
-        );
-      const req: PendingBridgeRequest = {
-        requestId,
-        targetId: scope?.targetId,
-        resolve,
-        reject,
-        cleanup() {
-          if (timeout !== undefined) clearTimeout(timeout);
-          scope?.signal?.removeEventListener('abort', onAbort);
-        },
-      };
-      pending.set(requestId, req);
-      scope?.signal?.addEventListener('abort', onAbort, { once: true });
-      if (scope?.deadlineMs !== undefined) {
-        timeout = setTimeout(
-          () =>
-            rejectPending(
-              req,
-              new ExtensionBridgeTransportError('request_timeout', 'Browser extension bridge request timed out.'),
-            ),
-          Math.max(0, scope.deadlineMs - Date.now()),
-        );
-      }
-      try {
-        connection.write({ ...frame, requestId });
-      } catch {
-        rejectPending(
-          req,
-          new ExtensionBridgeTransportError('adapter_unavailable', 'Browser extension bridge stream failed.'),
-        );
-      }
+    const result = await pending.send({
+      id: requestId,
+      targetId: scope?.targetId,
+      signal: scope?.signal,
+      deadlineMs: scope?.deadlineMs,
+      abortError: () => new ExtensionBridgeTransportError('request_aborted', 'Browser extension bridge request was aborted.'),
+      timeoutError: () => new ExtensionBridgeTransportError('request_timeout', 'Browser extension bridge request timed out.'),
+      sendError: () => new ExtensionBridgeTransportError('adapter_unavailable', 'Browser extension bridge stream failed.'),
+      dispatch: () => connection.write({ ...frame, requestId }),
     });
     if (activeConnection !== connection) {
       throw new ExtensionBridgeTransportError('adapter_unavailable', 'Browser extension disconnected.');
@@ -418,10 +357,9 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     }
 
     if (kind === 'bridge_reply' && typeof message.requestId === 'string') {
-      const req = pending.get(message.requestId);
-      if (!req) return;
+      if (!pending.has(message.requestId)) return;
       if (message.ok === true) {
-        resolvePending(req, message.result);
+        pending.resolve(message.requestId, message.result);
       } else {
         const rawCode = typeof message.errorCode === 'string' ? message.errorCode : 'bridge_command_failed';
         const code: ExtensionBridgeErrorCode =
@@ -437,7 +375,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
           typeof message.error === 'string' && message.error.length > 0
             ? message.error
             : 'Browser extension command failed.';
-        rejectPending(req, new ExtensionBridgeTransportError(code, msg));
+        pending.reject(message.requestId, new ExtensionBridgeTransportError(code, msg));
       }
       return;
     }
@@ -455,14 +393,14 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       if (event === 'detached') {
         const errorCode: ExtensionBridgeErrorCode =
           reason === 'user_revoked' ? 'user_revoked' : 'debugger_detached';
-        rejectPendingForTarget(
-          message.targetId,
+        pending.rejectAll(
           new ExtensionBridgeTransportError(
             errorCode,
             reason === 'user_revoked'
               ? 'User revoked browser debugger access.'
               : `Browser debugger detached (${reason}).`,
           ),
+          message.targetId,
         );
       }
 
@@ -680,7 +618,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         'Browser extension CDP transport was disposed.',
       );
       settleClosed(err);
-      rejectAllPending(
+      pending.rejectAll(
         new ExtensionBridgeTransportError('adapter_unavailable', 'Browser extension CDP transport was disposed.'),
       );
     },
