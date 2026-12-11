@@ -77,10 +77,10 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
                     return null;
                 }).finally(() => {
                     admission = null;
-                    // Read/watch readiness can publish while this admission is
-                    // coalescing callbacks. Expose its final snapshot only after
-                    // clearing that guard so those publications are not lost.
-                    notify();
+                    // Read/watch readiness can publish before admission clears.
+                    // Reconcile those bytes before exposing the settled mount snapshot.
+                    if (source && source.getSnapshot() !== observed) sourceChanged();
+                    else notify();
                 });
                 notify();
                 return admission;
