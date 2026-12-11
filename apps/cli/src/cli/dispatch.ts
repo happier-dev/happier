@@ -6,7 +6,7 @@ import { isTmuxAllowedCommand } from '@/cli/commandSurfaceManifest';
 import { AGENTS, requireCatalogEntry } from '@/backends/catalog';
 import { DEFAULT_CATALOG_AGENT_ID } from '@/backends/types';
 import { partitionProviderSessionArgs } from '@/cli/providerSessionArgPartition';
-import type { CommandContext } from '@/cli/commandRegistry';
+import type { CommandContext, CommandHandler } from '@/cli/commandRegistry';
 import { prepareProfileSessionStart } from '@/cli/profileDefaultAgentRouting';
 import { resolveInheritedHerdrRuntime } from '@/terminal/runtime/inheritedHerdrRuntime';
 import { applyDaemonAutostartEnvForInvocation } from '@/daemon/ensureDaemon';
@@ -22,6 +22,47 @@ function applySessionInvocationEnvironment(command: string | undefined, args: st
     env: process.env,
     autostartInInteractiveTerminal: entry?.autostartDaemonInInteractiveTerminal,
   });
+}
+
+/**
+ * The one command an unknown word is a single typo of, or null. Aliases that share a
+ * handler count once and answer with their shortest name. Only a one-edit match is
+ * offered: a looser match on a short word ("help" → "self") sends a retrying caller
+ * somewhere it never meant to go.
+ */
+function findClosestCommand(word: string): string | null {
+  const lowered = word.toLowerCase();
+  if (lowered === 'help') return '--help';
+  if (lowered === 'version') return '--version';
+
+  const groups = new Map<CommandHandler, string[]>();
+  for (const [name, handler] of Object.entries(commandRegistry)) {
+    groups.set(handler, [...(groups.get(handler) ?? []), name]);
+  }
+  const closest = [...groups.values()]
+    .map((names) => ({
+      name: [...names].sort((a, b) => a.length - b.length || a.localeCompare(b))[0],
+      distance: Math.min(...names.map((name) => editDistance(lowered, name.toLowerCase()))),
+    }))
+    .filter((group) => group.distance === 1);
+  return closest.length === 1 ? closest[0].name : null;
+}
+
+function editDistance(a: string, b: string): number {
+  if (Math.abs(a.length - b.length) > 1) return 2;
+  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i += 1) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j += 1) {
+      current[j] = Math.min(
+        previous[j] + 1,
+        current[j - 1] + 1,
+        previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+    }
+    previous = current;
+  }
+  return previous[b.length];
 }
 
 export async function dispatchCli(params: Readonly<{
@@ -51,6 +92,18 @@ export async function dispatchCli(params: Readonly<{
     args = await applyEphemeralServerSelectionFromPrefixArgs(args);
   } catch (error) {
     console.error(fail(error instanceof Error ? error.message : String(error)));
+    process.exit(1);
+    return;
+  }
+
+  // A first word that is neither a flag nor a registered command has nowhere to go. Treating
+  // it as a prompt turned every mistyped or retired command into a new managed session.
+  const firstToken = args[0];
+  if (firstToken && !firstToken.startsWith('-') && !Object.hasOwn(commandRegistry, firstToken)) {
+    const suggestion = findClosestCommand(firstToken);
+    console.error(fail(`Unknown command "${firstToken}". Run 'happier --help' to list commands.`));
+    if (suggestion) console.error(`Did you mean "${suggestion}"?`);
+    console.error('To start a session with a prompt: happier --prompt "<text>"');
     process.exit(1);
     return;
   }
