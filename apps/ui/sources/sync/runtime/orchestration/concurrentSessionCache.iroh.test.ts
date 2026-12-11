@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-    SessionCurrentProjectionRecordV1Schema} from '@happier-dev/protocol/sessions/listing/response';
-import { type HomeConnectionDescriptorV1,
-} from '@happier-dev/protocol/auth/accountDirectory';
+import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 
-import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import {
+    createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionOwnerViewerFixture,
+} from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -12,7 +11,7 @@ import { renderHook, standardCleanup } from '@/dev/testkit';
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createCompactSessionListFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 
 const HOME_B = 'https://iroh-home-b.example.test';
 const ORIGIN = 'http://127.0.0.1:45991';
@@ -96,7 +95,7 @@ async function installHarness(options: { additionalHome?: boolean; failIdentity?
         homeConnectionDescriptor: currentDescriptor,
     });
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
-    setRuntimeFetch(createSessionReadBatchFetchBoundary(async (input, init) => {
+    setRuntimeFetch(createCompactSessionListFetchBoundary(async (input, init) => {
         const url = new URL(String(input));
         fetchedUrls.push(url.href);
         if (![ORIGIN, homeA.serverUrl, HOME_B, ...(homeC ? [homeC.serverUrl] : [])].includes(url.origin)) {
@@ -112,28 +111,18 @@ async function installHarness(options: { additionalHome?: boolean; failIdentity?
             return Response.json(createPlainAccountEncryptionCurrentnessFixture());
         }
         if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
-        if (url.pathname === '/v2/sessions/active') return Response.json({ sessions: [], nextCursor: null, hasNext: false });
-        if (url.pathname === '/v2/sessions') {
+        if (url.pathname === '/v2/sessions' || url.pathname === '/v2/sessions/active') {
             const overridden = await pageResponse?.(url);
             if (overridden) return overridden;
-            return Response.json({ sessions: sessions.map((id) => {
-                const session = createSessionFixture({ id });
-                const access = createSessionAccessFixture();
-                return SessionCurrentProjectionRecordV1Schema.parse({
-                    ...session, metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
-                    ownerMetadata: { t: 'plain', v: { v: 1 } },
-                    agentState: null, dataEncryptionKey: null, share: null, archivedAt: null,
-                    effectiveAccess: { v: 1, level: access.level, sources: [{ kind: 'owner' }], capabilities: access.capabilities },
-                    viewer: {
-                        latestFailureSeq: null,
-                        readState: { state: 'not_started' }, relevance: { relevant: false, reasons: [] },
-                        attention: { needsAttention: false, reasons: [], primary: null, presentation: 'full' },
-                        follow: { follows: false, notificationLevel: 'none' },
-                        notification: { level: 'none', source: 'preference' },
-                    },
-                    responsibleAccountId: null, responsibleAccount: null,
-                });
-            }), nextCursor: null, hasNext: false });
+            return Response.json({
+                sessions: sessions.map(id => {
+                    const session = createSessionFixture({ id, active: true, activeAt: Date.now() });
+                    return { ...createPlainSessionCurrentProjectionRecordFixture({
+                        id, active: session.active, activeAt: session.activeAt,
+                    }), viewer: createSessionOwnerViewerFixture(session) };
+                }),
+                nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+            });
         }
         // A retained row omitted by the refreshed head needs the real exact
         // access read, not an indistinguishable missing-route 404.
@@ -318,7 +307,7 @@ describe('concurrent session cache Iroh Home routing', () => {
         h.startConcurrentSessionCacheSync();
         await h.settle();
         await vi.waitFor(() => expect(h.fetchedUrls).toContain(
-            `${ORIGIN}/v1/machines?includeRevoked=true&revokedProjection=compact`,
+            `${ORIGIN}/v1/machines?includeRevoked=true&revokedProjection=compact&daemonStateScope=active`,
         ));
         expect(h.starts).toEqual([{
             homeServerIdentityId: descriptor.homeServerIdentityId, endpointId: 'b'.repeat(64),
