@@ -1,17 +1,26 @@
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
+import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import type { ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import type { PluginHostedWebArtifactBinaryOperationV1 } from '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ArtifactBinaryReadContinuation } from '@/sync/engine/artifacts/syncArtifacts';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 
 type ArtifactDestination = Readonly<{ artifactId: string; expectedRevision: ArtifactRevisionV1 }>;
 type Caller = Extract<NonNullable<ActionExecutorContext['actionCaller']>, { kind: 'plugin' }>;
 type WriteBasis = Readonly<{ artifactId: string; revision: ArtifactRevisionV1; access: DecryptedArtifact['access']; caller: Caller }>;
+
+/** A joined document lent to one hosted frame by its live recipient screen. */
+export type HostedJoinedArtifact = Readonly<{
+    scope: ServerAccountScope;
+    artifact: ArtifactSignedInLinkOpenedV1['artifact'];
+    readBinary?: ArtifactBinaryReadContinuation;
+}>;
 
 const unavailable = () => new PluginError({
     code: 'artifact_blob_stage_unavailable', message: 'Open the Artifact in this frame before transferring its package.',
@@ -25,6 +34,7 @@ const readKey = (artifactId: string, revision: ArtifactRevisionV1) =>
 export function createHostedWebArtifactBinary(input: Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
     pluginId: string;
+    joinedArtifact?: HostedJoinedArtifact;
 }>) {
     let active: ReturnType<typeof newMount> | undefined;
 
@@ -51,6 +61,15 @@ export function createHostedWebArtifactBinary(input: Readonly<{
             for (const stage of staged.values()) stage.release();
         };
         return {
+            readJoinedArtifact(artifactId: string, revision: ArtifactRevisionV1 | undefined, signal: AbortSignal | undefined) {
+                const joined = input.joinedArtifact;
+                if (!joined || !areServerAccountScopesEqual(input.accountLifetime.scope, joined.scope)
+                    || joined.artifact.artifactId !== artifactId || revision && !matches(joined.artifact.revision, revision)) return undefined;
+                assertCurrent(signal);
+                if (joined.readBinary) reads.set(readKey(artifactId, joined.artifact.revision), joined.readBinary);
+                return ArtifactDocumentV1Schema.parse({ seq: 0, createdAt: 0, updatedAt: 0, ...joined.artifact,
+                    access: 'view', publicAudience: 'retained', shared: true });
+            },
             captureFor(artifactId: string, caller: Caller, exact: boolean, signal?: AbortSignal) {
                 if (!exact) {
                     releaseDemand();
@@ -145,6 +164,9 @@ export function createHostedWebArtifactBinary(input: Readonly<{
             ? caller : undefined;
     };
     return {
+        readJoinedArtifact(context: ActionExecutorContext, request: Readonly<{ artifactId: string; revision?: ArtifactRevisionV1 }>) {
+            return mountedCaller(context) ? active?.readJoinedArtifact(request.artifactId, request.revision, context.signal) : undefined;
+        },
         captureFor(context: ActionExecutorContext, artifactId: string, exact = false) {
             const mount = active;
             const caller = mountedCaller(context);

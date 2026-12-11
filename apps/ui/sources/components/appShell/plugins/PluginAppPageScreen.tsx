@@ -18,6 +18,7 @@ export function PluginAppPageScreen(props: Readonly<{
     pluginId: string; localId: string; subPath: string | null;
     /** The declared view the route names (`?view=`), or `null` for the page itself. */
     view?: string | null;
+    joinedArtifact?: React.ComponentProps<typeof PluginPageContent>['joinedArtifact'];
 }>): React.ReactElement {
     const projection = useAppShellPluginUiPageProjection();
     const coldAccountRestorePending = React.useSyncExternalStore(
@@ -58,6 +59,7 @@ export function PluginAppPageScreen(props: Readonly<{
     return <PluginPageContent key={machine ? JSON.stringify(machine) : undefined}
         pluginId={props.pluginId} localId={props.localId} subPath={location?.subPath ?? null}
         page={page} views={pages} projection={projection} routePathFor={routePathFor}
+        joinedArtifact={props.joinedArtifact}
         contextualExecutionTarget={executionTarget}
         initialView={props.view ?? null}
         entryDetail={pluginAppPageRouteSelectsEntry(props.pluginId, props.subPath)}

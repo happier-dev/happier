@@ -2,6 +2,8 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
+import { isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import type { HostedJoinedArtifact } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
 import { getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { resolveArtifactOpenRoute } from '@/components/artifacts/artifactBrowserModel';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -18,6 +20,14 @@ import { t } from '@/text';
 
 const Recipient = React.lazy(() => import('@/components/sessions/bots/templates/BotTemplateRecipientScreen')
     .then(module => ({ default: module.BotTemplateRecipientScreen })));
+
+const Studio = React.lazy(() => import('@/components/appShell/plugins/PluginAppPageScreen')
+    .then(module => ({ default: module.PluginAppPageScreen })));
+
+type OpenedRecipient = Readonly<{ binding: ServerCredentialAccountScopeBinding }> & (
+    | Readonly<{ kind: 'bot_template'; value: ArtifactSignedInLinkOpenedV1 }>
+    | Readonly<{ kind: 'design'; pluginId: string; localId: string; subPath: string; joinedArtifact: HostedJoinedArtifact }>
+);
 
 /** The link's key and opened release remain with this mounted surface. */
 export function ArtifactSignedInLinkScreen(props: Readonly<{ lookupId: string; serverId?: string }>) {
@@ -41,10 +51,7 @@ export function ArtifactSignedInLinkScreen(props: Readonly<{ lookupId: string; s
             queueMicrotask(() => { if (!secretMounted.current) secret?.dispose(); });
         };
     }, [secret]);
-    const [opened, setOpened] = React.useState<Readonly<{
-        value: ArtifactSignedInLinkOpenedV1;
-        binding: ServerCredentialAccountScopeBinding;
-    }> | null>(null);
+    const [opened, setOpened] = React.useState<OpenedRecipient | null>(null);
     const [pending, setPending] = React.useState(false);
     const [failure, setFailure] = React.useState<'reopen' | BotTemplateOpenRefusal | ActionExecuteFailure | null>(null);
     const openedCurrent = Boolean(opened && opened.binding === execution.binding && execution.isCurrent());
@@ -61,14 +68,26 @@ export function ArtifactSignedInLinkScreen(props: Readonly<{ lookupId: string; s
         try {
             const result = await execution.execute('artifact.public_link.join', { lookupId: props.lookupId }, { confirmed: true,
                 executorOptions: { consumeArtifactSignedInLinkSecret: secret.consumeSecret,
-                    onArtifactSignedInLinkOpened: value => {
-                        if (!execution.isCurrent() || !execution.binding) return;
-                        if (getArtifactUseTargetV1(value.artifact, 'signed_in').kind === 'bot_template') {
-                            setOpened({ value, binding: execution.binding });
+                    onArtifactSignedInLinkOpened: async (value, readBinary) => {
+                        const { artifact } = value;
+                        const binding = execution.binding;
+                        if (!execution.isCurrent() || !binding) return;
+                        if (getArtifactUseTargetV1(artifact, 'signed_in').kind === 'bot_template') {
+                            setOpened({ kind: 'bot_template', value, binding });
+                            return;
                         }
-                        else router.replace(resolveArtifactOpenRoute({ id: value.artifact.artifactId,
-                            header: value.artifact.header, rawHeader: value.artifact.header,
-                            sourceServerId: execution.binding.scope.serverId }) as never);
+                        if (isDesignArtifactKindV1(artifact.header.kind)) {
+                            const design = await import('@happier-dev/plugins-design');
+                            if (!execution.isCurrent()) return;
+                            const subPath = design.resolveDesignStudioArtifactPath(artifact.header.kind, artifact.artifactId);
+                            if (subPath) {
+                                setOpened({ kind: 'design', binding, pluginId: design.DESIGN_PLUGIN_ID, localId: design.DESIGN_STUDIO_ID,
+                                    subPath, joinedArtifact: { scope: binding.scope, artifact, readBinary } });
+                                return;
+                            }
+                        }
+                        router.replace(resolveArtifactOpenRoute({ id: artifact.artifactId, header: artifact.header,
+                            rawHeader: artifact.header, sourceServerId: binding.scope.serverId }) as never);
                     } } });
             if (!result.ok && execution.isCurrent()) {
                 setFailure(readBotTemplateOpenRefusal(result) ?? (resolveActionExecutionFailureTitle(result, '') ? result : 'reopen'));
@@ -77,8 +96,10 @@ export function ArtifactSignedInLinkScreen(props: Readonly<{ lookupId: string; s
         finally { if (execution.isCurrent()) setPending(false); }
     };
     if (opened && openedCurrent) return <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
-        <Recipient source={{ kind: 'artifact', serverId: opened.binding.scope.serverId, artifactId: opened.value.source.artifactId }}
-            serverId={opened.binding.scope.serverId} />
+        {opened.kind === 'design'
+            ? <Studio pluginId={opened.pluginId} localId={opened.localId} subPath={opened.subPath} joinedArtifact={opened.joinedArtifact} />
+            : <Recipient source={{ kind: 'artifact', serverId: opened.binding.scope.serverId, artifactId: opened.value.source.artifactId }}
+                serverId={opened.binding.scope.serverId} />}
     </React.Suspense>;
     const openingFailure = opened && !openedCurrent ? 'reopen' : failure;
     const typedFailure = openingFailure && typeof openingFailure === 'object' ? openingFailure : null;

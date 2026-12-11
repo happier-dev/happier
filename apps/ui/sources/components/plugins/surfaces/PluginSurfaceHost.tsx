@@ -295,7 +295,7 @@ import {
 } from '@/sync/domains/plugins/ui/projectionWarmCache';
 import { createPluginUiDataClient } from '@/sync/api/plugins/data/pluginUiDataClient';
 import { createHostedWebAccountDataBridge } from '@/sync/api/plugins/data/hostedWebAccountDataBridge';
-import { createHostedWebArtifactBinary } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
+import { createHostedWebArtifactBinary, type HostedJoinedArtifact } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
 import type { ScopedPluginSettingsDaemonTarget } from '@/sync/domains/plugins/settings/scopedPluginSettingsAdapter';
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
 import { useDetailsPaneSlotBinding } from '@/components/appShell/panes/details/DetailsPaneSlot';
@@ -1895,6 +1895,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     launchInput?: PluginUiLaunchInputV1;
     /** The route owner's existing staged open, projected without its private authority. */
     launch?: PluginPageLaunchOpen;
+    joinedArtifact?: HostedJoinedArtifact;
     /** Persisted widget egress choice, intersected with the installed renderer ceiling. */
     guestNetworkOverride?: UiSurfaceNetworkRequestV1;
     /** Resolver-stamped ephemeral instance identity; absent for legacy singleton mounts. */
@@ -2662,7 +2663,8 @@ function PluginSurfaceHostMount(props: Readonly<(
         ? createHostedWebArtifactBinary({
             accountLifetime,
             pluginId: mountedPluginId,
-        }) : undefined, [accountLifetime, mountedPluginId, mountedSurfaceId, props.mountInstanceKey, renderer.kind]);
+            joinedArtifact: props.joinedArtifact,
+        }) : undefined, [accountLifetime, mountedPluginId, mountedSurfaceId, props.joinedArtifact, props.mountInstanceKey, renderer.kind]);
     const createMountedHostedWebAccountDataBridge = React.useMemo(
         () => mountedPluginUiDataClient
             ? ({ publish }: Readonly<{ publish: Parameters<typeof createHostedWebAccountDataBridge>[0]['publish'] }>) => (
@@ -4575,6 +4577,7 @@ export function PluginSurfacePlacementHost(props: Readonly<{
     binding?: BoundPluginSurfaceBinding;
     /** EU-5a: the launch input the opener passed for THIS selected placement. */
     launchInput?: PluginUiLaunchInputV1;
+    joinedArtifact?: HostedJoinedArtifact;
     launch?: PluginPageLaunchOpen;
     guestNetworkOverride?: UiSurfaceNetworkRequestV1;
     /** Resolver-stamped ephemeral instance identity; absent for legacy singleton mounts. */
@@ -4617,6 +4620,7 @@ export function PluginSurfacePlacementHost(props: Readonly<{
             nowMs={props.nowMs}
             binding={props.binding}
             launchInput={props.launchInput}
+            joinedArtifact={props.joinedArtifact}
             launch={props.launch}
             guestNetworkOverride={props.guestNetworkOverride}
             mountInstanceKey={props.mountInstanceKey}

@@ -203,7 +203,7 @@ import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, A
 import { PendingResetStartWaitingReasonV1Schema } from '@happier-dev/protocol/sessions/pending/pendingResetStartReadinessV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
-import type { ArtifactPublicLinkIssuedV1, ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
+import type { ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { searchDaemonMemory } from '@/sync/domains/memory/searchDaemonMemory';
 import type { MemoryWindowV1, MemoryWindowRequestV1 } from '@happier-dev/protocol/memory/memoryWindow';
 import { clearDaemonMemoryIndex } from '@/sync/domains/memory/clearDaemonMemoryIndex';
@@ -279,7 +279,7 @@ import { createUiPendingSendNowAction } from './pendingSendNow';
 import { readRequesterSessionSpawnDisposition, resolveRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
 import { askBeforeFirstFullUse } from '@/sync/ops/account/requesterMachineNotice';
 import { MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { createUiArtifactAction, type ArtifactViewCapture } from './artifactActionDeps';
+import { createUiArtifactAction, type ArtifactSignedInLinkOpenSink, type ArtifactViewCapture } from './artifactActionDeps';
 import { createReviewLinkMaterialRegistry, type ReviewLinkMaterialRegistryV1, type ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
 import { createUiCloudSocialPostAction } from './cloudSocialPostActionDeps';
 import type { ArtifactViewRead } from '@/sync/engine/artifacts/syncArtifacts';
@@ -958,7 +958,7 @@ function deferActionPort<T>(create: () => T): () => T {
   /** Internal per-executor Account-scoped registry for links issued in this session. */
   resolveAccountReviewLinkMaterialRegistry?: (account: LazyActionAccountContext) => ReviewLinkMaterialRegistryV1;
   consumeArtifactSignedInLinkSecret?: (lookupId: string) => Promise<string | null>;
-  onArtifactSignedInLinkOpened?: (opened: ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
+  onArtifactSignedInLinkOpened?: ArtifactSignedInLinkOpenSink;
   artifactView?: ArtifactViewCapture;
   hostedArtifactBinary?: import('@/sync/api/plugins/data/hostedWebArtifactBinary').HostedWebArtifactBinary;
   openedReviewCommentListContent?: import('@/sync/engine/artifacts/syncArtifacts').OpenedArtifactViewContent;

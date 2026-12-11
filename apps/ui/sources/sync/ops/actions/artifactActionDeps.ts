@@ -39,6 +39,7 @@ import { createArtifactPublicLinkRequest } from '@/sync/api/artifacts/artifactPu
 import { resolvePreferredShareableServerUrl } from '@/sync/domains/server/url/shareableServerUrl';
 import type { HostedWebArtifactBinary } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
 import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
+import { retainSignedInArtifactBinaryRead, type ArtifactBinaryReadContinuation } from '@/sync/engine/artifacts/syncArtifacts';
 import { openDiscussionContentInAccountContext } from '@/sync/api/discussions/discussionActions';
 import { createReviewLinkMaterialRegistry, resolveReviewLinkMaterialWithFallback, type ReviewLinkMaterialRegistryV1, type ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
 import { decryptBox } from '@/encryption/libsodium';
@@ -50,13 +51,16 @@ export type ArtifactViewCapture = Readonly<{
     capture: (artifact: DecryptedArtifact | null) => void;
 }>;
 
+export type ArtifactSignedInLinkOpenSink = (opened: ArtifactSignedInLinkOpenedV1,
+    readBinary?: ArtifactBinaryReadContinuation) => void | Promise<void>;
+
 /** Artifact-backed Actions use the captured Account transport and canonical sync codecs. */
 export function createUiArtifactAction(account: LazyActionAccountContext, options?: Readonly<{
     onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>;
     resolveReviewLinkMaterial?: ReviewLinkMaterialResolverV1;
     reviewLinkMaterialRegistry?: ReviewLinkMaterialRegistryV1;
     consumeArtifactSignedInLinkSecret?: (lookupId: string) => Promise<string | null>;
-    onArtifactSignedInLinkOpened?: (opened: ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
+    onArtifactSignedInLinkOpened?: ArtifactSignedInLinkOpenSink;
     artifactView?: ArtifactViewCapture;
     hostedArtifactBinary?: HostedWebArtifactBinary;
     workspaceDownload?: typeof downloadDaemonWorkspaceFileToDestination;
@@ -196,32 +200,40 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
             return opened ? new TextDecoder().decode(opened) : null;
         },
     });
-    const joinSignedInLink = options?.consumeArtifactSignedInLinkSecret && options.onArtifactSignedInLinkOpened
-        ? createArtifactSignedInLinkJoinActionV1({
-            request: createArtifactPublicLinkRequest(account), randomBytes: getRandomBytes,
-            consumeSecret: options.consumeArtifactSignedInLinkSecret, onOpened: options.onArtifactSignedInLinkOpened,
-            resolveRecipient: async signal => {
-                const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
-                account.assertCurrent(); signal?.throwIfAborted();
-                const xWingPublicKey = accountMode === 'e2ee' ? await encryption?.readOwnAccountXWingPublicKey() : undefined;
-                account.assertCurrent(); signal?.throwIfAborted();
-                return { accountId: account.accountId, mode: accountMode, contentPublicKey: encryption?.contentDataKey ?? null,
-                    homeId: account.serverIdentityId, xWingPublicKey };
-            },
-            openContent: async ({ read, dataKey }) => {
-                if (read.content.kind !== 'artifact') throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
-                const codec = dataKey ? new ArtifactEncryption(dataKey) : null;
-                const header = read.encryptionMode === 'plain' ? decodePlainArtifactStoredContent(read.content.header)
-                    : await codec!.decryptHeaderRaw(read.content.header);
-                const body = ArtifactBodyEnvelopeV1StoredSchema.safeParse(read.encryptionMode === 'plain'
-                    ? decodePlainArtifactStoredContent(read.content.body) : await codec!.decryptBody(read.content.body));
-                if (!header || typeof header !== 'object' || Array.isArray(header) || !body.success)
-                    throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
-                return { artifactId: read.artifactId, ownerAccountId: read.authorAccountId,
-                    header: ArtifactDocumentV1Schema.shape.header.parse(header),
-                    body: body.data.body, revision: { headerVersion: read.content.headerVersion, bodyVersion: read.content.bodyVersion } };
-            },
-        }) : null;
+    const { consumeArtifactSignedInLinkSecret, onArtifactSignedInLinkOpened } = options ?? {};
+    const joinSignedInLink = consumeArtifactSignedInLinkSecret && onArtifactSignedInLinkOpened
+        ? (args: Readonly<{ input: unknown; signal?: AbortSignal }>) => {
+            let readBinary: ArtifactBinaryReadContinuation | undefined;
+            const join = createArtifactSignedInLinkJoinActionV1({
+                request: createArtifactPublicLinkRequest(account), randomBytes: getRandomBytes,
+                consumeSecret: consumeArtifactSignedInLinkSecret, onOpened: opened => onArtifactSignedInLinkOpened(opened, readBinary),
+                resolveRecipient: async signal => {
+                    const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
+                    account.assertCurrent(); signal?.throwIfAborted();
+                    const xWingPublicKey = accountMode === 'e2ee' ? await encryption?.readOwnAccountXWingPublicKey() : undefined;
+                    account.assertCurrent(); signal?.throwIfAborted();
+                    return { accountId: account.accountId, mode: accountMode, contentPublicKey: encryption?.contentDataKey ?? null,
+                        homeId: account.serverIdentityId, xWingPublicKey };
+                },
+                openContent: async ({ read, dataKey }) => {
+                    if (read.content.kind !== 'artifact') throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
+                    const codec = dataKey ? new ArtifactEncryption(dataKey) : null;
+                    const header = read.encryptionMode === 'plain' ? decodePlainArtifactStoredContent(read.content.header)
+                        : await codec!.decryptHeaderRaw(read.content.header);
+                    const body = ArtifactBodyEnvelopeV1StoredSchema.safeParse(read.encryptionMode === 'plain'
+                        ? decodePlainArtifactStoredContent(read.content.body) : await codec!.decryptBody(read.content.body));
+                    if (!header || typeof header !== 'object' || Array.isArray(header) || !body.success)
+                        throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
+                    if (body.data.body && typeof body.data.body !== 'string') {
+                        readBinary = retainSignedInArtifactBinaryRead(read.artifactId, body.data.body, read.encryptionMode, dataKey);
+                    }
+                    return { artifactId: read.artifactId, ownerAccountId: read.authorAccountId,
+                        header: ArtifactDocumentV1Schema.shape.header.parse(header),
+                        body: body.data.body, revision: { headerVersion: read.content.headerVersion, bodyVersion: read.content.bodyVersion } };
+                },
+            });
+            return join(args);
+        } : null;
     return async invocation => {
         const { actionId, input, context, signal } = invocation;
         try {
@@ -300,6 +312,8 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 }
                 case 'artifact.get': {
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
+                    const joined = options?.hostedArtifactBinary?.readJoinedArtifact(context, args);
+                    if (joined) return { artifact: joined };
                     const handoff = context.artifactBinaryTransfer?.scheduledMediaHandoff;
                     if (handoff && (args.artifactId !== handoff.request.artifactId
                         || !args.revision || args.revision.headerVersion !== handoff.request.revision.headerVersion

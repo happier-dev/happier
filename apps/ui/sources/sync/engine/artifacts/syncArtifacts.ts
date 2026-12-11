@@ -1414,6 +1414,12 @@ type ArtifactBinaryReadTransport = Readonly<{
 
 export type ArtifactBinaryReadContinuation = (transport: ArtifactBinaryReadTransport) => Promise<Uint8Array>;
 
+/** Use the reference and key opened during authenticated link admission. */
+export function retainSignedInArtifactBinaryRead(artifactId: string, reference: ArtifactBlobReferenceV1,
+    mode: 'plain' | 'e2ee', dataKey: Uint8Array | null): ArtifactBinaryReadContinuation {
+    return transport => readOpenedArtifactBlob(transport, artifactId, reference, mode, dataKey ?? undefined);
+}
+
 async function readOpenedArtifactBlob(params: ArtifactBinaryReadTransport, artifactId: string,
     reference: ArtifactBlobReferenceV1, mode: 'plain' | 'e2ee', dataKey?: Uint8Array): Promise<Uint8Array> {
     const stored = await fetchArtifactBlob(params.credentials, artifactId, reference.blobId, mode,

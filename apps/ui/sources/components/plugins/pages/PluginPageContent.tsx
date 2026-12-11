@@ -115,6 +115,8 @@ function PluginPageRouteActions(props: Readonly<{
     </>;
 }
 
+const signedInLinkLaunchInput = { signedInLink: true } as const;
+
 export function PluginPageContent(props: Readonly<{
     page: PluginPage | null;
     /**
@@ -131,6 +133,7 @@ export function PluginPageContent(props: Readonly<{
     deploymentEnvironment?: React.ComponentProps<typeof PluginSurfacePlacementHost>['deploymentEnvironment'];
     isHostCurrent?: React.ComponentProps<typeof PluginSurfacePlacementHost>['isHostCurrent'];
     reviewContext?: React.ComponentProps<typeof PluginSurfacePlacementHost>['reviewContext'];
+    joinedArtifact?: React.ComponentProps<typeof PluginSurfacePlacementHost>['joinedArtifact'];
     policyContext?: PluginUiPolicyEvaluationContext;
     appChrome?: boolean;
     accountScopeRestoring?: boolean;
@@ -272,11 +275,11 @@ export function PluginPageContent(props: Readonly<{
         localId: props.localId,
         // Qualified links carry their own location. The Account-wide launch
         // queue belongs to the unqualified page's selected producer.
-        subPath: props.contextualExecutionTarget?.installationId === undefined ? props.subPath : null,
+        subPath: props.joinedArtifact || props.contextualExecutionTarget?.installationId !== undefined ? null : props.subPath,
         preserveDeliveredLaunch: pageIsLive && locationOwner.preservesCurrentEditor(),
     });
     // A companion opened from this page shows the page's own entity: its launch input and current location.
-    const pageLaunchInput = launch?.input;
+    const pageLaunchInput = props.joinedArtifact ? signedInLinkLaunchInput : launch?.input;
     const surfaceInput = React.useMemo(() => ({
         ...(pageLaunchInput === undefined ? {} : { launchInput: pageLaunchInput }), subPath: props.subPath,
         ...(props.reviewContext ? { review: props.reviewContext } : {}),
@@ -546,7 +549,8 @@ export function PluginPageContent(props: Readonly<{
                         platform={projection.platform}
                         binding={binding}
                         subPath={props.subPath}
-                        launchInput={launch?.input}
+                        launchInput={pageLaunchInput}
+                        joinedArtifact={props.joinedArtifact}
                         launch={launch ?? undefined}
                         mountInstanceKey={launch?.instanceKey}
                         unavailableAction={recoveryAction}

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
@@ -9,6 +10,7 @@ import { resolveNativeAppLinkHref } from '@/utils/url/nativeAppLink';
 import { ArtifactSignedInLinkScreen } from './ArtifactSignedInLinkScreen';
 import { t } from '@/text';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -22,6 +24,94 @@ let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined
 afterEach(async () => { await home?.dispose(); home = undefined; });
 
 describe('authenticated template link opening', () => {
+    it('serves the admitted Design package to its read-only frame without opening the document again', async () => {
+        const [{ captureActiveServerAccountScopeLifetime }, { createHostedWebArtifactBinary },
+            { retainSignedInArtifactBinaryRead }, { captureLazyActionAccountContext }, { createUiArtifactAction }] = await Promise.all([
+            import('@/sync/domains/scope/activeServerAccountScope'),
+            import('@/sync/api/plugins/data/hostedWebArtifactBinary'),
+            import('@/sync/engine/artifacts/syncArtifacts'),
+            import('@/sync/ops/actions/actionAccountContext'),
+            import('@/sync/ops/actions/artifactActionDeps'),
+        ]);
+        const artifactId = 'shared-package';
+        const bytes = Buffer.from('retained Design package');
+        const body = { blobId: '82b84c66-28d0-41bd-b5ac-e64ccfb7d2bb', mime: 'application/octet-stream',
+            sha256: createHash('sha256').update(bytes).digest('hex'), sizeBytes: bytes.length };
+        const path = `/v1/artifacts/${artifactId}/blobs/${body.blobId}`;
+        home = await createPlainArtifactHomeFixture('https://signed-design-packages.test', { currentAccount: true,
+            handleRequest: async request => request === path
+                ? Response.json({ blobId: body.blobId, content: { t: 'plain', v: bytes.toString('base64') } }) : null });
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Missing recipient Account lifetime');
+        const pluginId = 'example.design';
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const hostedArtifactBinary = createHostedWebArtifactBinary({ pluginId, accountLifetime, joinedArtifact: {
+            scope: accountLifetime.scope,
+            artifact: { artifactId, ownerAccountId: 'author', header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 }, body, revision },
+            readBinary: retainSignedInArtifactBinaryRead(artifactId, body, 'plain', null),
+        } });
+        const mounted = hostedArtifactBinary.mount();
+        const account = await captureLazyActionAccountContext(home.home.id);
+        const artifact = createUiArtifactAction(account, { hostedArtifactBinary });
+        const context = {
+            surface: 'plugin' as const, serverId: accountLifetime.scope.serverId, expectedAccountId: accountLifetime.scope.accountId,
+            actionCaller: { kind: 'plugin' as const, pluginId, occurrenceId: 'installed', contributionLocalId: 'studio' },
+        };
+        try {
+            await expect(artifact({ actionId: 'artifact.get', input: { artifactId }, context }))
+                .resolves.toMatchObject({ artifact: { artifactId, access: 'view', revision, body } });
+            await expect(mounted.handle({
+                kind: 'data', operation: 'artifact.blob.read', arguments: [{ artifactId, revision }],
+            })).resolves.toBe(bytes.toString('base64'));
+            expect(home.requests.filter(request => request.path.startsWith('/v1/artifacts/')).map(request => request.path))
+                .toEqual([path]);
+        } finally {
+            account.dispose();
+            mounted.dispose();
+        }
+    });
+
+    it.each([DESIGN_WORK_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1])('opens an admitted Design link in Studio (%s)', async kind => {
+        const { router } = await import('expo-router');
+        const replace = vi.mocked(router.replace);
+        replace.mockClear();
+        const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const artifactId = 'shared-work';
+        home = await createPlainArtifactHomeFixture('https://signed-design.test', { currentAccount: true,
+            handleRequest: async (path, init) => {
+                if (path !== '/v1/artifact-signed-in-links/design/join') return null;
+                return init?.method === 'POST'
+                    ? Response.json({ artifactId, ownerAccountId: 'author', access: 'view' })
+                    : Response.json({ artifactId, authorAccountId: 'author', recipientAccountId: 'artifact-account',
+                        recipientContentKey: { status: 'unavailable', reason: 'plain_account' },
+                        subject: { kind: 'artifact', id: artifactId }, encryptionMode: 'plain', encryptedDataKey: null,
+                        keyDerivation: 'fragment_v1', isConsentRequired: false, networkOff: false,
+                        content: { kind: 'artifact', headerVersion: 1, bodyVersion: 1,
+                            header: encodePlainArtifactStoredContent({ v: 1, kind, title: 'Shared design' }),
+                            body: encodePlainArtifactStoredContent({ body: 'retained design bytes' }) } });
+            } });
+        resolveNativeAppLinkHref(`happier://share/artifact/design#k=${'e'.repeat(43)}`);
+        const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
+            pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null, phase: 'current',
+            interactionEnabled: true, machineId: null, serverId: home.home.id, platform: 'web',
+            accountLifetime: captureActiveServerAccountScopeLifetime(), clientExecutableActivation: { status: 'establishing' },
+            reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {},
+        }}><ArtifactSignedInLinkScreen lookupId="design" serverId={home.home.id} /></AppShellPluginUiProjectionValueProvider>);
+        try {
+            await screen.pressByTestIdAsync('artifact-signed-in-link-open');
+            await vi.waitFor(() => expect(home?.requests.filter(request => request.path.includes('/artifact-signed-in-links/')).map(request => request.method))
+                .toEqual(['GET', 'POST']));
+            await vi.waitFor(() => expect(
+                replace.mock.calls.length > 0 || screen.findByTestId('plugin-app-page-unavailable') !== null,
+            ).toBe(true), { timeout: 5000 });
+            expect(replace).not.toHaveBeenCalled();
+            expect(screen.findByTestId('plugin-app-page-unavailable')).not.toBeNull();
+            expect(home.requests.some(request => request.path === `/v1/artifacts/${artifactId}`)).toBe(false);
+        } finally { await screen.unmount(); }
+    });
+
     it('joins through the original link again after a later release and refuses an unavailable link without showing stale content', async () => {
         const secret = 'e'.repeat(43);
         let version = '1.0.0';
