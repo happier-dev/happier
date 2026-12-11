@@ -22,6 +22,17 @@ vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () =
 }));
 
 // Keep the cockpit router and focus real. Browser history and the native tab view are test-renderer boundaries.
+// The cockpit imports the `@react-navigation` ids (the setup mocks `@react-navigation/native` by default), so those
+// ids carry the boundary; Router's own `expo-router/build/react-navigation` copies carry the same one.
+vi.mock('@react-navigation/native', async importOriginal => {
+    const navigation = await importOriginal<typeof import('@react-navigation/native')>();
+    return { ...navigation, NavigationContainer: ({ theme, children, onStateChange }:
+        React.ComponentProps<typeof navigation.NavigationContainer>) => (
+        <navigation.BaseNavigationContainer theme={theme ?? navigation.DefaultTheme} onStateChange={onStateChange}>
+            {children}
+        </navigation.BaseNavigationContainer>
+    ) };
+});
 vi.mock('expo-router/build/react-navigation/native/index', async importOriginal => {
     const navigation = await importOriginal<typeof import('expo-router/build/react-navigation/native/index')>();
     return { ...navigation, NavigationContainer: ({ theme, children, onStateChange }:
@@ -31,6 +42,14 @@ vi.mock('expo-router/build/react-navigation/native/index', async importOriginal 
         </navigation.BaseNavigationContainer>
     ) };
 });
+vi.mock('@react-navigation/bottom-tabs', () => ({
+    BottomTabView: ({ state, descriptors, navigation, tabBar }: Readonly<{
+        state: { index: number; routes: readonly { key: string }[] };
+        descriptors: Readonly<Record<string, { render: () => React.ReactNode }>>;
+        navigation: unknown;
+        tabBar: (props: object) => React.ReactNode;
+    }>) => <>{descriptors[state.routes[state.index].key].render()}{tabBar({ state, descriptors, navigation })}</>,
+}));
 vi.mock('expo-router/build/react-navigation/bottom-tabs/index', () => ({
     BottomTabView: ({ state, descriptors, navigation, tabBar }: Readonly<{
         state: { index: number; routes: readonly { key: string }[] };
@@ -111,6 +130,9 @@ describe('workspace navigation delivery of shared tab records', () => {
         const { DefaultTheme, ThemeProvider } = await import('expo-router/build/react-navigation/native/index');
         const { WorkspaceShell } = await import('./WorkspaceShell');
         await import('@/components/sessions/shell/SessionDestinationBody');
+        // The hosted Session scope and the Session body are demand-loaded edges; load them before the case's own clock runs.
+        await import('@/components/sessions/viewer/SessionViewerDestinationScope');
+        await import('@/components/sessions/shell/SessionView');
         const { SessionCockpitChromeRegistryProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
         const { ComposerKeyboardScaffold } = await import('@/components/sessions/keyboardAvoidance/ComposerKeyboardScaffold');
         const { AppPaneProvider } = await import('../panes/AppPaneProvider');
