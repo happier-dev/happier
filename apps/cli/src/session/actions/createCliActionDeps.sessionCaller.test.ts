@@ -21,7 +21,7 @@ import { applyRegisteredSessionStateFieldMutationToMetadata } from '@/api/sessio
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema, PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, readActiveAccountRoleOverrides,
+import { clearActiveAccountSettingsSnapshot, commitActiveApprovalProfileCatalog, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, readActiveAccountRoleOverrides,
   resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { RegisteredSessionStateFieldMutationV1 } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
 import { SessionUserActionAnswerRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
@@ -47,6 +47,8 @@ import { createCliActionDeps, type SessionActionRpcTransport } from './createCli
 import { resolveCliAgentStartContextV1 } from './resolveCliAgentStartContextV1';
 import { admitActionAgentStartV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
+import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import tweetnacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ExternalActionMachineRpcExecutionV1Schema, verifyExternalActionMachineRequestV1,
@@ -133,7 +135,7 @@ describe('daemon Account Action Session caller context', () => {
       })).toEqual({ approvalProfileId: 'builtin:apply-safe', approvalProfileTeamOrGroupDerived: true });
     } finally { fixture.cleanup(); }
   });
-  it.each(['plain', 'e2ee'] as const)('attaches and detaches the private Session profile through the revisioned Action (%s)', async mode => {
+  it.each(['plain', 'e2ee'] as const)('applies Trust to the next Action and leaves a held Session approval open (%s)', async mode => {
     const fixture = callerSessionFixture();
     const secret = new Uint8Array(32).fill(19);
     const credentials: StoredCredentials = { token: fixture.params.token,
@@ -148,11 +150,15 @@ describe('daemon Account Action Session caller context', () => {
       ...(mode === 'plain' ? { storedContentMode: 'plain' } : { storedContentMode: 'e2ee', encryptionKey: secret, encryptionVariant: 'legacy' }) });
     let row = createSessionRecordFixture({ ...createSessionNotificationContextFixture(fixture.sessionId), encryptionMode: mode,
       metadataLayoutVersion: 1, metadata: envelopes.sharedMetadata.ciphertext, ownerMetadata: envelopes.ownerMetadata,
-      dataEncryptionKey: null, metadataVersion: 4 });
+      machineId: metadata.machineId, dataEncryptionKey: null, metadataVersion: 4 });
     fixture.get.mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
       if (path === `/v2/sessions/${fixture.sessionId}`) return { status: 200, data: { session: row } };
+      if (path === `/v1/machines/${metadata.machineId}`) return { status: 200, data: {
+        machine: { id: metadata.machineId, active: true, activeAt: Date.now(), revokedAt: null,
+          replacedByMachineId: null, managedMachineRef: null },
+      } };
       throw new Error(`Unexpected profile read: ${path}`);
     });
     const patches: unknown[] = [];
@@ -167,25 +173,57 @@ describe('daemon Account Action Session caller context', () => {
         sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } } };
     });
     try {
-      const deps = createCliActionDeps({ ...fixture.params, credentials, serverId: 'home', serverHttpBaseUrl: resolveServerHttpBaseUrl() });
-      const executor = createActionExecutor(deps);
+      const settings = getActiveAccountSettingsSnapshot();
+      if (!settings) throw new Error('Expected the Account settings fixture');
+      expect(commitActiveApprovalProfileCatalog({ scopeKey: settings.scopeKey,
+        lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), catalog: [] })).toBe(true);
+      const deps = createCliActionDeps({ ...fixture.params, credentials, runtimeActionMachineId: metadata.machineId,
+        serverId: 'home', serverHttpBaseUrl: resolveServerHttpBaseUrl() });
+      const approvalArtifacts: ApprovalRequestV2[] = [];
+      const sent: string[] = [];
+      const executor = createActionExecutor({ ...deps,
+        approvalsCreate: async ({ request }) => {
+          approvalArtifacts.push(ApprovalRequestV2Schema.parse(request));
+          return { artifactId: 'held-outbound' };
+        },
+        approvalsGet: async ({ artifactId }) => artifactId === 'held-outbound' ? approvalArtifacts[0] ?? null : null,
+        approvalsUpdate: async ({ request }) => { approvalArtifacts[0] = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+        sessionSendMessage: async ({ message }) => { sent.push(message); return { status: 'accepted', localId: 'sent-outbound' }; },
+      });
       const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home' } as const;
-      const input = { sessionId: fixture.sessionId, serverId: 'home', expectedMetadataRevision: 4, approvalProfileId: 'builtin:apply-safe' };
+      const input = { sessionId: fixture.sessionId, serverId: 'home', expectedMetadataRevision: 4,
+        approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID };
       expect(await executor.execute('session.approval_profile.set', input, context)).toEqual({ ok: true,
         automationNotices: [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }],
-        result: { ok: true, sessionId: fixture.sessionId, approvalProfileId: 'builtin:apply-safe', version: 5 } });
+        result: { ok: true, sessionId: fixture.sessionId, approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, version: 5 } });
       const caller = { ...context, defaultSessionId: fixture.sessionId,
         actionCaller: { kind: 'session' as const, sessionId: fixture.sessionId, starterDepth: 2, turnDepth: 3 } };
       expect(await deps.readActionApprovalProfileId?.(caller)).toEqual({
-        approvalProfileId: 'builtin:apply-safe', approvalProfileTeamOrGroupDerived: false,
+        approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, approvalProfileTeamOrGroupDerived: false,
       });
       expect(tryDecryptSessionOwnerMetadataView({ credentials, accountEncryptionMode: mode, rawSession: row }))
-        .toMatchObject({ approvalProfileId: 'builtin:apply-safe' });
+        .toMatchObject({ approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID });
+      const agent = { ...caller, surface: 'agent', authority: 'account_automation', runtimeAccountId: 'owner',
+        callerPermissionMode: 'default',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+        sessionInputSource: { sourceSessionId: fixture.sessionId, sourceTurnId: 'admitted-turn', via: 'action' },
+        actionRequestAttributionV1: { requestRef: 'owner-input', requester: { serverId: 'home', accountId: 'owner' },
+          persona: { serverId: 'home', sessionId: fixture.sessionId }, origin: null },
+        actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.message.send': ['agent'] } }),
+      } as const;
+      const held = await executor.execute('session.message.send', { sessionId: fixture.sessionId, message: 'held' }, agent);
+      expect(held, JSON.stringify(held))
+        .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'held-outbound' } });
+      expect(sent).toEqual([]);
       expect(await executor.execute('session.approval_profile.set', { ...input, approvalProfileId: null }, context))
         .toMatchObject({ ok: false, errorCode: 'conflict' });
       expect(patches).toHaveLength(1);
       expect(await executor.execute('session.approval_profile.set', { ...input, expectedMetadataRevision: 5, approvalProfileId: null }, context))
         .toMatchObject({ ok: true, result: { approvalProfileId: null, version: 6 } });
+      const afterTrust = await executor.execute('session.message.send', { sessionId: fixture.sessionId, message: 'after Trust' }, agent);
+      expect(afterTrust, JSON.stringify(afterTrust)).toMatchObject({ ok: true });
+      expect(sent).toEqual(['after Trust']);
+      expect(approvalArtifacts).toMatchObject([{ status: 'open', actionArgs: { message: 'held' } }]);
       expect(await deps.readActionApprovalProfileId?.(caller)).toEqual({
         approvalProfileId: null, approvalProfileTeamOrGroupDerived: false,
       });
