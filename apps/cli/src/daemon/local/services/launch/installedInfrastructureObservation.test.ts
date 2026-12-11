@@ -3,13 +3,14 @@ import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { MachineServiceRowV1Schema, type ActionExecutorContext } from '@happier-dev/protocol';
+import { createActionExecutor, MachineServiceRowV1Schema, type ActionExecutorContext } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { requesterActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createMachineServiceControlAction } from '@/session/actions/cliActionDeps/machineServiceControl';
 import { createMachineServicesRuntime } from './machineServices';
 import { selectVisibleMachineProjectServices } from './machineServiceDisclosure';
 import {
@@ -719,6 +720,82 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
             spy.mockRestore();
             lifetime.abort();
             await runtime.dispose();
+            await owner.dispose();
+        }
+    });
+
+    it('refuses machines.services.control stop against mounted infrastructure services with service_unavailable and keeps them running', async () => {
+        const owner = createOwner();
+        const target = { serverId: 'home', machineId: 'machine-infra-stop' };
+        const lifetime = new AbortController();
+        const spy = vi.spyOn(pluginReloadController, 'tryAcquireRuntimeRegistry').mockReturnValue({
+            registry: { projectManagedServices: owner },
+            release: async () => {},
+        } as never);
+        const stopCallbacks: Record<string, ReturnType<typeof vi.fn>> = {};
+        const running = { phase: 'running' as const, readiness: 'not_reported' as const, endpoint: null };
+
+        try {
+            for (const [serviceId, name] of [
+                ['caddy', 'Caddy'],
+                ['cloudflared', 'Cloudflare Tunnel'],
+                ['tailscaled', 'Tailscale'],
+            ] as const) {
+                const stopSpy = vi.fn(async () => ({ status: 'stopped' as const }));
+                stopCallbacks[serviceId] = stopSpy;
+                await owner.reconcileInfrastructureServices({ ...target, sourceId: serviceId }, [{
+                    identity: { kind: 'infrastructure', machineId: target.machineId, serviceId, declarationRevision: `rev-${serviceId}` },
+                    name,
+                    signal: lifetime.signal,
+                    lifecycle: Object.assign({
+                        async inspect() { return running; },
+                        async observe(listener: (obs: typeof running) => void) { listener(running); return { async dispose() {} }; },
+                    }, { stop: stopSpy }),
+                }]);
+            }
+
+            const mounted = owner.listInfrastructureServices();
+            expect(mounted.map(handle => handle.serviceId).sort()).toEqual(['caddy', 'cloudflared', 'tailscaled']);
+
+            const executor = createActionExecutor({
+                machineServiceScope: async ({ input }) => ({ kind: 'machine', machineId: input.machineId }),
+                machineServiceControl: createMachineServiceControlAction({
+                    directMachineId: target.machineId,
+                    serverId: target.serverId,
+                    callMachineAction: async () => { throw new Error('Direct machine service control must not re-enter Machine RPC'); },
+                    admit: async () => null,
+                    assertCurrent: async () => {},
+                    canControlEnvironment: async () => true,
+                }),
+            });
+
+            for (const handle of mounted) {
+                const result = await executor.execute('machines.services.control', {
+                    serverId: target.serverId,
+                    machineId: target.machineId,
+                    serviceId: handle.serviceId,
+                    expectedGeneration: handle.instanceId,
+                    operation: 'stop',
+                }, {
+                    surface: 'ui',
+                    authority: 'present_user',
+                    serverId: target.serverId,
+                    operationAcceptance: { actionId: 'machines.services.control', operationId: `op-stop-${handle.serviceId}` },
+                });
+
+                expect(result).toMatchObject({ ok: false, errorCode: 'service_unavailable' });
+                expect(stopCallbacks[handle.serviceId]).not.toHaveBeenCalled();
+                expect(handle.isCurrent()).toBe(true);
+                expect(owner.machineServiceRows.read(handle)).toMatchObject({
+                    serviceId: handle.serviceId,
+                    authority: 'infrastructure',
+                    state: 'running',
+                    capabilities: { stop: false },
+                });
+            }
+        } finally {
+            spy.mockRestore();
+            lifetime.abort();
             await owner.dispose();
         }
     });
