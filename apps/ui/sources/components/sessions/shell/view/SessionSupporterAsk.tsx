@@ -49,8 +49,9 @@ let markers: MMKV | undefined;
 
 export const touchSessionSupporterAsk = moment.touch;
 
-function markerKey({ scope }: ActiveServerAccountScopeLifetime, ask: Ask) {
-    return `supporter.ask.${scope.accountId}.${ask}`;
+// A close is the person's answer on this device, whichever Home or Account they open next.
+function markerKey(ask: Ask) {
+    return `supporter.ask.${ask}`;
 }
 
 function actionContext({ scope }: ActiveServerAccountScopeLifetime) {
@@ -59,7 +60,7 @@ function actionContext({ scope }: ActiveServerAccountScopeLifetime) {
 
 async function closeAsk(lifetime: ActiveServerAccountScopeLifetime, ask: Ask) {
     try {
-        markers?.set(markerKey(lifetime, ask), true);
+        markers?.set(markerKey(ask), true);
     } catch {
         log.log('Unable to save supporter ask close on this device');
     }
@@ -130,7 +131,7 @@ export function SessionSupporterAsk({ sessionId, serverId, presence, textStore }
             let local: MMKV;
             try {
                 local = markers ??= new MMKV();
-                if (local.getBoolean(markerKey(lifetime, 'supporter_prompt'))) return;
+                if (local.getBoolean(markerKey('supporter_prompt'))) return;
             } catch {
                 return;
             }
@@ -148,7 +149,7 @@ export function SessionSupporterAsk({ sessionId, serverId, presence, textStore }
                 },
                 prepare: async (signal) => {
                     const due = await fetchSupporterAsk(signal);
-                    if (!due || signal.aborted || local.getBoolean(markerKey(lifetime, due))) return null;
+                    if (!due || signal.aborted || local.getBoolean(markerKey(due))) return null;
                     if (due === 'supporter_prompt') return { kind: due };
                     const outcome = machineId ? await execute(GITHUB_STAR_STATUS_ACTION_ID_V1, { machineId }, {
                         ...actionContext(lifetime), signal,
@@ -240,8 +241,10 @@ export function SessionSupporterAsk({ sessionId, serverId, presence, textStore }
                 setState('done');
                 void closeAsk(admitted, 'star');
             } else if (outcome?.status === 'account_changed') {
-                // The Machine's GitHub account changed since the card named it: name the new one and ask again.
-                setCard({ lifetime: admitted, machineId, presentation: { ...presentation, login: outcome.login, source: outcome.source } });
+                // The Machine's GitHub account changed since the card named it: name the new one and ask again,
+                // unless the person closed the card while the star was in flight.
+                const renamed: Card = { lifetime: admitted, machineId, presentation: { ...presentation, login: outcome.login, source: outcome.source } };
+                setCard((current) => current === card ? renamed : current);
                 setState('ready');
             } else {
                 setState('web');

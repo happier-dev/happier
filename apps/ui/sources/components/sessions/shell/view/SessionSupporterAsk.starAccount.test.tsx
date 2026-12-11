@@ -78,7 +78,8 @@ function textOf(
 async function showStarAsk(
   accountId: string,
   status: GithubStarStatusResultV1,
-  star: GithubStarResultV1,
+  star: GithubStarResultV1 | (() => Promise<GithubStarResultV1>),
+  options: Readonly<{ expectCard?: boolean }> = {},
 ) {
   const serverIdentityId = `srv_${accountId}`;
   const home = await account.restore({
@@ -110,9 +111,9 @@ async function showStarAsk(
       actionId,
       tokenEpoch: 0,
       requesterInvocation: 'optional',
-      execute: (input) => {
+      execute: async (input) => {
         machineCalls.push({ actionId, input });
-        return reply;
+        return typeof reply === 'function' ? reply() : reply;
       },
     });
   }
@@ -162,12 +163,14 @@ async function showStarAsk(
     publishSessionSupporterAskSignal(home.serverId, sessionId, 'task_complete');
     await vi.advanceTimersByTimeAsync(30_000);
   });
-  await vi.waitFor(
-    () =>
-      expect(textOf(screen, 'session-supporter-ask-account')).not.toBeNull(),
-    { timeout: 30_000 },
-  );
-  return { screen, machineCalls };
+  if (options.expectCard !== false) {
+    await vi.waitFor(
+      () =>
+        expect(textOf(screen, 'session-supporter-ask-account')).not.toBeNull(),
+      { timeout: 30_000 },
+    );
+  }
+  return { screen, machineCalls, home };
 }
 
 it.each([
@@ -203,3 +206,57 @@ it.each([
     expect(machineCalls[1]?.input).toMatchObject({ expectedLogin: 'ada' });
   },
 );
+
+it('stays dismissed when the star answer arrives after the person closed the card', async () => {
+  let answer!: (result: GithubStarResultV1) => void;
+  const { screen, machineCalls } = await showStarAsk(
+    'star-dismissed-in-flight',
+    { status: 'unstarred', login: 'ada', source: 'github' },
+    () => new Promise<GithubStarResultV1>((resolve) => { answer = resolve; }),
+  );
+  await act(async () => {
+    screen.pressByTestId('session-supporter-ask-star');
+  });
+  await vi.waitFor(() => expect(machineCalls).toHaveLength(2), { timeout: 30_000 });
+  await act(async () => {
+    screen.pressByTestId('session-supporter-ask-close');
+  });
+  expect(screen.findAllByTestId('session-supporter-ask')).toHaveLength(0);
+
+  await act(async () => {
+    answer({ status: 'account_changed', login: 'grace', source: 'gh' });
+    await Promise.resolve();
+  });
+  expect(screen.findAllByTestId('session-supporter-ask')).toHaveLength(0);
+});
+
+it('does not ask again on this device for another Account once the person closed it', async () => {
+  const first = await showStarAsk(
+    'star-device-first',
+    { status: 'unstarred', login: 'ada', source: 'github' },
+    { status: 'starred' },
+  );
+  await act(async () => {
+    first.screen.pressByTestId('session-supporter-ask-close');
+  });
+  await first.screen.unmount();
+  vi.useRealTimers();
+  // The same device opens another Account on another Home.
+  await account.reset();
+
+  const second = await showStarAsk(
+    'star-device-second',
+    { status: 'unstarred', login: 'ada', source: 'github' },
+    { status: 'starred' },
+    { expectCard: false },
+  );
+  // The second Home says the ask is due; without the device's close the card reads the Machine next.
+  await vi.waitFor(
+    () => expect(account.home.requestsFor('/v1/account/asks').filter((request) => request.serverId === second.home.serverId)).toHaveLength(1),
+    { timeout: 30_000 },
+  );
+  vi.useRealTimers();
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1_500)); });
+  expect(second.machineCalls).toHaveLength(0);
+  expect(second.screen.findAllByTestId('session-supporter-ask')).toHaveLength(0);
+});
