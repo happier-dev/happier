@@ -17,6 +17,8 @@ import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStore
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { isFilesystemActionId, type FilesystemActionId } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 export type FileViewRpcRequest = Readonly<{ targetId: string; method: string; payload: unknown }>;
@@ -140,11 +142,16 @@ export async function createSessionFilesViewFixture(input: Readonly<{
     const serverIdentityId = input.serverIdentityId ?? `srv_${Buffer.from(serverUrl).toString('base64url')}`;
     const requests: FileViewRpcRequest[] = [];
     type ActionIssuer = Awaited<ReturnType<typeof import('@/dev/testkit/harness/externalActionAccountHttpBoundary').createExternalActionAccountHttpBoundary>>;
-    const actionIssuers = new Map<FilesystemActionId, ActionIssuer>();
+    type FileViewActionId = FilesystemActionId | typeof ACTION_ID_FAMILIES_V1.scm_diff_summary[number];
+    const actionIssuers = new Map<FileViewActionId, ActionIssuer>();
     const emissions: FileViewTransport['emissions'] = [];
     const dispatch = (request: FileViewRpcRequest) => {
         requests.push(request);
-        return input.rpc?.(request) ?? { success: false, error: 'RPC method not available', errorCode: 'METHOD_NOT_AVAILABLE' };
+        // A Machine whose scenario does not script observation is an older daemon: it lacks the watch method, so the ordinary read path stays.
+        const unscripted = request.method === RPC_METHODS.SCM_WORKSPACE_WATCH
+            ? { success: false, error: RPC_ERROR_MESSAGES.METHOD_NOT_FOUND, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }
+            : { success: false, error: 'RPC method not available', errorCode: 'METHOD_NOT_AVAILABLE' };
+        return input.rpc?.(request) ?? unscripted;
     };
     const features = createRootLayoutFeaturesResponse({ ...input.featureOverrides,
         features: { machines: transferFeatures().features.machines, ...input.featureOverrides?.features },
@@ -152,7 +159,7 @@ export async function createSessionFilesViewFixture(input: Readonly<{
     const authoringMemory = createAuthoringMemoryHttpBoundary();
     // The Account-carrier Action transport admits only a Home Machine row that proves its custodian and ready access.
     const { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
-    const issuerFor = async (actionId: FilesystemActionId) => {
+    const issuerFor = async (actionId: FileViewActionId) => {
         if (!serverIdentityId) return null;
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         let issuer = actionIssuers.get(actionId);
@@ -187,10 +194,11 @@ export async function createSessionFilesViewFixture(input: Readonly<{
         const path = requestUrl.pathname;
         const handled = await input.request?.(url, init);
         if (handled && handled.status !== 404) return handled;
-        const filesystemAction = /^\/v1\/actions\/([^/]+)(?:\/execution-authorization)?$/.exec(path)?.[1];
-        if (filesystemAction && isFilesystemActionId(filesystemAction) && machine) {
+        const fileViewAction = /^\/v1\/actions\/([^/]+)(?:\/execution-authorization)?$/.exec(path)?.[1];
+        if (fileViewAction && (isFilesystemActionId(fileViewAction)
+            || (ACTION_ID_FAMILIES_V1.scm_diff_summary as readonly string[]).includes(fileViewAction)) && machine) {
             // The admitted Account carrier: the Home issues the authorization and the Machine executes the Action.
-            const issuer = await issuerFor(filesystemAction);
+            const issuer = await issuerFor(fileViewAction as FileViewActionId);
             const issued = await issuer?.handle(requestUrl, init);
             if (issued) return issued;
         }
