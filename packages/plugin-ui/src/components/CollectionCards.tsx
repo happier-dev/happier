@@ -488,9 +488,9 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusRequest]);
 
+  const eligibleKeySet = useMemo(() => (narrow ? new Set(props.eligibleKeys) : null), [narrow, props.eligibleKeys]);
   if (model.keys.length === 0 && props.empty !== undefined) return <View style={fillStyle}>{props.empty}</View>;
 
-  const eligibleKeySet = useMemo(() => (narrow ? new Set(props.eligibleKeys) : null), [narrow, props.eligibleKeys]);
   const resolveNarrowTabStopKey = (section: HappierCollectionSection<Item>, columnKey: string): HappierCollectionKey | null => {
     const anchor = model.viewport('board', columnKey).anchorRef.current;
     let firstEligible: HappierCollectionKey | null = null;
