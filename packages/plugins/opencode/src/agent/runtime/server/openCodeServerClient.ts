@@ -905,7 +905,7 @@ export function createOpenCodeServerClient(input: Readonly<{
   const waitForV2LocationPlugins = async (
     query: ReturnType<typeof locationQuery>,
     operation?: OpenCodeServerRequestOperation,
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     // OpenCode's V2 CLI waits for a nonempty location plugin list every 25ms
     // for up to 5s before reading native catalogs (cli/services/plugin-startup.ts).
     const deadline = performance.now() + 5_000;
@@ -917,9 +917,10 @@ export function createOpenCodeServerClient(input: Readonly<{
         });
         lifecycleSignal?.throwIfAborted();
         const plugins = readOpenCodeV2Data(response);
-        if (!Array.isArray(plugins)) return;
+        if (!Array.isArray(plugins)) return false;
+        if (plugins.length > 0) return true;
         const remaining = deadline - performance.now();
-        if (plugins.length > 0 || remaining <= 0) return;
+        if (remaining <= 0) return false;
         await delay(Math.min(25, remaining), undefined, { signal: lifecycleSignal });
       } while (performance.now() < deadline);
     } catch (error) {
@@ -929,16 +930,21 @@ export function createOpenCodeServerClient(input: Readonly<{
       // The released client treats this activation probe as optional. The catalog
       // endpoint itself still owns the outcome of the requested read.
     }
+    return false;
   };
   const prepareV2CatalogLocation = async (value?: string | null, operation?: OpenCodeServerRequestOperation) => {
     const directory = resolveDirectory(value);
     const query = openCodeV2LocationQuery(directory);
     let activation = v2LocationActivation.get(directory);
     if (!activation) {
-      activation = waitForV2LocationPlugins(query, operation).catch(error => {
-        v2LocationActivation.delete(directory);
-        throw error;
-      });
+      activation = (async () => {
+        let activated = false;
+        try {
+          activated = await waitForV2LocationPlugins(query, operation);
+        } finally {
+          if (!activated) v2LocationActivation.delete(directory);
+        }
+      })();
       v2LocationActivation.set(directory, activation);
     }
     await activation;

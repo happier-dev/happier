@@ -1940,6 +1940,24 @@ describe('createOpenCodeServerClient (OpenCode V2 beta dialect)', () => {
       .toEqual(['/api/plugin', '/api/skill']);
   });
 
+  it('can discover skills on the same V2 client after an optional activation failure', async () => {
+    let pluginEndpointAvailable = false;
+    let locationActivated = false;
+    const skill = { name: 'review', location: '/repo/.opencode/skills/review', content: '' };
+    const client = createClient({ directory: '/repo', dialect: 'v2', request: async input => {
+      if (input.pathAndQuery.startsWith('/api/plugin?')) {
+        if (!pluginEndpointAvailable) return createErrorResponse(503, 'Service Unavailable');
+        locationActivated = true;
+        return createJsonResponse({ data: [{ id: 'skills' }] });
+      }
+      return createJsonResponse({ data: locationActivated ? [skill] : [] });
+    } });
+
+    await expect(client.appSkills({ directory: '/repo' })).resolves.toEqual([]);
+    pluginEndpointAvailable = true;
+    await expect(client.appSkills({ directory: '/repo' })).resolves.toEqual([skill]);
+  });
+
   it('preserves V2 readiness authentication refusals without reading a catalog', async () => {
     const requests: ManagedServiceRequest[] = [];
     const client = createClient({ directory: '/repo', dialect: 'v2', request: async (input) => {

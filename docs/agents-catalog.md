@@ -1248,8 +1248,9 @@ cached authentication remains usable, while missing authentication reports disco
 In development source, the OpenCode V2 native catalog client waits for the selected project's
 plugin inventory through `GET /api/plugin` before reading models, commands, or skills. OpenCode
 can return empty catalogs while activating a cold location. The client follows the activation
-wait used by the OpenCode V2 CLI. Each client shares one cold activation wait per directory,
-and each catalog read still fetches current data from that location. Startup model
+wait used by the OpenCode V2 CLI. Each client shares an in-flight activation wait per directory
+and remembers a successful observation. A later catalog read can retry an inconclusive wait.
+Each catalog read still fetches current data from that location. Startup model
 reconciliation, pre-session discovery, existing-session catalogs, refresh, and legacy skill lookup
 use the same client. Discovery creates no Happier session and sends no native prompt or inference
 request. OpenCode V1 retains its direct native catalog reads.
