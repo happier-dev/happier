@@ -34,7 +34,7 @@ import type { WorkflowRunAcceptedContextV1 } from '@happier-dev/protocol/workflo
 import { createWorkflowRunUsageAccumulatorV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ClipboardWriteResultSchema } from '@happier-dev/protocol/actions/clipboardActionFamily';
-import { WorkflowResultContractSchema, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowResultContractSchema } from '@happier-dev/protocol/workflows/workflowV1';
 import { parseWorkflowDefinitionRefV1, resolveBuiltinWorkflowDefinitionV1, prepareWorkflowRunStartV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowPlanResult } from '@/sync/domains/workflows/workflowPlanReview';
 import { canStartWorkflowAnotherRound, canStartWorkflowRunAgain } from '@/components/workflows/presentation/workflowLifecyclePresentation';
@@ -94,7 +94,7 @@ import {
     type WorkflowRecoveryContinuation,
 } from '../run/workflowRunDetailPresentation';
 import { isTerminalWorkflowRunState, isWorkflowRunStopPending } from '../presentation/workflowLifecyclePresentation';
-import { createWorkflowInvocationStructureProjector, projectUnconfirmedWorkflowWaitReview, projectWorkflowInvocationStructure, resolveWorkflowInvocationBlockContext } from '../run/workflowInvocationStructure';
+import { createWorkflowInvocationStructureProjector, projectUnconfirmedWorkflowWaitReview, projectWorkflowInvocationStructure, resolveWorkflowInvocationBlock, resolveWorkflowInvocationBlockContext } from '../run/workflowInvocationStructure';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { hasWorkflowInvocationRequest } from '../run/workflowPermissionRequests';
 import { useWorkflowRunPublicationRequests } from '../run/useWorkflowRunPublicationRequests';
@@ -2133,8 +2133,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
         if (summary?.sourceArtifactId == null || !visibleAcceptedContext || !visibleDefinition || !debugProgress
             || selectedInvocationId === null || !accountLifetime?.isCurrent() || !isContentIdentityCurrent(contentIdentity)) return;
         const prepared = prepareWorkflowRunStartV1({ definition: visibleDefinition, acceptedContext: visibleAcceptedContext });
-        const block = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(visibleDefinition))
-            .find((candidate) => candidate.id === debugProgress.invocationPath.blockId);
+        const block = resolveWorkflowInvocationBlock({
+            definition: visibleDefinition,
+            frozenChildren: visibleAcceptedContext.frozenChildren,
+            invocationPath: debugProgress.invocationPath,
+        });
         router.push({ pathname: '/workflows/[id]', params: {
             id: summary.sourceArtifactId,
             debugRunSeedId: storeWorkflowDebugRunSeed({
