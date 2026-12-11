@@ -1,5 +1,13 @@
 export * from './actionFailurePresentation.js';
 export {
+    PluginUiExpressionPickV1Schema,
+    PluginUiResolveExpressionRequestV1Schema,
+    PluginUiResolveExpressionResultV1Schema,
+    type PluginUiExpressionPickV1,
+    type PluginUiResolveExpressionRequestV1,
+    type PluginUiResolveExpressionResultV1,
+} from './hostApiRequests.js';
+export {
   PLUGIN_UI_HOST_API_BASE_VERSION_V1,
   PLUGIN_UI_HOST_API_VERSIONS_V1,
   isPluginUiHostMethodSupportedInVersionV1,

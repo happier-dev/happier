@@ -1,3 +1,8 @@
+import {
+    PluginUiExpressionPickV1Schema,
+    PluginUiResolveExpressionRequestV1Schema,
+    PluginUiResolveExpressionResultV1Schema,
+} from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiDeviceStateRequestV1Schema, PluginUiDeviceStateResultV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiPresentActionFailureRequestV1Schema, PluginUiActionFailurePresentationV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import {
@@ -1204,6 +1209,24 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             // routinely retires the requesting surface, so an accepted launch
             // stays a success (the request carrier delivers every admitted
             // settlement, even after that teardown disposed it).
+        },
+        openExpressionPicker: async options => {
+            assertActive(options?.signal);
+            assertInstalled('openExpressionPicker');
+            const result = await transport.request('openExpressionPicker', null, options?.signal ? { signal: options.signal } : undefined);
+            const parsed = PluginUiExpressionPickV1Schema.safeParse(result);
+            if (!parsed.success) throwHostApiError('invalid_response');
+            return parsed.data;
+        },
+        resolveExpression: async (input, options) => {
+            assertActive(options?.signal);
+            assertInstalled('resolveExpression');
+            const payload = PluginUiResolveExpressionRequestV1Schema.safeParse(input);
+            if (!payload.success) throwHostApiError('invalid_payload');
+            const result = await transport.request('resolveExpression', payload.data, options?.signal ? { signal: options.signal } : undefined);
+            const parsed = PluginUiResolveExpressionResultV1Schema.safeParse(result);
+            if (!parsed.success) throwHostApiError('invalid_response');
+            return parsed.data;
         },
         openSideChat: async (openRequest, options) => {
             assertActive(options?.signal);

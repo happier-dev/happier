@@ -23,6 +23,9 @@ import { getInstalledPluginUiClientExecutableComposition, resolvePluginUiClientD
 import { readPluginUiAccountExecutableOrigin, type PluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
 import { useAppShellPluginUiProjectionSubscription } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
+import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/render-actions';
+import { useExpressionMediaSourceContext } from '@/components/expressions/useExpressionMediaSources';
+import { createHostedExpressionHandlers } from './hostedExpressionHandlers';
 import { createHostedEntityDragDropHandlers } from '@/components/plugins/hostApi/hostedEntityDragDrop';
 import { createPluginEntityDragDropBinding, executeMountedPluginEntityDropAction, type PluginEntityDragDropBinding } from './entityDragDrop/pluginEntityDragDropBinding';
 import { PluginEntityDragSourceView, PluginEntityDropTargetView } from './entityDragDrop/PluginEntityDragDropView';
@@ -3085,8 +3088,16 @@ function PluginSurfaceHostMount(props: Readonly<(
     });
     const configurationTarget = resolvedSurfaceTarget.resolved && resolvedSurfaceTarget.target.kind === 'machine'
         ? resolvedSurfaceTarget.target : null;
+    const hostsDesignExpressions = mountedPluginId === DESIGN_PLUGIN_ID && renderer.kind === 'hostedWeb'
+        && props.binding?.openableContent === undefined;
+    const { context: expressionMedia } = useExpressionMediaSourceContext(hostsDesignExpressions);
+    const expressionMediaRef = React.useRef(expressionMedia);
+    expressionMediaRef.current = expressionMedia;
     const createMountedHostApiHandlers = React.useCallback<BoundPluginSurfaceMountedHostApiHandlersFactory>((input) => {
         const mountedBundle = baseCreateMountedHostApiHandlers?.(input);
+        const hostedExpressions = hostsDesignExpressions && accountLifetime ? createHostedExpressionHandlers({
+            accountLifetime, isCurrent: input.isCurrent, readMediaContext: () => expressionMediaRef.current,
+        }) : null;
         const openManagedMachineConfiguration = accountLifetime && configurationTarget
             ? createPluginSurfaceManagedMachineConfigurationHandler({ target: configurationTarget,
                 accountLifetime, isCurrent: input.isCurrent, navigate: route => router.push(route as never) }) : null;
@@ -3209,7 +3220,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             : undefined;
         return Object.freeze({
             handlers: { ...(!controllerBindingWithConnectedAccounts.mountedHostApiHandlers?.setUnsavedChanges
-                ? { setUnsavedChanges: unsavedChanges.createHandler(input.isCurrent) } : {}), ...mountedBundle?.handlers, ...hostedEntity?.handlers,
+                ? { setUnsavedChanges: unsavedChanges.createHandler(input.isCurrent) } : {}), ...mountedBundle?.handlers, ...hostedEntity?.handlers, ...hostedExpressions?.handlers,
                 ...(openManagedMachineConfiguration ? { openManagedMachineConfiguration } : {}),
                 ...(openDeployment ? { openDeployment } : {}) },
             ...(currentUiContext ? { currentUiContext } : {}),
@@ -3218,12 +3229,13 @@ function PluginSurfaceHostMount(props: Readonly<(
             dispose: () => {
                 unsavedChanges.clear();
                 hostedEntity?.dispose();
+                hostedExpressions?.dispose();
                 entityBinding?.dispose();
                 mountedBundle?.dispose?.();
                 if (entityDragBindingRef.current === entityBinding) entityDragBindingRef.current = null;
             },
         });
-    }, [accountLifetime, baseCreateMountedHostApiHandlers, controllerBindingWithConnectedAccounts.mountedHostApiHandlers?.setUnsavedChanges, controllerFacts.sessionId, currentUiContextMountPublisher, entityDragMountKey, entityDragRuntime, mountedPluginId,
+    }, [accountLifetime, baseCreateMountedHostApiHandlers, controllerBindingWithConnectedAccounts.mountedHostApiHandlers?.setUnsavedChanges, controllerFacts.sessionId, currentUiContextMountPublisher, entityDragMountKey, entityDragRuntime, hostsDesignExpressions, mountedPluginId,
         configurationTarget?.serverId, configurationTarget?.machineId, configurationTarget?.homeId, configurationTarget?.installationId, router, serverId, unsavedChanges]);
     const { approval: pluginActionApproval, pendingApproval, execute: defaultPluginActionExecute } = usePluginSurfaceActionApproval({
         accountLifetime,

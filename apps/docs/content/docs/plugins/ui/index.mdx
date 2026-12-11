@@ -296,6 +296,27 @@ generated [host Action reference](/plugins/api/host-actions#sessionauthoringopen
 for the current input and outcome contracts.
 
 
+### Open the App expression picker (0.3 development)
+
+Host API 1.6.0 can advertise `openExpressionPicker` and `resolveExpression` to an
+installed surface. Check the mounted method list before using the picker. Insert
+a Unicode selection into the draft and store a sticker or GIF as its portable
+reference. Keep its label available for hosts that cannot resolve it.
+
+```ts
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+
+async function chooseExpression(host: PluginUiHostApi, signal: AbortSignal) {
+  if (!host.version().methods.includes('openExpressionPicker')) return null;
+  return await host.openExpressionPicker?.({ signal }) ?? null;
+}
+```
+
+Pass a saved reference to `resolveExpression` to display it under the mounted
+Account's access and external media settings. A `consent_required` result
+lets the reader choose whether to load an external GIF. Pass `consent: true`
+only after they choose to load it.
+
 ### Pick a file from the mounted checkout (0.3 development)
 
 Installed plugins can call `host.pickWorkspaceFile()` on Project, Session,

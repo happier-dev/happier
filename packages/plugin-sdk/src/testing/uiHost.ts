@@ -12,6 +12,7 @@ import { PluginUiActionControlRequestV1Schema, PluginUiActionControlEventV1Schem
 import { PluginUiReadAuthorityReferenceV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenManagedMachineConfigurationRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenDeploymentRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiResolveExpressionRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenSideChatRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiSetUnsavedChangesRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { PluginUiPickWorkspaceFileRequestV1Schema, PluginUiPickWorkspaceFileResultV1Schema, type PluginUiPickWorkspaceFileResultV1 } from '@happier-dev/protocol/plugins/ui';
@@ -592,6 +593,12 @@ export type PluginUiTestkitHostHandlers = Readonly<{
     openNewSession?: (
         input: PluginUiTestkitOpenNewSessionInput,
     ) => void | Promise<void>;
+    openExpressionPicker?: (input: Readonly<{ signal: AbortSignal }>) =>
+        ReturnType<NonNullable<import('../ui/hostApi.js').PluginUiHostApi['openExpressionPicker']>>;
+    resolveExpression?: (input: Readonly<{
+        request: import('@happier-dev/protocol/plugins/ui/client').PluginUiResolveExpressionRequestV1;
+        signal: AbortSignal;
+    }>) => ReturnType<NonNullable<import('../ui/hostApi.js').PluginUiHostApi['resolveExpression']>>;
     openSideChat?: (input: Readonly<{ request: import('../ui/hostApi.js').OpenSideChatRequest; signal: AbortSignal }>) => void | Promise<void>;
     openAutomationEvent?: (input: Readonly<{ request: import('../ui/hostApi.js').OpenAutomationEventRequest; signal: AbortSignal }>) => void | Promise<void>;
     revealSessionInput?: (input: Readonly<{ request: import('../ui/hostApi.js').RevealSessionInputRequest; signal: AbortSignal }>) => void | Promise<void>;
@@ -739,6 +746,8 @@ const hostMethodPolicies = {
     openExternalLink: 'openExternalLink',
     selectActionInput: 'selectActionInput',
     openNewSession: 'openNewSession',
+    openExpressionPicker: 'openExpressionPicker',
+    resolveExpression: 'resolveExpression',
     openSideChat: 'openSideChat',
     openAutomationEvent: 'openAutomationEvent',
     settleEphemeralInput: 'settleEphemeralInput',
@@ -1467,6 +1476,16 @@ async function createPluginUiTestkitInternal<TSurface>(
                     signal,
                 });
                 return null;
+            }
+            case 'openExpressionPicker': {
+                if (!handlers.openExpressionPicker) throw fixtureError('unsupported_method', 'openExpressionPicker is not installed.');
+                return handlers.openExpressionPicker({ signal });
+            }
+            case 'resolveExpression': {
+                if (!handlers.resolveExpression) throw fixtureError('unsupported_method', 'resolveExpression is not installed.');
+                const payload = PluginUiResolveExpressionRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'Expression reference is invalid.');
+                return handlers.resolveExpression({ request: payload.data, signal });
             }
             case 'openSideChat': {
                 if (!handlers.openSideChat) throw fixtureError('unsupported_method', 'openSideChat is not installed.');

@@ -1,3 +1,6 @@
+import { ExpressionRefV1Schema, LinkedGifExpressionRefV1Schema } from '../../expressions/expressionRefV1.js';
+import { MessageReactionV1Schema } from '../../expressions/reactionsV1.js';
+import { RegistryAssetMediaTypeV1Schema } from '../../registries/registryAssetPackV1.js';
 import {
   PluginUiJsonObjectV1Schema,
   PluginUiQualifiedActionReferenceV1Schema,
@@ -947,6 +950,27 @@ export const PluginUiOpenNewSessionRequestV1Schema = lazyZodSchema(() => z.safeE
   teamModelFromSessionId: z.optional(asProtocolZod(SessionIdSchema)),
 }));
 export type PluginUiOpenNewSessionRequestV1 = z.infer<typeof PluginUiOpenNewSessionRequestV1Schema>;
+
+/** A pick carries the existing portable reference, or Unicode for insertion into text. */
+export const PluginUiExpressionPickV1Schema = lazyZodSchema(() => z.nullable(z.union([
+    MessageReactionV1Schema,
+    LinkedGifExpressionRefV1Schema,
+])));
+export type PluginUiExpressionPickV1 = z.infer<typeof PluginUiExpressionPickV1Schema>;
+
+export const PluginUiResolveExpressionRequestV1Schema = lazyZodSchema(() => z.strictObject({
+    expression: ExpressionRefV1Schema,
+    consent: z.optional(z.boolean()),
+}));
+export type PluginUiResolveExpressionRequestV1 = z.infer<typeof PluginUiResolveExpressionRequestV1Schema>;
+
+export const PluginUiResolveExpressionResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('pack_asset'), mediaType: RegistryAssetMediaTypeV1Schema, contentBase64: z.string() }),
+    z.strictObject({ kind: z.literal('linked_gif'), url: z.string(), alt: z.string(), attribution: z.string() }),
+    z.strictObject({ kind: z.literal('consent_required') }),
+    z.strictObject({ kind: z.literal('unavailable') }),
+]));
+export type PluginUiResolveExpressionResultV1 = z.infer<typeof PluginUiResolveExpressionResultV1Schema>;
 
 export const PluginUiOpenSideChatRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('existing'), serverId: z.string().check(z.trim(), z.minLength(1)), sessionId: asProtocolZod(SessionIdSchema) }),

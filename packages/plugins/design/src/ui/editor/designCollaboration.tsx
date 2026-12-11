@@ -9,6 +9,7 @@
  */
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { readDiscussionMessageExpressionV1 } from '@happier-dev/plugin-sdk/protocol';
 
 import { editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
@@ -86,11 +87,7 @@ export type DesignCommentPart = Readonly<{ text: string; expression?: DesignComm
 export type DesignCommentDraft = Readonly<{ text: string; expressions?: readonly DesignCommentExpression[] }>;
 export type DesignCommentInput = string | DesignCommentDraft;
 
-export type DesignCommentExpressionOption = Readonly<{
-    label: string;
-    expression: DesignCommentExpression;
-    previewUrl?: string;
-}>;
+type DesignCommentExpressionPick = Awaited<ReturnType<NonNullable<PluginUiHostApi['openExpressionPicker']>>>;
 
 export type DesignCommentLinkedGifResolution =
     | Readonly<{ url: string; alt: string; attribution?: string }>
@@ -105,9 +102,7 @@ export type DesignCommentExpressionHost = Readonly<{
         ref: Extract<DesignCommentExpression, { kind: 'linked_gif' }>,
         options?: Readonly<{ consent?: boolean }>,
     ) => Promise<DesignCommentLinkedGifResolution>;
-    availableExpressions?: readonly DesignCommentExpressionOption[];
-    loadAvailableExpressions?: () => Promise<readonly DesignCommentExpressionOption[]>;
-    openExpressionPicker?: () => Promise<DesignCommentExpression | null>;
+    openExpressionPicker?: (signal: AbortSignal) => Promise<DesignCommentExpressionPick>;
 }>;
 
 /** Builds canonical Discussion message parts from either plain text or a rich draft with expressions. */
@@ -268,6 +263,22 @@ function DesignCommentPartView({
                 </span>
             );
         }
+        if (gifMedia && 'consentRequired' in gifMedia) {
+            return (
+                <span className="dce-expr-gif-consent">
+                    <span>{part.text}</span>
+                    {' '}
+                    <button
+                        type="button"
+                        className="dce-b"
+                        data-action="load-gif"
+                        onClick={() => setGifConsent(true)}
+                    >
+                        Load GIF
+                    </button>
+                </span>
+            );
+        }
         return <span>{part.text} · GIF unavailable</span>;
     }
     return <span>{part.text}</span>;
@@ -296,9 +307,10 @@ export function DesignCommentPopover(props: {
     }, [threadId, openThread]);
     const [draft, setDraft] = useState('');
     const [pendingExpressions, setPendingExpressions] = useState<readonly DesignCommentExpression[]>([]);
-    const [pickerOpen, setPickerOpen] = useState(false);
-    const [loadedExpressions, setLoadedExpressions] = useState<readonly DesignCommentExpressionOption[] | null>(null);
-    const [loadingExpressions, setLoadingExpressions] = useState(false);
+    const composer = useRef<HTMLInputElement | null>(null);
+    const pickerRequest = useRef<AbortController | null>(null);
+    useEffect(() => () => pickerRequest.current?.abort(), [threadId]);
+    const [pickerFailed, setPickerFailed] = useState(false);
     const hasContent = Boolean(draft.trim() || pendingExpressions.length > 0);
     const send = (ask: boolean) => {
         const text = draft.trim();
@@ -310,29 +322,28 @@ export function DesignCommentPopover(props: {
         else props.onReply(payload);
         setDraft('');
         setPendingExpressions([]);
-        setPickerOpen(false);
     };
-    const pickerOptions = props.expressionHost?.availableExpressions ?? loadedExpressions ?? [];
-    const canAttachExpression = Boolean(
-        props.expressionHost?.availableExpressions?.length
-        || props.expressionHost?.loadAvailableExpressions
-        || props.expressionHost?.openExpressionPicker,
-    );
-    const openPicker = () => {
-        if (props.expressionHost?.openExpressionPicker) {
-            void props.expressionHost.openExpressionPicker().then((picked) => {
-                if (picked) setPendingExpressions((current) => [...current, picked]);
-            });
-            return;
-        }
-        const nextOpen = !pickerOpen;
-        setPickerOpen(nextOpen);
-        if (nextOpen && !props.expressionHost?.availableExpressions && props.expressionHost?.loadAvailableExpressions && loadedExpressions === null && !loadingExpressions) {
-            setLoadingExpressions(true);
-            void props.expressionHost.loadAvailableExpressions().then(
-                (items) => { setLoadedExpressions(items); setLoadingExpressions(false); },
-                () => { setLoadedExpressions([]); setLoadingExpressions(false); },
-            );
+    const canAttachExpression = Boolean(props.expressionHost?.openExpressionPicker);
+    const openPicker = async () => {
+        if (pickerRequest.current || !props.expressionHost?.openExpressionPicker) return;
+        const request = new AbortController();
+        setPickerFailed(false);
+        const from = composer.current?.selectionStart ?? draft.length;
+        const to = composer.current?.selectionEnd ?? from;
+        pickerRequest.current = request;
+        try {
+            const picked = await props.expressionHost.openExpressionPicker(request.signal);
+            if (!picked || request.signal.aborted) return;
+            if (picked.kind === 'unicode') {
+                setDraft(current => current.slice(0, from) + picked.emoji + current.slice(to));
+                composer.current?.focus();
+            } else {
+                setPendingExpressions(current => [...current, picked]);
+            }
+        } catch {
+            if (!request.signal.aborted) setPickerFailed(true);
+        } finally {
+            if (pickerRequest.current === request) pickerRequest.current = null;
         }
     };
     return (
@@ -379,27 +390,9 @@ export function DesignCommentPopover(props: {
                     ))}
                 </div>
             ) : null}
-            {pickerOpen && (pickerOptions.length > 0 || loadingExpressions) ? (
-                <div className="dce-expr-picker" role="listbox" aria-label="Expressions">
-                    {loadingExpressions && pickerOptions.length === 0 ? (
-                        <span className="dce-empty">Loading expressions…</span>
-                    ) : pickerOptions.map((option, index) => (
-                        <button
-                            key={index}
-                            type="button"
-                            className="dce-btn ghost sm"
-                            onClick={() => {
-                                setPendingExpressions((current) => [...current, option.expression]);
-                                setPickerOpen(false);
-                            }}
-                        >
-                            {option.label}
-                        </button>
-                    ))}
-                </div>
-            ) : null}
+            {pickerFailed ? <div role="status">Expressions are unavailable. Try again.</div> : null}
             <div className="compose">
-                <input className="dce-prompt" value={draft} autoFocus={!props.thread} placeholder={props.thread ? 'Reply or @mention' : 'Add a comment'}
+                <input ref={composer} className="dce-prompt" value={draft} autoFocus={!props.thread} placeholder={props.thread ? 'Reply or @mention' : 'Add a comment'}
                     onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') send(false); if (event.key === 'Escape') props.onClose(); }} />
                 {canAttachExpression ? (
                     <button type="button" className="dce-ib" aria-label="Add expression" title="Add expression" onClick={openPicker}>

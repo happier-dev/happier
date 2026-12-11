@@ -29,7 +29,7 @@ import { decodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
 import { DesignLayerEditBatchV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 import * as design from '../manifest.js';
 import { blendDesignSystem } from '../sources/blendDesignSystem.js';
-import { createPricingWork } from '../testkit/pricingWork.js';
+import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
 import type { DesignStudioLaunch } from './designStudioRoutes.js';
@@ -42,6 +42,8 @@ type StudioScenario = Readonly<{
   projects?: ProjectsListOutputV1['items'];
   replaceTo?: (subPath: string) => string;
   workAction?: (id: string, input: unknown) => Promise<unknown>;
+  comments?: (work: ReturnType<typeof createPricingWork>) => unknown;
+  pickExpression?: () => Promise<Readonly<{ kind: 'unicode'; emoji: string }> | null>;
   fileViewer?: { owner: 'session' | 'project'; checkout?: { workspaceId: string; machineId: string; path: string } };
 }>;
 
@@ -155,7 +157,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
         };
       if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
       if (id === DESIGN_ACTION_IDS.commentsList)
-        return {
+        return scenario.comments?.(work) ?? {
           v: 1,
           serverId: 'home',
           nextCursor: null,
@@ -229,6 +231,11 @@ async function mountStudio(scenario: StudioScenario = {}) {
         replacePageLocation,
         openSurface,
         openResource,
+        ...(scenario.pickExpression ? {
+          openExpressionPicker: scenario.pickExpression,
+          version: () => ({ apiVersion: '1.6.0', wireVersion: 1, methods: ['openExpressionPicker'] }),
+          watchResource: async () => ({ dispose() {} }),
+        } : {}),
         watchContext,
       },
       [Symbol.for('happier.pluginUi.privateHostedWebAccountDataTransport.v1')]:
@@ -250,6 +257,58 @@ async function mountStudio(scenario: StudioScenario = {}) {
     setColorScheme,
   };
 }
+
+it('picks an offline emoji through the hosted Studio comment picker and posts it as text', async () => {
+  const discussionId = 'expression-thread';
+  const ref = { serverId: 'home', artifactId: 'scratch' };
+  const revision = { headerVersion: 1, bodyVersion: 1 };
+  const messages = (work: ReturnType<typeof createPricingWork>) => {
+    const frame = work.frames['pricing-page']!;
+    const nodeId = layerIdByName(work, frame.frameId, 'Start a Team');
+    return {
+      id: 'expression-message', seq: 1, discussionId, createdAt: 1, localId: null,
+      authorAccountId: 'person', accountActor: null, producerV1: null, mentionedAccountIds: [],
+      messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: 'expression-message' },
+      content: { kind: 'canvas_node_comment',
+        node: { v: 1, ref, baseRevision: revision, frameId: frame.frameId, nodeId, frameRevision: frame.frameRevision },
+        content: { v: 1, parts: [{ t: 'text', text: 'Looks good' }] } },
+    };
+  };
+  const firstMessage = messages(createPricingWork());
+  const discussion = {
+    id: discussionId, ownerAccountId: 'person', encryptionMode: 'plain', title: 'Review',
+    anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+    creationLocalId: null, messageSeq: 1, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
+    recentAuthorAccountIds: [], archivedAt: null, capabilities: { postMessages: true, rename: true, archive: true,
+      restore: true, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+    latestMessage: { id: firstMessage.id, seq: 1, localId: null, authorAccountId: 'person', accountActor: null, producerV1: null, createdAt: 1 },
+  };
+  const pickExpression = vi.fn(async () => ({ kind: 'unicode' as const, emoji: '👍' }));
+  const posted: unknown[] = [];
+  const { root } = await mountStudio({ subPath: 'work/scratch', pickExpression,
+    comments: (work) => ({ v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [{ ...discussion, firstMessage: messages(work) }] }),
+    workAction: async (id, value) => {
+      if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId, messages: [firstMessage],
+        hasMoreOlder: false, messageSeq: 1, incomplete: false };
+      if (id === DESIGN_ACTION_IDS.commentsReply) {
+        posted.push(value);
+        return { v: 1, serverId: 'home', messageSeq: 2, message: { ...firstMessage, id: 'reply', seq: 2 } };
+      }
+      throw new Error(id);
+    },
+  });
+  const pin = root.querySelector<HTMLButtonElement>('.dce-pin')!;
+  expect(pin).not.toBeNull();
+  await act(async () => pin.click());
+  const composer = root.querySelector<HTMLElement>('.dce-thread')!;
+  expect(composer.textContent).toContain('Looks good');
+  await act(async () => button(composer, 'Add expression').click());
+  expect(pickExpression).toHaveBeenCalledOnce();
+  const field = composer.querySelector<HTMLInputElement>('input')!;
+  expect(field.value).toBe('👍');
+  await act(async () => button(composer, 'Send').click());
+  expect(posted).toEqual([expect.objectContaining({ content: { v: 1, parts: [{ t: 'text', text: '👍' }] } })]);
+});
 
 function button(root: HTMLElement, label: string) {
   const match = [...root.querySelectorAll('button')].find(

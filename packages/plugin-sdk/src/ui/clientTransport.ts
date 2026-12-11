@@ -1,5 +1,10 @@
 import { PluginUiDeviceStateRequestV1Schema, PluginUiDeviceStateResultV1Schema, PluginUiPresenceLocationV1Schema,
     PluginUiPresenceSnapshotV1Schema, type PluginUiHostSubscriptionMethodV1 } from '@happier-dev/protocol/plugins/ui/client';
+import {
+    PluginUiExpressionPickV1Schema,
+    PluginUiResolveExpressionRequestV1Schema,
+    PluginUiResolveExpressionResultV1Schema,
+} from '@happier-dev/protocol/plugins/ui/client';
 import { describePluginUiSelectActionInputRefusalV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiCurrentUiActionResultV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import { readPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
@@ -1011,6 +1016,20 @@ export async function createPluginUiHostApiClientFromTransport(
                 undefined,
                 requestOptions?.requestId,
             );
+        },
+        openExpressionPicker: async options => {
+            const result = await request('openExpressionPicker', null, options?.signal);
+            const parsed = PluginUiExpressionPickV1Schema.safeParse(result);
+            if (!parsed.success) throw new PluginUiHostApiClientError('malformed_response', 'Expression choice is invalid.');
+            return parsed.data;
+        },
+        resolveExpression: async (input, options) => {
+            const payload = PluginUiResolveExpressionRequestV1Schema.safeParse(input);
+            if (!payload.success) throw new PluginUiHostApiClientError('invalid_payload', 'Expression reference is invalid.');
+            const result = await request('resolveExpression', payload.data, options?.signal);
+            const parsed = PluginUiResolveExpressionResultV1Schema.safeParse(result);
+            if (!parsed.success) throw new PluginUiHostApiClientError('malformed_response', 'Resolved expression is invalid.');
+            return parsed.data;
         },
         openSideChat: async (openRequest, requestOptions) => {
             const payload = PluginUiOpenSideChatRequestV1Schema.safeParse(openRequest);

@@ -20,7 +20,7 @@ import { usePluginMediaSourceReadiness } from '@/components/plugins/mediaSources
  * (the Home's content services bit, the provider's configured key) comes from its owner, which hands out a new
  * context when it changes, so the picker and posted GIFs re-resolve then too.
  */
-export function useExpressionMediaSourceContext(): Readonly<{
+export function useExpressionMediaSourceContext(enabled = true): Readonly<{
   context: PluginMediaSourceHostContext;
   mediaSourcesRevision: unknown;
 }> {
@@ -30,8 +30,8 @@ export function useExpressionMediaSourceContext(): Readonly<{
     machineId: value.machineId,
     interactionEnabled: value.interactionEnabled,
     accountLifetime: value.accountLifetime,
-    mediaSourcesById: value.pluginUiProjection?.mediaSourcesById,
-  }));
+    mediaSourcesById: enabled ? value.pluginUiProjection?.mediaSourcesById : undefined,
+  }), enabled);
   const currentUiContext = useOptionalCurrentUiContextReader();
   const {
     serverId,

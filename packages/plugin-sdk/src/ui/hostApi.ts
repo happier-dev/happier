@@ -605,6 +605,13 @@ export interface PluginUiHostApi {
     ): Promise<void>;
     /** Present a Side Chat in the current Window. A seed settles when its draft opens. */
     openSideChat(request: OpenSideChatRequest, options?: PluginCancellationOptions): Promise<void>;
+    /** Opens the Account's installed expression picker and returns the selected portable reference or emoji. */
+    openExpressionPicker?(options?: PluginCancellationOptions): Promise<import('@happier-dev/protocol/plugins/ui/client').PluginUiExpressionPickV1>;
+    /** Resolves a previously selected expression within this mount's Account and the viewer's consent policy. */
+    resolveExpression?(
+        request: import('@happier-dev/protocol/plugins/ui/client').PluginUiResolveExpressionRequestV1,
+        options?: PluginCancellationOptions,
+    ): Promise<import('@happier-dev/protocol/plugins/ui/client').PluginUiResolveExpressionResultV1>;
     /** Open Event authoring with omitted account/Machine left unselected; never configure or enroll on open. */
     openAutomationEvent(request: OpenAutomationEventRequest, options?: PluginCancellationOptions): Promise<void>;
     /** Settle this exact ephemeral mount once with strict input or cancellation. */

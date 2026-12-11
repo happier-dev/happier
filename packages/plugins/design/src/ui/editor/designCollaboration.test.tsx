@@ -342,12 +342,12 @@ describe('Design collaboration', () => {
                 resolvePackAsset: async (ref) => ref.packId === 'party-pack'
                     ? { mediaType: 'image/png', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' }
                     : null,
-                resolveLinkedGif: async (ref) => ref.providerId === 'klipy'
-                    ? { url: 'https://media.example.test/celebration.gif', alt: ref.label, attribution: ref.attribution }
-                    : { unavailable: true },
-                availableExpressions: [
-                    { label: 'Ship it', expression: admittedSticker },
-                ],
+                resolveLinkedGif: async (ref, options) => {
+                    if (ref.providerId !== 'klipy') return { unavailable: true };
+                    if (!options?.consent) return { consentRequired: true };
+                    return { url: 'https://media.example.test/celebration.gif', alt: ref.label, attribution: ref.attribution };
+                },
+                openExpressionPicker: async () => admittedSticker,
             },
         });
         await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
@@ -358,15 +358,17 @@ describe('Design collaboration', () => {
         expect(stickerImg?.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=');
         expect(popover.textContent).toContain(':Secret:');
 
-        // Consented GIF renders as <img>; unavailable GIF renders unavailable notice.
+        // The linked GIF requires an explicit load. An unavailable GIF keeps its label.
+        expect(popover.querySelector('img.dce-expr-gif')).toBeNull();
+        await act(async () => editor.button('Load GIF')!.click());
         const gifImg = popover.querySelector<HTMLImageElement>('img.dce-expr-gif');
         expect(gifImg?.getAttribute('src')).toBe('https://media.example.test/celebration.gif');
+        expect(popover.textContent).toContain('via KLIPY');
         expect(popover.textContent).toContain('Offline dance');
         expect(popover.textContent).toContain('GIF unavailable');
 
         // Author an expression-only comment without typing text.
         await act(async () => editor.button('Add expression')!.click());
-        await act(async () => editor.button('Ship it')!.click());
         await act(async () => editor.button('Send')!.click());
         expect(onComment).toHaveBeenCalledWith(
             { frameId: 'pricing-page', nodeId: cta },

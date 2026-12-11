@@ -134,7 +134,7 @@ export async function mountDesignPage(context: RenderContext) {
             });
         }, watchOptions);
     };
-    const expressionHost = createDesignExpressionHost({ executeAction, binary, signal });
+    const expressionHost = createDesignExpressionHost({ hostApi, signal });
     const fetchPublicReviewDiscussions: DesignEditorMountInput['fetchPublicReviewDiscussions'] = async (query, fetchOptions) => {
         const listed = await executeAction(
             'discussion.list',

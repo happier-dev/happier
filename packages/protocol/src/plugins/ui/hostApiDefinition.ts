@@ -13,10 +13,10 @@ import { z } from '../../zodRuntimePolicy.js';
  * Semantic API generations are independent of wire epoch 1 and package SemVer.
  * Installed 1.0 SDKs have a closed method enum and require an exact 1.0 reply.
  */
-export const PLUGIN_UI_HOST_API_VERSIONS_V1 = Object.freeze(['1.0.0', '1.1.0', '1.2.0', '1.3.0', '1.4.0', '1.5.0'] as const);
+export const PLUGIN_UI_HOST_API_VERSIONS_V1 = Object.freeze(['1.0.0', '1.1.0', '1.2.0', '1.3.0', '1.4.0', '1.5.0', '1.6.0'] as const);
 /** The pre-negotiation bootstrap carries no methods and retains its base shape. */
 export const PLUGIN_UI_HOST_API_BASE_VERSION_V1 = PLUGIN_UI_HOST_API_VERSIONS_V1[0];
-export const PLUGIN_UI_HOST_API_VERSION_V1 = PLUGIN_UI_HOST_API_VERSIONS_V1[5];
+export const PLUGIN_UI_HOST_API_VERSION_V1 = PLUGIN_UI_HOST_API_VERSIONS_V1[6];
 
 /** The default compatibility request is derived from the one semantic version. */
 export const PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1 = `^${PLUGIN_UI_HOST_API_VERSION_V1}` as const;
@@ -61,6 +61,8 @@ const HOST_METHOD_INTRODUCTION_VERSION = Object.freeze({
   selectActionInput: '1.0.0',
   openNewSession: '1.0.0',
   openSideChat: '1.5.0',
+  openExpressionPicker: '1.6.0',
+  resolveExpression: '1.6.0',
   openAutomationEvent: '1.0.0',
   settleEphemeralInput: '1.0.0',
   activeComposer: '1.0.0',
