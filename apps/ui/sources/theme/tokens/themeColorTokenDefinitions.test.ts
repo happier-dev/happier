@@ -242,8 +242,8 @@ describe('editable theme color token definitions', () => {
         const definition = getEditableThemeColorTokenDefinition('effect.surfaceHighlight');
 
         expect(definition?.valueKind).toBe('color');
-        expect(resolveThemeColorTokenBaseValue(lightTheme, 'effect.surfaceHighlight')).toBe('rgba(34, 34, 34, 0.04)');
-        expect(resolveThemeColorTokenBaseValue(darkTheme, 'effect.surfaceHighlight')).toBe('rgba(239, 239, 239, 0.06)');
+        expect(resolveThemeColorTokenBaseValue(lightTheme, 'effect.surfaceHighlight')).toBe('rgba(30, 30, 30, 0.04)');
+        expect(resolveThemeColorTokenBaseValue(darkTheme, 'effect.surfaceHighlight')).toBe('rgba(236, 236, 236, 0.06)');
     });
 
     it('records contrast guidance for foreground tokens that depend on another editable color', () => {

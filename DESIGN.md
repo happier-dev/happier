@@ -292,12 +292,12 @@ Happier should be recognizable without relying solely on its logo.
 - **Borders, dividers and selection are ink.** They are the theme's own text colour at low opacity —
   a border, a lighter divider, a selection fill — never a fixed grey. Ink sits correctly on every
   surface, tint and theme profile; a grey that matches one background is wrong on the next.
-- **Dark themes are layered, not inverted.** From the navigation plane to the page, cards and floating
-  surfaces, each layer lifts by a small step of light and keeps its raised edge, so depth reads without
-  heavier shadows.
+- **Dark themes are layered, not inverted.** From the page to the navigation plane (a touch lighter, as in
+  Claude Code, Codex and the macOS dark sidebar; owner 2026-12-10), cards and floating surfaces, each layer lifts
+  by a small step of light and keeps its raised edge, so depth reads without heavier shadows.
 - **Text is a four-step ladder.** Primary, secondary, tertiary and placeholder are four distinct inks, each lighter than the last; tertiary and placeholder still read at 4.5:1 on the fills they sit on, so the steps open upward from that floor.
 - **Dividers are never heavier than borders.** In both themes a row divider is at most the weight of the border beside it.
-- **Dark greys are neutral.** Dark surfaces and greys are a low-chroma neutral with only a breath of warmth; a red-leaning grey reads muddy.
+- **Neutral surfaces carry a faint Codex-like warmth, in both themes (owner, 2026-12-10, superseding the morning's cool tint).** The blue channel sits one step below red and green (yellow-neutral), never red-leaning, which reads muddy (Happier 0.2's #191717). Text, the three muted steps, borders' ink and disabled stay neutral (R=G=B), so only surfaces are warm. Light: the page is white (#ffffff) with the navigation plane the faint off-white beside it (#f8f8f7), fields and the inset one step under the page (#f5f5f4), the segmented track one step under its plane, and raised controls white with a hairline ring and a soft low shadow; cards, fields and menus separate from the white page by their hairline and shadow rather than by tone. Dark layers #1a1a19 (page), #20201f (navigation plane), #232322 (cards, settings groups, the composer and the tray) and one step above the cards (about #292928) for popovers, menus, the raised-control role (segmented thumb, chips, secondary buttons, fields) and a selected row's chip on the navigation plane, with the inset one step below its plane (owner 2026-12-11). Where the page sheet meets the navigation plane, its seam is a one-device-pixel hairline in both themes, as in Codex: white 5% on dark, ink 6% on light; never a 1px ridge. Muted text takes the secondary, tertiary and placeholder steps at their AA floors.
 - Treat light and dark themes as designed experiences, not mechanical inversions.
 - Use accent color deliberately to guide attention, show state, or create a signature moment.
 - Do not use color as the only carrier of meaning.
@@ -854,6 +854,18 @@ live in the page-presentation owners in code.
     the row text edge one glyph column in (row titles, a group label's name after its mark), the gutter
     (row fills, search fields, segmented bands) and the trailing text edge (a row's end mark, the header's
     last control glyph). Owners: `HAPPIER_COLLECTION_LIST_METRICS` and the column header styles.
+  - **The sidebar column, as Linear's (owner, 2026-12-10).** A 1 px border-role line on the rail's trailing
+    edge parts the rail from the column, faded over 48 px at both ends. Every row, header and notice
+    stands on one grid: one 14 px glyph in a 14 px glyph box, 8 px to the text (a Project with its Agent
+    draws the Project alone at 14 px; the badge stays on larger marks). Rows stay 32 px and part by space
+    alone, never a hairline. A section label is the meta role in muted ink, about 28 px tall, 12 px after
+    the section above; its count and chevron show on hover or keyboard focus only. Unread titles are
+    semibold in primary ink; read titles are regular in a softened ink that returns to full on hover; a
+    dot means only needs-you or failure, never unread. The title row is the title, then search, one view
+    options popover (filter, display, more) and New, a 28 px round raised control a step lighter than the
+    plane in a hairline ring; an open search takes the title's place up to New, and Escape, its close or
+    leaving it empty gives the title back. A list whose line 2 says what starts it draws no start glyph
+    at the row's end. Workflows' view switch is glyphs alone, each named in its tooltip.
 - **A phone has one way around.** The tab bar holds the four tabs and More, and it does not move between
   tabs. Every tab opens on one head: the Home line, Activity and the avatar, with the page's large title
   under them on the page edge. A destination More opens keeps the tab bar and, while it is open, shows as a tab
@@ -952,7 +964,8 @@ live in the page-presentation owners in code.
   or dismissed counts as done) and never claims completion it cannot see.
 - **The sidebar's foot is the account.** Avatar, name and Home open the Home and account popover, or
   it honestly offers "Link to {service}". Beside it, icon buttons for Usage, Machines, Updates (only
-  when one exists) and Settings fold into `⋯` when narrow. One glass "+" starts a new session.
+  when one exists) and Settings fold into `⋯` when narrow. No floating "+" stands in the sidebar: New
+  ends the column's title row (owner, 2026-12-10).
 - **No results only for a real search.** A search with a query and no match says so inline, with a
   way to clear it ("No plugins match "x"" · Clear); an empty query never shows "no results".
 

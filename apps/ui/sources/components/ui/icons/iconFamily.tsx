@@ -17,11 +17,12 @@ const DEFAULT_FAMILY: IconFamily = 'hugeicons';
 
 /**
  * HugeIcons draws on a 24 grid where the stroke is a real parameter, unlike Phosphor whose weights
- * are baked per glyph. 1.5 is the library's own default and the app's lighter line (owner, 2026-10-23:
- * the UI felt busy at 2); it holds at the 14-20px sizes the app uses most. This is the knob if that
- * judgement changes; `__setIconStroke(w)` previews a value on the running app.
+ * are baked per glyph. 1.75 is the app's line (owner, 2026-12-10): the 1.5 that lightened the UI at 2.0
+ * (2026-10-23) was lighter than the busyness needed, which came from icon size and count. It holds at the
+ * 14-20px sizes the app uses most. This is the knob if that judgement changes; `__setIconStroke(w)` previews
+ * a value on the running app.
  */
-const DEFAULT_STROKE_WIDTH = 1.5;
+const DEFAULT_STROKE_WIDTH = 1.75;
 
 const listeners = new Set<() => void>();
 let current: IconFamily = DEFAULT_FAMILY;

@@ -18,11 +18,11 @@ const SEGMENTED_TRACK_PADDING_PX = 2;
 export const HAPPIER_SEGMENTED_GEOMETRY = Object.freeze({
   /** The track's inset: the gap around the segments and the thumb's inset. */
   trackPaddingPx: SEGMENTED_TRACK_PADDING_PX,
-  /** A control (`md`); the compact track one step smaller (`sm`). Segments sit concentric inside it. */
-  trackRadiusPx: Object.freeze({ default: HAPPIER_RADIUS_V1.md, compact: HAPPIER_RADIUS_V1.sm }),
+  /** A track one step softer than a control (`lg`, 10); the compact track a control (`md`, 8). Segments and the thumb sit concentric inside it (8 / 6). */
+  trackRadiusPx: Object.freeze({ default: HAPPIER_RADIUS_V1.lg, compact: HAPPIER_RADIUS_V1.md }),
   segmentRadiusPx: Object.freeze({
-    default: happierInnerRadius(HAPPIER_RADIUS_V1.md, SEGMENTED_TRACK_PADDING_PX),
-    compact: happierInnerRadius(HAPPIER_RADIUS_V1.sm, SEGMENTED_TRACK_PADDING_PX),
+    default: happierInnerRadius(HAPPIER_RADIUS_V1.lg, SEGMENTED_TRACK_PADDING_PX),
+    compact: happierInnerRadius(HAPPIER_RADIUS_V1.md, SEGMENTED_TRACK_PADDING_PX),
   }),
   segmentPaddingVerticalPx: Object.freeze({ default: 6, compact: 4 }),
   /** A content-sized segment's side padding (a segment hugging its label). */

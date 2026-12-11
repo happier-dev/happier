@@ -31,19 +31,19 @@ describe('canonical theme color shape', () => {
     });
 
     it('uses the public canvas, surface, border, effect, and chrome token shape', () => {
-        expect(lightTheme.colors.background.canvas).toBe('#F5F5F5');
-        expect(darkTheme.colors.background.canvas).toBe('#141312');
+        expect(lightTheme.colors.background.canvas).toBe('#F8F8F7');
+        expect(darkTheme.colors.background.canvas).toBe('#20201F');
 
         expect(lightTheme.colors.surface.base).toBe('#ffffff');
-        expect(lightTheme.colors.surface.inset).toBe('#F8F8F8');
-        expect(lightTheme.colors.surface.elevated).toBe('#f0f0f0');
-        expect(darkTheme.colors.surface.base).toBe('#1B1A19');
-        expect(darkTheme.colors.surface.inset).toBe('#171615');
-        expect(darkTheme.colors.surface.elevated).toBe('#222120');
+        expect(lightTheme.colors.surface.inset).toBe('#F5F5F4');
+        expect(lightTheme.colors.surface.elevated).toBe('#EEEEED');
+        expect(darkTheme.colors.surface.base).toBe('#1A1A19');
+        expect(darkTheme.colors.surface.inset).toBe('#151514');
+        expect(darkTheme.colors.surface.elevated).toBe('#232322');
 
-        expect(lightTheme.colors.surface.pressed).toBe('#F8F8F8');
+        expect(lightTheme.colors.surface.pressed).toBe('#F5F5F4');
         expect(lightTheme.colors.surface.selected).toBe('rgba(0, 0, 0, 0.055)');
-        expect(lightTheme.colors.surface.pressedOverlay).toBe('#F8F8F8');
+        expect(lightTheme.colors.surface.pressedOverlay).toBe('#F5F5F4');
         expect(lightTheme.colors.surface.ripple).toBe('rgba(0, 0, 0, 0.08)');
 
         expect(lightTheme.colors.border.default).toBe('rgba(0, 0, 0, 0.08)');
@@ -55,11 +55,11 @@ describe('canonical theme color shape', () => {
 
         expect(lightTheme.colors.chrome.header.background).toBe('#ffffff');
         expect(lightTheme.colors.chrome.header.foreground).toBe('#18171C');
-        expect(darkTheme.colors.chrome.header.background).toBe('#141312');
-        expect(darkTheme.colors.chrome.header.foreground).toBe('#EFEFEF');
+        expect(darkTheme.colors.chrome.header.background).toBe('#20201F');
+        expect(darkTheme.colors.chrome.header.foreground).toBe('#ECECEC');
 
         expect(lightTheme.colors.composer.chipTint).toBe('#767676');
-        expect(darkTheme.colors.composer.chipTint).toBe('#A5A19D');
+        expect(darkTheme.colors.composer.chipTint).toBe('#A1A1A1');
     });
 
     it('uses action foreground tokens for backgroundless permission buttons', () => {
@@ -86,29 +86,29 @@ describe('canonical theme color shape', () => {
     });
 
     it('uses canonical semantic, text, message, syntax, version-control, and diff color groups', () => {
-        expect(darkTheme.colors).toHaveProperty('text.primary', '#EFEFEF');
-        expect(darkTheme.colors).toHaveProperty('text.secondary', '#A6A39F');
-        expect(darkTheme.colors).toHaveProperty('text.tertiary', '#938F8B');
+        expect(darkTheme.colors).toHaveProperty('text.primary', '#ECECEC');
+        expect(darkTheme.colors).toHaveProperty('text.secondary', '#A6A6A6');
+        expect(darkTheme.colors).toHaveProperty('text.tertiary', '#9A9A9A');
         expect(darkTheme.colors).toHaveProperty('text.link', '#9EB9FF');
-        expect(darkTheme.colors).toHaveProperty('text.destructive', '#EE6E6C');
-        expect(darkTheme.colors).toHaveProperty('composer.chipTint', '#A5A19D');
+        expect(darkTheme.colors).toHaveProperty('text.destructive', '#F37977');
+        expect(darkTheme.colors).toHaveProperty('composer.chipTint', '#A1A1A1');
 
         expect(darkTheme.colors).toHaveProperty('state.success.foreground', '#66DC7E');
         expect(darkTheme.colors).toHaveProperty('state.warning.foreground', '#E0B65A');
         expect(darkTheme.colors).toHaveProperty('state.danger.foreground', '#EE6E6C');
         expect(darkTheme.colors).toHaveProperty('state.info.foreground', '#9EB9FF');
-        expect(darkTheme.colors).toHaveProperty('state.neutral.foreground', '#8A8682');
+        expect(darkTheme.colors).toHaveProperty('state.neutral.foreground', '#9A9A9A');
         expect(darkTheme.colors).toHaveProperty('state.active.foreground', '#9EB9FF');
         expect(darkTheme.colors).toHaveProperty('state.active.background', 'rgba(158, 185, 255, 0.12)');
         expect(darkTheme.colors).toHaveProperty('state.active.border', 'rgba(158, 185, 255, 0.50)');
 
-        expect(darkTheme.colors).toHaveProperty('message.user.background', '#2A2724');
-        expect(darkTheme.colors).toHaveProperty('message.user.foreground', '#EFEFEF');
-        expect(darkTheme.colors).toHaveProperty('message.agent.foreground', '#EFEFEF');
-        expect(darkTheme.colors).toHaveProperty('message.event.foreground', '#8A8682');
+        expect(darkTheme.colors).toHaveProperty('message.user.background', '#353534');
+        expect(darkTheme.colors).toHaveProperty('message.user.foreground', '#ECECEC');
+        expect(darkTheme.colors).toHaveProperty('message.agent.foreground', '#ECECEC');
+        expect(darkTheme.colors).toHaveProperty('message.event.foreground', '#9A9A9A');
 
         expect(darkTheme.colors).toHaveProperty('syntax.keyword', '#9EB9FF');
-        expect(darkTheme.colors).toHaveProperty('syntax.default', '#EFEFEF');
+        expect(darkTheme.colors).toHaveProperty('syntax.default', '#ECECEC');
         expect(darkTheme.colors).toHaveProperty('versionControl.added.foreground', '#66DC7E');
         expect(darkTheme.colors).toHaveProperty('versionControl.removed.foreground', '#EE6E6C');
         expect(darkTheme.colors).toHaveProperty('diff.added.background', 'rgba(102, 220, 126, 0.12)');

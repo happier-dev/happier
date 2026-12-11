@@ -134,7 +134,7 @@ describe('theme profile runtime', () => {
                 activeProfileIds: { light: selectLight ? 'ocean' : null, dark: null },
             },
         });
-        expect(themes.themes.dark.colors.text.primary).toBe('#EFEFEF');
+        expect(themes.themes.dark.colors.text.primary).toBe('#ECECEC');
         expect(themes.backgroundColor).toBe(darkTheme.colors.background.canvas);
     });
     it('renders one retained preview mode and restores the latest saved selection when it clears', () => {
