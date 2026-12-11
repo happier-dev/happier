@@ -14,7 +14,7 @@ import {
 import type { PendingMessageRow } from "@/app/session/pending/mapPendingMessageRow";
 import { db } from "@/storage/db";
 import { inTx, isTransactionAcquisitionUnavailableError } from "@/storage/inTx";
-import { isPrismaErrorCode } from "@/storage/prisma";
+import { getActiveDbProvider, isPrismaErrorCode } from "@/storage/prisma";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import {
     isStoredContentKindAllowedForSessionByStoragePolicy,
@@ -361,6 +361,10 @@ export async function enqueuePendingMessage(params: {
     }
 
     try {
+        if (getActiveDbProvider() === "postgres") {
+            const access = await resolveSessionPendingEditAccess(actorUserId, sessionId);
+            if (!access.ok) return { ok: false, error: access.error };
+        }
         return await inSessionWriteTx(sessionId, async (tx) => {
             const access = await resolveSessionPendingEditAccess(actorUserId, sessionId, tx);
             if (!access.ok) return { ok: false, error: access.error } as const;

@@ -241,7 +241,7 @@ export async function materializeNextPendingMessageForCurrentPublisher(params: R
         return await inSessionWriteTx(
             params.sessionId,
             async (tx) => await materializeNextPendingMessageForCurrentPublisherInTx({ ...params, tx }),
-            { deadlineAtMs: params.deadlineAtMs },
+            { deadlineAtMs: params.deadlineAtMs, publisherMachine: params.trustedPublisherFence },
         );
     } catch (error) {
         return mapPendingMaterializationError(error);

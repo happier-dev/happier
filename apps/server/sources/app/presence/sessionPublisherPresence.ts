@@ -650,7 +650,7 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
             });
             if (publisher.status !== "current") return publisher;
             return { status: "current" as const, value: await params.action(publisher, tx) };
-        }, { deadlineAtMs: params.deadlineAtMs }), { deadlineAtMs: params.deadlineAtMs });
+        }, { deadlineAtMs: params.deadlineAtMs, publisherMachine: params.binding }), { deadlineAtMs: params.deadlineAtMs });
     };
 
     const publishSnapshotOnce = async (params: Readonly<{

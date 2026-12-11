@@ -1,14 +1,16 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { sessionPendingRoutes } from "@/app/api/routes/session/pendingRoutes";
+import { registerPublicShareOwnerRoutes } from "@/app/api/routes/share/registerPublicShareOwnerRoutes";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { materializeNextPendingMessageForCurrentPublisherInTx } from "@/app/session/pending/materializeNextPendingMessage";
 import { enqueuePendingMessage } from "@/app/session/pending/pendingMessageService";
 import { createSessionMessage } from "@/app/session/sessionWriteService";
+import { lockShareableSessionInTx } from "@/app/share/lockShareableSessionInTx";
 import { db, initDbPostgres } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
@@ -28,6 +30,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         await db.$connect();
         const testApp = createAuthenticatedTestApp();
         sessionPendingRoutes(testApp);
+        registerPublicShareOwnerRoutes(testApp);
         app = testApp;
         await app.ready();
     });
@@ -143,7 +146,85 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         expect(await db.sessionPendingMessage.count({ where: { sessionId: owner.sessionId, localId } })).toBe(0);
     });
 
-    it("releases a publisher claim on deadline while its Session row is still locked", async () => {
+    it("rejects sends from a view-only collaborator while the Session row is locked", async () => {
+        const owner = await createAccountAndSession();
+        const viewer = await db.account.create({ data: { publicKey: randomUUID() } });
+        await db.sessionShare.create({ data: {
+            sessionId: owner.sessionId,
+            sharedByUserId: owner.actorUserId,
+            sharedWithUserId: viewer.id,
+            accessLevel: "view",
+        } });
+        let sends: Promise<{ pendingStatus: number; transcript: Awaited<ReturnType<typeof createSessionMessage>> }> | undefined;
+        try {
+            await inTx(async tx => {
+                await tx.$queryRaw`SELECT "id" FROM "Session" WHERE "id" = ${owner.sessionId} FOR NO KEY UPDATE`;
+                const scope = { actorUserId: viewer.id, sessionId: owner.sessionId };
+                const pending = postPendingMessage(scope, randomUUID());
+                const transcript = createSessionMessage({ ...scope, localId: randomUUID(), ciphertext: "user" });
+                sends = Promise.all([pending, transcript]).then(([response, result]) => ({
+                    pendingStatus: response.statusCode,
+                    transcript: result,
+                }));
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                const waiting = new Promise(resolve => { timer = setTimeout(() => resolve("waiting"), 1_500); });
+                try {
+                    await expect(Promise.race([sends, waiting])).resolves.toEqual({
+                        pendingStatus: 403, transcript: { ok: false, error: "forbidden" },
+                    });
+                } finally {
+                    clearTimeout(timer);
+                }
+            });
+        } finally {
+            await Promise.allSettled([sends]);
+        }
+    });
+
+    it("updates public-share settings after waiting for the first share to commit", async () => {
+        const scope = await createAccountAndSession();
+        await db.session.update({ where: { id: scope.sessionId }, data: { encryptionMode: "plain" } });
+        const shareWritten = latch();
+        const commitShare = latch();
+        const creating = inTx(async tx => {
+            expect(await lockShareableSessionInTx(tx, scope.sessionId)).not.toBeNull();
+            await tx.publicSessionShare.create({ data: {
+                sessionId: scope.sessionId,
+                createdByUserId: scope.actorUserId,
+                tokenHash: createHash("sha256").update(randomUUID()).digest(),
+            } });
+            shareWritten.resolve();
+            await commitShare.promise;
+        });
+        let updated: PromiseLike<{ statusCode: number }> | undefined;
+        try {
+            await Promise.race([shareWritten.promise, creating]);
+            updated = app.inject({
+                method: "POST",
+                url: `/v1/sessions/${scope.sessionId}/public-share`,
+                headers: { "x-test-user-id": scope.actorUserId },
+                payload: { maxUses: 5, isConsentRequired: true },
+            });
+            await expect.poll(async () => {
+                const [waiting] = await db.$queryRaw<{ count: bigint }[]>`
+                    SELECT COUNT(*) AS count FROM pg_stat_activity
+                    WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%"Session"%'
+                `;
+                return Number(waiting.count);
+            }).toBeGreaterThan(0);
+            commitShare.resolve();
+            await expect(updated).resolves.toMatchObject({ statusCode: 200 });
+        } finally {
+            commitShare.resolve();
+            await creating;
+            await updated;
+        }
+        await expect(db.publicSessionShare.findUniqueOrThrow({
+            where: { sessionId: scope.sessionId }, select: { maxUses: true, isConsentRequired: true },
+        })).resolves.toEqual({ maxUses: 5, isConsentRequired: true });
+    });
+
+    async function createRegisteredPublisher() {
         const scope = await createAccountAndSession();
         const machine = await db.machine.create({
             data: { id: randomUUID(), accountId: scope.actorUserId, metadata: "{}" },
@@ -155,6 +236,46 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         await expect(publisher.registerPublisher({
             socket, binding, completeActivitySnapshot: { state: "idle", activeCount: 0 },
         })).resolves.toMatchObject({ status: "registered" });
+        return { scope, binding, socket, publisher };
+    }
+
+    it("holds the current publisher's machine authority through the transaction", async () => {
+        const { binding, socket, publisher } = await createRegisteredPublisher();
+        const actionEntered = latch();
+        const releaseAction = latch();
+        const action = publisher.runAsCurrentPublisherInTx({
+            socket, binding, deadlineAtMs: Date.now() + 6_000,
+            action: async () => {
+                actionEntered.resolve();
+                await releaseAction.promise;
+            },
+        });
+        let revoke: Promise<unknown> | undefined;
+        try {
+            await Promise.race([actionEntered.promise, action]);
+            revoke = db.machine.update({
+                where: { accountId_id: { accountId: binding.accountId, id: binding.machineId } },
+                data: { revokedAt: new Date() },
+            }).then(result => result);
+            await expect.poll(async () => {
+                const [waiting] = await db.$queryRaw<{ count: bigint }[]>`
+                    SELECT COUNT(*) AS count FROM pg_stat_activity
+                    WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%UPDATE%"Machine"%'
+                `;
+                return Number(waiting.count);
+            }).toBeGreaterThan(0);
+        } finally {
+            releaseAction.resolve();
+            await Promise.allSettled([action, revoke]);
+        }
+        await expect(action).resolves.toMatchObject({ status: "current" });
+        await expect(publisher.resolveCurrentPublisher({ socket, binding })).resolves.toMatchObject({
+            status: "rejected", reason: "unauthorized",
+        });
+    });
+
+    it("releases a publisher claim on deadline while its Session row is still locked", async () => {
+        const { scope, binding, socket, publisher } = await createRegisteredPublisher();
 
         const localId = randomUUID();
         await expect(postPendingMessage(scope, localId)).resolves.toMatchObject({ statusCode: 200 });

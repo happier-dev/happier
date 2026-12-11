@@ -10,11 +10,24 @@ export async function lockPostgresSessionForWriteInTx(tx: Tx, sessionId: string)
 export async function inSessionWriteTx<T>(
     sessionId: string,
     write: (tx: Tx) => Promise<T>,
-    options: Readonly<{ deadlineAtMs?: number }> = {},
+    options: Readonly<{
+        deadlineAtMs?: number;
+        publisherMachine?: Readonly<{ accountId: string; machineId: string }>;
+    }> = {},
 ): Promise<T> {
-    if (getActiveDbProvider() !== "postgres") return await inTx(write, options);
+    if (getActiveDbProvider() !== "postgres") return await inTx(write, { deadlineAtMs: options.deadlineAtMs });
     return await inTx(async tx => {
         await lockPostgresSessionForWriteInTx(tx, sessionId);
+        const machine = options.publisherMachine;
+        if (machine) {
+            // Keep the machine authority read by the publisher checks current through commit.
+            // Concurrent publications can share this lock; machine revocation and replacement update this row.
+            await tx.$queryRaw`
+                SELECT "id" FROM "Machine"
+                WHERE "accountId" = ${machine.accountId} AND "id" = ${machine.machineId}
+                FOR SHARE
+            `;
+        }
         return await write(tx);
-    }, { ...options, postgresIsolationLevel: "ReadCommitted" });
+    }, { deadlineAtMs: options.deadlineAtMs, postgresIsolationLevel: "ReadCommitted" });
 }
