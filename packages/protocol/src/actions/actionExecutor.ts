@@ -101,7 +101,7 @@ import { mapApprovalCreatedBySurface, buildApprovalSummary, buildApprovalPreview
 export { buildApprovalPreviewSummary, projectPreparedActionOperation } from './executor/approvalPreparation.js';
 import { resolveApprovalOriginForRequest, projectActionApprovalOrigin, projectActionObservationContext, resolveApprovalRequestingSessionId, projectApprovalExecutionOriginCaller, resolveApprovalExecutionOriginV1, isApprovalActionId, isApprovalRequestActionReplayAdmitted, isBlockingApprovalRequest } from './executor/approvalOrigins.js';
 import { isPresentUserApprovalDecisionForOrigin, resolveMachineServiceLogsApprovalLifetime } from './executor/approvalOrigins.js';
-import { DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_PREPARE_ACTION_ID_V1, DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_PREPARE_ACTION_ID_V1, DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { projectDeploymentReviewedCandidateV1 } from '../deployments/deploymentCandidatePublicationV1.js';
 import { prepareApprovalReplayAuthorization, resolveRetainedLogsReplayContext } from './executor/approvalReplayAuthorization.js';
 import { observeApprovalReplayOutcome, settleApprovalDecisionFailure } from './executor/approvalDecisionFailure.js';
@@ -3557,10 +3557,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const compactTeardown = confirmation?.reviewDigest !== undefined && actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1
       && !('contentArtifactId' in readRecord(semanticInput));
     let deploymentConfirmation: ReturnType<typeof admitPresentUserConfirmationV1> = null;
-    if (!existingAdmission && (options?.approvalReplay === true || deploymentAuthorization?.binding.workflowActionOrigin !== undefined)) {
+    const workflowReviewedDeployCandidate = actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1
+      && authorizedCandidate !== undefined
+      && confirmation === undefined
+      && deploymentAuthorization?.binding.workflowActionOrigin !== undefined;
+    if (!existingAdmission && (options?.approvalReplay === true || workflowReviewedDeployCandidate)) {
       // Initial UI confirmation or combined Workflow parent already verified the reviewed candidate;
       // replay/child execution still enforces that operands keep the signed root's pinned candidate.
-      if (authorizedCandidate !== undefined && (options?.approvalReplay === true && isSharedRequesterActionV1(ctx)
+      if (authorizedCandidate !== undefined && (isSharedRequesterActionV1(ctx)
         || !sameStrictJsonValue(projectDeploymentReviewedCandidateV1(admittedInput) ?? null, authorizedCandidate))) {
         return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false };
       }

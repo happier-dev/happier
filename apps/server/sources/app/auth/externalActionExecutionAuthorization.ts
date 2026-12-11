@@ -1018,6 +1018,7 @@ export async function verifyWorkflowExternalActionRequesterAuthorization(input: 
     target?: ExternalActionTargetV1;
     preparationAdmission?: ExternalActionExecutionAuthorizationBindingV1['deploymentPreparationAdmission'];
     deploymentNativeAdmission?: ExternalActionExecutionAuthorizationBindingV1['deploymentNativeAdmission'];
+    deploymentDeployInput?: unknown;
 }>): Promise<WorkflowExternalActionAdmission | null> {
     const binding = await auth.verifyExternalActionExecutionAuthorization(input.authorization.token);
     const reviewedChild = input.origin.reviewedChild;
@@ -1065,10 +1066,24 @@ export async function verifyWorkflowExternalActionRequesterAuthorization(input: 
         if (child?.operation !== 'template' || child.machineId !== target.machineId
             || !scope.catalogApps?.some(admitted => sameManagedInput(admitted, child))) return null;
     } else if (input.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1) {
-        const admittedDeployment = input.deploymentNativeAdmission && !('kind' in input.deploymentNativeAdmission)
-            ? scope.deployments.find(admitted => admitted.machineId === target.machineId
-                && admitted.environment.id === input.deploymentNativeAdmission!.environmentId)
-            : undefined;
+        const parsedDeploy = input.deploymentDeployInput !== undefined
+            ? DeploymentDeployInputV1Schema.safeParse(input.deploymentDeployInput) : undefined;
+        if (input.deploymentDeployInput !== undefined && !parsedDeploy?.success) return null;
+        const deploy = parsedDeploy?.success ? parsedDeploy.data : undefined;
+        const matchedDeployments = input.deploymentNativeAdmission && !('kind' in input.deploymentNativeAdmission)
+            ? scope.deployments.filter(admitted => admitted.machineId === target.machineId
+                && admitted.environment.id === input.deploymentNativeAdmission!.environmentId
+                && (!deploy || (deploy.environmentId === admitted.environment.id
+                    && admitted.environment.revision === deploy.expectedRevision
+                    && admitted.target.id === deploy.targetLinkId
+                    && admitted.target.revision === deploy.expectedTargetLinkRevision
+                    && sameManagedInput(admitted.candidate, {
+                        contentArtifactId: deploy.contentArtifactId,
+                        contentHeaderVersion: deploy.contentHeaderVersion,
+                        contentBodyVersion: deploy.contentBodyVersion,
+                    }))))
+            : [];
+        const admittedDeployment = matchedDeployments.length === 1 ? matchedDeployments[0] : undefined;
         if (!admittedDeployment) return null;
         reviewedDeploymentCandidate = admittedDeployment.candidate;
     } else if (child?.operation !== 'setup'

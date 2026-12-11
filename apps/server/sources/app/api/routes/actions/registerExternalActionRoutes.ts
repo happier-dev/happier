@@ -14,6 +14,7 @@ import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGran
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isExternalActionManagedWakeRootV1, requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isWorkflowRequesterConfirmationCurrentInTx } from '@/app/workflows/workflowRequesterConfirmation';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isExactDeploymentBuildLogCarrierAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isNewDeploymentOrBotWorkEnabled } from './actionFeatureAdmission';
 import { isManagedPresentUser } from '@/app/machines/managed/managedRequestAuthority';
@@ -178,6 +179,7 @@ async function readInstalledWorkflowRequestPrincipal(actionId: string,
         target: body.envelope.target,
         preparationAdmission: projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId, envelope: body.envelope }),
         deploymentNativeAdmission: projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope: body.envelope }),
+        ...(actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && body.envelope.v === 1 ? { deploymentDeployInput: body.envelope.input } : {}),
     }) : null;
     const requester = workflowAdmission?.principal ?? (body.executionAuthorization ? null : principal);
     if (!requester || !await hasCurrentExternalActionWorkflowOriginInTx(db, { accountId: requester.accountId, machineId: body.machineId,

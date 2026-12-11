@@ -1311,4 +1311,118 @@ describe('createActionExecutor execution interception', () => {
       fixture.port.dispose();
     }
   });
+
+  it('narrows Workflow-origin authorizedCandidate to deployments.deploy and keeps shared-requester refusal', async () => {
+    const deploymentAction = vi.fn(async () => ({ ok: true, environmentId: 'staging', deploymentId: 'dep-workflow', state: 'succeeded' }));
+    const executor = createActionExecutor({
+      deploymentAction,
+    });
+    const target = { kind: 'machine' as const, machineId: 'machine' };
+    const publication = createDeploymentCandidatePublicationV1({
+      serverIdentityId: 'home',
+      accountId: 'actor',
+      actionId: 'deployments.deploy',
+      requestId: 'workflow-deploy-req',
+      requestEnvelopeDigest: 'c'.repeat(43),
+      environmentId: 'staging',
+      source: { id: 'project-1', revision: 1 },
+    });
+    const fullInput = {
+      serverId: 'home',
+      environmentId: 'staging',
+      expectedRevision: 1,
+      targetLinkId: 'target-1',
+      expectedTargetLinkRevision: 1,
+      contentArtifactId: publication.contentArtifactId,
+      contentHeaderVersion: 1,
+      contentBodyVersion: 1,
+      requestKey: 'workflow-deploy-1',
+    };
+    const reviewed = {
+      contentArtifactId: fullInput.contentArtifactId,
+      contentHeaderVersion: fullInput.contentHeaderVersion,
+      contentBodyVersion: fullInput.contentBodyVersion,
+    };
+    const makeAuth = (actionId: 'deployments.deploy' | 'deployments.teardown') => ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1,
+      token: `workflow-${actionId}-root`,
+      binding: {
+        serverIdentityId: 'home',
+        accountId: 'actor',
+        custodianAccountId: 'actor',
+        authentication: { kind: 'account', tokenEpoch: 1 },
+        machineId: 'machine',
+        installationId: 'installation',
+        actionId,
+        requestId: 'workflow-deploy-req',
+        target,
+        requestEnvelopeDigest: 'c'.repeat(43),
+        workflowActionOrigin: { runId: 'setup-run-1', requestId: 'workflow-deploy-req' },
+        deploymentCandidatePublication: {
+          ...publication,
+          reviewed,
+        },
+      },
+    });
+    const baseContext = (actionId: 'deployments.deploy' | 'deployments.teardown'): ActionExecutorContext => ({
+      surface: 'cli',
+      authority: 'account_automation',
+      actionCaller: { kind: 'host' },
+      serverId: 'home',
+      serverIdentityId: 'home',
+      runtimeAccountId: 'actor',
+      defaultSessionMachineId: 'machine',
+      actionRequestId: 'workflow-deploy-req',
+      externalActionTarget: target,
+      externalActionExecutionAuthorization: makeAuth(actionId),
+    });
+
+    // Shared requester must still be refused with approval_stale even on Workflow-origin deployments.deploy.
+    const sharedRefusal = await executor.execute('deployments.deploy', fullInput, {
+      ...baseContext('deployments.deploy'),
+      actionRequestAttributionV1: {
+        requestRef: 'shared-req-1',
+        requester: { accountId: 'foreign-actor' },
+        persona: { kind: 'person' },
+      },
+    });
+    expect(sharedRefusal, JSON.stringify(sharedRefusal)).toMatchObject({
+      ok: false,
+      errorCode: 'approval_stale',
+      effectAttempted: false,
+    });
+    expect(deploymentAction).not.toHaveBeenCalled();
+
+    // Divergent candidate on Workflow-origin deployments.deploy must be refused with approval_stale.
+    const divergentRefusal = await executor.execute('deployments.deploy', {
+      ...fullInput,
+      contentBodyVersion: 99,
+    }, baseContext('deployments.deploy'));
+    expect(divergentRefusal, JSON.stringify(divergentRefusal)).toMatchObject({
+      ok: false,
+      errorCode: 'approval_stale',
+      effectAttempted: false,
+    });
+    expect(deploymentAction).not.toHaveBeenCalled();
+
+    // Non-deploy Workflow-origin action (deployments.teardown) must not bypass the present-user confirmation branch.
+    const teardownRefusal = await executor.execute('deployments.teardown', {
+      serverId: 'home',
+      environmentId: 'staging',
+      expectedRevision: 1,
+      targetLinkId: 'target-1',
+      expectedTargetLinkRevision: 1,
+      contentArtifactId: fullInput.contentArtifactId,
+      contentHeaderVersion: fullInput.contentHeaderVersion,
+      contentBodyVersion: fullInput.contentBodyVersion,
+      reason: 'manual',
+      requestKey: 'workflow-teardown-1',
+    }, baseContext('deployments.teardown'));
+    expect(teardownRefusal, JSON.stringify(teardownRefusal)).toMatchObject({
+      ok: false,
+      errorCode: 'approval_stale',
+      effectAttempted: false,
+    });
+    expect(deploymentAction).not.toHaveBeenCalled();
+  });
 });
