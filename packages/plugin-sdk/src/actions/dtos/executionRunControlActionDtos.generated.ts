@@ -432,6 +432,8 @@ export type ExecutionRunControlActionResultById = {
     readonly "execution.run.stop": {
         [x: string]: unknown;
         ok: true;
+        status?: 'cancelled' | 'failed' | 'succeeded' | 'timeout' | undefined;
+        outcome?: 'already_finished' | undefined;
     };
     readonly "execution.run.cancel_turn": {
         ok: false;
