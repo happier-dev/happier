@@ -299,7 +299,8 @@ type ConversationDeclaration = Extract<VoiceProviderContribution, { kind: 'conve
 /** Read-only projection until a returned user operation is invoked; the gallery and hub share it. */
 export function useVoiceConversationsReadinessModel(props: {
   voice: VoiceSettings;
-  setVoice: (next: VoiceSettings) => void;
+  /** `before` is the Voice settings `next` was made from (see useVoiceSettingsMutable). */
+  setVoice: (next: VoiceSettings, before?: VoiceSettings) => void;
   happierVoiceSupported: boolean;
   platformOs?: string;
   localAvailability?: ResolveVoiceProviderAvailabilityInput['local'];
@@ -392,16 +393,21 @@ export function useVoiceConversationsReadinessModel(props: {
   React.useEffect(() => () => {
     checkedReadinessRevision.current += 1;
   }, []);
-  const apply = useEventCallback((next: VoiceSettings) => {
+  const apply = useEventCallback((next: VoiceSettings, before?: VoiceSettings) => {
     checkedReadinessRevision.current += 1;
     setCheckedReadiness(null);
-    props.setVoice(next);
+    if (before) props.setVoice(next, before);
+    else props.setVoice(next);
   });
   // Every choice on this page and in Voice setup arrives here, so Happier Voice's disclosure is asked once, here.
+  // A choice that waits for the person applies as an edit of the settings it was made from, so a newer
+  // edit from another device that lands while the disclosure is open is kept. Every other choice applies
+  // at once, from the settings on screen.
   const select = useEventCallback((next: VoiceSettings) => {
-    const disclosure = hostedVoiceDisclosureFor(props.voice, next, registry);
+    const before = props.voice;
+    const disclosure = hostedVoiceDisclosureFor(before, next, registry);
     if (disclosure === null) return apply(next);
-    void confirmHostedVoiceDisclosure(disclosure).then((accepted) => { if (accepted) apply(next); });
+    void confirmHostedVoiceDisclosure(disclosure).then((accepted) => { if (accepted) apply(next, before); });
   });
 
   // Account settings already materialize this typed projection. Re-parsing here

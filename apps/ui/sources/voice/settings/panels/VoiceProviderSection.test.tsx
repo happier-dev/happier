@@ -532,6 +532,38 @@ describe('VoiceProviderSection', () => {
         await screen.unmount();
     });
 
+    it('keeps another device\'s Voice edit made while the person reads the Happier Voice disclosure', async () => {
+        const { VoiceProviderSection } = await import('./VoiceProviderSection');
+        const { useVoiceSettingsMutable } = await import('@/voice/settings/useVoiceSettingsMutable');
+        const { Modal } = await import('@/modal');
+        const { applyVoiceConversationsMode, resolveVoiceConversationsMode } = await import('@happier-dev/protocol/voice/settings/providerSelection');
+        const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
+        const registry = createDefaultVoiceProviderRegistry();
+        const local = applyVoiceConversationsMode(accountFixture.settings.voice, registry, 'local');
+        if (!local) throw new Error('expected a local Voice selection');
+        storageBoundary.settings = { ...accountFixture.settings, voice: local };
+        const count = local.privacy.recentMessagesCount + 3;
+        const answer = createDeferred<boolean>();
+        const confirm = vi.spyOn(Modal, 'confirm').mockReturnValue(answer.promise);
+        onTestFinished(() => confirm.mockRestore());
+        function Page() {
+            const [voice, setVoice] = useVoiceSettingsMutable();
+            return <VoiceProviderSection voice={voice} setVoice={setVoice} happierVoiceSupported={true} platformOs="web" />;
+        }
+        const screen = await renderScreen(<Page />);
+        await screen.pressByTestIdAsync('settings.voice.mode.hosted');
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+        // Another device changes how much recent chat Voice reads while the disclosure is open.
+        await act(async () => {
+            const current = accountFixture.persistedSettings;
+            storageBoundary.settings = { ...current, voice: { ...current.voice, privacy: { ...current.voice.privacy, recentMessagesCount: count } } };
+        });
+        await act(async () => { answer.resolve(true); await answer.promise; });
+        await waitForTestEvent(accountFixture.subscribe, () => expect(resolveVoiceConversationsMode(accountFixture.persistedSettings.voice, registry)).toBe('hosted'));
+        expect(accountFixture.persistedSettings.voice.privacy.recentMessagesCount).toBe(count);
+        await screen.unmount();
+    });
+
     it('matches semantic inspection and the settings model for the same unavailable Agent target', async () => {
         const { useVoiceConversationsReadinessModel } = await import('./VoiceProviderSection');
         const { inspectVoiceSettingsSemanticReadiness } = await import('../voiceProviderReadinessInspection');

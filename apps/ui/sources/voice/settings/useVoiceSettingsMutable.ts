@@ -5,11 +5,15 @@ import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 
-export function useVoiceSettingsMutable(): [VoiceSettings, (next: VoiceSettings) => Promise<void>] {
+/**
+ * `next` is an edit of `before`: the Voice settings it was made from, the rendered value unless the edit
+ * waited (a confirmation) while newer settings arrived. The writer rebases `before → next` onto the latest.
+ */
+export function useVoiceSettingsMutable(): [VoiceSettings, (next: VoiceSettings, before?: VoiceSettings) => Promise<void>] {
   const applyEdit = useApplyVoiceSettingsEdit();
   const voice = useSetting('voice') as VoiceSettings;
-  const setVoice = React.useCallback((next: VoiceSettings) => {
-    const operation = applyEdit(voice, next);
+  const setVoice = React.useCallback((next: VoiceSettings, before: VoiceSettings = voice) => {
+    const operation = applyEdit(before, next);
     fireAndForget(operation, { tag: 'Voice settings edit', logError: false, onError: presentSettingWriteFailure });
     return operation;
   }, [applyEdit, voice]);
