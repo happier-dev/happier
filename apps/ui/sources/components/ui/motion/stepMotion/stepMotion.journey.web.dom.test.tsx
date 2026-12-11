@@ -370,7 +370,13 @@ it.each(['back', 'blur', 'settle'] as const)('keeps stage continuity when a late
             expect(document.visibilityState).toBe('visible');
             expect(desktopEvents.has('tauri://blur')).toBe(true);
             await act(async () => { desktopEvents.get('tauri://blur')?.(); });
-            expect(document.querySelector('[aria-hidden="true"][style*="position: fixed"]')).toBeNull();
+            // Focus is not presence: a visible unfocused window keeps its motion. Only the window leaving the screen settles it.
+            expect(document.querySelector('[aria-hidden="true"][style*="position: fixed"]')).not.toBeNull();
+            const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+            try {
+                await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+                expect(document.querySelector('[aria-hidden="true"][style*="position: fixed"]')).toBeNull();
+            } finally { hidden.mockRestore(); }
             expect(document.activeElement).toBe(find('late-qr'));
         } else {
             expect(container.querySelectorAll('[data-testid="step-motion-glyphs"]')).toHaveLength(1);

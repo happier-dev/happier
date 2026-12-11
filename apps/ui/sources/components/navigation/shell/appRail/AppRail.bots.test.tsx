@@ -346,7 +346,8 @@ describe('AppRail Bots', () => {
     });
     await flushHookEffects({ cycles: 2 });
     expect(screen.findByTestId('app-rail:bots-popover')).not.toBeNull();
-    expect(screen.findByTestId('bots-roster')).not.toBeNull();
+    // The roster is a lazy chunk; it mounts after the popover shell.
+    await vi.waitFor(() => expect(screen.findByTestId('bots-roster')).not.toBeNull());
   });
 
   it('keeps a rail-pinned Bot reachable in More when the rail is too short', async () => {

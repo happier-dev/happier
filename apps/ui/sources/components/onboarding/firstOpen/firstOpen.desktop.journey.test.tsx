@@ -104,11 +104,14 @@ it('paints and acknowledges the presenter during main boot, then builds the iner
         });
         expect(openingCalls().filter(command => command === 'desktop_first_open_swap')).toHaveLength(1);
         expect([...box.querySelectorAll('canvas')]).toEqual([...scene!.querySelectorAll('canvas')]);
-        const drawsAtSwap = draw.mock.calls.length;
+        // The visible window keeps its ambient scene animating (presence is visibility, not focus), so the swap's contract is
+        // that the already-painted canvases stay put and are never rebuilt or first-drawn again.
+        const firstDraws = [...box.querySelectorAll('canvas')].map(canvas => canvas.getAttribute('data-glyph-first-draw-ms'));
         await act(async () => {
             await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
         });
-        expect(draw).toHaveBeenCalledTimes(drawsAtSwap);
+        expect([...box.querySelectorAll('canvas')]).toEqual([...scene!.querySelectorAll('canvas')]);
+        expect([...box.querySelectorAll('canvas')].map(canvas => canvas.getAttribute('data-glyph-first-draw-ms'))).toEqual(firstDraws);
     } finally {
         await act(async () => root.unmount());
         expect([...events.keys()].filter(event => event.startsWith('first_open:'))).toEqual([]);

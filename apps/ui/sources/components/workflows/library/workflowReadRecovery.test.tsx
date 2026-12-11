@@ -149,11 +149,11 @@ describe('Workflow sibling read recovery', () => {
 
     it('replaces a retired Role-prefill read without waiting for its old response', async () => {
         const retired = createDeferred<void>();
-        home.answer(serverId, route, { respondAfter: retired.promise, body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+        home.answer(serverId, route, { respondAfter: retired.promise, body: { projection: 'membership', runs: [] } });
         const hook = await renderHook(() => useWorkflowRunRolePrefill(sourceArtifactId));
         expect(hook.getCurrent().status).toBe('loading');
         await waitForHomeGovernance(() => expect(home.requestsFor(route)).toHaveLength(1));
-        home.answer(serverId, route, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+        home.answer(serverId, route, { body: { projection: 'membership', runs: [] } });
         await act(async () => retireActiveServerAccountScopeLifetime());
         await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
         expect(hook.getCurrent().overrides).toEqual([]);

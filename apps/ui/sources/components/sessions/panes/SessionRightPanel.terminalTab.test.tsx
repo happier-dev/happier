@@ -100,9 +100,13 @@ describe('SessionRightPanel (terminal tab)', () => {
         expect(screen.findHostByTestId('session-rightpanel-tab:terminal')).toBeNull();
     });
 
-    it('keeps Terminal out of the sidebar on larger devices, where it docks in the bottom pane', async () => {
+    it('offers Terminal on larger devices as a launcher that never becomes a sidebar tab, since it docks in the bottom pane', async () => {
         const screen = await renderPanel();
-        expect(screen.findHostByTestId('session-rightpanel-tab:terminal')).toBeNull();
+        const tab = () => screen.findHostByTestId('session-rightpanel-tab:terminal');
+        expect(tab()?.props['aria-selected']).toBe(false);
+        await act(async () => { await tab()?.props.onPress?.(); });
+        expect(tab()?.props['aria-selected']).toBe(false);
+        expect(screen.findHostByTestId('session-rightpanel-surface-terminal')).toBeNull();
     });
 
     it('renders session plugin tabs from the admitted scoped runtime instead of the app-shell machine', async () => {
