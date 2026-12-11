@@ -498,6 +498,19 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
     return admitted;
 }
 
+function resolveSettledScheduleCursor(params: Parameters<typeof resolveScheduledRunDueAt>[0] & Readonly<{
+    cloudJobKind: AutomationRunItem["cloudJobKind"];
+    nextRunAt: Date;
+}>): Date | null {
+    if (params.cloudJobKind !== "data_view_run" || params.scheduleKind !== "interval") {
+        return resolveScheduledRunDueAt(params);
+    }
+    // The exact occurrence cursor is on the signed cadence. Keep the next tick
+    // at or after settlement, and always advance beyond the settled occurrence.
+    const now = new Date(Math.max(params.nextRunAt.getTime(), params.now.getTime() - 1));
+    return resolveScheduledRunDueAt({ ...params, now, intervalAnchor: params.nextRunAt });
+}
+
 /** Advances only the exact schedule occurrence that just became terminal. */
 export async function advanceAutomationScheduleCursorAfterTerminalRunTx(params: Readonly<{
     tx: Tx;
@@ -609,8 +622,9 @@ export async function advanceAutomationScheduleCursorsAfterTerminalRunsTx(params
             continue;
         }
         const nextRunAt = trigger.enabled && trigger.deletedAt === null
-            ? resolveScheduledRunDueAt({
+            ? resolveSettledScheduleCursor({
                 now: params.now,
+                cloudJobKind: candidate.run.cloudJobKind,
                 scheduleKind: trigger.scheduleKind,
                 everyMs: trigger.everyMs,
                 scheduleExpr: trigger.scheduleExpr,
@@ -698,8 +712,9 @@ async function advanceAutomationScheduleCursorTx(params: Readonly<{
     // schedule kind is passed explicitly instead of `...trigger`. A disabled
     // or deleted trigger still tombstones its cursor to null below.
     const nextRunAt = trigger.scheduleKind !== "once" && trigger.enabled && trigger.deletedAt === null
-        ? resolveScheduledRunDueAt({
+        ? resolveSettledScheduleCursor({
             now: params.now,
+            cloudJobKind: params.run.cloudJobKind,
             scheduleKind: trigger.scheduleKind,
             everyMs: trigger.everyMs,
             scheduleExpr: trigger.scheduleExpr,

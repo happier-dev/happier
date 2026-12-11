@@ -583,14 +583,15 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 const proofLifetimeMs = 60_000;
                 const brokerStorage = await createBrokerTestDatabase();
                 let broker: Awaited<ReturnType<typeof createPrivateDeploymentBroker>> | undefined;
-                const enrollSchedule = async (id: string, dataViewId: string, series: PrivateBrokerDataViewArmV1['series']) => {
+                const enrollSchedule = async (id: string, dataViewId: string, series: PrivateBrokerDataViewArmV1['series'],
+                    schedule: PrivateBrokerDataViewArmV1['schedule'] = { kind: 'once', scheduledAt: due }, startsAt = due) => {
                     if (!broker) throw new Error('Expected the private Data View broker');
                     const trigger = await db.automationTrigger.findFirstOrThrow({ where: { automationId: id } });
                     const issuedAt = Date.now();
                     const request: PrivateBrokerDataViewArmV1 = { ...brokerBinding, operation: 'dataView.arm',
                         issuedAt, expiresAt: issuedAt + proofLifetimeMs, automationId: id, triggerId: trigger.id,
                         triggerRevision: trigger.revision, dataViewId, dataViewRevision: 1,
-                        schedule: { kind: 'once', scheduledAt: due }, startsAt: due, series,
+                        schedule, startsAt, series,
                         source: { kind: 'analytics_view', ownerAccountId: accountId, definition } };
                     const signature = encodeBase64(await signAccountMlDsa65(
                         createPrivateBrokerDataViewArmSigningInputV1(request), signingSeed, randomBytes), 'base64url');
@@ -723,13 +724,14 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     const refused = await publishDigest(ineligibleViewId, false);
                     expect(refused.statusCode, refused.body).toBe(403);
                     expect(refused.json()).toEqual({ ok: false, code: 'data_view_consent_required' });
-                    const scheduleDigest = (id: string, dataViewId: string) => app.inject({
+                    const scheduleDigest = (id: string, dataViewId: string,
+                        schedule: PrivateBrokerDataViewArmV1['schedule'] = { kind: 'once', scheduledAt: due }) => app.inject({
                         method: 'POST', url: '/v3/automations', headers: { 'x-test-user-id': accountId }, payload: {
                             automationId: id, name: 'Scheduled View digest', enabled: true,
                             cloudDataView: { dataViewId, revision: 1 },
                             observationOnly: { kind: 'observationOnly', templateVersion: 1, hostedDataViewDigest: { destination } },
                             triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
-                                schedule: { kind: 'once', scheduledAt: due } } }],
+                                schedule } }],
                         },
                     });
                     const deniedSchedule = await scheduleDigest(randomUUID(), ineligibleViewId);
@@ -765,6 +767,44 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     const document = documentRequests[0]?.get('document');
                     expect(document).toBeInstanceOf(Blob);
                     expect(await (document as Blob).text()).toContain('data:image/png;base64,');
+
+                    const intervalId = randomUUID();
+                    const intervalSchedule = { kind: 'interval', everyMs: 15 * 60_000, scheduleExpr: null, timezone: null } as const;
+                    vi.useFakeTimers({ toFake: ['Date'] });
+                    try {
+                        // Keep both ticks near or before wall time so the worker does not expire
+                        // the separate live delivery claims exercised by the rest of this test.
+                        vi.setSystemTime(Date.now() - 2 * intervalSchedule.everyMs);
+                        const interval = await scheduleDigest(intervalId, reportViewId, intervalSchedule);
+                        expect(interval.statusCode, interval.body).toBe(200);
+                        const intervalTrigger = await db.automationTrigger.findFirstOrThrow({ where: { automationId: intervalId } });
+                        const firstDue = intervalTrigger.nextRunAt?.getTime();
+                        if (firstDue === undefined) throw new Error('Expected the first interval cursor');
+                        await enrollSchedule(intervalId, reportViewId, { kind: 'digest' }, intervalSchedule, firstDue);
+                        // Settle between signed timestamps, so completion-based advancement goes off cadence.
+                        vi.setSystemTime(firstDue + 1_000);
+                        const runDueInterval = async () => {
+                            await runAutomationScheduleWorkerPass({ now: new Date() });
+                            return vi.waitFor(async () => {
+                                const occurrence = await db.automationRun.findFirstOrThrow({
+                                    where: { automationId: intervalId }, orderBy: { causeScheduledFor: 'desc' },
+                                });
+                                expect(occurrence.finishedAt).not.toBeNull();
+                                return occurrence;
+                            }, { timeout: 10_000 });
+                        };
+                        const first = await runDueInterval();
+                        expect(first).toMatchObject({ state: 'succeeded', causeScheduledFor: new Date(firstDue) });
+                        const advanced = await db.automationTrigger.findUniqueOrThrow({ where: { id: intervalTrigger.id } });
+                        if (!advanced.nextRunAt) throw new Error('Expected the second interval cursor');
+                        vi.setSystemTime(advanced.nextRunAt);
+                        const second = await runDueInterval();
+                        expect(second.id).not.toBe(first.id);
+                        expect(second).toMatchObject({ state: 'succeeded', errorCode: null,
+                            causeScheduledFor: new Date(firstDue + intervalSchedule.everyMs) });
+                    } finally {
+                        vi.useRealTimers();
+                    }
                     providerMethods.length = 0;
                     providerRequests.length = 0;
                 } finally {
