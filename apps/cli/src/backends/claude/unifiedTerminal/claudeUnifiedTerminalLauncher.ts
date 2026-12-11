@@ -1,3 +1,8 @@
+import {
+  CLAUDE_CONTINUE_FLAGS,
+  findClaudeSessionOption,
+  readExplicitClaudeResumeSessionIdFromArgs,
+} from '@/backends/claude/utils/claudeResumeArgs';
 import { createClaudeReadyHandler } from '../ready/createClaudeReadyHandler';
 import { createClaudePendingAwareInputConsumer } from '../createClaudePendingAwareInputConsumer';
 import { PendingQueueMaterializationAuthError } from '@/agent/runtime/sessionInput/SessionProviderInputConsumer';
@@ -113,25 +118,6 @@ type InFlightStartupMessage = Readonly<{
   providerMessage: string;
   launchAttempt: number;
 }>;
-
-function readClaudeResumeSessionId(claudeArgs: readonly string[]): string | null {
-  for (let index = 0; index < claudeArgs.length; index += 1) {
-    const arg = claudeArgs[index];
-    if (arg === '--resume' || arg === '-r') {
-      const value = claudeArgs[index + 1];
-      return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
-    }
-    if (typeof arg === 'string' && (arg.startsWith('--resume=') || arg.startsWith('-r='))) {
-      const value = arg.slice(arg.indexOf('=') + 1).trim();
-      return value.length > 0 ? value : null;
-    }
-  }
-  return null;
-}
-
-function hasClaudeContinueArg(claudeArgs: readonly string[]): boolean {
-  return claudeArgs.some((arg) => arg === '--continue' || arg === '-c');
-}
 
 function areSameUserMessageLocalIds(a: readonly string[], b: readonly string[] | null | undefined): boolean {
   const rhs = b ?? [];
@@ -346,7 +332,7 @@ export async function claudeUnifiedTerminalLauncher(
     }
   }
   let turnInterrupt: (() => Promise<void>) | null = null;
-  const initialPrompt = extractClaudeTerminalInitialPrompt(session.claudeArgs);
+  const initialPrompt = extractClaudeTerminalInitialPrompt(session.claudeArgs, session.initialPrompt);
   let initialPromptPending = typeof initialPrompt.prompt === 'string';
   // Centralized Claude Dynamic Workflow ACTIVITY source (CWF2/CWF3/CWF4). Built at the launcher
   // (which owns credentials + stored-content encryption) and handed to the projector, which feeds it
@@ -922,11 +908,11 @@ export async function claudeUnifiedTerminalLauncher(
         : initialPrompt.claudeArgs;
     unifiedTerminalLaunchAttempt += 1;
     const launchAttempt = unifiedTerminalLaunchAttempt;
-    const resumeSessionId = readClaudeResumeSessionId(claudeArgs);
+    const resumeSessionId = readExplicitClaudeResumeSessionIdFromArgs(claudeArgs);
     const startupLifecycle = await prepareClaudeUnifiedStartupLifecycle({
       intent: resumeSessionId
         ? { kind: 'resume_native', providerSessionId: resumeSessionId }
-        : hasClaudeContinueArg(claudeArgs)
+        : findClaudeSessionOption(claudeArgs, CLAUDE_CONTINUE_FLAGS) !== null
           ? { kind: 'continue_native' }
           : { kind: 'new_session' },
       binding,

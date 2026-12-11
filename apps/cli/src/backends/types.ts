@@ -474,6 +474,10 @@ export type AgentCatalogEntry = Readonly<{
    * Used by the CLI `--tmux` launcher before it spawns a child `happy ...` process.
    */
   getHeadlessTmuxArgvTransform?: () => Promise<HeadlessTmuxArgvTransform>;
+  /** Root first-prompt support, with the provider's option boundaries for parent dispatch. */
+  rootPrompt?: {
+    optionConsumesValue: import('@/cli/commands/shared/argvFlags').ArgvOptionConsumesValue;
+  };
   /**
    * Optional ACP backend factory for this agent.
    *

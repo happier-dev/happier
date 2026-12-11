@@ -1,3 +1,5 @@
+import { argvBeforeOptionTerminator, argvOptionIndices } from '@/cli/commands/shared/argvFlags';
+import { claudeCliFlagCanConsumeNextArg } from './cli/flagArity';
 import { logger } from "@/ui/logger";
 import { delayUnrefAbortable } from '@/utils/time';
 import { claudeLocal, ExitCodeError } from "./claudeLocal";
@@ -52,29 +54,20 @@ function upsertClaudePermissionModeArgs(
     args: string[] | undefined,
     mode: { permissionMode: PermissionMode; agentModeId?: string | null },
 ): string[] | undefined {
-    const filtered: string[] = [];
-    const input = args ?? [];
+    const argv = args ?? [];
+    const input = argvBeforeOptionTerminator(argv);
     const inferredPermissionIntent = inferPermissionIntentFromClaudeArgs(input);
-
-    for (let i = 0; i < input.length; i++) {
-        const arg = input[i];
-
-        // Remove any existing permission mode flags so we can enforce the session's current mode.
+    const removed = new Set<number>();
+    for (const index of argvOptionIndices(input, claudeCliFlagCanConsumeNextArg)) {
+        const arg = input[index];
         if (arg === '--permission-mode') {
-            // Skip value if present
-            if (i + 1 < input.length) {
-                i++;
-            }
-            continue;
+            removed.add(index);
+            if (index + 1 < input.length) removed.add(index + 1);
+        } else if (arg.startsWith('--permission-mode=') || arg === '--dangerously-skip-permissions') {
+            removed.add(index);
         }
-        if (arg.startsWith('--permission-mode=')) {
-            continue;
-        }
-        if (arg === '--dangerously-skip-permissions') {
-            continue;
-        }
-        filtered.push(arg);
     }
+    const filtered = input.filter((_, index) => !removed.has(index));
 
     const claudeMode = resolveClaudeSdkPermissionModeFromEnhancedMode(
         mode.permissionMode === 'default' && typeof inferredPermissionIntent === 'string'
@@ -85,7 +78,8 @@ function upsertClaudePermissionModeArgs(
         filtered.push('--permission-mode', claudeMode);
     }
 
-    return filtered.length > 0 ? filtered : undefined;
+    const next = [...filtered, ...(args?.slice(input.length) ?? [])];
+    return next.length > 0 ? next : undefined;
 }
 
 export type LauncherResult = { type: 'switch' } | { type: 'exit', code: number };
@@ -527,6 +521,7 @@ export async function claudeLocalLauncher(
                         onLifecycleGapDetected: (event) => emitClaudeUnifiedLifecycleGapDetected(unifiedTelemetry, event),
                         abort: processAbortController.signal,
                         claudeArgs: localClaudeArgs,
+                        initialPrompt: session.initialPrompt,
                         happierSessionId: session.client.sessionId,
                         systemPromptText: session.defaultSystemPromptText,
                         envOverlay: {

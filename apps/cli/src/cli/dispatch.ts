@@ -13,7 +13,8 @@ import { applyDaemonAutostartEnvForInvocation } from '@/daemon/ensureDaemon';
 import { applyEphemeralServerSelectionFromPrefixArgs } from '@/server/serverSelection';
 import packageJson from '../../package.json';
 import { fail } from '@happier-dev/cli-common/output';
-import { argvBeforeOptionTerminator, readRootPromptFlag, type RootPromptFlagResult } from '@/cli/commands/shared/argvFlags';
+import { argvOptionIndices, readRootPromptFlag } from '@/cli/commands/shared/argvFlags';
+import { extractTmuxLaunchFlag } from '@/terminal/tmux/headlessTmuxArgs';
 
 function applySessionInvocationEnvironment(command: string | undefined, args: string[]): void {
   const entry = Object.values(AGENTS).find((candidate) => candidate?.cliSubcommand === command);
@@ -55,30 +56,27 @@ export async function dispatchCli(params: Readonly<{
     return;
   }
 
-  // Check if first argument is a subcommand
-  const subcommand = args[0];
-
-  // On the root default-agent path, --prompt is a Happier flag. It is validated here so a bad
-  // value fails before the tmux launcher opens a window; the flag itself stays in `args` for the
-  // agent handler (and, across a tmux launch, for this same read in the child process).
-  let rootPrompt: RootPromptFlagResult | null = null;
-  if (!commandRegistry[subcommand ?? '']) {
-    rootPrompt = readRootPromptFlag(args);
-    if (!rootPrompt.ok) {
-      console.error(fail(rootPrompt.error));
-      process.exit(1);
-      return;
-    }
+  const defaultEntry = requireCatalogEntry(DEFAULT_CATALOG_AGENT_ID);
+  const firstCommand = args.find((arg) => arg !== '--tmux');
+  const firstAgent = Object.values(AGENTS).find((candidate) => candidate?.cliSubcommand === firstCommand);
+  const consumesValue = (firstAgent ?? (!Object.hasOwn(commandRegistry, firstCommand ?? '') ? defaultEntry : null))
+    ?.rootPrompt?.optionConsumesValue;
+  const tmux = extractTmuxLaunchFlag(args, consumesValue);
+  const subcommand = Object.hasOwn(commandRegistry, tmux.args[0] ?? '') ? tmux.args[0] : undefined;
+  const rootPrompt = subcommand ? null : readRootPromptFlag(tmux.args, consumesValue);
+  if (rootPrompt && !rootPrompt.ok) {
+    console.error(fail(rootPrompt.error));
+    process.exit(1);
+    return;
   }
+  const initialPrompt = rootPrompt?.text;
+  args = rootPrompt?.args ?? tmux.args;
 
-  // Headless tmux launcher (CLI flow)
-  const optionArgs = argvBeforeOptionTerminator(args);
-  if (optionArgs.includes('--tmux')) {
-    // If user is asking for help/version, don't start a session.
-    if (optionArgs.includes('-h') || optionArgs.includes('--help') || optionArgs.includes('-v') || optionArgs.includes('--version')) {
-      const idx = args.indexOf('--tmux');
-      if (idx !== -1) args.splice(idx, 1);
-    } else {
+  if (tmux.requested) {
+    const infoRequest = [...argvOptionIndices(args, consumesValue)].some((index) =>
+      ['-h', '--help', '-v', '--version'].includes(args[index]),
+    );
+    if (!infoRequest) {
       if (subcommand && !isTmuxAllowedCommand(subcommand)) {
         console.error(fail('--tmux can only be used when starting a session.'));
         process.exit(1);
@@ -86,11 +84,10 @@ export async function dispatchCli(params: Readonly<{
       }
 
       try {
-        // Implicit profile selection belongs to the child session invocation; do
-        // not turn its fallback into an explicit inherited daemon preference.
-        if (subcommand && commandRegistry[subcommand]) applySessionInvocationEnvironment(subcommand, args);
+        // Resolve implicit profiles in the child, where the full session starts.
+        if (subcommand) applySessionInvocationEnvironment(subcommand, args);
         const { startHappyHeadlessInTmux } = await import('@/terminal/tmux/startHappyHeadlessInTmux');
-        await startHappyHeadlessInTmux(args);
+        await startHappyHeadlessInTmux(tmux.args, firstAgent ?? defaultEntry);
       } catch (error) {
         console.error(fail(error instanceof Error ? error.message : 'Unknown error'));
         if (process.env.DEBUG) {
@@ -100,11 +97,19 @@ export async function dispatchCli(params: Readonly<{
       }
       return;
     }
+    if (!initialPrompt && args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
+      console.log(buildRootHelpText());
+      return;
+    }
+    if (!initialPrompt && args.length === 1 && (args[0] === '--version' || args[0] === '-v')) {
+      console.log(packageJson.version);
+      return;
+    }
   }
   let command = subcommand;
   let sessionStart: CommandContext['sessionStart'];
-  if (!commandRegistry[command ?? '']) {
-    const parsed = partitionProviderSessionArgs({ args });
+  if (!command) {
+    const parsed = partitionProviderSessionArgs({ args, providerOptionConsumesValue: consumesValue });
     if (parsed.profileQuery && !parsed.helpRequested && !parsed.versionRequested) {
       const prepared = await prepareProfileSessionStart({
         profileQuery: parsed.profileQuery,
@@ -113,15 +118,12 @@ export async function dispatchCli(params: Readonly<{
       });
       sessionStart = prepared.sessionStart;
       const target = prepared.backendTarget;
-      // Only the default agent's handler delivers a root --prompt; any other routed target
-      // must refuse it here rather than pass an unknown option to the vendor CLI.
       const promptUnsupportedFor = target?.kind === 'configuredAcpBackend'
         ? `backend "${target.backendId}"`
-        : target?.kind === 'builtInAgent'
-          && requireCatalogEntry(target.agentId).cliSubcommand !== requireCatalogEntry(DEFAULT_CATALOG_AGENT_ID).cliSubcommand
+        : target?.kind === 'builtInAgent' && !requireCatalogEntry(target.agentId).rootPrompt
           ? `agent "${target.agentId}"`
           : null;
-      if (rootPrompt?.applied && promptUnsupportedFor) {
+      if (initialPrompt !== undefined && promptUnsupportedFor) {
         console.error(fail(
           `--prompt is not supported for ${promptUnsupportedFor} selected by the launch profile. `
           + 'Only the default agent takes a first prompt. Start it without --prompt.',
@@ -137,7 +139,10 @@ export async function dispatchCli(params: Readonly<{
       }
     }
   }
-  applySessionInvocationEnvironment(command, args);
+  applySessionInvocationEnvironment(command, [
+    ...(!subcommand ? [command ?? defaultEntry.cliSubcommand] : []),
+    ...args,
+  ]);
   const commandHandler = command ? commandRegistry[command] : undefined;
   if (commandHandler) {
     const startsSession = command === 'resume' || command === 'acp-catalog'
@@ -145,6 +150,7 @@ export async function dispatchCli(params: Readonly<{
     await commandHandler({
       args,
       rawArgv,
+      initialPrompt,
       ...(sessionStart ? { sessionStart } : {}),
       terminalRuntime: startsSession
         ? await resolveInheritedHerdrRuntime({ terminalRuntime, env: process.env })
@@ -153,7 +159,6 @@ export async function dispatchCli(params: Readonly<{
     return;
   }
 
-  const defaultEntry = requireCatalogEntry(DEFAULT_CATALOG_AGENT_ID);
   if (!defaultEntry.getCliCommandHandler) {
     throw new Error(`Default agent '${DEFAULT_CATALOG_AGENT_ID}' has no CLI command handler registered`);
   }
@@ -161,6 +166,7 @@ export async function dispatchCli(params: Readonly<{
   await defaultHandler({
     args,
     rawArgv,
+    initialPrompt,
     ...(sessionStart ? { sessionStart } : {}),
     terminalRuntime: await resolveInheritedHerdrRuntime({ terminalRuntime, env: process.env }),
   });

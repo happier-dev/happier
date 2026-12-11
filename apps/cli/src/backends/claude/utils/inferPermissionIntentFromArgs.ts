@@ -1,3 +1,5 @@
+import { argvOptionIndices } from '@/cli/commands/shared/argvFlags';
+import { claudeCliFlagCanConsumeNextArg } from '@/backends/claude/cli/flagArity';
 import type { PermissionIntent } from '@happier-dev/agents';
 import { parsePermissionIntentAlias } from '@happier-dev/agents';
 
@@ -9,11 +11,11 @@ import { parsePermissionIntentAlias } from '@happier-dev/agents';
  *
  * Returns `null` when no supported flag is found.
  */
-export function inferPermissionIntentFromClaudeArgs(args?: string[]): PermissionIntent | null {
+export function inferPermissionIntentFromClaudeArgs(args?: readonly string[]): PermissionIntent | null {
     const input = args ?? [];
     let inferred: PermissionIntent | null = null;
 
-    for (let i = 0; i < input.length; i++) {
+    for (const i of argvOptionIndices(input, claudeCliFlagCanConsumeNextArg)) {
         const arg = input[i];
 
         if (arg === '--dangerously-skip-permissions') {
@@ -26,7 +28,6 @@ export function inferPermissionIntentFromClaudeArgs(args?: string[]): Permission
             if (next && !next.startsWith('-')) {
                 const parsed = parsePermissionIntentAlias(next);
                 if (parsed) inferred = parsed;
-                i++; // consume value
             }
             continue;
         }

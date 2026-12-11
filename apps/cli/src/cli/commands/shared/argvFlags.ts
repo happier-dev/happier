@@ -3,49 +3,57 @@ export function argvBeforeOptionTerminator(argv: readonly string[]): readonly st
   return index < 0 ? argv : argv.slice(0, index);
 }
 
+export function appendArgvOptions(argv: readonly string[], addedOptions: readonly string[]): string[] {
+  const options = argvBeforeOptionTerminator(argv);
+  return [...options, ...addedOptions, ...argv.slice(options.length)];
+}
+
+export type ArgvOptionConsumesValue = (option: string, next: string | undefined) => boolean;
+
+/** Enumerates options before the terminator, excluding values owned by another option. */
+export function* argvOptionIndices(
+  argv: readonly string[],
+  consumesValue?: ArgvOptionConsumesValue,
+): IterableIterator<number> {
+  const options = argvBeforeOptionTerminator(argv);
+  for (let index = 0; index < options.length; index += 1) {
+    const option = options[index];
+    if (!option.startsWith('-')) continue;
+    yield index;
+    if (consumesValue?.(option, options[index + 1])) index += 1;
+  }
+}
+
 const ROOT_PROMPT_FLAG = '--prompt';
 const ROOT_PROMPT_FLAG_PREFIX = `${ROOT_PROMPT_FLAG}=`;
 
-export type RootPromptFlagResult = Readonly<
-  | { readonly ok: true; readonly applied: boolean; readonly text: string | null; readonly args: string[] }
-  | { readonly ok: false; readonly error: string }
->;
+export type RootPromptFlagResult =
+  | { readonly ok: true; readonly text: string | undefined; readonly args: string[] }
+  | { readonly ok: false; readonly error: string };
 
-const MISSING_PROMPT_VALUE = 'Missing value for --prompt. Usage: happier --prompt "<text>"';
-
-/**
- * Reads the root `--prompt <text>` / `--prompt=<text>` flag off the invocation. `--prompt` before
- * the option terminator is reserved by Happier, whatever option precedes it, so a value is always
- * required; after `--` nothing is scanned. The returned `args` no longer contain the flag and never
- * contain the text: the consumer decides where the prompt goes. A prompt that starts with `-` is
- * refused: it would be re-read as a flag once it sits in the positional slot.
- */
-export function readRootPromptFlag(args: readonly string[]): RootPromptFlagResult {
-  const scanned = argvBeforeOptionTerminator(args);
+export function readRootPromptFlag(args: string[], consumesValue?: ArgvOptionConsumesValue): RootPromptFlagResult {
   let flagIndex = -1;
-  for (let index = 0; index < scanned.length; index += 1) {
-    if (scanned[index] === ROOT_PROMPT_FLAG || scanned[index].startsWith(ROOT_PROMPT_FLAG_PREFIX)) {
+  for (const index of argvOptionIndices(args, consumesValue)) {
+    if (args[index] === ROOT_PROMPT_FLAG || args[index].startsWith(ROOT_PROMPT_FLAG_PREFIX)) {
       if (flagIndex >= 0) return { ok: false, error: '--prompt can only be given once.' };
       flagIndex = index;
     }
   }
-  if (flagIndex < 0) return { ok: true, applied: false, text: null, args: [...args] };
+  if (flagIndex < 0) return { ok: true, text: undefined, args };
 
   const inline = args[flagIndex].startsWith(ROOT_PROMPT_FLAG_PREFIX);
   const text = inline ? args[flagIndex].slice(ROOT_PROMPT_FLAG_PREFIX.length) : args[flagIndex + 1];
   if (text === undefined || text.trim().length === 0) {
-    return { ok: false, error: MISSING_PROMPT_VALUE };
+    return { ok: false, error: 'Missing value for --prompt. Usage: happier --prompt "<text>"' };
   }
   if (text.startsWith('-')) {
     return { ok: false, error: 'Invalid value for --prompt: the prompt cannot start with "-". Usage: happier --prompt "<text>"' };
   }
 
-  const removedCount = inline ? 1 : 2;
   return {
     ok: true,
-    applied: true,
     text,
-    args: args.filter((_, index) => index < flagIndex || index >= flagIndex + removedCount),
+    args: [...args.slice(0, flagIndex), ...args.slice(flagIndex + (inline ? 1 : 2))],
   };
 }
 

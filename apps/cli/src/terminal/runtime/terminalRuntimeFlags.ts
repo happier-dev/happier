@@ -1,3 +1,4 @@
+import { appendArgvOptions } from '@/cli/commands/shared/argvFlags';
 import { isTerminalMode, type TerminalMode } from './terminalConfig';
 
 export type TerminalRuntimeFlags = {
@@ -34,10 +35,7 @@ function consumeFlagValue(argv: string[], index: number): { value: string | unde
 
 /** Keep runner controls outside the provider's literal argument tail. */
 export function withTerminalRuntimeFlags(argv: readonly string[], runtimeArgs: readonly string[]): string[] {
-  const boundary = argv.indexOf('--');
-  return boundary < 0
-    ? [...argv, ...runtimeArgs]
-    : [...argv.slice(0, boundary), ...runtimeArgs, ...argv.slice(boundary)];
+  return appendArgvOptions(argv, runtimeArgs);
 }
 
 export function parseAndStripTerminalRuntimeFlags(argv: string[]): {

@@ -156,24 +156,38 @@ describe('claudeLocal --continue handling', () => {
         expect(onSessionFound).toHaveBeenCalledWith('123e4567-e89b-12d3-a456-426614174000');
     });
 
-    it('keeps a leading positional prompt away from the --resume optional value', async () => {
-        mockClaudeFindLastSession.mockReturnValue('123e4567-e89b-12d3-a456-426614174000');
-
+    it('delimits the explicit first prompt from a native resume selector and keeps literal arguments', async () => {
         await claudeLocal({
             abort: new AbortController().signal,
             sessionId: null,
             path: '/tmp',
             onSessionFound,
-            claudeArgs: ['fix the tests', '--resume']
+            initialPrompt: 'fix the tests',
+            claudeArgs: ['--resume=123e4567-e89b-12d3-a456-426614174000', '--', '--continue'],
         });
 
         const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
+        expect(spawnArgs).not.toContain('--session-id');
+        expect(spawnArgs).toContain('--resume');
+        expect(spawnArgs).toContain('123e4567-e89b-12d3-a456-426614174000');
+        expect(spawnArgs.slice(-2)).toEqual(['--', 'fix the tests --continue']);
+        expect(onSessionFound).toHaveBeenCalledWith('123e4567-e89b-12d3-a456-426614174000');
+    });
 
-        // The prompt is the trailing positional, not the value `--resume` would read as a session id.
-        const resumeIndex = spawnArgs.indexOf('--resume');
-        expect(resumeIndex).toBeGreaterThanOrEqual(0);
-        expect(spawnArgs[spawnArgs.length - 1]).toBe('fix the tests');
-        expect(onSessionFound).not.toHaveBeenCalledWith('fix the tests');
+    it('passes one initial prompt when print mode also has a positional message', async () => {
+        await claudeLocal({
+            abort: new AbortController().signal,
+            sessionId: null,
+            path: '/tmp',
+            onSessionFound,
+            initialPrompt: 'fix',
+            claudeArgs: ['-p', 'the tests'],
+        });
+
+        const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
+        expect(spawnArgs).toContain('-p');
+        expect(spawnArgs).not.toContain('the tests');
+        expect(spawnArgs.slice(-2)).toEqual(['--', 'fix the tests']);
     });
 
     it('clears thinking after the final Claude fetch ends while the process stays open', async () => {

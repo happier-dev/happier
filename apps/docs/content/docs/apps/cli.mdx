@@ -165,28 +165,23 @@ interactive session with the default agent:
 happier --prompt "explain this repository"
 ```
 
-The session stays interactive, like a plain `happier`, and the rest of the command
-line keeps its meaning: `happier --resume --prompt "fix the tests"` resumes the last
-Claude session and sends the prompt first. Scripts should use
-[`happier session create --prompt`](#create-a-session-scriptable) instead.
+The session stays interactive, like a plain `happier`. Scripts that need a
+session ID and first-message result should use
+[`happier session create --prompt`](#create-a-session-scriptable).
 
-`--prompt` is a Happier flag, not a Claude one, so it follows these rules:
-
-- Give it once, before `--`. Before the terminator it is always read as this flag,
-  even right after another option, and it needs a value: `happier --prompt` and
-  `happier --system-prompt --prompt` fail with a usage error. After `--` nothing is
-  interpreted, so `happier -- --prompt x` passes `--prompt x` to the agent as typed.
-- The value cannot be blank or start with a dash. Use `--prompt="<text>"` or the
-  two-word form; either works.
-- It names the first prompt of the default agent only. After an agent subcommand
-  (`happier claude --prompt x`) the word goes to that agent's own CLI, and a launch
-  profile that selects another agent or backend refuses it.
-- It cannot resume a Happier session: `happier --resume <session> --prompt x` fails.
-  Open the session first, then send the message.
-- `--tmux` starts in remote mode, which does not deliver a first prompt, so
-  `happier --prompt x --tmux` fails unless the Claude unified terminal is enabled in
-  your account settings. An invalid `--prompt` value is refused in the parent before
-  the tmux window opens; this remote-mode refusal is reported inside the window.
+- Give `--prompt "<text>"` or `--prompt="<text>"` once. The text must contain
+  a non-whitespace character and start with a character other than a dash.
+- Claude options keep their values. For example, `--system-prompt --prompt`
+  gives Claude the literal system prompt `--prompt`. An argument after `--` is
+  literal, and `happier claude --prompt x` passes the option through to Claude.
+- A launch profile must select an agent that supports a first prompt. Claude
+  supports it on this development line.
+- To send the prompt to a native Claude session, use `happier --resume --prompt x`
+  or pass a native session ID to `--resume`. To message a Happier session, open
+  it first with `happier resume <id>`.
+- To use `--prompt` with `--tmux`, enable the Claude unified terminal in account
+  settings. The parent CLI validates the prompt syntax before opening a window.
+  The child reports a remote-mode launch error if unified terminal is disabled.
 
 ## Authenticate
 

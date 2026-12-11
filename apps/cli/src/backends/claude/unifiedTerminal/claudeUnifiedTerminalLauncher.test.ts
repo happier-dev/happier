@@ -791,7 +791,7 @@ describe('claudeUnifiedTerminalLauncher', () => {
     });
   });
 
-  it('delivers a leading positional prompt first and hands only --resume to the provider', async () => {
+  it('delivers the explicit initial prompt first and hands only --resume to the provider', async () => {
     setProcessTty(false);
     const session = createSession({
       terminalRuntime: {
@@ -800,12 +800,13 @@ describe('claudeUnifiedTerminalLauncher', () => {
         tmuxTarget: 'happy:unified-window',
       },
     });
-    session.claudeArgs = ['fix the tests', '--resume'];
+    session.initialPrompt = 'fix the tests';
+    session.claudeArgs = ['--resume', '--', 'in the CLI'];
     mocks.runClaudeUnifiedTerminalSession.mockImplementationOnce(async (opts: {
       nextMessage?: () => Promise<{ message: string; mode: EnhancedMode } | null>;
     }) => {
       const first = await opts.nextMessage?.();
-      expect(first).toEqual(expect.objectContaining({ message: 'fix the tests' }));
+      expect(first).toEqual(expect.objectContaining({ message: 'fix the tests in the CLI' }));
     });
 
     await claudeUnifiedTerminalLauncher(session, {

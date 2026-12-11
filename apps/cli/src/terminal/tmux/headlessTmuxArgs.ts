@@ -1,12 +1,25 @@
+import { appendArgvOptions, argvBeforeOptionTerminator, argvOptionIndices, type ArgvOptionConsumesValue } from '@/cli/commands/shared/argvFlags';
+
 export const HAPPY_STARTING_MODE_REMOTE = 'remote';
 export const HAPPY_STARTING_MODE_UNIFIED = 'unified';
 
 const STARTING_MODE_FLAG = '--happy-starting-mode';
+const TMUX_LAUNCH_FLAG = '--tmux';
+
+export function extractTmuxLaunchFlag(
+  argv: string[],
+  consumesValue?: ArgvOptionConsumesValue,
+): { args: string[]; requested: boolean } {
+  const matches = new Set([...argvOptionIndices(argv, consumesValue)].filter((index) => argv[index] === TMUX_LAUNCH_FLAG));
+  if (matches.size === 0) return { args: argv, requested: false };
+  return { args: argv.filter((_, index) => !matches.has(index)), requested: true };
+}
 
 function findStartingModeFlagIndexes(argv: readonly string[]): number[] {
   const modeFlagIndexes: number[] = [];
-  for (let index = 0; index < argv.length; index++) {
-    if (argv[index] === STARTING_MODE_FLAG) {
+  const options = argvBeforeOptionTerminator(argv);
+  for (let index = 0; index < options.length; index++) {
+    if (options[index] === STARTING_MODE_FLAG) {
       modeFlagIndexes.push(index);
     }
   }
@@ -17,7 +30,7 @@ export function ensureRemoteStartingModeArgs(argv: string[]): string[] {
   const modeFlagIndexes = findStartingModeFlagIndexes(argv);
 
   if (modeFlagIndexes.length === 0) {
-    return [...argv, STARTING_MODE_FLAG, HAPPY_STARTING_MODE_REMOTE];
+    return appendArgvOptions(argv, [STARTING_MODE_FLAG, HAPPY_STARTING_MODE_REMOTE]);
   }
 
   for (const index of modeFlagIndexes) {
@@ -41,7 +54,7 @@ export function ensureUnifiedTerminalStartingModeArgs(argv: string[]): string[] 
   const modeFlagIndexes = findStartingModeFlagIndexes(argv);
 
   if (modeFlagIndexes.length === 0) {
-    return [...argv, STARTING_MODE_FLAG, HAPPY_STARTING_MODE_UNIFIED];
+    return appendArgvOptions(argv, [STARTING_MODE_FLAG, HAPPY_STARTING_MODE_UNIFIED]);
   }
 
   for (const index of modeFlagIndexes) {

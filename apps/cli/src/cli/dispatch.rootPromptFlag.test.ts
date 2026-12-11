@@ -2,8 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 
 import type { TmuxCommandResult, TmuxSpawnOptions } from '@/integrations/tmux';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
-import * as providerSettingsModule from '@/settings/providerSettings';
-import { extractClaudeTerminalInitialPrompt } from '@/backends/claude/cli/terminalInitialPrompt';
 import {
   spyFetchSessionById,
   spyResumeCommand,
@@ -12,7 +10,6 @@ import {
   stubClaudeCliSessionBoundaries,
 } from '@/testkit/cli/claudeCliSessionBoundaries';
 
-import { commandRegistry } from '@/cli/commandRegistry';
 import { dispatchCli } from './dispatch';
 import { buildRootHelpText } from './buildRootHelpText';
 
@@ -69,42 +66,48 @@ describe('dispatchCli --prompt', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   it('delivers the root --prompt value as the initial prompt, ahead of the provider flags', async () => {
     await dispatch(['--prompt', 'fix the bug']);
-    expect(claudeArgs()[0]).toBe('fix the bug');
+    expect(runClaudeSpy.mock.calls[0]?.[1]?.initialPrompt).toBe('fix the bug');
+    expect(claudeArgs()).toEqual([]);
 
     await dispatch(['--prompt=explain this', '--yolo']);
     const options = runClaudeSpy.mock.calls[1]?.[1];
     const args = Array.isArray(options?.claudeArgs) ? options.claudeArgs : [];
-    expect(args[0]).toBe('explain this');
+    expect(options?.initialPrompt).toBe('explain this');
+    expect(args).toEqual(['--dangerously-skip-permissions']);
     expect(options?.permissionMode).toBe('yolo');
   });
 
   it('delivers a prompt that happens to equal a subcommand or session word', async () => {
-    await dispatch(['--prompt', 'claude']);
+    await dispatch(['--prompt', 'claude', 'claude']);
+    expect(runClaudeSpy.mock.calls[0]?.[1]?.initialPrompt).toBe('claude');
     expect(claudeArgs()).toEqual(['claude']);
-    expect(extractClaudeTerminalInitialPrompt(claudeArgs()).prompt).toBe('claude');
   });
 
   it('keeps the prompt out of the --resume optional value', async () => {
     await dispatch(['--resume', '--prompt', 'fix the tests']);
-    expect(claudeArgs()).toEqual(['fix the tests', '--resume']);
-    expect(extractClaudeTerminalInitialPrompt(claudeArgs())).toEqual({
-      prompt: 'fix the tests',
-      claudeArgs: ['--resume'],
-    });
+    expect(runClaudeSpy.mock.calls[0]?.[1]?.initialPrompt).toBe('fix the tests');
+    expect(claudeArgs()).toEqual(['--resume']);
     // The prompt must not be looked up as a Happier session id.
     expect(fetchSessionSpy).not.toHaveBeenCalled();
   });
 
-  it('refuses a missing or blank --prompt value, or one that belongs to the preceding option', async () => {
-    for (const args of [['--prompt'], ['--prompt', '   '], ['--prompt', '--'], ['--system-prompt', '--prompt']]) {
+  it('refuses a missing or blank --prompt value', async () => {
+    for (const args of [['--prompt'], ['--prompt', '   '], ['--prompt', '--']]) {
       await expect(dispatch(args)).rejects.toThrow('process.exit(1)');
     }
     expect(runClaudeSpy).not.toHaveBeenCalled();
     expect(stderr()).toContain('--prompt');
+  });
+
+  it('preserves --prompt when it is a value belonging to a Claude option', async () => {
+    await dispatch(['--system-prompt', '--prompt', '--prompt=x']);
+    expect(claudeArgs()).toEqual(['--system-prompt', '--prompt']);
+    expect(runClaudeSpy.mock.calls[0]?.[1]?.initialPrompt).toBe('x');
   });
 
   it('refuses a prompt that starts with a dash in either form, because it would be read as a flag', async () => {
@@ -148,7 +151,7 @@ describe('dispatchCli --prompt', () => {
       delete process.env.HAPPIER_SESSION_AUTOSTART_DAEMON;
       await dispatch(['--prompt', 'session', '--launch-profile', 'claude']);
       expect(process.env.HAPPIER_SESSION_AUTOSTART_DAEMON).toBe('1');
-      expect(claudeArgs()).toEqual(['session']);
+      expect(runClaudeSpy.mock.calls[0]?.[1]?.initialPrompt).toBe('session');
     } finally {
       if (original === undefined) delete process.env.HAPPIER_SESSION_AUTOSTART_DAEMON;
       else process.env.HAPPIER_SESSION_AUTOSTART_DAEMON = original;
@@ -159,22 +162,15 @@ describe('dispatchCli --prompt', () => {
     stubAccountSettings({
       profiles: [{ id: 'work', name: 'Work', defaultBackendTargetKey: 'agent:codex' }],
     });
-    const codexHandlerSpy = vi.fn(async () => {});
-    const previous = (commandRegistry as any).codex as unknown;
-    (commandRegistry as any).codex = codexHandlerSpy;
-    try {
-      await expect(dispatch(['--prompt', 'x', '--launch-profile', 'work'])).rejects.toThrow('process.exit(1)');
-      expect(codexHandlerSpy).not.toHaveBeenCalled();
-      expect(stderr()).toContain('codex');
-    } finally {
-      (commandRegistry as any).codex = previous;
-    }
+    await expect(dispatch(['--prompt', 'x', '--launch-profile', 'work'])).rejects.toThrow('process.exit(1)');
+    expect(runClaudeSpy).not.toHaveBeenCalled();
+    expect(stderr()).toContain('codex');
   });
 
   it('leaves everything after the option terminator literal', async () => {
-    await dispatch(['--', '--prompt', 'x']);
-    expect(claudeArgs()).toEqual(['--', '--prompt', 'x']);
-    expect(extractClaudeTerminalInitialPrompt(claudeArgs()).prompt).toBe('--prompt x');
+    await dispatch(['--prompt=x', '--', '--resume', 'literal', '--help']);
+    expect(claudeArgs()).toEqual(['--', '--resume', 'literal', '--help']);
+    expect(fetchSessionSpy).not.toHaveBeenCalled();
   });
 
   it('does not reinterpret --prompt after an agent subcommand', async () => {
@@ -182,26 +178,34 @@ describe('dispatchCli --prompt', () => {
     expect(claudeArgs()).toEqual(['--prompt', 'x']);
   });
 
-  it('refuses --prompt when --resume names a Happier session instead of dropping it', async () => {
-    fetchSessionSpy.mockResolvedValue({ id: 'session_happy_123' } as any);
-    await expect(dispatch(['--resume', 'session_happy_123', '--prompt', 'x'])).rejects.toThrow('process.exit(1)');
+  const resumeForms = [['--resume', 'session_id'], ['--resume=session_id'], ['-r', 'session_id'], ['-r=session_id']];
+
+  it.each(resumeForms.map((argv) => ({ argv })))('keeps --prompt when $argv names a native session', async ({ argv }) => {
+    fetchSessionSpy.mockResolvedValue(null);
+    await dispatch([...argv, '--prompt', 'x']);
+    expect(fetchSessionSpy).toHaveBeenCalledWith({ token: 'x', sessionId: 'session_id' });
+    expect(resumeSpy).not.toHaveBeenCalled();
+    expect(runClaudeSpy.mock.calls[0]?.[1]?.initialPrompt).toBe('x');
+    expect(claudeArgs()).toEqual(argv);
+  });
+
+  it.each(resumeForms.map((argv) => ({ argv })))('refuses --prompt when $argv names a Happier session', async ({ argv }) => {
+    fetchSessionSpy.mockResolvedValue({ id: 'session_id' } as Awaited<ReturnType<typeof import('@/session/transport/http/sessionsHttp').fetchSessionById>>);
+    await expect(dispatch([...argv, '--prompt', 'x'])).rejects.toThrow('process.exit(1)');
+    expect(fetchSessionSpy).toHaveBeenCalledWith({ token: 'x', sessionId: 'session_id' });
     expect(resumeSpy).not.toHaveBeenCalled();
     expect(runClaudeSpy).not.toHaveBeenCalled();
     expect(stderr()).toContain('--prompt');
   });
 
-  it('refuses --prompt in remote starting mode, where no first prompt is delivered', async () => {
-    await expect(dispatch(['--prompt', 'x', '--happy-starting-mode', 'remote'])).rejects.toThrow('process.exit(1)');
-    expect(runClaudeSpy).not.toHaveBeenCalled();
-    expect(stderr()).toContain('remote');
-
-    // The unified terminal does deliver a first prompt, so remote mode is allowed there.
-    consoleErrorSpy.mockClear();
-    vi.spyOn(providerSettingsModule, 'resolveProviderOutgoingMessageMetaExtras').mockReturnValue({
-      claudeUnifiedTerminalEnabled: true,
-    });
+  it('passes real account settings and the explicit first prompt to the unified runner', async () => {
+    stubAccountSettings({ claudeUnifiedTerminalEnabled: true });
     await dispatch(['--prompt', 'x', '--happy-starting-mode', 'remote']);
-    expect(claudeArgs()).toEqual(['x']);
+    expect(runClaudeSpy.mock.calls[0]?.[1]).toMatchObject({
+      initialPrompt: 'x',
+      startingMode: 'remote',
+      claudeRemoteMetaDefaults: { claudeUnifiedTerminalEnabled: true },
+    });
   });
 
   it('refuses an invalid --prompt before the tmux launcher opens a window', async () => {
@@ -214,6 +218,12 @@ describe('dispatchCli --prompt', () => {
     const childArgv = tmuxHostCalls.spawnInTmux.mock.calls[0]?.[0] ?? [];
     expect(hasConsecutivePair(childArgv, '--prompt', 'x')).toBe(true);
     expect(runClaudeSpy).not.toHaveBeenCalled();
+  });
+
+  it('leaves --prompt with an explicit Claude command when --tmux comes first', async () => {
+    await dispatch(['--tmux', 'claude', '--prompt']);
+    const childArgv = tmuxHostCalls.spawnInTmux.mock.calls[0]?.[0] ?? [];
+    expect(hasConsecutivePair(childArgv, 'claude', '--prompt')).toBe(true);
   });
 
   it('lists --prompt in the root help', () => {

@@ -28,7 +28,9 @@ import { isBun } from '@/utils/runtime';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { handleResumeCommand } from '@/cli/commands/resume';
 import type { ProviderSessionArgPartitionResult } from '@/cli/providerSessionArgPartition';
-import { readRootPromptFlag } from '@/cli/commands/shared/argvFlags';
+import { appendArgvOptions, argvOptionIndices } from '@/cli/commands/shared/argvFlags';
+import { claudeCliFlagCanConsumeNextArg } from './flagArity';
+import { readExplicitClaudeResumeSessionIdFromArgs } from '@/backends/claude/utils/claudeResumeArgs';
 import { partitionClaudeSessionArgs } from '@/backends/claude/cli/partitionClaudeSessionArgs';
 import { HAPPY_STARTING_MODE_UNIFIED } from '@/terminal/tmux/headlessTmuxArgs';
 import {
@@ -42,44 +44,23 @@ import { claimSessionRunnerOwnership, withSessionRunnerOwnership } from '@/daemo
 import type { CommandContext } from '@/cli/commandRegistry';
 import { fail, warn as presentationWarn } from '@happier-dev/cli-common/output';
 
-function readResumeFlagValue(args: readonly string[] | null | undefined): { flagIndex: number; valueIndex: number; value: string } | null {
-  const list = Array.isArray(args) ? args : [];
-  for (let i = 0; i < list.length; i += 1) {
-    const flag = list[i];
-    if (flag !== '--resume' && flag !== '-r') continue;
-    const next = list[i + 1];
-    if (typeof next !== 'string') return null;
-    if (next.startsWith('-')) return null; // `--resume` without an explicit id
-    const trimmed = next.trim();
-    if (!trimmed) return null;
-    return { flagIndex: i, valueIndex: i + 1, value: trimmed };
-  }
-  return null;
-}
-
 export function stripHappyInternalSettingsFlag(
   args: readonly string[],
   opts?: { warn?: (msg: string) => void },
 ): string[] {
   const warn = opts?.warn ?? console.warn;
 
-  const stripped: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg !== '--settings') {
-      stripped.push(arg);
-      continue;
-    }
-
-    const settingsValue = args[i + 1];
-    i++; // Consume the value (if any), like upstream's behavior.
-
-    const displayedValue = typeof settingsValue === 'string' ? settingsValue : '<missing>';
+  const removed = new Set<number>();
+  for (const index of argvOptionIndices(args, claudeCliFlagCanConsumeNextArg)) {
+    if (args[index] !== '--settings') continue;
+    const value = args[index + 1];
+    removed.add(index);
+    if (value !== undefined && value !== '--') removed.add(index + 1);
     warn(presentationWarn('--settings is used internally by Happier for session tracking.'));
-    warn(chalk.yellow(`   Your settings file "${displayedValue}" will be ignored.`));
+    warn(chalk.yellow(`   Your settings file "${removed.has(index + 1) ? value : '<missing>'}" will be ignored.`));
     warn(chalk.yellow(`   To configure Claude, edit ~/.claude/settings.json instead.`));
   }
-  return stripped;
+  return args.filter((_, index) => !removed.has(index));
 }
 
 function extractClaudeWrapperFlags(args: readonly string[]): {
@@ -87,17 +68,19 @@ function extractClaudeWrapperFlags(args: readonly string[]): {
   chromeOverride: boolean | undefined;
   jsRuntime: StartOptions['jsRuntime'];
 } {
-  const argsWithoutWrapperFlags: string[] = [];
+  const removed = new Set<number>();
   let chromeOverride: boolean | undefined;
   let jsRuntime: StartOptions['jsRuntime'];
 
-  for (let i = 0; i < args.length; i += 1) {
+  for (const i of argvOptionIndices(args, claudeCliFlagCanConsumeNextArg)) {
     const arg = args[i];
     if (arg === '--chrome') {
+      removed.add(i);
       chromeOverride = true;
       continue;
     }
     if (arg === '--no-chrome') {
+      removed.add(i);
       chromeOverride = false;
       continue;
     }
@@ -112,13 +95,12 @@ function extractClaudeWrapperFlags(args: readonly string[]): {
         process.exit(1);
       }
       jsRuntime = runtime;
-      i += 1;
-      continue;
+      removed.add(i);
+      removed.add(i + 1);
     }
-    argsWithoutWrapperFlags.push(arg);
   }
 
-  return { argsWithoutWrapperFlags, chromeOverride, jsRuntime };
+  return { argsWithoutWrapperFlags: args.filter((_, index) => !removed.has(index)), chromeOverride, jsRuntime };
 }
 
 /**
@@ -158,33 +140,14 @@ function shouldPromoteTmuxRemoteStartToUnifiedLocal(params: Readonly<{
 }
 
 export async function handleClaudeCliCommand(context: CommandContext): Promise<void> {
-  let args = [...context.args];
-
-  // Support `happier claude ...` while keeping `happier ...` as the default Claude flow.
-  const explicitClaudeSubcommand = args.length > 0 && args[0] === 'claude';
-  if (explicitClaudeSubcommand) {
-    args.shift();
-  }
-
-  // A root `--prompt` belongs to Happier and is the session's first prompt. After an explicit
-  // `claude` subcommand the same spelling stays vendor passthrough.
-  let initialPrompt: string | null = null;
-  if (!explicitClaudeSubcommand) {
-    const promptFlag = readRootPromptFlag(args);
-    if (!promptFlag.ok) {
-      console.error(chalk.red(promptFlag.error));
-      process.exit(1);
-    }
-    if (promptFlag.applied) {
-      initialPrompt = promptFlag.text;
-      args = promptFlag.args;
-    }
-  }
+  const { initialPrompt } = context;
+  const explicitClaudeSubcommand = initialPrompt === undefined && context.args[0] === 'claude';
+  const args = explicitClaudeSubcommand ? context.args.slice(1) : context.args;
 
   const strippedArgs = stripHappyInternalSettingsFlag(args);
 
   const claudeWrapperFlags = extractClaudeWrapperFlags(strippedArgs);
-  const parsed = partitionClaudeSessionArgs(claudeWrapperFlags.argsWithoutWrapperFlags);
+  const parsed = partitionClaudeSessionArgs(claudeWrapperFlags.argsWithoutWrapperFlags, null);
 
   const options: StartOptions = buildClaudeStartOptionsFromParsedArgs(parsed, claudeWrapperFlags.jsRuntime);
   if (parsed.startingMode) {
@@ -197,12 +160,7 @@ export async function handleClaudeCliCommand(context: CommandContext): Promise<v
   if (parsed.providerArgs.length > 0) {
     options.claudeArgs = [...parsed.providerArgs];
   }
-  // The prompt leads: every launcher reads it as the positional prompt, and no flag with an
-  // optional value (`--resume`) may take it. The help and version paths below use only
-  // `parsed.providerArgs`, so they never print or probe with the prompt attached.
-  if (initialPrompt !== null) {
-    options.claudeArgs = [initialPrompt, ...(options.claudeArgs ?? [])];
-  }
+  options.initialPrompt = initialPrompt;
 
   const showHelp = parsed.helpRequested;
   const showVersion = parsed.versionRequested;
@@ -218,7 +176,7 @@ export async function handleClaudeCliCommand(context: CommandContext): Promise<v
   const settings = await readSettings();
   const chromeEnabled = chromeOverride ?? settings.chromeMode ?? false;
   if (chromeEnabled && !(options.claudeArgs || []).includes('--chrome')) {
-    options.claudeArgs = [...(options.claudeArgs || []), '--chrome'];
+    options.claudeArgs = appendArgvOptions(options.claudeArgs ?? [], ['--chrome']);
   }
 
   if (showHelp) {
@@ -314,18 +272,15 @@ ${chalk.bold.cyan(`Claude Code Options (from \`${providerHelpCommand}\`):`)}
   }
 
   if (!explicitClaudeSubcommand) {
-    const resume = readResumeFlagValue(options.claudeArgs);
-    if (resume && initialPrompt !== null) {
-      console.error(chalk.red(
-        `--prompt cannot be used with --resume <session id>: resuming "${resume.value}" reopens that session and takes no first prompt. `
-        + 'Remove --prompt, or send the message once the session is open.',
-      ));
-      process.exit(1);
-    }
-    if (resume) {
-      const exists = await fetchSessionById({ token: credentials.token, sessionId: resume.value }).catch(() => null);
+    const sessionId = readExplicitClaudeResumeSessionIdFromArgs(options.claudeArgs);
+    if (sessionId) {
+      const exists = await fetchSessionById({ token: credentials.token, sessionId }).catch(() => null);
       if (exists) {
-        await handleResumeCommand([resume.value], { terminalRuntime: context.terminalRuntime, rawArgv: context.rawArgv });
+        if (initialPrompt !== undefined) {
+          console.error(fail('--prompt cannot reopen a Happier session. Open the session first, then send your message.'));
+          process.exit(1);
+        }
+        await handleResumeCommand([sessionId], { terminalRuntime: context.terminalRuntime, rawArgv: context.rawArgv });
         return;
       }
     }
@@ -366,17 +321,6 @@ ${chalk.bold.cyan(`Claude Code Options (from \`${providerHelpCommand}\`):`)}
       claudeRemoteMetaDefaults: options.claudeRemoteMetaDefaults,
     })) {
       options.startingMode = 'local';
-    }
-    // Refuse before any provider process or connected service is started: the remote
-    // (agent-SDK) launcher only waits for messages and would drop the first prompt silently.
-    if (initialPrompt !== null && options.startingMode === 'remote'
-      && options.claudeRemoteMetaDefaults?.claudeUnifiedTerminalEnabled !== true
-    ) {
-      console.error(chalk.red(
-        '--prompt cannot be used in remote starting mode: a remote session does not deliver a first prompt. '
-        + 'Remove --prompt, or enable the Claude unified terminal in your account settings.',
-      ));
-      process.exit(1);
     }
     if (
       startedBy !== 'daemon'

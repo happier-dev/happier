@@ -1,19 +1,12 @@
 import {
-  claudeCliFlagHasOptionalValue,
-  claudeCliFlagHasRequiredValue,
+  claudeCliFlagCanConsumeNextArg,
+  isClaudePrintFlag,
 } from './flagArity';
 
 export type ClaudeTerminalInitialPromptExtraction = Readonly<{
   prompt: string | null;
   claudeArgs: string[];
 }>;
-
-const promptFlagsWithValue = new Set(['-p', '--print']);
-
-function readValue(args: readonly string[], index: number): string | null {
-  const value = args[index + 1];
-  return typeof value === 'string' ? value : null;
-}
 
 function appendPromptPart(parts: string[], value: string | null): void {
   const trimmed = typeof value === 'string' ? value.trim() : '';
@@ -22,9 +15,11 @@ function appendPromptPart(parts: string[], value: string | null): void {
 
 export function extractClaudeTerminalInitialPrompt(
   claudeArgs: readonly string[] | null | undefined,
+  initialPrompt?: string,
+  options?: Readonly<{ keepPrintMode?: boolean }>,
 ): ClaudeTerminalInitialPromptExtraction {
   const passthroughArgs: string[] = [];
-  const promptParts: string[] = [];
+  const promptParts: string[] = initialPrompt === undefined ? [] : [initialPrompt];
   const args = claudeArgs ?? [];
 
   for (let index = 0; index < args.length; index += 1) {
@@ -36,38 +31,29 @@ export function extractClaudeTerminalInitialPrompt(
       break;
     }
 
-    if (promptFlagsWithValue.has(arg)) {
-      const value = readValue(args, index);
-      if (value && !value.startsWith('-')) {
-        appendPromptPart(promptParts, value);
-        index += 1;
+    const equals = arg.indexOf('=');
+    const flag = equals < 0 ? arg : arg.slice(0, equals);
+    if (isClaudePrintFlag(flag)) {
+      if (options?.keepPrintMode) passthroughArgs.push(flag);
+      if (equals >= 0) {
+        appendPromptPart(promptParts, arg.slice(equals + 1));
+      } else {
+        const value = args[index + 1];
+        if (value && !value.startsWith('-')) {
+          appendPromptPart(promptParts, value);
+          index += 1;
+        }
       }
-      continue;
-    }
-
-    if (arg.startsWith('--print=') || arg.startsWith('-p=')) {
-      appendPromptPart(promptParts, arg.slice(arg.indexOf('=') + 1));
       continue;
     }
 
     if (arg.startsWith('-')) {
       passthroughArgs.push(arg);
 
-      if (claudeCliFlagHasOptionalValue(arg)) {
-        const value = readValue(args, index);
-        if (value && !value.startsWith('-')) {
-          passthroughArgs.push(value);
-          index += 1;
-        }
-        continue;
-      }
-
-      if (claudeCliFlagHasRequiredValue(arg)) {
-        const value = readValue(args, index);
-        if (value) {
-          passthroughArgs.push(value);
-          index += 1;
-        }
+      const value = args[index + 1];
+      if (value !== undefined && value !== '--' && claudeCliFlagCanConsumeNextArg(arg, value)) {
+        passthroughArgs.push(value);
+        index += 1;
       }
       continue;
     }

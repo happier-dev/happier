@@ -1,18 +1,38 @@
-export function readExplicitClaudeResumeSessionIdFromArgs(
-  args: readonly string[] | null | undefined,
-): string | null {
-  for (let i = 0; i < (args?.length ?? 0); i++) {
-    const arg = args?.[i];
-    if (arg !== '--resume' && arg !== '-r') continue;
+import { argvOptionIndices } from '@/cli/commands/shared/argvFlags';
+import { claudeCliFlagCanConsumeNextArg } from '@/backends/claude/cli/flagArity';
 
-    const value = args?.[i + 1];
-    if (typeof value !== 'string' || value.startsWith('-')) {
-      return null;
-    }
+export const CLAUDE_RESUME_FLAGS = ['--resume', '-r'] as const;
+export const CLAUDE_CONTINUE_FLAGS = ['--continue', '-c'] as const;
+export const CLAUDE_SESSION_ID_FLAGS = ['--session-id'] as const;
 
-    const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : null;
+export function readClaudeSessionOptionAt(args: readonly string[], index: number, names: readonly string[]): {
+  index: number;
+  length: number;
+  value: string | null;
+} | null {
+  const arg = args[index];
+  const equals = arg.indexOf('=');
+  const name = equals < 0 ? arg : arg.slice(0, equals);
+  if (!names.includes(name)) return null;
+
+  if (equals >= 0) return { index, length: 1, value: arg.slice(equals + 1).trim() || null };
+
+  const next = args[index + 1];
+  if (!CLAUDE_CONTINUE_FLAGS.some((flag) => flag === name) && next && !next.startsWith('-')) {
+    return { index, length: 2, value: next.trim() || null };
   }
+  return { index, length: 1, value: null };
+}
 
+export function findClaudeSessionOption(args: readonly string[] | null | undefined, names: readonly string[]) {
+  if (!args) return null;
+  for (const index of argvOptionIndices(args, claudeCliFlagCanConsumeNextArg)) {
+    const option = readClaudeSessionOptionAt(args, index, names);
+    if (option) return option;
+  }
   return null;
+}
+
+export function readExplicitClaudeResumeSessionIdFromArgs(args: readonly string[] | null | undefined): string | null {
+  return findClaudeSessionOption(args, CLAUDE_RESUME_FLAGS)?.value ?? null;
 }
